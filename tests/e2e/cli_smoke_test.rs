@@ -257,6 +257,86 @@ fn test_silence_still_reports_fatal_input_errors() {
 }
 
 #[test]
+fn test_scan_keeps_input_error_exit_when_stderr_is_closed() {
+    let config = tempfile::NamedTempFile::new().unwrap();
+    for format in ["plain", "json", "jsonl"] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let status = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+            .arg("--config")
+            .arg(config.path())
+            .args(["scan", "-i", "file", "--format", format, "-S"])
+            .stdin(Stdio::null())
+            .stderr(writer)
+            .status()
+            .expect("run dalfox without a target file");
+
+        assert_eq!(status.code(), Some(2), "{format}: {status:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_scan_keeps_report_write_error_exit_when_stderr_is_closed() {
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dalfox"));
+    command
+        .arg("--config")
+        .arg(config.path())
+        .args(["scan", UNREACHABLE_TARGET])
+        .args(NO_SCAN_FLAGS)
+        .args([
+            "--output",
+            "/dev/full",
+            "--format",
+            "json",
+            "--dry-run",
+            "-S",
+        ])
+        .stdin(Stdio::null());
+    let output = command.output().expect("run dalfox with unwritable output");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Error writing to file /dev/full"));
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = command
+        .stderr(writer)
+        .status()
+        .expect("run with closed stderr");
+    assert_eq!(status.code(), Some(2));
+}
+
+#[test]
+fn test_scan_writes_report_through_parent_path_when_stderr_is_closed() {
+    let dir = tempfile::tempdir().expect("create fixture directory");
+    std::fs::create_dir(dir.path().join("subdir")).expect("create output subdirectory");
+    std::fs::write(dir.path().join("config.toml"), "[scan]\n").expect("write isolated config");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .current_dir(dir.path())
+        .args(["--config", "config.toml", "scan", UNREACHABLE_TARGET])
+        .args(NO_SCAN_FLAGS)
+        .args([
+            "--output",
+            "subdir/../report.json",
+            "--format",
+            "json",
+            "--dry-run",
+        ])
+        .stdin(Stdio::null())
+        .stderr(writer)
+        .status()
+        .expect("run dalfox with closed stderr");
+
+    let bytes = std::fs::read(dir.path().join("report.json")).expect("read generated report");
+    let report: serde_json::Value = serde_json::from_slice(&bytes).expect("valid JSON report");
+    assert_eq!(report["dry_run"], true);
+    assert_eq!(status.code(), Some(2), "the target is unreachable");
+}
+
+#[test]
 fn test_hidden_pipe_subcommand_reads_stdin_and_exits() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_dalfox"))
         .args(["pipe", "--format", "json", "-S"])

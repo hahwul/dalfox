@@ -181,21 +181,26 @@ pub(crate) struct ScanState {
     pub(crate) streamed_findings: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
-/// Emit a structured error to stderr when format is json/jsonl, otherwise plain eprintln.
+/// Emit a structured error to stderr for JSON/JSONL, or a plain diagnostic.
+/// A closed stderr must still allow the caller to return its error outcome.
 fn emit_error(format: &str, code: &str, message: &str) {
+    use std::io::Write as _;
+
+    let mut stderr = std::io::stderr().lock();
     if format == "json" || format == "jsonl" {
         let err = serde_json::json!({
             "error": true,
             "code": code,
             "message": message
         });
-        if format == "json" {
-            eprintln!("{}", serde_json::to_string_pretty(&err).unwrap_or_default());
+        let diagnostic = if format == "json" {
+            serde_json::to_string_pretty(&err)
         } else {
-            eprintln!("{}", serde_json::to_string(&err).unwrap_or_default());
-        }
+            serde_json::to_string(&err)
+        };
+        let _ = writeln!(stderr, "{}", diagnostic.unwrap_or_default());
     } else {
-        eprintln!("Error: {}", message);
+        let _ = writeln!(stderr, "Error: {message}");
     }
 }
 
