@@ -3,6 +3,26 @@ use crate::cmd::scan::args::BASELINE_MODE_FILTER;
 use crate::cmd::scan::output::apply_baseline;
 use crate::scanning::result::{FindingMethod, FindingType, Result};
 
+#[test]
+fn utf8_bom_is_accepted_in_json_and_jsonl() {
+    for raw in [
+        "\u{feff}{\"findings\": [{\"data\": \"https://example.test/\"}]}",
+        "\u{feff}{\"meta\": {}}\n{\"data\": \"https://example.test/\"}\n",
+    ] {
+        let (_, findings) = parse_report(raw).unwrap();
+        assert_eq!(findings[0]["data"], "https://example.test/");
+    }
+}
+
+#[test]
+fn duplicate_jsonl_metadata_is_rejected() {
+    let raw = "{\"meta\": {\"mode\": \"only_discovery\"}}\n\n{\"meta\": {}}\n";
+    assert_eq!(
+        parse_report(raw).unwrap_err(),
+        "line 3: duplicate metadata record"
+    );
+}
+
 fn tmp(name: &str, body: &str) -> std::path::PathBuf {
     let mut p = std::env::temp_dir();
     p.push(format!("dalfox-baseline-{}-{}", std::process::id(), name));
