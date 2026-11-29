@@ -23,6 +23,84 @@ async fn mcp_reports_an_outbound_transport_task_panic() {
     );
 }
 
+#[tokio::test]
+async fn losing_mcp_output_cancels_the_session_while_input_stays_open() {
+    use rmcp::transport::Transport;
+    use tokio::io::duplex;
+
+    let session = DalfoxMcp::new();
+    session
+        .lock_jobs()
+        .insert("running".to_string(), test_job(JobStatus::Running, None));
+    let (input, read) = duplex(1024);
+    let (write, output) = duplex(1024);
+    let mut transport = session_transport::SessionTransport::new(read, write, session.clone());
+    drop(output);
+
+    let send = transport.send(rmcp::model::JsonRpcMessage::error(
+        ErrorData::internal_error("test response", None),
+        None,
+    ));
+    let (sent, received) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(send, transport.receive())
+    })
+    .await
+    .expect("the transport notices stdout failed without waiting for stdin EOF");
+    assert_eq!(sent.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+    assert!(received.is_none());
+    assert_eq!(session.lock_jobs()["running"].status, JobStatus::Cancelled);
+    drop(input);
+}
+
+#[tokio::test(start_paused = true)]
+async fn mcp_session_reports_a_stalled_stdout() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
+
+    let (mut input, read) = duplex(1024);
+    let (write, output) = duplex(64);
+    let server = tokio::spawn(async move {
+        run_mcp_session(read, write, DalfoxMcp::new())
+            .await
+            .map_err(|error| error.to_string())
+    });
+    let mut output = BufReader::new(output);
+    let init = rpc(
+        1,
+        "initialize",
+        serde_json::json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "dalfox-tests", "version": "0"}
+        }),
+    );
+    input
+        .write_all(format!("{init}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut response = String::new();
+    output.read_line(&mut response).await.unwrap();
+    assert!(serde_json::from_str::<serde_json::Value>(&response).unwrap()["result"].is_object());
+
+    input
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .await
+        .unwrap();
+    let list = rpc(2, "tools/list", serde_json::json!({}));
+    input
+        .write_all(format!("{list}\n").as_bytes())
+        .await
+        .unwrap();
+    // Leave both pipes open and stop reading after the handshake. tools/list
+    // returns enough data to fill the pipe and stall the writer.
+    let error = tokio::time::timeout(Duration::from_secs(15), server)
+        .await
+        .expect("the MCP service exits after stdout stalls")
+        .unwrap()
+        .expect_err("a stalled output must reach the caller");
+    assert_eq!(error, "MCP stdout stopped making progress");
+    drop((input, output));
+}
+
 /// Build GetResultsDalfoxParams with default pagination.
 fn get_params(scan_id: &str) -> GetResultsDalfoxParams {
     GetResultsDalfoxParams {

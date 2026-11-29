@@ -155,12 +155,12 @@ pub(crate) async fn serve_connections(
     timeout: Duration,
     max_connections: usize,
 ) {
-    // Clamped once for the drain below, and again in the call itself because
-    // `every_semaphore_new_clamps_its_permit_count` reads the argument text.
-    let max_connections = crate::utils::semaphore_permits(max_connections);
     let slots = Arc::new(tokio::sync::Semaphore::new(
         crate::utils::semaphore_permits(max_connections),
     ));
+    // Own the connections so dropping this future at the drain deadline also
+    // aborts any handlers that are still running.
+    let mut connections = tokio::task::JoinSet::new();
     // Dropped on the way out, which wakes every connection task.
     let (closing_tx, closing_rx) = tokio::sync::watch::channel(());
     let mut shutdown = std::pin::pin!(shutdown);
@@ -171,7 +171,9 @@ pub(crate) async fn serve_connections(
             (listener.accept().await, slot)
         };
         let (accepted, slot) = tokio::select! {
+            biased;
             _ = &mut shutdown => break,
+            _ = connections.join_next(), if !connections.is_empty() => continue,
             next = next => next,
         };
         let stream = match accepted {
@@ -195,7 +197,7 @@ pub(crate) async fn serve_connections(
         };
         let service = hyper_util::service::TowerToHyperService::new(app.clone());
         let mut closing = closing_rx.clone();
-        tokio::spawn(async move {
+        connections.spawn(async move {
             let _slot = slot;
             let conn = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
@@ -220,8 +222,7 @@ pub(crate) async fn serve_connections(
     }
     drop(listener);
     drop(closing_tx);
-    // Every slot back means every connection task has ended.
-    let _ = slots.acquire_many(max_connections as u32).await;
+    while connections.join_next().await.is_some() {}
 }
 
 #[cfg(test)]
@@ -351,6 +352,60 @@ mod tests {
             .await
             .expect("serve must return once its connections are done")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_deadline_closes_a_connection_with_a_pending_handler() {
+        use tokio::sync::oneshot;
+
+        let (started_tx, started_rx) = oneshot::channel();
+        let (dropped_tx, dropped_rx) = oneshot::channel::<()>();
+        let signals = Arc::new(std::sync::Mutex::new(Some((started_tx, dropped_tx))));
+        let handler = move || async move {
+            let (started_tx, _drop_with_handler) = signals.lock().unwrap().take().unwrap();
+            started_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        };
+        let app = axum::Router::new().route("/", axum::routing::get(handler));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let (signalled_tx, signalled_rx) = oneshot::channel();
+        let serve = serve_connections(
+            listener,
+            app,
+            async {
+                stop_rx.await.unwrap();
+                signalled_tx.send(()).unwrap();
+            },
+            Duration::from_secs(30),
+            1,
+        );
+        let served = tokio::spawn(super::super::serve_with_drain_deadline(
+            serve,
+            signalled_rx,
+            Duration::from_millis(50),
+        ));
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client.write_all(GET).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), started_rx)
+            .await
+            .expect("the handler started")
+            .unwrap();
+        stop_tx.send(()).unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), served)
+                .await
+                .expect("the shutdown deadline elapsed")
+                .unwrap()
+                .is_none()
+        );
+        tokio::time::timeout(Duration::from_secs(2), dropped_rx)
+            .await
+            .expect("the pending handler was dropped")
+            .expect_err("the handler never sends a result");
+        assert!(read_to_close(&mut client).await.is_empty());
     }
 
     #[test]
