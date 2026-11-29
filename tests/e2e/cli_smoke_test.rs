@@ -277,6 +277,29 @@ fn test_scan_keeps_input_error_exit_when_stderr_is_closed() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn test_scan_reports_stdout_write_errors() {
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .arg("--config")
+        .arg(config.path())
+        .args(["scan", UNREACHABLE_TARGET])
+        .args(NO_SCAN_FLAGS)
+        .args(["--format", "json", "--dry-run", "-S"])
+        .stdin(Stdio::null())
+        .stdout(full)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Error writing report to stdout"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn test_scan_keeps_report_write_error_exit_when_stderr_is_closed() {
     let config = tempfile::NamedTempFile::new().unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_dalfox"));
@@ -972,6 +995,27 @@ fn test_completion_omits_hidden_subcommands() {
                 "dalfox completion {shell} advertises the hidden `{hidden}` subcommand"
             );
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_man_and_completion_preserve_write_error_when_stderr_is_closed() {
+    for args in [&["man"][..], &["completion", "bash"]] {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let status = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+            .args(args)
+            .stdout(full)
+            .stderr(writer)
+            .status()
+            .unwrap();
+
+        assert_eq!(status.code(), Some(2), "{args:?}: {status:?}");
     }
 }
 

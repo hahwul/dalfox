@@ -585,6 +585,45 @@ fn test_config_set_machine_format_suppresses_banner_on_stdout() {
 }
 
 #[test]
+fn test_explicit_plain_format_overrides_config_for_banner() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(&config_path, "[scan]\nformat = 'json'\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .arg("--config")
+        .arg(config_path)
+        .args(["scan", "not-a-valid-url", "--format", "plain"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(BANNER_MARK), "{stdout}");
+}
+
+#[test]
+fn test_compat_subcommand_silence_suppresses_banner() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        &["url", "not-a-valid-url", "-S"][..],
+        &["file", "missing-targets.txt", "-S"],
+        &["pipe", "-S"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+            .args(args)
+            .current_dir(dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(!stdout.contains(BANNER_MARK), "{args:?}: {stdout}");
+    }
+}
+
+#[test]
 fn test_config_set_plain_format_keeps_banner() {
     // Control for the regression above: a non-machine format must still print
     // the banner, so the suppression is scoped to machine formats only.

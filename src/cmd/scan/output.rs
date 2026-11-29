@@ -13,7 +13,8 @@ use super::poc::render_finding_block;
 use super::postprocess::dedupe_ast_results;
 use crate::scanning::result::{FindingType, Result};
 use crate::target_parser::Target;
-use crate::utils::term::sanitize_display;
+use crate::utils::term::{color_enabled, sanitize_display, strip_ansi};
+use std::borrow::Cow;
 use std::io::Write as _;
 
 /// Every distinct input target was skipped (unreachable, content-type
@@ -998,7 +999,7 @@ fn write_report_file(path: &str, content: &str) -> std::io::Result<()> {
 }
 
 /// Write a rendered report to `--output`, or to stdout when no file was asked
-/// for. Returns whether the file write failed.
+/// for. Returns whether the write failed, except for a closed stdout pipe.
 ///
 /// Shared by the end-of-scan renderer and by the `--dry-run` /
 /// `--only-discovery` previews. Those two return before `render_results`, which
@@ -1033,19 +1034,10 @@ fn write_output_or_stdout(args: &ScanArgs, output_content: &str) -> bool {
             );
         }
         // Always strip ANSI before writing to a file. `output_content` carries
-        // baked-in escapes from the plain builder (see `render_finding_block`),
-        // and the stdout branch below launders them through `cprintln!` — but
-        // this branch used to write the buffer raw, so `-f plain -o report.txt`
-        // produced a file starting `\e[31m[POC][V]...` even under `--no-color`
-        // and `NO_COLOR=1`, because the escapes never pass the global colour
-        // gate at all. A file is never a terminal, so there is no colour mode
-        // in which escapes belong here; strip unconditionally rather than
-        // mirroring the gate. Non-plain formats never contain escapes, so this
-        // is a no-op for them.
-        let mut file_content = crate::utils::term::strip_ansi(output_content);
-        // A report file ends with a newline. stdout gets one from `cprintln!`;
-        // the file branch has to add its own, and the JSON/JSONL renderers
-        // produce a buffer without a trailing one.
+        // baked-in escapes from the plain builder (see `render_finding_block`).
+        // File output stays free of those escapes regardless of terminal color.
+        let mut file_content = strip_ansi(output_content);
+        // JSON and JSONL render without a trailing newline.
         if !file_content.ends_with('\n') {
             file_content.push('\n');
         }
@@ -1074,10 +1066,19 @@ fn write_output_or_stdout(args: &ScanArgs, output_content: &str) -> bool {
             }
         }
     } else {
-        // output_content may carry baked-in ANSI escapes from the plain
-        // builder above — cprintln strips them when --no-color / NO_COLOR
-        // is in effect so the final POC/finding block stays plain.
-        crate::cprintln!("{}", output_content);
+        let content = if color_enabled() {
+            Cow::Borrowed(output_content)
+        } else {
+            Cow::Owned(strip_ansi(output_content))
+        };
+        let mut stdout = std::io::stdout().lock();
+        let written = writeln!(stdout, "{content}").and_then(|()| stdout.flush());
+        if let Err(error) = written
+            && error.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            crate::ceprintln!("Error writing report to stdout: {error}");
+            output_write_failed = true;
+        }
     }
     output_write_failed
 }
