@@ -1230,6 +1230,46 @@ fn test_report_cannot_overwrite_resume_state() {
     std::fs::remove_dir_all(dir).expect("remove fixture directory");
 }
 
+#[test]
+fn test_state_reset_cannot_overwrite_target_input() {
+    let dir = tempfile::tempdir().expect("create fixture directory");
+    std::fs::write(dir.path().join("config.toml"), "[scan]\n").expect("write isolated config");
+    let state = dir.path().join("journal.jsonl");
+    let targets = dir.path().join("journal.jsonl.bak");
+    let journal = "{\"dalfox_state\":2,\"version\":\"3.3.0\",\"config_hash\":\"old-config\",\"created\":\"fixture\"}\n";
+    let target_list = format!("{UNREACHABLE_TARGET}\n");
+    std::fs::write(&state, journal).expect("write journal requiring reset");
+    std::fs::write(&targets, &target_list).expect("write target list at backup path");
+
+    let result = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .current_dir(dir.path())
+        .args([
+            "--config",
+            "config.toml",
+            "scan",
+            "-i",
+            "file",
+            "./journal.jsonl.bak",
+        ])
+        .args(NO_SCAN_FLAGS)
+        .args(["--state-file", "journal.jsonl", "--format", "json", "-S"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run dalfox");
+
+    assert_eq!(std::fs::read_to_string(&targets).unwrap(), target_list);
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), journal);
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    assert!(result.stdout.is_empty(), "{result:?}");
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&result.stderr).unwrap_or_else(|err| panic!("{err}: {result:?}"));
+    assert_eq!(diagnostic["code"], "FILE_READ_ERROR");
+    assert_eq!(
+        diagnostic["message"],
+        "--state-file backup and target input must use separate files"
+    );
+}
+
 fn assert_method_target_whitespace(input_type: &str) {
     let dir = std::env::temp_dir().join(format!(
         "dalfox-method-whitespace-{input_type}-{}",

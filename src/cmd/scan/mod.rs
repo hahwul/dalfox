@@ -340,8 +340,13 @@ pub async fn run_scan(args: &ScanArgs) -> ScanOutcome {
     // Resolve targets: input-type detection, file/stdin/raw-HTTP parsing,
     // dedup, scope + out-of-scope filtering, and --cookie-from-raw. Emits the
     // structured error itself on failure and returns Err for us to propagate.
-    let (mut parsed_targets, dedup, unparsable_lines) = match input::resolve_targets(args).await {
-        Ok(resolved) => (resolved.targets, resolved.dedup, resolved.unparsable_lines),
+    let input::ResolvedTargets {
+        targets: mut parsed_targets,
+        target_files,
+        dedup,
+        unparsable_lines,
+    } = match input::resolve_targets(args).await {
+        Ok(resolved) => resolved,
         Err(outcome) => return outcome,
     };
 
@@ -360,7 +365,7 @@ pub async fn run_scan(args: &ScanArgs) -> ScanOutcome {
             let opened = if preview_only {
                 state_file::StateFile::open_read_only(path, args)
             } else {
-                state_file::StateFile::open(path, args)
+                state_file::StateFile::open_for_scan(path, args, &target_files)
             };
             match opened {
                 Ok(sf) => Some(Arc::new(sf)),

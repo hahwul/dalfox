@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -525,8 +526,17 @@ impl StateFile {
     /// run; finding out after a two-hour scan that nothing was recorded is the
     /// failure this whole feature exists to prevent, so both are reported up
     /// front, before any request goes out.
+    pub(crate) fn open_for_scan(
+        path: &str,
+        args: &ScanArgs,
+        target_files: &[PathBuf],
+    ) -> Result<Self, String> {
+        Self::open_inner(path, args, false, target_files)
+    }
+
+    #[cfg(test)]
     pub(crate) fn open(path: &str, args: &ScanArgs) -> Result<Self, String> {
-        Self::open_inner(path, args, false)
+        Self::open_for_scan(path, args, &[])
     }
 
     /// Open `path` for a run that must not touch it: `--dry-run` and
@@ -536,10 +546,15 @@ impl StateFile {
     /// hash mismatch. Pricing out `--deep-scan` with a `--dry-run` must not
     /// disturb a campaign's recorded progress.
     pub(crate) fn open_read_only(path: &str, args: &ScanArgs) -> Result<Self, String> {
-        Self::open_inner(path, args, true)
+        Self::open_inner(path, args, true, &[])
     }
 
-    fn open_inner(path: &str, args: &ScanArgs, read_only: bool) -> Result<Self, String> {
+    fn open_inner(
+        path: &str,
+        args: &ScanArgs,
+        read_only: bool,
+        target_files: &[PathBuf],
+    ) -> Result<Self, String> {
         let hash = config_hash(args);
         let loaded = load(path, &hash)?;
         let loaded_blank = loaded.blank;
@@ -585,6 +600,12 @@ impl StateFile {
                 "--output must use a different file from the --state-file backup";
             if output_conflicts() {
                 return Err(CONFLICT.into());
+            }
+            if target_files
+                .iter()
+                .any(|input| crate::utils::fs::paths_refer_to_same_file(input, Path::new(&backup)))
+            {
+                return Err("--state-file backup and target input must use separate files".into());
             }
             std::fs::rename(path, &backup).map_err(|e| {
                 format!(

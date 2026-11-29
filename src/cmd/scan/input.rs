@@ -11,7 +11,7 @@ use super::validation::{
 };
 use super::{ScanOutcome, emit_error};
 use crate::target_parser::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How many dropped URLs the dedup log line quotes back. Enough to recognise
 /// the collapsed family without turning one INF line into a wall of text.
@@ -45,6 +45,8 @@ impl Default for DedupStats {
 /// The targets to scan plus what dedup dropped on the way there.
 pub(crate) struct ResolvedTargets {
     pub(crate) targets: Vec<Target>,
+    /// Local files that supplied targets, protected from state-file resets.
+    pub(crate) target_files: Vec<PathBuf>,
     pub(crate) dedup: DedupStats,
     /// Lines from a target list (file, stdin pipe, `-i file`) that did not
     /// parse as a target and were skipped, plus OpenAPI / Postman operations
@@ -191,6 +193,7 @@ pub(crate) async fn resolve_targets(
     // for a command-line argument and skipped for a target-list line. See
     // [`TargetOrigin`].
     let mut target_strings: Vec<(String, TargetOrigin)> = Vec::new();
+    let mut target_files = Vec::new();
 
     if input_type == "auto" {
         // If stdin is piped under auto, read it and merge targets!
@@ -298,7 +301,7 @@ pub(crate) async fn resolve_targets(
                         target_strings.push((target.clone(), TargetOrigin::Argument));
                         continue;
                     }
-                    validate_target_input_path(args, p)?;
+                    register_target_input_file(args, p, &mut target_files)?;
                     // Industry-standard target-list shape (blank lines and
                     // `#` comments skipped, leading BOM dropped) — see
                     // `target_list_lines`.
@@ -373,7 +376,7 @@ pub(crate) async fn resolve_targets(
                     match crate::utils::fs::read_bounded(path, MAX_TARGET_LIST_BYTES, "target list")
                     {
                         Ok(content) => {
-                            validate_target_input_path(args, path)?;
+                            register_target_input_file(args, path, &mut target_files)?;
                             collected.extend(
                                 target_list_lines(&content, args.silence)
                                     .map(|l| (l.to_string(), TargetOrigin::List)),
@@ -543,7 +546,7 @@ pub(crate) async fn resolve_targets(
             // A spec named on the command line is a path; the stdin buffer
             // (or a literal) is the document itself. JSON specs open with `{`,
             // YAML ones span lines — `load_request_source` accepts both.
-            let content = load_request_source(&s, args, label, |c| {
+            let content = load_request_source(&s, args, &mut target_files, label, |c| {
                 c.trim_start_matches('\u{feff}')
                     .trim_start()
                     .starts_with('{')
@@ -585,6 +588,7 @@ pub(crate) async fn resolve_targets(
             let content = match load_request_source(
                 &s,
                 args,
+                &mut target_files,
                 "HAR file",
                 crate::target_parser::is_har_content,
             ) {
@@ -615,6 +619,7 @@ pub(crate) async fn resolve_targets(
             let content = match load_request_source(
                 &s,
                 args,
+                &mut target_files,
                 "raw HTTP request",
                 crate::target_parser::is_raw_http_request,
             ) {
@@ -847,6 +852,7 @@ pub(crate) async fn resolve_targets(
 
     Ok(ResolvedTargets {
         targets: parsed_targets,
+        target_files,
         dedup,
         // Input entries that could not become a target: list lines and spec
         // operations alike (policy-skipped methods are not failures).
@@ -1146,9 +1152,13 @@ fn source_name(s: &str) -> &str {
     }
 }
 
-/// A report truncates its destination. Check only paths actually selected as
-/// target files, after auto mode resolves any URL/file ambiguity.
-fn validate_target_input_path(args: &ScanArgs, path: &Path) -> Result<(), ScanOutcome> {
+/// Record paths actually selected as target files, after auto mode resolves
+/// any URL/file ambiguity, and check that the report cannot truncate them.
+fn register_target_input_file(
+    args: &ScanArgs,
+    path: &Path,
+    target_files: &mut Vec<PathBuf>,
+) -> Result<(), ScanOutcome> {
     if args
         .output
         .as_deref()
@@ -1161,11 +1171,12 @@ fn validate_target_input_path(args: &ScanArgs, path: &Path) -> Result<(), ScanOu
         );
         return Err(ScanOutcome::Error);
     }
+    target_files.push(path.to_path_buf());
     Ok(())
 }
 
-/// Load the source text for a request-bearing input (`raw-http` or `har`):
-/// read the file at `s` (bounded), else treat `s` itself as the document (a
+/// Load the source text for a request-bearing input: read and register the
+/// file at `s` (bounded), else treat `s` itself as the document (a
 /// stdin buffer or a CLI literal). Detection only sniffs a prefix, so the full
 /// read happens here, once we've committed to the input type. Emits the
 /// structured error and returns `Err(ScanOutcome::Error)` when an existing file
@@ -1173,6 +1184,7 @@ fn validate_target_input_path(args: &ScanArgs, path: &Path) -> Result<(), ScanOu
 fn load_request_source(
     s: &str,
     args: &ScanArgs,
+    target_files: &mut Vec<PathBuf>,
     label: &str,
     is_literal: fn(&str) -> bool,
 ) -> std::result::Result<String, ScanOutcome> {
@@ -1180,7 +1192,7 @@ fn load_request_source(
     if p.exists() {
         match crate::utils::fs::read_bounded(p, crate::utils::fs::MAX_FILE_READ_BYTES, label) {
             Ok(c) => {
-                validate_target_input_path(args, p)?;
+                register_target_input_file(args, p, target_files)?;
                 Ok(c)
             }
             Err(e) => {

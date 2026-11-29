@@ -550,29 +550,35 @@ async fn cookie_from_raw_without_cookie_header_is_fatal() {
 fn load_request_source_reads_existing_file() {
     let p = tmp_file("src", "raw body contents");
     let args = args_from(&["-i", "url", "-S", "https://e.example/"]);
+    let mut target_files = Vec::new();
     let out = load_request_source(
         p.to_str().unwrap(),
         &args,
+        &mut target_files,
         "raw HTTP request",
         crate::target_parser::is_raw_http_request,
     )
     .expect("existing file reads");
     let _ = std::fs::remove_file(&p);
     assert_eq!(out, "raw body contents");
+    assert_eq!(target_files, [p]);
 }
 
 #[test]
 fn load_request_source_treats_non_path_as_literal() {
     let args = args_from(&["-i", "url", "-S", "https://e.example/"]);
     let literal = "GET / HTTP/1.1\r\nHost: literal.example\r\n\r\n";
+    let mut target_files = Vec::new();
     let out = load_request_source(
         literal,
         &args,
+        &mut target_files,
         "raw HTTP request",
         crate::target_parser::is_raw_http_request,
     )
     .expect("literal passes through");
     assert_eq!(out, literal);
+    assert!(target_files.is_empty());
 }
 
 // ── apply_request_cli_overrides ─────────────────────────────────────
@@ -1481,6 +1487,7 @@ fn load_request_source_rejects_a_path_that_is_neither_file_nor_document() {
         load_request_source(
             "/tmp/dalfox-no-such-request.req",
             &args,
+            &mut Vec::new(),
             "raw HTTP request",
             crate::target_parser::is_raw_http_request,
         )
