@@ -398,23 +398,24 @@ pub async fn run_scan_with_config_path(
         // discards recorded progress, and unreadable lines are the difference
         // between "nothing was completed" and "we cannot tell what was".
         if let Some(reason) = &sf.reset_reason {
-            match (&sf.reset_backup, preview_only) {
-                (Some(backup), _) => eprintln!(
+            if let Some(backup) = &sf.reset_backup {
+                crate::ceprintln!(
                     "Warning: {} — starting fresh (previous state kept at '{}')",
-                    reason, backup
-                ),
+                    reason,
+                    backup
+                );
+            } else {
                 // Read-only: the plan below ignores the recorded completions,
                 // but the file itself is untouched and a real scan would be
                 // the one to set it aside.
-                (None, true) => eprintln!(
+                crate::ceprintln!(
                     "Warning: {} — this preview ignores the recorded state (the file is left untouched)",
                     reason
-                ),
-                (None, false) => eprintln!("Warning: {} — starting fresh", reason),
+                );
             }
         }
         if sf.corrupt_lines > 0 {
-            eprintln!(
+            crate::ceprintln!(
                 "Warning: --state-file '{}': {} unreadable line(s) skipped (expected at most one after a hard kill)",
                 sf.path(),
                 sf.corrupt_lines

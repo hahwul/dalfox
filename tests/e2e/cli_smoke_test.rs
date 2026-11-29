@@ -1231,6 +1231,88 @@ fn test_report_cannot_overwrite_resume_state() {
 }
 
 #[test]
+fn test_scan_reports_after_state_reset_warning_when_stderr_is_closed() {
+    let journal = "{\"dalfox_state\":2,\"version\":\"3.3.0\",\"config_hash\":\"old-config\",\"created\":\"fixture\"}\n";
+    for dry_run in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("resume");
+        let backup = dir.path().join("resume.bak");
+        std::fs::write(&state, journal).unwrap();
+        let mut command = scan_with_resume_file(dir.path());
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        assert_resume_report_with_closed_stderr(&mut command, dir.path(), dry_run);
+
+        if dry_run {
+            assert_eq!(std::fs::read_to_string(&state).unwrap(), journal);
+            assert!(!backup.exists());
+        } else {
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), journal);
+            assert_ne!(std::fs::read_to_string(&state).unwrap(), journal);
+        }
+    }
+}
+
+#[test]
+fn test_scan_reports_after_corrupt_state_warning_when_stderr_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = scan_with_resume_file(dir.path());
+    let first = command.output().expect("initialize resume journal");
+    assert_eq!(first.status.code(), Some(2), "{first:?}");
+    let mut state = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.path().join("resume"))
+        .unwrap();
+    writeln!(state, "invalid record").unwrap();
+    drop(state);
+
+    assert_resume_report_with_closed_stderr(&mut command, dir.path(), false);
+    assert!(!dir.path().join("resume.bak").exists());
+}
+
+fn scan_with_resume_file(dir: &std::path::Path) -> Command {
+    std::fs::write(dir.join("config.toml"), "[scan]\n").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dalfox"));
+    command
+        .current_dir(dir)
+        .args(["--config", "config.toml", "scan", UNREACHABLE_TARGET])
+        .args(NO_SCAN_FLAGS)
+        .args(["--state-file", "resume", "--format", "json", "-S"])
+        .stdin(Stdio::null());
+    command
+}
+
+fn assert_resume_report_with_closed_stderr(
+    command: &mut Command,
+    dir: &std::path::Path,
+    dry_run: bool,
+) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = command
+        .args(["--output", "report.json"])
+        .stderr(writer)
+        .status()
+        .expect("run with closed stderr");
+    assert_eq!(status.code(), Some(2), "the target is unreachable");
+    let bytes = std::fs::read(dir.join("report.json")).expect("read generated report");
+    let report: serde_json::Value = serde_json::from_slice(&bytes).expect("valid JSON report");
+    if dry_run {
+        assert_eq!(report["dry_run"], true);
+        assert_eq!(
+            report["meta"]["skipped"][0]["error_code"],
+            "CONNECTION_FAILED"
+        );
+    } else {
+        assert_eq!(
+            report["meta"]["target_summary"][0]["error_code"],
+            "CONNECTION_FAILED"
+        );
+    }
+}
+
+#[test]
 fn test_state_reset_cannot_overwrite_target_input() {
     let dir = tempfile::tempdir().expect("create fixture directory");
     std::fs::write(dir.path().join("config.toml"), "[scan]\n").expect("write isolated config");
