@@ -267,6 +267,21 @@ pub(crate) fn stream_findings_blocker(args: &ScanArgs) -> Option<&'static str> {
 
 /// Run a scan and return the outcome: `Clean` (no findings), `Findings`, or `Error`.
 pub async fn run_scan(args: &ScanArgs) -> ScanOutcome {
+    run_scan_with_config_path(args, None).await
+}
+
+/// CLI entry point with the configuration source path kept for file checks.
+#[doc(hidden)]
+pub async fn run_scan_with_config_path(
+    args: &ScanArgs,
+    config_path: Option<&std::path::Path>,
+) -> ScanOutcome {
+    if let Some(path) = config_path
+        && let Err(outcome) = startup::validate_config_write_paths(args, path)
+    {
+        return outcome;
+    }
+
     // Compute no-color locally (safe for concurrent server-mode scans)
     let nc = args.no_color || std::env::var_os("NO_COLOR").is_some();
     if nc {
@@ -365,7 +380,7 @@ pub async fn run_scan(args: &ScanArgs) -> ScanOutcome {
             let opened = if preview_only {
                 state_file::StateFile::open_read_only(path, args)
             } else {
-                state_file::StateFile::open_for_scan(path, args, &target_files)
+                state_file::StateFile::open_for_scan(path, args, &target_files, config_path)
             };
             match opened {
                 Ok(sf) => Some(Arc::new(sf)),

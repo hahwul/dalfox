@@ -58,6 +58,146 @@ fn run_scan_with_config(path: &Path) -> Output {
 
 const BANNER_MARK: &str = "████";
 
+fn scan_without_probes() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dalfox"));
+    command
+        .args([
+            "scan",
+            "http://127.0.0.1:1/",
+            "--skip-discovery",
+            "--skip-mining",
+            "--skip-xss-scanning",
+            "-S",
+        ])
+        .stdin(std::process::Stdio::null());
+    command
+}
+
+#[test]
+fn test_scan_report_cannot_overwrite_its_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let xdg_home = dir.path().join("xdg");
+    let implicit_config = xdg_home.join("dalfox/config.toml");
+    std::fs::create_dir_all(implicit_config.parent().unwrap()).unwrap();
+    let explicit_config = dir.path().join("explicit.toml");
+    let alias = dir.path().join("report.json");
+    let settings = "[scan]\nformat = 'json'\noutput = 'report.json'\n";
+    std::fs::write(&explicit_config, settings).unwrap();
+    std::fs::hard_link(&explicit_config, &alias).unwrap();
+    let implicit_settings = "[scan]\nformat = 'json'\n";
+    std::fs::write(&implicit_config, implicit_settings).unwrap();
+
+    let mut explicit = scan_without_probes();
+    explicit.args(["--config", "explicit.toml"]);
+    let mut implicit = scan_without_probes();
+    implicit.env("XDG_CONFIG_HOME", &xdg_home);
+    for (mut command, config, contents, output_override) in [
+        (explicit, explicit_config, settings, None),
+        (
+            implicit,
+            implicit_config.clone(),
+            implicit_settings,
+            Some(implicit_config),
+        ),
+    ] {
+        command.current_dir(dir.path()).arg("--dry-run");
+        if let Some(path) = output_override {
+            command.arg("--output").arg(path);
+        }
+        let result = command.output().unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), contents);
+        assert_config_write_conflict(
+            result,
+            "--output and the config file must use separate files",
+        );
+    }
+}
+
+#[test]
+fn test_scan_state_file_cannot_replace_empty_config() {
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let result = scan_without_probes()
+        .arg("--config")
+        .arg(config.path())
+        .args(["--format", "json", "--state-file"])
+        .arg(config.path())
+        .output()
+        .unwrap();
+    assert_eq!(std::fs::metadata(config.path()).unwrap().len(), 0);
+    assert_config_write_conflict(
+        result,
+        "--state-file and the config file must use separate files",
+    );
+}
+
+#[test]
+fn test_scan_state_backup_cannot_replace_its_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("resume.bak");
+    let state = dir.path().join("resume");
+    let contents = "[scan]\nformat = 'json'\n";
+    let journal = "{\"dalfox_state\":2,\"version\":\"3.3.0\",\"config_hash\":\"old-config\",\"created\":\"fixture\"}\n";
+    std::fs::write(&config, contents).unwrap();
+    std::fs::write(&state, journal).unwrap();
+    let result = scan_without_probes()
+        .current_dir(dir.path())
+        .args(["--config", "resume.bak", "--state-file", "resume"])
+        .output()
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), contents);
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), journal);
+    assert!(result.stdout.is_empty(), "{result:?}");
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+    assert_eq!(error["code"], "FILE_READ_ERROR");
+    assert_eq!(
+        error["message"],
+        "--state-file backup and the config file must use separate files"
+    );
+}
+
+#[test]
+fn test_scan_report_preserves_a_malformed_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("dalfox/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let contents = "[scan\n";
+    std::fs::write(&config, contents).unwrap();
+
+    for explicit in [false, true] {
+        let mut command = scan_without_probes();
+        command.env("XDG_CONFIG_HOME", dir.path());
+        if explicit {
+            command.arg("--config").arg(&config);
+        }
+        let result = command
+            .args(["--dry-run", "--format", "jsonl", "--output"])
+            .arg(&config)
+            .output()
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), contents);
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(stderr.starts_with("Warning: failed to load"), "{stderr}");
+        let error: serde_json::Value =
+            serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        assert_eq!(error["code"], "INVALID_INPUT_TYPE");
+        assert_eq!(
+            error["message"],
+            "--output and the config file must use separate files"
+        );
+    }
+}
+
+fn assert_config_write_conflict(result: Output, message: &str) {
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    assert!(result.stdout.is_empty(), "{result:?}");
+    let error: serde_json::Value =
+        serde_json::from_slice(&result.stderr).unwrap_or_else(|err| panic!("{err}: {result:?}"));
+    assert_eq!(error["code"], "INVALID_INPUT_TYPE");
+    assert_eq!(error["message"], message);
+}
+
 #[cfg(unix)]
 #[test]
 fn test_empty_home_paths_do_not_create_project_config() {
