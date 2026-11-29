@@ -417,6 +417,49 @@ fn test_load_path_creates_missing_and_falls_back_across_formats() {
 }
 
 #[test]
+fn test_load_path_accepts_utf8_bom_in_either_format() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, content) in [
+        (
+            "config.json",
+            "\u{feff}{\"scan\": {\"timeout\": 3, \"typo\": true}}",
+        ),
+        ("config.toml", "\u{feff}[scan]\ntimeout = 3\ntypo = true\n"),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        let loaded = load_path(&path).unwrap();
+        assert_eq!(loaded.config.scan.unwrap().timeout, Some(3));
+        assert_eq!(loaded.unknown_keys, ["scan.typo"]);
+    }
+}
+
+#[test]
+fn test_toml_error_column_counts_unicode_characters() {
+    let error = parse_config("[scan]\n\"é\" = 0 ;", false).unwrap_err();
+    assert!(
+        error.starts_with("invalid TOML config at line 2, column 7 "),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_load_path_leaves_dangling_config_symlink_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let target = dir.path().join("missing.toml");
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let error = load_path(&path).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(path.read_link().unwrap(), target);
+    assert!(!target.exists());
+}
+
+#[test]
 fn test_parse_config_rejects_positional_json_arrays() {
     let scan = serde_json::to_value(ScanConfig::default()).expect("serialize scan config");
     let field_count = scan.as_object().expect("scan config is an object").len();

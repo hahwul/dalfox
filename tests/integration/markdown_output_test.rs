@@ -173,7 +173,7 @@ fn test_markdown_output_special_characters() {
     // A code span does NOT protect a pipe: GFM still ends the cell there, so
     // the pipe stays escaped in both the cell and heading.
     assert!(markdown.contains("`param\\|with\\|pipes`"));
-    assert!(markdown.contains("### 1. Vulnerability - `param\\|with\\|pipes` (inHTML)"));
+    assert!(markdown.contains("### 1. Vulnerability - `param|with|pipes` (inHTML)"));
 }
 
 #[test]

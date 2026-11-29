@@ -98,14 +98,11 @@ fn write_to_stdout(artifact: &str, bytes: &[u8]) {
 
     let mut out = std::io::stdout().lock();
     if let Err(e) = out.write_all(bytes).and_then(|()| out.flush()) {
-        // A downstream `head` closing the pipe is not a failure — the panic
-        // hook installed in `main` already treats `Broken pipe` as a clean exit
-        // for the scanning paths, and these one-shot generators get the same
-        // treatment rather than a diagnostic nobody can act on.
+        // A downstream `head` can close the pipe after reading enough.
         if e.kind() == std::io::ErrorKind::BrokenPipe {
             return;
         }
-        eprintln!("dalfox: failed to write {artifact}: {e}");
+        dalfox::ceprintln!("dalfox: failed to write {artifact}: {e}");
         std::process::exit(2);
     }
 }
@@ -117,7 +114,7 @@ fn print_man_page() {
     let mut buf = Vec::new();
 
     if let Err(e) = man.render(&mut buf) {
-        eprintln!("dalfox: failed to render man page: {e}");
+        dalfox::ceprintln!("dalfox: failed to render man page: {e}");
         std::process::exit(2);
     }
 
@@ -312,41 +309,6 @@ async fn main() {
 
     // Set global debug toggle for downstream modules
     DEBUG.store(cli.debug, std::sync::atomic::Ordering::Relaxed);
-    // Skip banner for MCP subcommand (stdout is JSON-RPC) and for every
-    // document format (see `format_is_machine` — everything but `plain`) to
-    // keep stdout parseable.
-    let is_mcp = matches!(cli.command, Some(Commands::Mcp));
-    // Suppress banner for `payload` whenever its stdout is meant to be parsed:
-    // a selector emits one-line-per-item output users pipe into grep/jq, and
-    // `--json` emits a document. The argless *prose* summary stays
-    // human-readable and keeps the banner. Missing the `--json` half left the
-    // ASCII banner prepended to the summary document, so `dalfox payload --json`
-    // could not be parsed at all.
-    let is_payload_machine_output = matches!(
-        &cli.command,
-        Some(Commands::Payload(args)) if args.selector.is_some() || args.json
-    );
-    // Read `--format` from the parsed args of *every* scan-bearing subcommand.
-    // All four flatten a `ScanArgs`, so the value is already there; only `scan`
-    // used to be consulted, and the compat subcommands fell back to a raw-argv
-    // `["--format", "json"]` window scan. That window only ever matched the
-    // space-separated spelling, so `dalfox url -u URL --format=json` (and
-    // `-f=json`, and `-fjson`) prepended the ASCII banner to the JSON document
-    // on stdout while `-f json` came out clean. The no-subcommand path needs no
-    // fallback: the root `Cli` declares no `--format`/`-f` at all, so
-    // `dalfox URL -f json` is a clap parse error, not a scan.
-    let cli_scan_format = match &cli.command {
-        Some(Commands::Scan(args)) => Some(args.format.as_str()),
-        Some(Commands::Url(args)) => Some(args.scan_args.format.as_str()),
-        Some(Commands::File(args)) => Some(args.scan_args.format.as_str()),
-        Some(Commands::Pipe(args)) => Some(args.scan_args.format.as_str()),
-        _ => None,
-    };
-    let is_machine_format = cli_scan_format.is_some_and(dalfox::cmd::scan::format_is_machine);
-    // Banner emission is deferred until after the config file has been
-    // loaded (further down) so a `silence = true` in the config file
-    // suppresses it the same way the `--silence` CLI flag does.
-
     // Load configuration with optional --config override
     let mut config_load = match &cli.config {
         Some(cfg_path) => config::load_path(cfg_path),
@@ -426,55 +388,18 @@ async fn main() {
         }
     }
 
-    // Emit the banner now that the config file (if any) has been parsed.
-    // `effective_silence` folds three places `--silence` can land:
-    //   - `cli.silence` — the root-level flag (`dalfox --silence …`)
-    //   - `scan_silence` — the same flag parsed under `Commands::Scan`
-    //     because clap stores it on the subcommand's `ArgMatches`, not
-    //     the parent, when the user writes `dalfox scan --silence URL`
-    //     (the derive macro doesn't auto-propagate to the root struct
-    //     even with `global = true`, so we read both places explicitly)
-    //   - `config_silence` — the TOML config value, so a config-only
-    //     `silence = true` suppresses the banner just like the flag.
-    let scan_silence = match &cli.command {
-        Some(Commands::Scan(args)) => args.silence,
-        _ => false,
-    };
-    let config_scan = config_load
-        .as_ref()
-        .ok()
-        .and_then(|r| r.config.scan.as_ref());
-    let config_silence = config_scan.and_then(|s| s.silence).unwrap_or(false);
-    // A machine-readable `format` set *only* in the config file (not on the CLI)
-    // must also suppress the banner — otherwise the ASCII banner is prepended to
-    // the machine-format document on stdout and breaks any pipeline that
-    // configures the format via file rather than `--format`. `is_machine_format`
-    // above only sees CLI args, so fold the config value in the same way
-    // `config_silence` folds the config `silence`.
-    let config_machine_format = config_scan
-        .and_then(|s| s.format.as_deref())
-        .map(dalfox::cmd::scan::format_is_machine)
-        .unwrap_or(false);
-    let effective_silence = cli.silence || scan_silence || config_silence;
-    // A config-file `no_color` must decolour the banner the same way the CLI
-    // flag does. `color_enabled` is computed from raw argv before `Cli::parse()`
-    // (the banner has to be ready for `-h`), so it cannot see the config file;
-    // fold it in here, the same way `config_silence` and `config_machine_format`
-    // are folded above. Everything after the banner was already correct —
-    // `run_scan` sets the global `NO_COLOR` from the merged args.
-    let config_no_color = config_scan.and_then(|s| s.no_color).unwrap_or(false);
-    let banner_color = color_enabled && !config_no_color;
+    let loaded_config = config_load.as_ref().ok().map(|r| &r.config);
+    let config_scan = loaded_config.and_then(|cfg| cfg.scan.as_ref());
+    let config_no_color = config_scan.and_then(|scan| scan.no_color).unwrap_or(false);
     if config_no_color {
         utils::term::disable_colors();
     }
-    let show_banner = !is_mcp
-        && !is_machine_format
-        && !config_machine_format
-        && !effective_silence
-        && !is_payload_machine_output;
-    if show_banner && !matches!(&cli.command, Some(Commands::Payload(_))) {
-        utils::print_banner_once(env!("CARGO_PKG_VERSION"), banner_color);
-    }
+    let banner_color = color_enabled && !config_no_color;
+    let show_non_scan_banner = !cli.silence
+        && !config_scan.and_then(|scan| scan.silence).unwrap_or(false)
+        && !config_scan
+            .and_then(|scan| scan.format.as_deref())
+            .is_some_and(cmd::scan::format_is_machine);
 
     // Exit codes (`ScanOutcome::exit_code`):
     //   0 = success, no findings
@@ -490,6 +415,9 @@ async fn main() {
     };
     let outcome = match cli.command {
         Some(Commands::Server(args)) => {
+            if show_non_scan_banner {
+                utils::print_banner_once(env!("CARGO_PKG_VERSION"), banner_color);
+            }
             // A server that never bound has to reach the exit code. A
             // supervisor reads status, not stderr, so the hard-coded `Clean`
             // made "the port was already in use" indistinguishable from a
@@ -515,6 +443,7 @@ async fn main() {
             })
         }
         Some(Commands::Payload(args)) => {
+            let show_banner = show_non_scan_banner && args.selector.is_none() && !args.json;
             cmd::payload::run_payload_with_banner(args, show_banner.then_some(banner_color)).await
         }
         // `man` and `completion` are handled immediately after parsing, so
@@ -545,17 +474,15 @@ async fn main() {
                 },
                 Some(_) => unreachable!("dispatched above"),
             };
-            // `--no-color`/`--silence` are global on `Cli`, config defaults
-            // overlay, and `--include-all` expands — all folded in one shared
-            // helper so every scan entry point (scan / default / url / file /
-            // pipe) stays identical. No banner here — the post-config-load
-            // block above already made the full `effective_silence` decision.
-            let args = cmd::scan::finalize_scan_args(
-                args,
-                cli.no_color,
-                cli.silence,
-                config_load.as_ref().ok().map(|r| &r.config),
-            );
+            let args =
+                cmd::scan::finalize_scan_args(args, cli.no_color, cli.silence, loaded_config);
+            // Use the same effective options for the banner and the report.
+            if !args.silence && !cmd::scan::format_is_machine(&args.format) {
+                utils::print_banner_once(
+                    env!("CARGO_PKG_VERSION"),
+                    color_enabled && !args.no_color,
+                );
+            }
             let config_path = match &config_load {
                 Ok(loaded) => Some(loaded.path.as_path()),
                 Err(error) => cli.config.as_deref().or_else(|| {

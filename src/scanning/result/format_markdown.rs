@@ -20,7 +20,7 @@ fn md_cell(value: &str) -> String {
     for ch in value.chars() {
         if matches!(
             ch,
-            '\\' | '`' | '*' | '_' | '[' | ']' | '!' | '<' | '>' | '#' | '~' | '|'
+            '\\' | '`' | '*' | '_' | '[' | ']' | '!' | '<' | '>' | '#' | '~' | '|' | '&'
         ) {
             out.push('\\');
         }
@@ -29,19 +29,20 @@ fn md_cell(value: &str) -> String {
     out
 }
 
-/// Render exact payload/parameter text in an inline code span. A fixed
-/// one-backtick span can be closed by a target-derived parameter name (or by a
-/// generated payload containing a backtick), leaving the rest active Markdown.
-/// Escape table pipes separately, as Markdown tables split them before parsing
-/// inline code spans.
+/// Escape table pipes before constructing the inline code span.
 fn md_code_cell(value: &str) -> String {
     let body = crate::utils::term::sanitize_display(value).replace('|', "\\|");
+    md_code_span(&body)
+}
+
+/// Render literal inline code with a fence longer than any backtick run.
+fn md_code_span(body: &str) -> String {
     // An empty span renders as a literal pair of backticks; page-level AST and
     // uncorrelated OOB findings have no parameter.
     if body.is_empty() {
         return "-".to_string();
     }
-    let fence = "`".repeat(longest_backtick_run(&body) + 1);
+    let fence = "`".repeat(longest_backtick_run(body) + 1);
     // A body edge that is a space or a backtick needs one space of padding:
     // a backtick there would merge with the fence into a longer run and leave
     // the span unclosed. CommonMark strips one padding space from each side.
@@ -304,7 +305,7 @@ impl Result {
                         FindingType::Reflected => "Reflection",
                         FindingType::Informational => "Informational",
                     },
-                    md_code_cell(&result.param),
+                    md_code_span(&crate::utils::term::sanitize_display(&result.param)),
                     md_cell(&result.inject_type)
                 );
 
@@ -439,5 +440,10 @@ mod tests {
         assert_eq!(md_cell("a|b"), "a\\|b");
         assert_eq!(md_cell("a*b_c"), "a\\*b\\_c");
         assert_eq!(md_cell("plain-text.ok"), "plain-text.ok");
+    }
+
+    #[test]
+    fn md_cell_preserves_literal_entity_text() {
+        assert_eq!(md_cell("&lt; &amp;"), "\\&lt; \\&amp;");
     }
 }

@@ -99,6 +99,7 @@ fn deserialize_scan_config<'de, D: Deserializer<'de>>(
 /// told where. Not the parser's own message: that quotes the offending value,
 /// and a mistyped `headers` / `proxy` would print its credential to the log.
 fn parse_config(content: &str, is_json: bool) -> Result<(Config, Vec<String>), String> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     let at = |kind: &str, line: usize, col: usize| {
         format!(
             "invalid {kind} config at line {line}, column {col} (syntax error or wrong value type)"
@@ -113,9 +114,10 @@ fn parse_config(content: &str, is_json: bool) -> Result<(Config, Vec<String>), S
         toml::from_str::<Config>(content)
             .map(|c| (c, toml::from_str(content).unwrap_or_default()))
             .map_err(|e| {
-                let before = &content[..e.span().map_or(0, |s| s.start).min(content.len())];
+                let offset = content.floor_char_boundary(e.span().map_or(0, |s| s.start));
+                let before = &content[..offset];
                 let line = before.matches('\n').count() + 1;
-                let col = before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1;
+                let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
                 at("TOML", line, col)
             })
     };
@@ -871,10 +873,19 @@ pub fn load_path(p: &Path) -> Result<LoadResult, Box<dyn std::error::Error>> {
         .and_then(|s| s.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("json"));
     let path = p.to_path_buf();
-    if !p.exists() {
-        let creation_error = |error: io::Error| {
-            io::Error::new(error.kind(), format!("could not be created: {error}"))
-        };
+    let creation_error =
+        |error: io::Error| io::Error::new(error.kind(), format!("could not be created: {error}"));
+    // A dangling symlink is an existing config entry. Read it as such so
+    // the caller gets the missing-target error from the read.
+    let missing = match fs::symlink_metadata(p) {
+        Ok(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
+            return Err(creation_error(error).into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if missing {
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent).map_err(creation_error)?;
         }
