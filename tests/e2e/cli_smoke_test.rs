@@ -1020,6 +1020,54 @@ fn test_report_file_confirmation_uses_stderr() {
 }
 
 #[test]
+fn test_report_cannot_overwrite_target_input() {
+    let dir = tempfile::tempdir().expect("create fixture directory");
+    std::fs::write(dir.path().join("config.toml"), "[scan]\n").expect("write isolated config");
+    let list = format!("{UNREACHABLE_TARGET}\n");
+    let raw = "GET / HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n";
+    let input = dir.path().join("targets.txt");
+    let hardlink = dir.path().join("alias.txt");
+    std::fs::write(&input, &list).expect("write target list");
+    std::fs::hard_link(&input, &hardlink).expect("create target list alias");
+
+    for (mode, output, contents) in [
+        ("auto", "./targets.txt", list.as_str()),
+        ("file", "alias.txt", list.as_str()),
+        ("raw-http", "targets.txt", raw),
+    ] {
+        std::fs::write(&input, contents).expect("write test input");
+        let result = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+            .current_dir(dir.path())
+            .args(["--config", "config.toml", "scan", "targets.txt"])
+            .args(NO_SCAN_FLAGS)
+            .args([
+                "-i",
+                mode,
+                "--output",
+                output,
+                "--format",
+                "json",
+                "--dry-run",
+                "-S",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .expect("run dalfox");
+
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), contents, "{mode}");
+        assert_eq!(result.status.code(), Some(2), "{mode}: {result:?}");
+        assert!(result.stdout.is_empty(), "{mode}: {result:?}");
+        let diagnostic: serde_json::Value = serde_json::from_slice(&result.stderr)
+            .unwrap_or_else(|err| panic!("{mode}: {err}: {result:?}"));
+        assert_eq!(diagnostic["code"], "INVALID_INPUT_TYPE", "{mode}");
+        assert_eq!(
+            diagnostic["message"], "--output and target input must use separate files",
+            "{mode}"
+        );
+    }
+}
+
+#[test]
 fn test_report_cannot_overwrite_resume_state() {
     let dir = std::env::temp_dir().join(format!("dalfox-state-aliases-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("subdir")).expect("create fixture directory");

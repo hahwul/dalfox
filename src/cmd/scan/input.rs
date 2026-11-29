@@ -11,6 +11,7 @@ use super::validation::{
 };
 use super::{ScanOutcome, emit_error};
 use crate::target_parser::*;
+use std::path::Path;
 
 /// How many dropped URLs the dedup log line quotes back. Enough to recognise
 /// the collapsed family without turning one INF line into a wall of text.
@@ -297,6 +298,7 @@ pub(crate) async fn resolve_targets(
                         target_strings.push((target.clone(), TargetOrigin::Argument));
                         continue;
                     }
+                    validate_target_input_path(args, p)?;
                     // Industry-standard target-list shape (blank lines and
                     // `#` comments skipped, leading BOM dropped) — see
                     // `target_list_lines`.
@@ -367,15 +369,16 @@ pub(crate) async fn resolve_targets(
                 // individually size-bounded and its lines concatenated.
                 let mut collected: Vec<(String, TargetOrigin)> = Vec::new();
                 for file_path in &args.targets {
-                    match crate::utils::fs::read_bounded(
-                        std::path::Path::new(file_path),
-                        MAX_TARGET_LIST_BYTES,
-                        "target list",
-                    ) {
-                        Ok(content) => collected.extend(
-                            target_list_lines(&content, args.silence)
-                                .map(|l| (l.to_string(), TargetOrigin::List)),
-                        ),
+                    let path = Path::new(file_path);
+                    match crate::utils::fs::read_bounded(path, MAX_TARGET_LIST_BYTES, "target list")
+                    {
+                        Ok(content) => {
+                            validate_target_input_path(args, path)?;
+                            collected.extend(
+                                target_list_lines(&content, args.silence)
+                                    .map(|l| (l.to_string(), TargetOrigin::List)),
+                            );
+                        }
                         Err(e) => {
                             emit_error(
                                 &args.format,
@@ -1143,6 +1146,24 @@ fn source_name(s: &str) -> &str {
     }
 }
 
+/// A report truncates its destination. Check only paths actually selected as
+/// target files, after auto mode resolves any URL/file ambiguity.
+fn validate_target_input_path(args: &ScanArgs, path: &Path) -> Result<(), ScanOutcome> {
+    if args
+        .output
+        .as_deref()
+        .is_some_and(|output| crate::utils::fs::paths_refer_to_same_file(path, Path::new(output)))
+    {
+        emit_error(
+            &args.format,
+            crate::cmd::error_codes::INVALID_INPUT_TYPE,
+            "--output and target input must use separate files",
+        );
+        return Err(ScanOutcome::Error);
+    }
+    Ok(())
+}
+
 /// Load the source text for a request-bearing input (`raw-http` or `har`):
 /// read the file at `s` (bounded), else treat `s` itself as the document (a
 /// stdin buffer or a CLI literal). Detection only sniffs a prefix, so the full
@@ -1155,10 +1176,13 @@ fn load_request_source(
     label: &str,
     is_literal: fn(&str) -> bool,
 ) -> std::result::Result<String, ScanOutcome> {
-    let p = std::path::Path::new(s);
+    let p = Path::new(s);
     if p.exists() {
         match crate::utils::fs::read_bounded(p, crate::utils::fs::MAX_FILE_READ_BYTES, label) {
-            Ok(c) => Ok(c),
+            Ok(c) => {
+                validate_target_input_path(args, p)?;
+                Ok(c)
+            }
             Err(e) => {
                 emit_error(
                     &args.format,
