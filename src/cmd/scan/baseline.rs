@@ -342,6 +342,7 @@ pub(super) fn major_of(v: &str) -> &str {
 fn parse_report(
     raw: &str,
 ) -> std::result::Result<(Option<serde_json::Value>, Vec<serde_json::Value>), String> {
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     if raw.trim().is_empty() {
         return Err("file is empty".to_string());
     }
@@ -384,6 +385,9 @@ fn parse_report(
         match value {
             serde_json::Value::Object(mut map) => {
                 if let Some(m) = map.remove("meta") {
+                    if meta.is_some() {
+                        return Err(format!("line {}: duplicate metadata record", i + 1));
+                    }
                     meta = Some(m);
                 } else {
                     findings.push(serde_json::Value::Object(map));
@@ -408,37 +412,45 @@ mod tests;
 /// The warnings go to stderr for every format (stdout stays a clean machine
 /// payload) rather than through `log_warn`, which only speaks in `plain`.
 pub(crate) fn load_from_args(args: &super::args::ScanArgs) -> Option<Baseline> {
+    use crate::utils::fs::paths_refer_to_same_file;
+    use crate::utils::log::sanitize_log_message;
+    use std::path::Path;
+
     args.baseline.as_ref().map(|path| {
+        let display_path = sanitize_log_message(path);
         // `--output` pointed at the baseline overwrites it with this run's
         // report. Under the default `filter` mode that report holds only the
         // NEW findings, so the recorded backlog is destroyed and the next run
         // re-reports all of it. Refreshing a baseline means re-running WITHOUT
         // `--baseline`; warn rather than refuse, since `annotate` mode writes a
         // complete report and is a legitimate way to do it.
-        if args.output.as_deref() == Some(path.as_str()) {
-            eprintln!(
-                "Warning: --output and --baseline are the same path ('{}'); under --baseline-mode filter this overwrites the baseline with new findings only. Re-run without --baseline to refresh it.",
-                path
+        if args.output.as_ref().is_some_and(|output| {
+            paths_refer_to_same_file(Path::new(output), Path::new(path))
+        }) {
+            crate::ceprintln!(
+                "Warning: --output and --baseline refer to the same file ('{display_path}'). In filter mode, the new report replaces the baseline with new findings only. Re-run without --baseline to refresh it."
             );
         }
         // `--limit` stops the scan once N findings accrue, and that count is
         // taken before the baseline diff runs. A target whose first N findings
         // are all already known therefore halts early and reports zero new
         // findings without having tested the rest of its parameters.
-        if args.limit.is_some() {
-            eprintln!(
-                "Warning: --limit counts findings before the --baseline diff, so a run whose first {} findings are all in the baseline stops early and reports 0 new. Drop --limit when gating on new findings.",
-                args.limit.unwrap_or(0)
+        if let Some(limit) = args.limit {
+            crate::ceprintln!(
+                "Warning: --limit counts findings before the --baseline diff, so a run whose first {limit} findings are all in the baseline stops early and reports 0 new. Drop --limit when gating on new findings."
             );
         }
         let loaded = load(path, args.baseline_mode());
         match &loaded.warning {
-            Some(w) => eprintln!("Warning: {} — baseline diff disabled", w),
+            Some(w) => crate::ceprintln!(
+                "Warning: {} — baseline diff disabled",
+                sanitize_log_message(w)
+            ),
             None => super::logging::log_info(
                 args,
                 &format!(
                     "baseline loaded: {} known findings from {}",
-                    loaded.entries, path
+                    loaded.entries, display_path
                 ),
             ),
         }

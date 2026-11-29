@@ -1275,6 +1275,80 @@ fn test_report_cannot_overwrite_resume_state() {
 }
 
 #[test]
+fn test_scan_reports_after_baseline_warnings_when_stderr_is_closed() {
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let baseline = dir.path().join("baseline.json");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .arg("--config")
+        .arg(config.path())
+        .args(["scan", UNREACHABLE_TARGET])
+        .args(NO_SCAN_FLAGS)
+        .args(["--format", "json", "--dry-run", "-S", "--baseline"])
+        .arg(baseline)
+        .args(["--limit", "1"])
+        .stdin(Stdio::null())
+        .stderr(writer)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["dry_run"], true);
+}
+
+#[test]
+fn test_scan_warns_when_output_and_baseline_are_hard_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let baseline = dir.path().join("baseline.json");
+    let output_path = dir.path().join("report.json");
+    let config = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(&baseline, "[]").unwrap();
+    std::fs::hard_link(&baseline, &output_path).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .arg("--config")
+        .arg(config.path())
+        .args(["scan", "http://[", "--format", "json", "-S", "--baseline"])
+        .arg(&baseline)
+        .arg("--output")
+        .arg(output_path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--output and --baseline refer to the same file"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(baseline).unwrap(), "[]");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_baseline_warning_escapes_control_characters_in_paths() {
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let baseline = dir.path().join("missing\nreport.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .arg("--config")
+        .arg(config.path())
+        .args(["scan", "http://[", "--format", "json", "-S", "--baseline"])
+        .arg(baseline)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("missing\\nreport.json"), "{stderr}");
+    assert!(!stderr.contains("missing\nreport.json"), "{stderr}");
+}
+
+#[test]
 fn test_scan_reports_after_state_reset_warning_when_stderr_is_closed() {
     let journal = "{\"dalfox_state\":2,\"version\":\"3.3.0\",\"config_hash\":\"old-config\",\"created\":\"fixture\"}\n";
     for dry_run in [false, true] {
