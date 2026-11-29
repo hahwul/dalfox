@@ -227,6 +227,7 @@ fn test_sarif_output_properties() {
         .method("POST")
         .data("https://example.com")
         .param("data")
+        .location("body")
         .payload("alert(1)")
         .evidence("Test evidence")
         .cwe("CWE-79")
@@ -248,6 +249,7 @@ fn test_sarif_output_properties() {
     assert_eq!(props["inject_type"], "inJS");
     assert_eq!(props["method"], "POST");
     assert_eq!(props["param"], "data");
+    assert_eq!(props["location"], "body");
     assert_eq!(props["payload"], "alert(1)");
     assert_eq!(props["severity"], "Medium");
 }

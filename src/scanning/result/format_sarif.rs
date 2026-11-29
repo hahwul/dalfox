@@ -91,6 +91,9 @@ impl Result {
                     "detection_method": r.detection_method.as_str(),
                     "dalfoxMessageId": r.message_id.to_string(),
                 });
+                if !r.location.is_empty() {
+                    properties["location"] = json!(r.location);
+                }
                 if let Some(grade) = r.confidence {
                     properties["confidence"] = json!(grade.as_str());
                     if !r.confidence_reason.is_empty() {
