@@ -142,6 +142,30 @@ pub(super) fn output_conflicts_with_state(args: &ScanArgs) -> bool {
     crate::utils::fs::paths_refer_to_same_file(Path::new(output), Path::new(state))
 }
 
+pub(super) fn validate_config_write_paths(
+    args: &ScanArgs,
+    config: &Path,
+) -> Result<(), ScanOutcome> {
+    let aliases_config =
+        |path: &str| crate::utils::fs::paths_refer_to_same_file(config, Path::new(path));
+    let flag = if args.output.as_deref().is_some_and(aliases_config) {
+        "--output"
+    } else if !args.dry_run
+        && !args.only_discovery
+        && args.state_file.as_deref().is_some_and(aliases_config)
+    {
+        "--state-file"
+    } else {
+        return Ok(());
+    };
+    emit_error(
+        &args.format,
+        crate::cmd::error_codes::INVALID_INPUT_TYPE,
+        &format!("{flag} and the config file must use separate files"),
+    );
+    Err(ScanOutcome::Error)
+}
+
 pub(crate) fn prepare_and_validate(args: &ScanArgs) -> Result<(), super::ScanOutcome> {
     // Validate numeric args up front so misconfigurations (workers: 0,
     // max_targets_per_host: 0, absurd timeouts) fail fast with a clear

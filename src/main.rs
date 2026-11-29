@@ -556,7 +556,15 @@ async fn main() {
                 cli.silence,
                 config_load.as_ref().ok().map(|r| &r.config),
             );
-            cmd::scan::run_scan(&args).await
+            let config_path = match &config_load {
+                Ok(loaded) => Some(loaded.path.as_path()),
+                Err(error) => cli.config.as_deref().or_else(|| {
+                    error
+                        .downcast_ref::<config::ConfigFileError>()
+                        .map(|e| e.path.as_path())
+                }),
+            };
+            cmd::scan::run_scan_with_config_path(&args, config_path).await
         }
     };
 

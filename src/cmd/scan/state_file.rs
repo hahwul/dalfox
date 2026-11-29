@@ -530,13 +530,14 @@ impl StateFile {
         path: &str,
         args: &ScanArgs,
         target_files: &[PathBuf],
+        config_path: Option<&Path>,
     ) -> Result<Self, String> {
-        Self::open_inner(path, args, false, target_files)
+        Self::open_inner(path, args, false, target_files, config_path)
     }
 
     #[cfg(test)]
     pub(crate) fn open(path: &str, args: &ScanArgs) -> Result<Self, String> {
-        Self::open_for_scan(path, args, &[])
+        Self::open_for_scan(path, args, &[], None)
     }
 
     /// Open `path` for a run that must not touch it: `--dry-run` and
@@ -546,7 +547,7 @@ impl StateFile {
     /// hash mismatch. Pricing out `--deep-scan` with a `--dry-run` must not
     /// disturb a campaign's recorded progress.
     pub(crate) fn open_read_only(path: &str, args: &ScanArgs) -> Result<Self, String> {
-        Self::open_inner(path, args, true, &[])
+        Self::open_inner(path, args, true, &[], None)
     }
 
     fn open_inner(
@@ -554,6 +555,7 @@ impl StateFile {
         args: &ScanArgs,
         read_only: bool,
         target_files: &[PathBuf],
+        config_path: Option<&Path>,
     ) -> Result<Self, String> {
         let hash = config_hash(args);
         let loaded = load(path, &hash)?;
@@ -606,6 +608,13 @@ impl StateFile {
                 .any(|input| crate::utils::fs::paths_refer_to_same_file(input, Path::new(&backup)))
             {
                 return Err("--state-file backup and target input must use separate files".into());
+            }
+            if config_path.is_some_and(|config| {
+                crate::utils::fs::paths_refer_to_same_file(config, Path::new(&backup))
+            }) {
+                return Err(
+                    "--state-file backup and the config file must use separate files".into(),
+                );
             }
             std::fs::rename(path, &backup).map_err(|e| {
                 format!(
