@@ -1583,11 +1583,21 @@ fn reject_unparseable_arguments(
 /// Run an MCP (stdio) server exposing Dalfox tools.
 /// Blocks until the client disconnects or the process is terminated.
 pub async fn run_mcp_server() -> Result<(), Box<dyn std::error::Error>> {
-    use tokio::io::{stdin, stdout};
-    let session = DalfoxMcp::new();
-    let transport = session_transport::SessionTransport::new(stdin(), stdout(), session.clone());
+    run_mcp_session(tokio::io::stdin(), tokio::io::stdout(), DalfoxMcp::new()).await
+}
+
+async fn run_mcp_session(
+    read: impl tokio::io::AsyncRead + Send + Unpin + 'static,
+    write: impl tokio::io::AsyncWrite + Send + Unpin + 'static,
+    session: DalfoxMcp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let transport = session_transport::SessionTransport::new(read, write, session.clone());
+    let output_errors = transport.output_errors();
     let running = rmcp::service::serve_server(session, transport).await?;
     wait_for_mcp(running).await?;
+    if let Some(error) = output_errors.borrow().clone() {
+        return Err(error.into());
+    }
     Ok(())
 }
 
