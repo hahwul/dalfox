@@ -14,6 +14,7 @@ use super::postprocess::dedupe_ast_results;
 use crate::scanning::result::{FindingType, Result};
 use crate::target_parser::Target;
 use crate::utils::term::sanitize_display;
+use std::io::Write as _;
 
 /// Every distinct input target was skipped (unreachable, content-type
 /// mismatch, per-host cap, ...): nothing was or would be scanned. Shared by the
@@ -986,7 +987,6 @@ pub(crate) async fn render_results(
 /// existing file keeps whatever permissions the operator gave it, and the
 /// overwrite-on-rerun behaviour is unchanged.
 fn write_report_file(path: &str, content: &str) -> std::io::Result<()> {
-    use std::io::Write;
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -1027,7 +1027,8 @@ fn write_output_or_stdout(args: &ScanArgs, output_content: &str) -> bool {
             .split(std::path::is_separator)
             .any(|seg| seg == "..")
         {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr().lock(),
                 "Warning: --output path '{diagnostic_path}' contains parent-dir references — final path will be resolved by the OS"
             );
         }
@@ -1051,7 +1052,10 @@ fn write_output_or_stdout(args: &ScanArgs, output_content: &str) -> bool {
         match write_report_file(output_path, &file_content) {
             Ok(_) => {
                 if !args.silence {
-                    eprintln!("Results written to {diagnostic_path}");
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "Results written to {diagnostic_path}"
+                    );
                 }
             }
             Err(e) => {
@@ -1062,7 +1066,10 @@ fn write_output_or_stdout(args: &ScanArgs, output_content: &str) -> bool {
                 // becomes Error instead of a misleading success — otherwise a
                 // CI step like `dalfox -o out.json -S && use out.json` proceeds
                 // against a missing or stale file with zero indication.
-                eprintln!("Error writing to file {diagnostic_path}: {e}");
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "Error writing to file {diagnostic_path}: {e}"
+                );
                 output_write_failed = true;
             }
         }
