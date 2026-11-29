@@ -380,16 +380,19 @@ pub(crate) async fn fetch_and_analyze_external_js(
     let trusted_types_enforced = posture.trusted_types_enforced;
     let mut results: Vec<crate::scanning::result::Result> = Vec::new();
 
-    // extract_same_origin_script_srcs already deduplicates; just cap the count.
-    skips.limit = script_urls.len().saturating_sub(MAX_EXTERNAL_JS_FILES);
-    for script_url in script_urls.into_iter().take(MAX_EXTERNAL_JS_FILES) {
-        let url_str = script_url.as_str().to_owned();
-
+    // The fetch cap applies to the original document order. Only scripts in
+    // scope would have been fetched if they were within that cap.
+    for (index, script_url) in script_urls.into_iter().enumerate() {
         // Apply --include-url / --exclude-url scope to external script URLs.
-        if !scan_args.url_in_scope(&url_str) {
+        if !scan_args.url_in_scope(script_url.as_str()) {
+            continue;
+        }
+        if index >= MAX_EXTERNAL_JS_FILES {
+            skips.limit += 1;
             continue;
         }
 
+        let url_str = script_url.as_str().to_owned();
         let body = match fetch_external_js(client, target, script_url, scan_args).await {
             Some(ExternalJs::Body(body)) => body,
             Some(ExternalJs::Oversized) => {

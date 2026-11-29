@@ -1428,7 +1428,7 @@ pub(crate) struct AstSkips {
     pub size: usize,
     /// Nested deeper than the parser is allowed to recurse.
     pub nesting: usize,
-    /// External scripts past the per-page fetch cap, never fetched.
+    /// In-scope external scripts past the per-page fetch cap, never fetched.
     pub limit: usize,
 }
 

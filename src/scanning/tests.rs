@@ -2688,6 +2688,35 @@ async fn test_fetch_ext_js_counts_scripts_past_the_file_cap() {
     assert_eq!((skips.limit, skips.size), (2, 0));
 }
 
+#[tokio::test]
+async fn test_fetch_ext_js_counts_only_in_scope_scripts_past_the_file_cap() {
+    let addr = start_ext_js_server("").await;
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let client = target.build_client_or_default();
+    let cap = crate::scanning::ast_dom_phase::MAX_EXTERNAL_JS_FILES;
+    let tags: String = (0..cap)
+        .map(|i| format!(r#"<script src="/app.js?n={i}"></script>"#))
+        .collect();
+    let html = format!(
+        r#"<html><body>{tags}
+        <script src="/private.js"></script>
+        <script src="/unrelated.js"></script>
+        <script src="/big.js"></script>
+        </body></html>"#
+    );
+    let mut args = ext_js_scan_args(true);
+    args.include_url = vec![r"/(big|private)\.js$".to_string()];
+    args.exclude_url = vec![r"/private\.js$".to_string()];
+
+    let (_, _, skips) = fetch_and_analyze_external_js(&client, &target, &html, &args).await;
+
+    assert_eq!(skips.limit, 1, "only /big.js is in scope");
+    assert_eq!(
+        skips.size, 0,
+        "/big.js is past the cap and must not be read"
+    );
+}
+
 /// exclude_url matching the script URL → script skipped, empty result.
 #[tokio::test]
 async fn test_fetch_ext_js_exclude_url_skips_script() {
