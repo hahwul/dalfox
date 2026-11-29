@@ -222,12 +222,11 @@ fn test_sarif_output_locations() {
 
 #[test]
 fn test_sarif_output_properties() {
-    let result = ScanResult::builder(dalfox::scanning::result::FindingType::Verified)
+    let mut result = ScanResult::builder(dalfox::scanning::result::FindingType::Verified)
         .inject_type("inJS")
         .method("POST")
         .data("https://example.com")
         .param("data")
-        .location("body")
         .payload("alert(1)")
         .evidence("Test evidence")
         .cwe("CWE-79")
@@ -235,6 +234,7 @@ fn test_sarif_output_properties() {
         .message_id(200)
         .message_str("Test message")
         .build();
+    result.location = "body".to_string();
 
     let results = vec![result];
     let sarif = ScanResult::results_to_sarif(&results, false, false);
