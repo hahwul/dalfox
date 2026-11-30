@@ -42,8 +42,9 @@ Terminal jobs auto-purge after 1 hour.
   The job settles `cancelled` with partial results kept. A wait timeout
   (`wait_timed_out: true`) leaves the job running. Closing stdio input cancels
   queued and running scans and preflights while the server drains responses.
-  A stdout write failure or 10 seconds without write progress also cancels
-  active work and exits the MCP process with an error.
+  A stdio I/O failure or 10 seconds without write progress shuts down the
+  process with an error. After draining responses, the server also exits with
+  an error if stdout cannot close within 10 seconds.
 - **Resources.** `dalfox://scans` is the job index (same body as `list_scans_dalfox`)
   and `dalfox://scan/{scan_id}` is one scan (same body as `get_results_dalfox`). Every
   tracked scan is also listed individually by `resources/list`, which pages with a

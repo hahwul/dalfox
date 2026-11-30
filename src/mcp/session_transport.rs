@@ -9,17 +9,19 @@ use std::{
 use rmcp::RoleServer;
 use rmcp::service::{RxJsonRpcMessage, TxJsonRpcMessage};
 use rmcp::transport::{Transport, async_rw::AsyncRwTransport};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
 use tokio::time::Sleep;
 
 use super::DalfoxMcp;
 
 const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(10);
+const OUTPUT_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(super) struct SessionTransport<R: AsyncRead, W: AsyncWrite + Unpin> {
-    io: AsyncRwTransport<RoleServer, R, SessionOutput<W>>,
-    output_error: watch::Receiver<Option<Arc<io::Error>>>,
+pub(super) struct SessionTransport<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> {
+    io: AsyncRwTransport<RoleServer, SessionInput<R>, SessionOutput<W>>,
+    errors: watch::Sender<Option<Arc<io::Error>>>,
+    failure: watch::Receiver<Option<Arc<io::Error>>>,
     session: DalfoxMcp,
 }
 
@@ -29,23 +31,27 @@ where
     W: AsyncWrite + Send + Unpin + 'static,
 {
     pub(super) fn new(read: R, write: W, session: DalfoxMcp) -> Self {
-        let (error, output_error) = watch::channel(None);
+        let (errors, failure) = watch::channel(None);
         Self {
             io: AsyncRwTransport::new(
-                read,
+                SessionInput {
+                    read,
+                    errors: errors.clone(),
+                },
                 SessionOutput {
                     write,
-                    error,
+                    errors: errors.clone(),
                     stalled: None,
                 },
             ),
-            output_error,
+            errors,
+            failure,
             session,
         }
     }
 
-    pub(super) fn output_errors(&self) -> watch::Receiver<Option<Arc<io::Error>>> {
-        self.output_error.clone()
+    pub(super) fn errors(&self) -> watch::Receiver<Option<Arc<io::Error>>> {
+        self.failure.clone()
     }
 }
 
@@ -68,12 +74,12 @@ where
             biased;
             // rmcp logs failed reply writes and keeps listening. A client with
             // no reply channel can no longer use this session.
-            _ = self.output_error.wait_for(Option::is_some) => None,
+            _ = self.failure.wait_for(Option::is_some) => None,
             message = self.io.receive() => message,
         };
         if message.is_none() {
-            // rmcp may spend several seconds draining replies after input EOF
-            // or an output failure. Stop active work before that drain.
+            // rmcp may spend several seconds draining replies after EOF or
+            // an I/O failure. Stop active work before that drain.
             self.session.disconnect();
         }
         message
@@ -81,7 +87,54 @@ where
 
     async fn close(&mut self) -> Result<(), Self::Error> {
         self.session.disconnect();
-        self.io.close().await
+        // rmcp already gave responses time to drain. Closing the writer
+        // still waits for its lock, which a slow but active write can hold
+        // past that drain without ever hitting the per-write stall timeout.
+        tokio::time::timeout(OUTPUT_CLOSE_TIMEOUT, self.io.close())
+            .await
+            .unwrap_or_else(|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "MCP stdout did not close within the drain deadline",
+                ))
+            })
+            .map_err(|error| record_transport_error(&self.errors, error))
+    }
+}
+
+fn record_transport_error(
+    errors: &watch::Sender<Option<Arc<io::Error>>>,
+    error: io::Error,
+) -> io::Error {
+    let mut error = Arc::new(error);
+    errors.send_if_modified(|first_error| {
+        if let Some(first_error) = first_error {
+            error = first_error.clone();
+            return false;
+        }
+        *first_error = Some(error.clone());
+        true
+    });
+    io::Error::new(error.kind(), error)
+}
+
+// rmcp's receive API maps both read errors and EOF to None. Keep the error
+// for the process exit status while letting the receive loop stop normally.
+struct SessionInput<R> {
+    read: R,
+    errors: watch::Sender<Option<Arc<io::Error>>>,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for SessionInput<R> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        Pin::new(&mut this.read)
+            .poll_read(cx, buf)
+            .map(|result| result.map_err(|error| record_transport_error(&this.errors, error)))
     }
 }
 
@@ -89,7 +142,7 @@ where
 // AsyncRwTransport (e.g. protocol errors) also terminate the session.
 struct SessionOutput<W> {
     write: W,
-    error: watch::Sender<Option<Arc<io::Error>>>,
+    errors: watch::Sender<Option<Arc<io::Error>>>,
     stalled: Option<Pin<Box<Sleep>>>,
 }
 
@@ -99,7 +152,7 @@ impl<W: AsyncWrite + Unpin> SessionOutput<W> {
         cx: &mut Context<'_>,
         poll: impl FnOnce(Pin<&mut W>, &mut Context<'_>) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
-        if let Some(error) = self.error.borrow().as_ref() {
+        if let Some(error) = self.errors.borrow().as_ref() {
             return Poll::Ready(Err(io::Error::new(error.kind(), error.clone())));
         }
         let result = match poll(Pin::new(&mut self.write), cx) {
@@ -118,11 +171,7 @@ impl<W: AsyncWrite + Unpin> SessionOutput<W> {
             }
         };
         self.stalled = None;
-        Poll::Ready(result.map_err(|error| {
-            let error = Arc::new(error);
-            self.error.send_replace(Some(error.clone()));
-            io::Error::new(error.kind(), error)
-        }))
+        Poll::Ready(result.map_err(|error| record_transport_error(&self.errors, error)))
     }
 }
 

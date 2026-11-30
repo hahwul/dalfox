@@ -71,8 +71,8 @@ const MIN_RECOMMENDED_API_KEY_LEN: usize = 24;
 
 /// Run the REST API server until it shuts down gracefully.
 ///
-/// Returns `Err` when the server never came up (an unparseable bind address, a
-/// port already in use). A supervisor —
+/// Returns `Err` when the server cannot bind or install its shutdown handlers.
+/// A supervisor —
 /// systemd, a container runtime, `dalfox server || alert` — reads the exit
 /// status, not stderr, so a failed start that exits 0 is indistinguishable from
 /// a clean shutdown.
@@ -301,9 +301,12 @@ pub async fn run_server(args: ServerArgs) -> Result<(), String> {
             return Err(msg);
         }
     };
-    // Announced only now: this line is the operator's "it came up" signal, and
-    // logging it before the bind made the last line before a bind error claim
-    // success.
+    let mut signals = ShutdownSignals::new().map_err(|error| {
+        let message = format!("Failed to install shutdown signal handlers: {error}");
+        log(&state, "ERR", &message);
+        message
+    })?;
+    // Announce readiness once the listener and signal handlers are installed.
     match listener.local_addr() {
         Ok(bound) => log(&state, "SERVER", &format!("listening on http://{bound}")),
         Err(e) => log(
@@ -312,93 +315,65 @@ pub async fn run_server(args: ServerArgs) -> Result<(), String> {
             &format!("listener is open but its address is unavailable: {e}"),
         ),
     }
-    // Graceful shutdown on SIGINT / SIGTERM. axum drains in-flight
-    // requests before returning; previously the server ignored Ctrl-C
-    // outright and required SIGKILL, leaking any in-flight scans and
-    // their webhook subscribers' terminal callbacks.
-    // Clone for the shutdown future: `state` is used again below, so the
-    // future can't take it by move.
-    let shutdown_state = state.clone();
-    let (signalled_tx, signalled_rx) = tokio::sync::oneshot::channel::<()>();
-    let shutdown_signal = async move {
-        wait_for_signal().await;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    // Move the owned future into the drain so its deadline also drops any
+    // remaining connection tasks.
+    let mut serve = Box::pin(serve_connections(
+        listener,
+        app,
+        async {
+            let _ = stopped.await;
+        },
+        CONNECTION_TIMEOUT,
+        max_connections(),
+    ));
+    tokio::select! {
+        _ = signals.recv() => {}
+        _ = &mut serve => return Ok(()),
+    }
+
+    let drain = async {
         log(
-            &shutdown_state,
+            &state,
             "SERVER",
             "shutdown signal received — draining in-flight requests",
         );
-        // Cancel now, so the scans wind down while the HTTP drain runs.
-        let cancelled = begin_shutdown(&shutdown_state).await;
+        let cancelled = begin_shutdown(&state).await;
         if cancelled > 0 {
             log(
-                &shutdown_state,
+                &state,
                 "SERVER",
                 &format!("cancelling {cancelled} active scan(s)"),
             );
         }
-        let _ = signalled_tx.send(());
+        let _ = stop.send(());
+        if tokio::time::timeout(Duration::from_secs(SHUTDOWN_DRAIN_GRACE_SECS), serve)
+            .await
+            .is_err()
+        {
+            log(
+                &state,
+                "SERVER",
+                "HTTP drain grace elapsed — closed remaining connections",
+            );
+        }
+        // Let cancelled workers persist partial results and send their webhooks.
+        if !wait_for_workers(&state, Duration::from_secs(SHUTDOWN_SCAN_GRACE_SECS)).await {
+            log(
+                &state,
+                "SERVER",
+                "scan drain grace elapsed — exiting with scans still winding down",
+            );
+        }
     };
-    let serve = serve_connections(
-        listener,
-        app,
-        shutdown_signal,
-        CONNECTION_TIMEOUT,
-        max_connections(),
-    );
-    if serve_with_drain_deadline(
-        serve,
-        signalled_rx,
-        Duration::from_secs(SHUTDOWN_DRAIN_GRACE_SECS),
-    )
-    .await
-    .is_none()
-    {
-        log(
-            &state,
-            "SERVER",
-            "drain grace elapsed — exiting with requests still in flight",
-        );
-    }
-    // Exiting kills the scan workers where they stand. Give the ones just
-    // cancelled the time to store their partial results and fire their
-    // completion webhooks — a subscriber otherwise waits forever on a scan
-    // that died with the server. A second signal skips the wait: the first
-    // one consumed its handler, so without this the operator's second Ctrl-C
-    // would be swallowed for the whole grace.
-    let drain = drain_scans(
-        &state,
-        Duration::from_secs(SHUTDOWN_SCAN_GRACE_SECS),
-        wait_for_signal(),
-    )
-    .await;
-    if let Some(line) = drain.log_line() {
-        log(&state, "SERVER", line);
+    // Keep the same signal subscriptions through both drains. A second
+    // signal can interrupt the HTTP wait as well as the scan-worker wait.
+    tokio::select! {
+        biased;
+        _ = drain => {}
+        _ = signals.recv() => log(&state, "SERVER", "second signal — interrupting shutdown"),
     }
     Ok(())
-}
-
-/// How the wait for cancelled scans ended.
-#[derive(Debug, PartialEq)]
-pub(crate) enum ScanDrain {
-    /// Every worker finished.
-    Drained,
-    /// `grace` ran out with a worker still running.
-    GraceElapsed,
-    /// `interrupt` resolved first (a second signal).
-    Interrupted,
-}
-
-impl ScanDrain {
-    /// What the operator is told when scans were left running.
-    pub(crate) fn log_line(&self) -> Option<&'static str> {
-        match self {
-            ScanDrain::Drained => None,
-            ScanDrain::GraceElapsed => {
-                Some("scan drain grace elapsed — exiting with scans still winding down")
-            }
-            ScanDrain::Interrupted => Some("second signal — exiting without waiting for scans"),
-        }
-    }
 }
 
 /// The API's routes and request-body limits.
@@ -435,34 +410,44 @@ pub(crate) fn build_router(
         .with_state(state)
 }
 
-/// Wait for the scan workers, for at most `grace`, unless `interrupt` resolves.
-pub(crate) async fn drain_scans(
-    state: &AppState,
-    grace: Duration,
-    interrupt: impl std::future::Future<Output = ()>,
-) -> ScanDrain {
-    tokio::select! {
-        drained = wait_for_workers(state, grace) => {
-            if drained { ScanDrain::Drained } else { ScanDrain::GraceElapsed }
-        }
-        _ = interrupt => ScanDrain::Interrupted,
-    }
+struct ShutdownSignals {
+    #[cfg(unix)]
+    interrupt: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    terminate: tokio::signal::unix::Signal,
+    #[cfg(windows)]
+    interrupt: tokio::signal::windows::CtrlC,
 }
 
-/// Resolve on SIGINT or SIGTERM (Ctrl-C elsewhere).
-async fn wait_for_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut sigint = signal(SignalKind::interrupt()).expect("install SIGINT handler");
-        let mut sigterm = signal(SignalKind::terminate()).expect("install SIGTERM handler");
-        tokio::select! {
-            _ = sigint.recv() => {}
-            _ = sigterm.recv() => {}
+impl ShutdownSignals {
+    fn new() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            Ok(Self {
+                interrupt: signal(SignalKind::interrupt())?,
+                terminate: signal(SignalKind::terminate())?,
+            })
         }
+        #[cfg(windows)]
+        {
+            Ok(Self {
+                interrupt: tokio::signal::windows::ctrl_c()?,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        Ok(Self {})
     }
-    #[cfg(not(unix))]
-    {
+
+    async fn recv(&mut self) {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = self.interrupt.recv() => {}
+            _ = self.terminate.recv() => {}
+        }
+        #[cfg(windows)]
+        let _ = self.interrupt.recv().await;
+        #[cfg(not(any(unix, windows)))]
         let _ = tokio::signal::ctrl_c().await;
     }
 }
@@ -516,36 +501,8 @@ pub(crate) async fn wait_for_workers(state: &AppState, grace: Duration) -> bool 
     }
 }
 
-/// How long graceful shutdown waits for in-flight requests after the signal.
-/// axum's drain waits for every open request, and `/preflight` can hold one for
-/// minutes against a stalling target — without a deadline `run_server` never
-/// returns, `exit_daemon` is never reached, and the signal handlers (consumed
-/// by the first signal) swallow every later Ctrl-C.
+/// How long graceful shutdown waits for in-flight HTTP requests.
 const SHUTDOWN_DRAIN_GRACE_SECS: u64 = 10;
-
-/// Drive `serve` to completion, but once `signalled` fires give it at most
-/// `grace` to finish draining. `None` means the grace ran out first.
-async fn serve_with_drain_deadline<F, T>(
-    serve: F,
-    signalled: tokio::sync::oneshot::Receiver<()>,
-    grace: Duration,
-) -> Option<T>
-where
-    F: std::future::Future<Output = T>,
-{
-    tokio::select! {
-        out = serve => Some(out),
-        _ = async {
-            // A dropped sender means the signal future was torn down without
-            // firing; never start the clock for that.
-            if signalled.await.is_ok() {
-                tokio::time::sleep(grace).await;
-            } else {
-                std::future::pending::<()>().await;
-            }
-        } => None,
-    }
-}
 
 #[cfg(test)]
 mod tests;
