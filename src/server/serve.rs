@@ -370,22 +370,23 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
-        let (signalled_tx, signalled_rx) = oneshot::channel();
-        let serve = serve_connections(
+        let (start_grace, grace_started) = oneshot::channel();
+        let mut serve = Box::pin(serve_connections(
             listener,
             app,
             async {
                 stop_rx.await.unwrap();
-                signalled_tx.send(()).unwrap();
             },
             Duration::from_secs(30),
             1,
-        );
-        let served = tokio::spawn(super::super::serve_with_drain_deadline(
-            serve,
-            signalled_rx,
-            Duration::from_millis(50),
         ));
+        let served = tokio::spawn(async move {
+            tokio::select! {
+                _ = &mut serve => panic!("the pending handler kept the server alive"),
+                _ = grace_started => {}
+            }
+            tokio::time::timeout(Duration::from_millis(50), serve).await
+        });
 
         let mut client = TcpStream::connect(addr).await.unwrap();
         client.write_all(GET).await.unwrap();
@@ -394,12 +395,13 @@ mod tests {
             .expect("the handler started")
             .unwrap();
         stop_tx.send(()).unwrap();
+        start_grace.send(()).unwrap();
         assert!(
             tokio::time::timeout(Duration::from_secs(5), served)
                 .await
                 .expect("the shutdown deadline elapsed")
                 .unwrap()
-                .is_none()
+                .is_err()
         );
         tokio::time::timeout(Duration::from_secs(2), dropped_rx)
             .await

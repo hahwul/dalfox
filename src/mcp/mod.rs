@@ -1592,10 +1592,10 @@ async fn run_mcp_session(
     session: DalfoxMcp,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let transport = session_transport::SessionTransport::new(read, write, session.clone());
-    let output_errors = transport.output_errors();
+    let errors = transport.errors();
     let running = rmcp::service::serve_server(session, transport).await?;
     wait_for_mcp(running).await?;
-    if let Some(error) = output_errors.borrow().clone() {
+    if let Some(error) = errors.borrow().clone() {
         return Err(error.into());
     }
     Ok(())

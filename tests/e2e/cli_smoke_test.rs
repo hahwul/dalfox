@@ -1898,6 +1898,90 @@ impl Drop for KillOnDrop {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn test_second_shutdown_signal_interrupts_an_inflight_http_request() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let mut child = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_dalfox"))
+            .args(["server", "--port", "0"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn dalfox server"),
+    );
+    let stdout = child.0.stdout.take().expect("piped stdout");
+    let (send_log, logs) = mpsc::channel();
+    let log_reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if send_log.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let wait_for_log = |expected: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let line = logs
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|error| panic!("expected log containing {expected}: {error}"));
+            if line.contains(expected) {
+                return line;
+            }
+        }
+    };
+    let bound = wait_for_log("listening on http://");
+    let addr: std::net::SocketAddr = bound
+        .split_once("listening on http://")
+        .and_then(|(_, addr)| addr.parse().ok())
+        .expect("the server announced its listener");
+    let conn = std::net::TcpStream::connect(addr).expect("connect to the server");
+    conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut response = BufReader::new(conn);
+    response
+        .get_mut()
+        .write_all(
+            b"POST /preflight HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n",
+        )
+        .expect("send the request headers");
+    let mut status = String::new();
+    response
+        .read_line(&mut status)
+        .expect("read interim response");
+    assert!(status.contains("100 Continue"), "{status}");
+
+    let signal = |kind: &str| {
+        assert!(
+            Command::new("kill")
+                .args([kind, &child.0.id().to_string()])
+                .status()
+                .expect("send shutdown signal")
+                .success()
+        );
+    };
+    signal("-TERM");
+    wait_for_log("shutdown signal received");
+    signal("-INT");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.0.try_wait().expect("poll the server") {
+            assert!(status.success(), "{status}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "second signal did not end the drain"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    wait_for_log("second signal");
+    log_reader.join().unwrap();
+}
+
 /// One HTTP/1.1 request against a local server; returns the raw reply, or
 /// nothing when the server cannot be reached.
 #[cfg(unix)]

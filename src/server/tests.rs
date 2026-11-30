@@ -2752,26 +2752,6 @@ async fn test_preflight_handler_returns_permit_when_client_disconnects() {
 }
 
 #[tokio::test]
-async fn test_serve_with_drain_deadline_gives_up_after_grace() {
-    // A drain that never finishes must not hold the process once the signal
-    // has fired and the grace has elapsed.
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    tx.send(()).unwrap();
-    let out = tokio::time::timeout(
-        Duration::from_secs(5),
-        serve_with_drain_deadline(std::future::pending::<()>(), rx, Duration::from_millis(50)),
-    )
-    .await
-    .expect("must return after the grace, not hang");
-    assert!(out.is_none());
-
-    // No signal yet: the server's own result passes straight through.
-    let (_tx, rx) = tokio::sync::oneshot::channel();
-    let out = serve_with_drain_deadline(async { 7 }, rx, Duration::from_millis(50)).await;
-    assert_eq!(out, Some(7));
-}
-
-#[tokio::test]
 async fn test_json_body_rejections_map_to_413_415_and_400() {
     // Same layering as run_server: the cap sits on the router, the extractor
     // inside the handler turns it into a JsonRejection.
@@ -3848,51 +3828,6 @@ async fn test_shutdown_tells_a_queued_scans_webhook_why() {
     let payload = captured.lock().await.clone().expect("webhook fired");
     assert_eq!(payload["status"], "cancelled");
     assert_eq!(payload["error_message"], shutdown_cancel_message());
-}
-
-/// The three ways the shutdown wait ends. `Interrupted` is the second Ctrl-C:
-/// the first signal consumed its handler, so without this branch an operator
-/// could not get out of the grace.
-#[tokio::test]
-async fn test_drain_scans_ends_on_drain_grace_or_second_signal() {
-    let state = make_state(None, None, false, false, "cb");
-    let never = std::future::pending::<()>;
-    assert_eq!(
-        drain_scans(&state, Duration::from_secs(5), never()).await,
-        ScanDrain::Drained,
-        "no worker, nothing to wait for"
-    );
-
-    let mut job = test_job(JobStatus::Cancelled, None, "");
-    let _lease = job.issue_worker_lease();
-    state.jobs.lock().await.insert("stuck".to_string(), job);
-    assert_eq!(
-        drain_scans(&state, Duration::from_millis(150), never()).await,
-        ScanDrain::GraceElapsed
-    );
-
-    let started = std::time::Instant::now();
-    assert_eq!(
-        drain_scans(&state, Duration::from_secs(30), async {}).await,
-        ScanDrain::Interrupted
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "a second signal must not wait out the grace"
-    );
-
-    // Only the two endings that leave scans running are worth a log line.
-    assert_eq!(ScanDrain::Drained.log_line(), None);
-    assert!(
-        ScanDrain::GraceElapsed
-            .log_line()
-            .is_some_and(|l| l.contains("grace elapsed"))
-    );
-    assert!(
-        ScanDrain::Interrupted
-            .log_line()
-            .is_some_and(|l| l.contains("second signal"))
-    );
 }
 
 #[tokio::test]

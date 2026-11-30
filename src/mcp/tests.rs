@@ -52,17 +52,12 @@ async fn losing_mcp_output_cancels_the_session_while_input_stays_open() {
     drop(input);
 }
 
-#[tokio::test(start_paused = true)]
-async fn mcp_session_reports_a_stalled_stdout() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
+async fn initialize_mcp_test_pipes(
+    input: &mut tokio::io::DuplexStream,
+    output: tokio::io::DuplexStream,
+) -> tokio::io::DuplexStream {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    let (mut input, read) = duplex(1024);
-    let (write, output) = duplex(64);
-    let server = tokio::spawn(async move {
-        run_mcp_session(read, write, DalfoxMcp::new())
-            .await
-            .map_err(|error| error.to_string())
-    });
     let mut output = BufReader::new(output);
     let init = rpc(
         1,
@@ -80,18 +75,43 @@ async fn mcp_session_reports_a_stalled_stdout() {
     let mut response = String::new();
     output.read_line(&mut response).await.unwrap();
     assert!(serde_json::from_str::<serde_json::Value>(&response).unwrap()["result"].is_object());
-
     input
         .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
         .await
         .unwrap();
+    output.into_inner()
+}
+
+async fn start_mcp_response_on_small_pipe() -> (
+    tokio::io::DuplexStream,
+    tokio::io::DuplexStream,
+    tokio::task::JoinHandle<Result<(), String>>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+
+    let (mut input, read) = duplex(1024);
+    let (write, output) = duplex(64);
+    let server = tokio::spawn(async move {
+        run_mcp_session(read, write, DalfoxMcp::new())
+            .await
+            .map_err(|error| error.to_string())
+    });
+    let mut output = initialize_mcp_test_pipes(&mut input, output).await;
     let list = rpc(2, "tools/list", serde_json::json!({}));
     input
         .write_all(format!("{list}\n").as_bytes())
         .await
         .unwrap();
-    // Leave both pipes open and stop reading after the handshake. tools/list
-    // returns enough data to fill the pipe and stall the writer.
+    // tools/list returns enough data to fill the pipe. Read the first byte
+    // so the caller knows the response is already being written.
+    output.read_u8().await.unwrap();
+    (input, output, server)
+}
+
+#[tokio::test(start_paused = true)]
+async fn mcp_session_reports_a_stalled_stdout() {
+    let (input, output, server) = start_mcp_response_on_small_pipe().await;
+    // Leave both pipes open and stop reading.
     let error = tokio::time::timeout(Duration::from_secs(15), server)
         .await
         .expect("the MCP service exits after stdout stalls")
@@ -99,6 +119,72 @@ async fn mcp_session_reports_a_stalled_stdout() {
         .expect_err("a stalled output must reach the caller");
     assert_eq!(error, "MCP stdout stopped making progress");
     drop((input, output));
+}
+
+#[tokio::test(start_paused = true)]
+async fn mcp_eof_bounds_the_drain_even_when_stdout_keeps_making_progress() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (mut input, mut output, server) = start_mcp_response_on_small_pipe().await;
+    input.shutdown().await.unwrap();
+    // Keep the write active and moving, with no individual stall long enough
+    // to trigger the normal stdout timeout.
+    let reader = tokio::spawn(async move {
+        while output.read_u8().await.is_ok() {
+            sleep(Duration::from_secs(1)).await;
+        }
+    });
+    let result = tokio::time::timeout(Duration::from_secs(17), server).await;
+    reader.abort();
+    let error = result
+        .expect("MCP exits before a slowly draining reply finishes")
+        .unwrap()
+        .expect_err("losing an unfinished reply must be reported");
+    assert_eq!(error, "MCP stdout did not close within the drain deadline");
+}
+
+#[tokio::test]
+async fn mcp_session_reports_a_read_error_after_initialization() {
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll, ready};
+
+    use tokio::io::{AsyncRead, AsyncWriteExt, DuplexStream, ReadBuf, duplex};
+
+    struct FailingInput(DuplexStream);
+
+    impl AsyncRead for FailingInput {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let len = buf.filled().len();
+            ready!(Pin::new(&mut self.0).poll_read(cx, buf))?;
+            if buf.filled().len() == len {
+                return Poll::Ready(Err(io::Error::other("test input read failed")));
+            }
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    let (mut input, read) = duplex(1024);
+    let (write, output) = duplex(1024);
+    let server = tokio::spawn(async move {
+        run_mcp_session(FailingInput(read), write, DalfoxMcp::new())
+            .await
+            .map_err(|error| error.to_string())
+    });
+    let output = initialize_mcp_test_pipes(&mut input, output).await;
+    input.shutdown().await.unwrap();
+
+    let error = tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("the MCP service exits after a read failure")
+        .unwrap()
+        .expect_err("a stdin read failure must reach the caller");
+    assert_eq!(error, "test input read failed");
+    drop(output);
 }
 
 /// Build GetResultsDalfoxParams with default pagination.
