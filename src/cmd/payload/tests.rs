@@ -219,34 +219,40 @@ async fn test_run_payload_debug_paths_do_not_panic() {
 }
 
 #[tokio::test]
-async fn test_run_payload_remote_selectors_dispatch_without_network_after_unknown_init() {
-    // Prime remote cache to empty so provider selectors avoid network fetch in tests.
-    let _ = fetch_and_write_remote(
-        &mut std::io::sink(),
-        "__unknown_provider__",
-        OutputFormat::Plain,
-    )
-    .await;
-    let _ = run_payload_to_sink(PayloadArgs {
-        selector: Some("payloadbox".to_string()),
-        json: false,
-    })
-    .await;
-    let _ = run_payload_to_sink(PayloadArgs {
-        selector: Some("portswigger".to_string()),
-        json: false,
-    })
-    .await;
+async fn test_remote_listing_uses_the_requested_provider_with_multiple_cached() {
+    let app = axum::Router::new()
+        .route("/first", axum::routing::get(|| async { "alpha\n" }))
+        .route("/second", axum::routing::get(|| async { "beta\n" }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let first = "payload-listing-first-test";
+    let second = "payload-listing-second-test";
+    crate::payload::register_payload_provider(first, vec![format!("http://{address}/first")]);
+    crate::payload::register_payload_provider(second, vec![format!("http://{address}/second")]);
+
+    for (provider, expected) in [(first, "alpha"), (second, "beta"), (first, "alpha")] {
+        let mut output = Vec::new();
+        let outcome = fetch_and_write_remote(&mut output, provider, OutputFormat::Json)
+            .await
+            .unwrap();
+        assert_eq!(outcome, ScanOutcome::Clean, "{provider}");
+        let list: Vec<String> = serde_json::from_slice(&output).unwrap();
+        assert_eq!(list, [expected], "{provider}");
+    }
+
+    server.abort();
 }
 
 #[tokio::test]
 async fn test_fetch_and_write_remote_unknown_provider_no_network_path() {
-    let _ = fetch_and_write_remote(
-        &mut std::io::sink(),
-        "__unknown_provider__",
-        OutputFormat::Plain,
-    )
-    .await;
+    let mut output = Vec::new();
+    let outcome = fetch_and_write_remote(&mut output, "__unknown_provider__", OutputFormat::Json)
+        .await
+        .unwrap();
+    assert_eq!(outcome, ScanOutcome::Clean);
+    assert_eq!(output, b"[]\n");
 }
 
 #[test]

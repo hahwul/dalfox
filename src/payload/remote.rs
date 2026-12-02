@@ -351,10 +351,9 @@ pub fn get_remote_payloads_for_with_proxy(
 
 /// Public API: Get a clone of the cached remote XSS payloads (if initialized).
 ///
-/// Legacy provider-less accessor for single-scan processes (the CLI). It names
-/// no provider set, so it can only answer when exactly one has been fetched;
-/// with zero or several cached it returns `None` rather than guessing. Callers
-/// that know their provider list should use [`get_remote_payloads_for`].
+/// Compatibility accessor for callers that initialize a single provider set.
+/// It returns `None` when the cache holds zero or multiple sets. Callers that
+/// know their provider list should use [`get_remote_payloads_for`].
 pub fn get_remote_payloads() -> Option<Arc<Vec<String>>> {
     PAYLOADS.cache.sole_entry()
 }
