@@ -4,6 +4,8 @@
 
 use super::*;
 
+const SERVER_SHUTTING_DOWN: &str = "server is shutting down";
+
 /// Status for a body the `Json` extractor refused. Only the two classes the
 /// docs promise keep axum's own status — a body over `--max-body-bytes` (413)
 /// and a missing/foreign `Content-Type` (415); malformed JSON and schema
@@ -77,11 +79,8 @@ async fn queue_scan(r: &Reply<'_>, url: String, mut opts: ScanOptions) -> ApiRep
     // checked race-free against the live job count. 503 when at capacity.
     let callback_url = opts.callback_url.clone();
     let Some((id, lease)) = try_admit_and_queue(r.state, &url, callback_url).await else {
-        if r.state
-            .shutting_down
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            return r.err(StatusCode::SERVICE_UNAVAILABLE, "server is shutting down");
+        if *r.state.shutting_down.borrow() {
+            return r.err(StatusCode::SERVICE_UNAVAILABLE, SERVER_SHUTTING_DOWN);
         }
         return r.busy(at_capacity_message(r.state));
     };
@@ -743,7 +742,15 @@ pub(crate) async fn preflight_handler(
     // unthrottled burst could exhaust the blocking pool and stall every scan.
     // Shed excess load with 503 instead. The permit is moved into the blocking
     // closure below so it is held until that thread actually frees.
-    let preflight_permit = match state.preflight_sem.clone().try_acquire_owned() {
+    // Subscribe before admission so the worker observes a shutdown that
+    // starts before it gets scheduled. Prefer the shutdown response when a
+    // request reaches this point while the server is both draining and full.
+    let mut shutting_down = state.shutting_down.subscribe();
+    let permit = state.preflight_sem.clone().try_acquire_owned();
+    if *shutting_down.borrow() {
+        return r.err(StatusCode::SERVICE_UNAVAILABLE, SERVER_SHUTTING_DOWN);
+    }
+    let preflight_permit = match permit {
         Ok(p) => p,
         Err(_) => {
             return r.busy("preflight capacity reached; retry shortly");
@@ -756,11 +763,6 @@ pub(crate) async fn preflight_handler(
     // (and any in-flight probes) and returns `_preflight_permit` to the pool
     // instead of holding a slot until the target finishes or times out.
     let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
-    // A shutdown ends the analysis too. Left running, it held its request —
-    // and with it the whole process — for the full drain grace, which is as
-    // long as `docker stop` waits before it kills.
-    let shutting_down = state.shutting_down.clone();
-
     // Run the analysis on tokio's blocking pool (reused across calls) with a
     // current_thread runtime inside because analyze_parameters and scraper-
     // backed HTML inspection are !Send.
@@ -842,11 +844,9 @@ pub(crate) async fn preflight_handler(
                     _ = cancel_rx.wait_for(|cancelled| *cancelled) => {
                         Ok(serde_json::Value::Null)
                     }
-                    _ = async {
-                        while !shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                        }
-                    } => Err(PreflightError::ShuttingDown),
+                    _ = shutting_down.wait_for(|shutting_down| *shutting_down) => {
+                        Err(PreflightError::ShuttingDown)
+                    }
                     res = budgeted => res,
                 }
             })
@@ -877,7 +877,7 @@ pub(crate) async fn preflight_handler(
             format!("preflight exceeded the {secs}s scan timeout"),
         ),
         Err(PreflightError::ShuttingDown) => {
-            r.err(StatusCode::SERVICE_UNAVAILABLE, "server is shutting down")
+            r.err(StatusCode::SERVICE_UNAVAILABLE, SERVER_SHUTTING_DOWN)
         }
         Err(PreflightError::TaskPanicked) => {
             log(&state, "ERR", "preflight task panicked");

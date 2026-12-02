@@ -38,7 +38,7 @@ fn make_state(
         max_retained_scans: 0,
         retention_secs: JOB_RETENTION_SECS as u32,
         last_purge_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
-        shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        shutting_down: tokio::sync::watch::Sender::new(false),
         preflight_sem: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PREFLIGHT)),
     }
 }
@@ -6874,21 +6874,14 @@ async fn test_preflight_handler_ends_when_the_server_shuts_down() {
     // Accepts and never answers, so the analysis would run for `timeout`.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let hold = tokio::spawn(async move {
-        let mut socks = Vec::new();
-        while let Ok((sock, _)) = listener.accept().await {
-            socks.push(sock);
-        }
-    });
     let state = make_state(None, None, false, false, "cb");
-    let shutting_down = state.shutting_down.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        shutting_down.store(true, std::sync::atomic::Ordering::Relaxed);
-    });
-    let started = std::time::Instant::now();
-    let resp = preflight_handler(
-        State(state),
+    let shutdown = async {
+        let (connection, _) = listener.accept().await.unwrap();
+        begin_shutdown(&state).await;
+        connection
+    };
+    let preflight = preflight_handler(
+        State(state.clone()),
         HeaderMap::new(),
         Query(Map::new()),
         Ok(Json(ScanRequest {
@@ -6898,16 +6891,46 @@ async fn test_preflight_handler_ends_when_the_server_shuts_down() {
                 ..ScanOptions::default()
             }),
         })),
-    )
+    );
+    let (resp, _connection) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(preflight, shutdown)
+    })
     .await
-    .into_response();
-    hold.abort();
+    .expect("shutdown must cancel preflight before the target times out");
+    let resp = resp.into_response();
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "took {:?}",
-        started.elapsed()
+        response_body_string(resp)
+            .await
+            .contains("server is shutting down")
     );
+    assert_eq!(
+        state.preflight_sem.available_permits(),
+        MAX_CONCURRENT_PREFLIGHT
+    );
+}
+
+#[tokio::test]
+async fn test_preflight_reports_shutdown_even_when_at_capacity() {
+    use axum::http::{Request, header};
+    use hyper::service::Service;
+    use hyper_util::service::TowerToHyperService;
+
+    let state = make_state(None, None, false, false, "cb");
+    let permits = state.preflight_sem.available_permits().try_into().unwrap();
+    let _permits = state.preflight_sem.try_acquire_many(permits).unwrap();
+    begin_shutdown(&state).await;
+    let app = TowerToHyperService::new(build_router(state.clone(), 1024, CONNECTION_TIMEOUT));
+    let request = Request::post("/preflight")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body::Body::from(r#"{"target":"http://127.0.0.1/"}"#))
+        .unwrap();
+    let response = app.call(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!response.headers().contains_key(header::RETRY_AFTER));
+    let reply: serde_json::Value =
+        serde_json::from_str(&response_body_string(response).await).unwrap();
+    assert_eq!(reply["msg"], "server is shutting down");
 }
 
 /// More explicit `param` names than a scan can test are refused up front:
