@@ -1,8 +1,9 @@
 use super::{
-    KNOWN_SELECTORS, PayloadArgs, awesome_alert_payloads, closest_selector, fetch_and_write_remote,
-    functions_payloads, levenshtein_distance, normalize_selector, render_lines,
-    special_chars_payloads, static_selector_counts, static_selector_groups, summary_block,
-    summary_json, tips_block, uri_scheme_payloads, write_payload, write_summary,
+    KNOWN_SELECTORS, OutputFormat, PayloadArgs, awesome_alert_payloads, closest_selector,
+    fetch_and_write_remote, functions_payloads, levenshtein_distance, normalize_selector,
+    render_lines, special_chars_payloads, static_selector_counts, static_selector_groups,
+    summary_block, summary_json, tips_block, uri_scheme_payloads, write_lines, write_payload,
+    write_summary,
 };
 use crate::cmd::scan::ScanOutcome;
 
@@ -11,7 +12,7 @@ const NETWORK_SELECTORS: [&str; 2] = ["payloadbox", "portswigger"];
 const AGGREGATE_SELECTORS: [&str; 1] = ["all"];
 
 async fn run_payload_to_sink(args: PayloadArgs) -> ScanOutcome {
-    write_payload(&mut std::io::sink(), args, None)
+    write_payload(&mut std::io::sink(), args, None, false)
         .await
         .unwrap()
 }
@@ -220,7 +221,12 @@ async fn test_run_payload_debug_paths_do_not_panic() {
 #[tokio::test]
 async fn test_run_payload_remote_selectors_dispatch_without_network_after_unknown_init() {
     // Prime remote cache to empty so provider selectors avoid network fetch in tests.
-    let _ = fetch_and_write_remote(&mut std::io::sink(), "__unknown_provider__", false).await;
+    let _ = fetch_and_write_remote(
+        &mut std::io::sink(),
+        "__unknown_provider__",
+        OutputFormat::Plain,
+    )
+    .await;
     let _ = run_payload_to_sink(PayloadArgs {
         selector: Some("payloadbox".to_string()),
         json: false,
@@ -235,7 +241,12 @@ async fn test_run_payload_remote_selectors_dispatch_without_network_after_unknow
 
 #[tokio::test]
 async fn test_fetch_and_write_remote_unknown_provider_no_network_path() {
-    let _ = fetch_and_write_remote(&mut std::io::sink(), "__unknown_provider__", false).await;
+    let _ = fetch_and_write_remote(
+        &mut std::io::sink(),
+        "__unknown_provider__",
+        OutputFormat::Plain,
+    )
+    .await;
 }
 
 #[test]
@@ -368,7 +379,7 @@ async fn test_run_payload_all_selector_returns_clean() {
 #[test]
 fn test_render_lines_json_is_an_array() {
     let payloads = uri_scheme_payloads();
-    let rendered = render_lines(payloads, true).expect("payload strings serialize");
+    let rendered = render_lines(payloads, OutputFormat::Json).expect("payload strings serialize");
     let parsed: Vec<String> = serde_json::from_str(&rendered).expect("valid JSON array");
 
     assert_eq!(parsed, payloads);
@@ -376,9 +387,34 @@ fn test_render_lines_json_is_an_array() {
 
 #[test]
 fn test_render_lines_plain_remains_one_item_per_line() {
-    let rendered = render_lines(&["first", "second"], false).expect("plain rendering succeeds");
+    let rendered =
+        render_lines(&["first", "second"], OutputFormat::Plain).expect("plain rendering succeeds");
 
     assert_eq!(rendered, "first\nsecond");
+}
+
+#[test]
+fn test_list_output_escapes_terminal_controls_and_preserves_exported_values() {
+    let items = ["한글\ttext\u{1b}\u{07}\r\n\u{7f}\u{9b}", "second"];
+    let mut output = Vec::new();
+
+    write_lines(&mut output, "example", &items, OutputFormat::Terminal).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output),
+        "한글\ttext\\x1b\\x07\\r\\n\\x7f\\u{9b}\nsecond\n"
+    );
+
+    output.clear();
+    write_lines(&mut output, "example", &items, OutputFormat::Plain).unwrap();
+    assert_eq!(String::from_utf8_lossy(&output), items.join("\n") + "\n");
+
+    output.clear();
+    write_lines(&mut output, "example", &items, OutputFormat::Json).unwrap();
+    let json = std::str::from_utf8(&output).unwrap();
+    assert!(json.contains("\\u007f\\u009b"));
+    assert!(!json.contains(['\u{1b}', '\u{07}', '\r', '\u{7f}', '\u{9b}']));
+    let parsed: Vec<String> = serde_json::from_str(json).unwrap();
+    assert_eq!(parsed, items);
 }
 
 #[test]
