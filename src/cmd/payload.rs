@@ -1,4 +1,5 @@
-use std::io::{self, Write};
+use std::borrow::Cow;
+use std::io::{self, IsTerminal, Write};
 
 use clap::Args;
 use serde::Serialize;
@@ -61,7 +62,8 @@ fn closest_selector(input: &str) -> Option<&'static str> {
 ///
 /// With a selector, prints that payload set one item per line (or as a JSON
 /// array with `--json`); `all` prints every local set under a `# name`
-/// header. Without a selector, prints the selector list, per-selector counts,
+/// header. Plain output escapes control characters when stdout is a terminal.
+/// Without a selector, prints the selector list, per-selector counts,
 /// and usage tips. Payload selection and application during a scan is handled
 /// by the scanning engine.
 #[derive(Args, Debug, Clone)]
@@ -171,32 +173,56 @@ fn awesome_alert_payloads() -> &'static [&'static str] {
     ]
 }
 
-/// Print a list one entry per line and log the count. Generic over the element
-/// type so every listing selector — static `&[&str]` slices and owned
-/// `Vec<String>` families alike — emits through the same path with identical
-/// formatting and log wording.
-fn render_lines<T: std::fmt::Display + Serialize>(
-    list: &[T],
-    json: bool,
-) -> Result<String, serde_json::Error> {
-    if json {
-        serde_json::to_string_pretty(list)
-    } else {
-        Ok(list
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n"))
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutputFormat {
+    Plain,
+    Terminal,
+    Json,
 }
 
-fn write_lines<T: std::fmt::Display + Serialize>(
+fn render_lines<T: AsRef<str> + Serialize>(
+    list: &[T],
+    format: OutputFormat,
+) -> Result<String, serde_json::Error> {
+    if format == OutputFormat::Json {
+        let json = serde_json::to_string_pretty(list)?;
+        // serde_json already escapes C0 controls. Escape DEL and C1 as JSON
+        // escapes too, so a terminal sees text and a parser gets the original.
+        let terminal_control = |c| matches!(c, '\u{7f}'..='\u{9f}');
+        if !json.contains(terminal_control) {
+            return Ok(json);
+        }
+        let mut escaped = String::with_capacity(json.len());
+        for ch in json.chars() {
+            if terminal_control(ch) {
+                escaped.push_str(&format!("\\u{:04x}", ch as u32));
+            } else {
+                escaped.push(ch);
+            }
+        }
+        return Ok(escaped);
+    }
+
+    Ok(list
+        .iter()
+        .map(|item| {
+            let line = item.as_ref();
+            match format {
+                OutputFormat::Terminal => crate::utils::term::escape_controls(line, |b| b == b'\t'),
+                _ => Cow::Borrowed(line),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+fn write_lines<T: AsRef<str> + Serialize>(
     out: &mut impl Write,
     selector: &str,
     list: &[T],
-    json: bool,
+    format: OutputFormat,
 ) -> io::Result<()> {
-    let rendered = render_lines(list, json).map_err(io::Error::other)?;
+    let rendered = render_lines(list, format).map_err(io::Error::other)?;
     if !rendered.is_empty() {
         writeln!(out, "{rendered}")?;
     }
@@ -301,7 +327,7 @@ fn tips_block() -> String {
 async fn fetch_and_write_remote(
     out: &mut impl Write,
     provider: &str,
-    json: bool,
+    format: OutputFormat,
 ) -> io::Result<ScanOutcome> {
     let providers = [provider.to_string()];
     if let Err(e) =
@@ -315,7 +341,7 @@ async fn fetch_and_write_remote(
     }
     match crate::utils::get_remote_payloads() {
         Some(list) => {
-            write_lines(out, provider, &list, json)?;
+            write_lines(out, provider, &list, format)?;
             Ok(ScanOutcome::Clean)
         }
         None => {
@@ -333,13 +359,13 @@ async fn fetch_and_write_remote(
 /// intentionally excluded — they require a remote fetch, so bundling them into
 /// `all` would make a "just show me everything local" command silently hit the
 /// network.
-fn write_all_payloads(out: &mut impl Write, json: bool) -> io::Result<()> {
-    if json {
+fn write_all_payloads(out: &mut impl Write, format: OutputFormat) -> io::Result<()> {
+    if format == OutputFormat::Json {
         let payloads: Vec<String> = static_selector_groups()
             .into_iter()
             .flat_map(|(_, lines)| lines)
             .collect();
-        return write_lines(out, "all", &payloads, true);
+        return write_lines(out, "all", &payloads, format);
     }
 
     for (index, (selector, lines)) in static_selector_groups().into_iter().enumerate() {
@@ -347,7 +373,7 @@ fn write_all_payloads(out: &mut impl Write, json: bool) -> io::Result<()> {
             writeln!(out)?;
         }
         writeln!(out, "# {selector}")?;
-        write_lines(out, selector, &lines, false)?;
+        write_lines(out, selector, &lines, format)?;
     }
     Ok(())
 }
@@ -367,7 +393,8 @@ pub async fn run_payload(args: PayloadArgs) -> ScanOutcome {
 #[doc(hidden)]
 pub async fn run_payload_with_banner(args: PayloadArgs, banner_color: Option<bool>) -> ScanOutcome {
     let mut out = io::stdout();
-    match write_payload(&mut out, args, banner_color).await {
+    let terminal = out.is_terminal();
+    match write_payload(&mut out, args, banner_color, terminal).await {
         Ok(outcome) => outcome,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ScanOutcome::Clean,
         Err(e) => {
@@ -381,7 +408,15 @@ async fn write_payload(
     out: &mut impl Write,
     args: PayloadArgs,
     banner_color: Option<bool>,
+    terminal: bool,
 ) -> io::Result<ScanOutcome> {
+    let format = if args.json {
+        OutputFormat::Json
+    } else if terminal {
+        OutputFormat::Terminal
+    } else {
+        OutputFormat::Plain
+    };
     if let Some(color) = banner_color {
         out.write_all(
             crate::utils::banner::render_banner(env!("CARGO_PKG_VERSION"), color).as_bytes(),
@@ -394,9 +429,9 @@ async fn write_payload(
             writeln!(out, "{text}")?;
         }
         None => write_summary(out)?,
-        Some("all") => write_all_payloads(out, args.json)?,
+        Some("all") => write_all_payloads(out, format)?,
         Some(provider @ ("payloadbox" | "portswigger")) => {
-            let outcome = fetch_and_write_remote(out, provider, args.json).await?;
+            let outcome = fetch_and_write_remote(out, provider, format).await?;
             if outcome == ScanOutcome::Error {
                 return Ok(outcome);
             }
@@ -405,7 +440,7 @@ async fn write_payload(
             .into_iter()
             .find(|(selector, _)| *selector == other)
         {
-            Some((selector, lines)) => write_lines(out, selector, &lines, args.json)?,
+            Some((selector, lines)) => write_lines(out, selector, &lines, format)?,
             None => {
                 let mut stderr = io::stderr().lock();
                 let display = crate::utils::log::sanitize_log_message(other);
