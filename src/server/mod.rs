@@ -382,10 +382,23 @@ pub(crate) fn build_router(
     max_body_bytes: usize,
     body_read_timeout: Duration,
 ) -> Router {
+    // Axum falls back from HEAD to GET, but this GET submits a job. Supply an
+    // explicit HEAD handler and advertise only the accepted methods on 405s.
+    let scan_method_not_allowed = || async {
+        (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(axum::http::header::ALLOW, "GET,POST,OPTIONS")],
+        )
+    };
     Router::new()
-        .route("/scan", post(start_scan_handler))
-        .route("/scan", get(get_scan_handler))
-        .route("/scan", options(options_scan_handler))
+        .route(
+            "/scan",
+            post(start_scan_handler)
+                .get(get_scan_handler)
+                .options(options_scan_handler)
+                .head(scan_method_not_allowed)
+                .fallback(scan_method_not_allowed),
+        )
         .route("/scans", get(list_scans_handler))
         .route("/scans", options(options_scan_handler))
         .route("/preflight", post(preflight_handler))
