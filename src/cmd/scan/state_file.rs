@@ -616,7 +616,11 @@ impl StateFile {
                     "--state-file backup and the config file must use separate files".into(),
                 );
             }
-            if let Some(input) = super::startup::auxiliary_input_alias(args, Path::new(&backup)) {
+            if let Some(input) = super::startup::auxiliary_input_alias(
+                args,
+                Path::new(&backup),
+                args.baseline.as_deref(),
+            ) {
                 return Err(format!(
                     "--state-file backup and {input} must use separate files"
                 ));

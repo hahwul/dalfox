@@ -1204,11 +1204,11 @@ fn test_scan_writes_cannot_overwrite_auxiliary_inputs() {
     for (flag, writer, preview) in [
         ("--out-of-scope-file", "--output", Some("--dry-run")),
         ("--cookie-from-raw", "--output", Some("--only-discovery")),
-        ("--baseline", "--output", None),
         ("--custom-payload", "--output", None),
         ("--custom-blind-xss-payload", "--output", None),
         ("--mining-dict-word", "--output", None),
         ("--out-of-scope-file", "--state-file", None),
+        ("--baseline", "--state-file", None),
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_dalfox"))
             .current_dir(dir.path())

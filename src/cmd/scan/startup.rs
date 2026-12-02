@@ -143,21 +143,26 @@ pub(super) fn output_conflicts_with_state(args: &ScanArgs) -> bool {
 }
 
 /// Identify a configured read-only input that a scan write would overwrite.
-pub(super) fn auxiliary_input_alias(args: &ScanArgs, path: &Path) -> Option<&'static str> {
+/// The report writer can intentionally replace a baseline after warning.
+pub(super) fn auxiliary_input_alias(
+    args: &ScanArgs,
+    path: &Path,
+    baseline: Option<&str>,
+) -> Option<&'static str> {
     [
-        ("--out-of-scope-file", &args.out_of_scope_file),
-        ("--cookie-from-raw", &args.cookie_from_raw),
-        ("--baseline", &args.baseline),
-        ("--custom-payload", &args.custom_payload),
-        ("--custom-blind-xss-payload", &args.custom_blind_xss_payload),
-        ("--mining-dict-word", &args.mining_dict_word),
+        ("--out-of-scope-file", args.out_of_scope_file.as_deref()),
+        ("--cookie-from-raw", args.cookie_from_raw.as_deref()),
+        ("--baseline", baseline),
+        ("--custom-payload", args.custom_payload.as_deref()),
+        (
+            "--custom-blind-xss-payload",
+            args.custom_blind_xss_payload.as_deref(),
+        ),
+        ("--mining-dict-word", args.mining_dict_word.as_deref()),
     ]
     .into_iter()
     .find_map(|(flag, input)| {
-        input
-            .as_deref()
-            .is_some_and(|input| crate::utils::fs::paths_refer_to_same_file(Path::new(input), path))
-            .then_some(flag)
+        crate::utils::fs::paths_refer_to_same_file(Path::new(input?), path).then_some(flag)
     })
 }
 
@@ -238,11 +243,13 @@ pub(crate) fn prepare_and_validate(args: &ScanArgs) -> Result<(), super::ScanOut
     } else {
         args.state_file.as_deref()
     };
-    for (writer, path) in [
-        ("--output", args.output.as_deref()),
-        ("--state-file", state),
+    for (writer, path, baseline) in [
+        ("--output", args.output.as_deref(), None),
+        ("--state-file", state, args.baseline.as_deref()),
     ] {
-        if let Some(input) = path.and_then(|path| auxiliary_input_alias(args, Path::new(path))) {
+        if let Some(input) =
+            path.and_then(|path| auxiliary_input_alias(args, Path::new(path), baseline))
+        {
             emit_error(
                 &args.format,
                 crate::cmd::error_codes::INVALID_INPUT_TYPE,
