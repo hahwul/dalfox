@@ -1522,6 +1522,60 @@ fn assert_resume_report_with_closed_stderr(
 }
 
 #[test]
+#[cfg(unix)]
+fn test_scan_state_file_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("create fixture directory");
+    std::fs::write(dir.path().join("config.toml"), "[scan]\n").expect("write isolated config");
+    let state = dir.path().join("journal.jsonl");
+    let backup = dir.path().join("journal.jsonl.bak");
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let run = |method| {
+        // Set a predictable umask in the child only, since other tests are parallel.
+        let result = Command::new("sh")
+            .args([
+                "-c",
+                "umask 022\nexec \"$@\"",
+                "sh",
+                env!("CARGO_BIN_EXE_dalfox"),
+            ])
+            .current_dir(dir.path())
+            .args(["--config", "config.toml", "scan", UNREACHABLE_TARGET])
+            .args(NO_SCAN_FLAGS)
+            .args([
+                "--state-file",
+                "journal.jsonl",
+                "--method",
+                method,
+                "--format",
+                "json",
+                "-S",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .expect("run dalfox");
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(
+            !result.stdout.is_empty(),
+            "expected a scan report: {result:?}"
+        );
+    };
+
+    run("GET");
+    assert_eq!(mode(&state), 0o600, "new journal permissions");
+
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o640)).unwrap();
+    run("GET");
+    assert_eq!(mode(&state), 0o640, "existing journal permissions");
+
+    run("HEAD");
+    assert_eq!(mode(&backup), 0o640, "backup journal permissions");
+    assert_eq!(mode(&state), 0o600, "reset journal permissions");
+}
+
+#[test]
 fn test_state_reset_cannot_overwrite_target_input() {
     let dir = tempfile::tempdir().expect("create fixture directory");
     std::fs::write(dir.path().join("config.toml"), "[scan]\n").expect("write isolated config");

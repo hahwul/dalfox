@@ -642,9 +642,15 @@ impl StateFile {
             state.reset_backup = Some(backup);
         }
 
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // The journal stores full target URLs, including query values.
+            options.mode(0o600);
+        }
+        let mut file = options
             .open(path)
             .map_err(|e| format!("--state-file '{}' could not be opened: {}", path, e))?;
 
