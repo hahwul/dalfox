@@ -142,6 +142,30 @@ pub(super) fn output_conflicts_with_state(args: &ScanArgs) -> bool {
     crate::utils::fs::paths_refer_to_same_file(Path::new(output), Path::new(state))
 }
 
+/// Identify a configured read-only input that a scan write would overwrite.
+/// The report writer can intentionally replace a baseline after warning.
+pub(super) fn auxiliary_input_alias(
+    args: &ScanArgs,
+    path: &Path,
+    baseline: Option<&str>,
+) -> Option<&'static str> {
+    [
+        ("--out-of-scope-file", args.out_of_scope_file.as_deref()),
+        ("--cookie-from-raw", args.cookie_from_raw.as_deref()),
+        ("--baseline", baseline),
+        ("--custom-payload", args.custom_payload.as_deref()),
+        (
+            "--custom-blind-xss-payload",
+            args.custom_blind_xss_payload.as_deref(),
+        ),
+        ("--mining-dict-word", args.mining_dict_word.as_deref()),
+    ]
+    .into_iter()
+    .find_map(|(flag, input)| {
+        crate::utils::fs::paths_refer_to_same_file(Path::new(input?), path).then_some(flag)
+    })
+}
+
 pub(super) fn validate_config_write_paths(
     args: &ScanArgs,
     config: &Path,
@@ -212,6 +236,27 @@ pub(crate) fn prepare_and_validate(args: &ScanArgs) -> Result<(), super::ScanOut
             OUTPUT_STATE_CONFLICT,
         );
         return Err(ScanOutcome::Error);
+    }
+    // Preview modes open the state file read-only.
+    let state = if args.dry_run || args.only_discovery {
+        None
+    } else {
+        args.state_file.as_deref()
+    };
+    for (writer, path, baseline) in [
+        ("--output", args.output.as_deref(), None),
+        ("--state-file", state, args.baseline.as_deref()),
+    ] {
+        if let Some(input) =
+            path.and_then(|path| auxiliary_input_alias(args, Path::new(path), baseline))
+        {
+            emit_error(
+                &args.format,
+                crate::cmd::error_codes::INVALID_INPUT_TYPE,
+                &format!("{writer} and {input} must use separate files"),
+            );
+            return Err(ScanOutcome::Error);
+        }
     }
 
     // The dry-run / only-discovery reports exist only as plain text and JSON

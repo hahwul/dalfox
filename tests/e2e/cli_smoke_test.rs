@@ -1192,6 +1192,97 @@ fn test_report_cannot_overwrite_target_input() {
 }
 
 #[test]
+fn test_scan_writes_cannot_overwrite_auxiliary_inputs() {
+    let dir = tempfile::tempdir().expect("create fixture directory");
+    std::fs::write(dir.path().join("config.toml"), "[scan]\n").expect("write isolated config");
+    let input = dir.path().join("input.txt");
+    let alias = dir.path().join("alias.txt");
+    let contents = "excluded.invalid\n";
+    std::fs::write(&input, contents).expect("write scan input");
+    std::fs::hard_link(&input, &alias).expect("create scan input alias");
+
+    for (flag, writer, preview) in [
+        ("--out-of-scope-file", "--output", Some("--dry-run")),
+        ("--cookie-from-raw", "--output", Some("--only-discovery")),
+        ("--custom-payload", "--output", None),
+        ("--custom-blind-xss-payload", "--output", None),
+        ("--mining-dict-word", "--output", None),
+        ("--out-of-scope-file", "--state-file", None),
+        ("--baseline", "--state-file", None),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+            .current_dir(dir.path())
+            .args(["--config", "config.toml", "scan", UNREACHABLE_TARGET])
+            .args(NO_SCAN_FLAGS)
+            .args([
+                flag,
+                "input.txt",
+                writer,
+                "alias.txt",
+                "--format",
+                "json",
+                "-S",
+            ])
+            .args(preview)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run dalfox");
+
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), contents, "{flag}");
+        assert_eq!(result.status.code(), Some(2), "{flag}: {result:?}");
+        assert!(result.stdout.is_empty(), "{flag}: {result:?}");
+        let diagnostic: serde_json::Value = serde_json::from_slice(&result.stderr)
+            .unwrap_or_else(|err| panic!("{flag}: {err}: {result:?}"));
+        assert_eq!(diagnostic["code"], "INVALID_INPUT_TYPE", "{flag}");
+        assert_eq!(
+            diagnostic["message"],
+            format!("{writer} and {flag} must use separate files"),
+        );
+    }
+}
+
+#[test]
+fn test_state_reset_cannot_overwrite_scope_file() {
+    let dir = tempfile::tempdir().expect("create fixture directory");
+    std::fs::write(dir.path().join("config.toml"), "[scan]\n").expect("write isolated config");
+    let journal = "{\"dalfox_state\":2,\"version\":\"3.3.0\",\"config_hash\":\"old-config\",\"created\":\"fixture\"}\n";
+    let scope = "excluded.invalid\n";
+    let state = dir.path().join("journal.jsonl");
+    let backup = dir.path().join("journal.jsonl.bak");
+    std::fs::write(&state, journal).expect("write journal requiring reset");
+    std::fs::write(&backup, scope).expect("write scope file at backup path");
+
+    let result = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .current_dir(dir.path())
+        .args(["--config", "config.toml", "scan", UNREACHABLE_TARGET])
+        .args(NO_SCAN_FLAGS)
+        .args([
+            "--out-of-scope-file",
+            "./journal.jsonl.bak",
+            "--state-file",
+            "journal.jsonl",
+            "--format",
+            "json",
+            "-S",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run dalfox");
+
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), scope);
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), journal);
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    assert!(result.stdout.is_empty(), "{result:?}");
+    let diagnostic: serde_json::Value =
+        serde_json::from_slice(&result.stderr).unwrap_or_else(|err| panic!("{err}: {result:?}"));
+    assert_eq!(diagnostic["code"], "FILE_READ_ERROR");
+    assert_eq!(
+        diagnostic["message"],
+        "--state-file backup and --out-of-scope-file must use separate files",
+    );
+}
+
+#[test]
 fn test_report_cannot_overwrite_resume_state() {
     let dir = std::env::temp_dir().join(format!("dalfox-state-aliases-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("subdir")).expect("create fixture directory");
