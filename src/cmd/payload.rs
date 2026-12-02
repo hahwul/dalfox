@@ -339,7 +339,7 @@ async fn fetch_and_write_remote(
         );
         return Ok(ScanOutcome::Error);
     }
-    match crate::utils::get_remote_payloads() {
+    match crate::payload::get_remote_payloads_for(&providers) {
         Some(list) => {
             write_lines(out, provider, &list, format)?;
             Ok(ScanOutcome::Clean)
