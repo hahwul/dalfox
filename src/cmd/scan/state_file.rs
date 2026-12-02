@@ -616,6 +616,11 @@ impl StateFile {
                     "--state-file backup and the config file must use separate files".into(),
                 );
             }
+            if let Some(input) = super::startup::auxiliary_input_alias(args, Path::new(&backup)) {
+                return Err(format!(
+                    "--state-file backup and {input} must use separate files"
+                ));
+            }
             std::fs::rename(path, &backup).map_err(|e| {
                 format!(
                     "--state-file '{}' has to be started over but could not be moved to '{}': {}",
