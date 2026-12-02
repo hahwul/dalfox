@@ -6777,6 +6777,38 @@ async fn test_run_scan_job_reads_the_page_past_a_honoured_range() {
     assert!(found > 0, "the flow past the first 8 KiB must be reported");
 }
 
+#[tokio::test]
+async fn scan_submission_does_not_inherit_head_from_get() {
+    use axum::http::{Method, Request, header::ALLOW};
+    use hyper::service::Service;
+    use hyper_util::service::TowerToHyperService;
+
+    let state = make_state(None, None, false, false, "callback");
+    let app = TowerToHyperService::new(build_router(state.clone(), 1024, CONNECTION_TIMEOUT));
+
+    for method in [Method::HEAD, Method::PATCH] {
+        let request = Request::builder()
+            .method(method)
+            .uri("/scan")
+            .body(body::Body::empty())
+            .unwrap();
+        let response = app.call(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(response.headers()[ALLOW], "GET,POST,OPTIONS");
+        assert!(response_body_string(response).await.is_empty());
+    }
+
+    let health = Request::builder()
+        .method(Method::HEAD)
+        .uri("/health")
+        .body(body::Body::empty())
+        .unwrap();
+    let response = app.call(health).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response_body_string(response).await.is_empty());
+    assert!(state.jobs.lock().await.is_empty());
+}
+
 /// A `POST /scan` whose body stops arriving used to hold its connection open
 /// for good: the header timeout ends once the head is in, and the `Json`
 /// extractor waits on the body with no deadline. Driven through the real

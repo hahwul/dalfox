@@ -35,6 +35,7 @@ Runs an async HTTP API (axum) that exposes the same scanning engine.
 - `GET /result/{id}` — alias of `/scan/{id}`
 - `POST /preflight` — discovery only
 - `GET /health` — liveness; with the API key also `scans: {active, max_concurrent}` (room before a `503`)
+- `HEAD /health` — liveness without a response body. `HEAD /scan` returns `405`.
 
 Jobs are in-memory only. On `SIGINT`/`SIGTERM` the server refuses new scans (`503`), cancels active ones and waits up to 30s for them, so each still fires its webhook (`status: "cancelled"`, partial results, `error_message` starting `SERVER_SHUTDOWN:`). A second signal exits at once. Same `queued / running / done / error / cancelled` lifecycle as MCP.
 

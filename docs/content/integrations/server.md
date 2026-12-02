@@ -527,6 +527,9 @@ flag caps every submitted scan the same way `--rate-limit` does.
 
 ### GET /scan query parameters
 
+`HEAD /scan` returns `405 Method Not Allowed`. Use `HEAD /health` for a
+liveness check without submitting a scan.
+
 `GET /scan` takes the same option names as query parameters, `url` for
 `target` included; the MCP aliases (`workers`, `headers`, `cookies`,
 `blind_callback_url`) are not read here. As in the JSON body, an unknown query

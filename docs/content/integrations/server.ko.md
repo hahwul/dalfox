@@ -502,6 +502,9 @@ WAF 관련 다섯 개 필드는 CLI의 WAF 플래그와 대응되며 모두 선�
 
 ### GET /scan 쿼리 파라미터
 
+`HEAD /scan`은 `405 Method Not Allowed`로 응답합니다. 스캔을 제출하지 않고
+서버가 응답하는지 확인하려면 `HEAD /health`를 사용하세요.
+
 `GET /scan`은 같은 옵션 이름을 쿼리 파라미터로 받습니다. `target` 대신 `url`도
 받지만, MCP 별칭(`workers`, `headers`, `cookies`, `blind_callback_url`)은 읽지
 않습니다. JSON 본문과 마찬가지로 모르는 쿼리 파라미터는 `400`입니다. JSONP 콜백
