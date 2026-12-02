@@ -159,7 +159,7 @@ pub async fn run_server(args: ServerArgs) -> Result<(), String> {
         max_retained_scans: args.max_retained_scans,
         retention_secs: args.retention_secs,
         last_purge_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
-        shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        shutting_down: tokio::sync::watch::Sender::new(false),
         preflight_sem: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PREFLIGHT)),
     };
 
@@ -485,9 +485,7 @@ pub(crate) fn shutdown_cancel_message() -> String {
 /// how many there were.
 pub(crate) async fn begin_shutdown(state: &AppState) -> usize {
     // Before the lock — see `try_admit_and_queue` for why the order matters.
-    state
-        .shutting_down
-        .store(true, std::sync::atomic::Ordering::Relaxed);
+    state.shutting_down.send_replace(true);
     let mut jobs = state.jobs.lock().await;
     jobs.values_mut()
         .filter_map(|job| {

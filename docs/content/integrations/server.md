@@ -636,8 +636,9 @@ for one hour by default (`--retention-secs`), or until `--max-retained-scans`
 evicts it, and nothing survives a
 restart. On `SIGINT`/`SIGTERM` the server stops accepting connections, waits up
 to 10 seconds for HTTP responses already in flight, and cancels every scan still
-queued or running; a scan submitted after the signal is refused with `503`. It
-then gives the cancelled scans up to 30 seconds to stop, so each fires its
+queued or running. New scan submissions, new preflights, and interrupted
+preflights receive `503` during shutdown. The server then gives the cancelled
+scans up to 30 seconds to stop, so each fires its
 completion webhook with `status: "cancelled"`, its partial results, and an
 `error_message` beginning `SERVER_SHUTDOWN:`. A scan that has not stopped by
 then dies with the process, as does every scan when a supervisor kills the

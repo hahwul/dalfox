@@ -33,7 +33,7 @@ Runs an async HTTP API (axum) that exposes the same scanning engine.
 - `DELETE /scan/{id}` — cancel
 - `GET /scans` — list jobs (supports `?status=running`)
 - `GET /result/{id}` — alias of `/scan/{id}`
-- `POST /preflight` — discovery only
+- `POST /preflight` — discovery only. During server shutdown, new and interrupted preflights receive `503`.
 - `GET /health` — liveness; with the API key also `scans: {active, max_concurrent}` (room before a `503`)
 - `HEAD /health` — liveness without a response body. `HEAD /scan` returns `405`.
 
