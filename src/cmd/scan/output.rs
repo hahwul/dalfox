@@ -568,6 +568,7 @@ pub(crate) fn stream_key(result: &Result) -> String {
     )
 }
 
+/// Take ownership of findings after all producers have stopped and render the final report.
 pub(crate) async fn render_results(
     args: &ScanArgs,
     state: &ScanState,
@@ -577,7 +578,8 @@ pub(crate) async fn render_results(
     stream_findings_enabled: bool,
     baseline: Option<&Baseline>,
 ) -> (Vec<Result>, bool) {
-    let results = state.results.clone();
+    // Moving the findings also moves their captured requests and responses.
+    let mut kept = std::mem::take(&mut *state.results.lock().await);
     let skipped_targets = state.skipped_targets.clone();
     let target_meta = state.target_meta.clone();
     let target_mutation_stats = state.target_mutation_stats.clone();
@@ -588,34 +590,32 @@ pub(crate) async fn render_results(
     // before `--baseline`, the per-target summary, and the returned vector, so
     // a dropped finding cannot surface in counts or decide the exit code. The
     // default (no flag) retains everything.
-    let (kept, confidence_dropped) = {
-        let all = results.lock().await;
-        let kept: Vec<Result> = all
-            .iter()
-            .filter(|r| !args.below_min_confidence(r))
-            .cloned()
-            .collect();
+    let confidence_dropped = if args.min_confidence.is_some() {
         // Counted the way the report counts: AST copies of one sink fold into
         // one finding, so a dropped key counts once, and not at all when a
         // kept copy still reports it.
         let mut ast_keys: std::collections::HashSet<String> = kept
             .iter()
+            .filter(|r| !args.below_min_confidence(r))
             .filter_map(super::postprocess::ast_dedup_key)
             .collect();
-        let dropped = all
-            .iter()
-            .filter(|r| args.below_min_confidence(r))
-            .filter(|r| super::postprocess::ast_dedup_key(r).is_none_or(|k| ast_keys.insert(k)))
-            .count();
-        (kept, dropped)
+        let mut dropped = 0;
+        kept.retain(|r| {
+            if !args.below_min_confidence(r) {
+                return true;
+            }
+            if super::postprocess::ast_dedup_key(r).is_none_or(|key| ast_keys.insert(key)) {
+                dropped += 1;
+            }
+            false
+        });
+        dropped
+    } else {
+        0
     };
-    let kept = kept
-        .into_iter()
-        .map(|mut r| {
-            r.apply_tier_model(args.tier_model.as_deref());
-            r
-        })
-        .collect();
+    for result in &mut kept {
+        result.apply_tier_model(args.tier_model.as_deref());
+    }
     let mut final_results = dedupe_ast_results(kept);
 
     final_results.retain(|r| args.matches_only_poc(r));
