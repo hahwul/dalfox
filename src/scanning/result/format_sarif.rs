@@ -4,6 +4,8 @@
 //! isolated; the shared model and helpers live in the parent module.
 
 use super::*;
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 impl Result {
     /// Serialize a slice of Result into SARIF v2.1.0 format string.
@@ -116,18 +118,7 @@ impl Result {
                     properties["response"] = json!(resp);
                 }
 
-                // Stable, vulnerability-identity fingerprint so SARIF
-                // consumers (e.g. GitHub code scanning) can dedupe the
-                // same finding across rescans. Previously this was the
-                // catalog `message_id`, which is hardcoded per finding
-                // type (e.g. 606 for every reflected XSS) and therefore
-                // useless for dedup.
-                let stable_fp = crate::utils::stable_finding_fingerprint(
-                    &r.data,
-                    &r.param,
-                    &r.inject_type,
-                    &r.cwe,
-                );
+                let stable_fp = finding_fingerprint(r);
                 let rule_id = sarif_rule_id(&r.cwe);
                 let rule_index = rule_ids.iter().position(|id| *id == rule_id).unwrap_or(0);
                 json!({
@@ -152,7 +143,7 @@ impl Result {
                     "partialFingerprints": {
                         // SARIF §3.27.17 requires versioned names and values
                         // that contribute to the stable identity of a result.
-                        "vulnIdentity/v1": stable_fp,
+                        "vulnIdentity/v2": stable_fp,
                     },
                     "properties": properties
                 })
@@ -190,6 +181,59 @@ impl Result {
 
         serde_json::to_string_pretty(&sarif).unwrap_or_else(|_| "{}".to_string())
     }
+}
+
+/// Fingerprint the endpoint and finding fields that survive across scans.
+fn finding_fingerprint(finding: &Result) -> String {
+    let endpoint = finding_endpoint(finding);
+    let mut hasher = Sha256::new();
+    for field in [
+        endpoint.as_ref(),
+        &finding.method,
+        &finding.location,
+        &finding.param,
+        &finding.inject_type,
+        &finding.cwe,
+    ] {
+        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(field);
+    }
+    hex::encode(&hasher.finalize()[..8])
+}
+
+fn finding_endpoint(finding: &Result) -> Cow<'_, str> {
+    let endpoint = finding.data.split(['?', '#']).next().unwrap_or_default();
+    let path_index = if matches!(finding.location.as_str(), "Path" | "") {
+        finding
+            .param
+            .strip_prefix("path_segment_")
+            .and_then(|index| index.parse::<usize>().ok())
+    } else {
+        None
+    };
+    if (path_index.is_some() || finding.detection_method == FindingMethod::Ast)
+        && let Ok(url) = url::Url::parse(endpoint)
+    {
+        let path = url.path();
+        let origin = &url[..url::Position::BeforePath];
+        // DOM pathname findings can append the captured value to the page URL.
+        if finding.detection_method == FindingMethod::Ast
+            && (finding.poc_url_complete || path_index.is_none())
+            && !finding.payload.is_empty()
+            && let Some((parent, last)) = path.rsplit_once('/')
+            && urlencoding::decode(last).is_ok_and(|value| value == finding.payload)
+        {
+            return Cow::Owned(format!("{origin}{parent}/"));
+        }
+        // Preserve every other segment, including an empty segment or trailing slash.
+        if let Some(index) = path_index
+            && let Some(path) =
+                crate::scanning::url_inject::replace_nonempty_path_segment(path, index, "*")
+        {
+            return Cow::Owned(format!("{origin}{path}"));
+        }
+    }
+    Cow::Borrowed(endpoint)
 }
 
 /// SARIF `ruleId` / `driver.rules[].id` for a finding's CWE. Empty CWEs fall
