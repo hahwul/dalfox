@@ -157,7 +157,9 @@ JSON, JSONL, SARIF, TOML, Markdown 출력은 모두 같은 스캔 수준 메타�
 
 세션이 끊어진 대상은 `"status": "incomplete"`(아예 실행되지 않았다면 `"skipped"`)와 `"error_code": "SESSION_LOST"`로 보고되고, 감지된 신호는 `"error_message"`에 담깁니다. `"clean"`으로 표시되는 일은 없습니다. Ctrl-C, `--limit`, `--scan-timeout`으로 도중에 끊긴(또는 실행이 그 전에 멈춰 도달하지 못한) 대상도 탐지 결과가 없으면 `"incomplete"`로 표시됩니다. `--scan-timeout`으로 끊긴 대상에는 탐지 결과가 있어도 `"error_code": "SCAN_TIMEOUT"`이 붙으므로, 배치 실행에서 어떤 대상을 다시 돌려야 하는지 알 수 있습니다. 발견된 파라미터가 512개를 넘는 대상은 처음 512개만 테스트되고, 마찬가지로 `"error_code": "TRUNCATED_PARAM_CAP"`이 붙습니다. 나머지 경우에는 `error_code`가 없습니다.
 
-SARIF에서는 엔벨로프가 `runs[0].properties`와 `runs[0].tool.driver.properties` 두 곳에 실려, GitHub 코드 스캐닝 같은 소비 도구도 컨텍스트를 그대로 받습니다. 각 결과의 `ruleId`는 `dalfox/cwe-<n>`(XSS는 `dalfox/cwe-79`, 오래된 라이브러리는 `dalfox/cwe-1104`)입니다. `level`은 `severity`를 따르고(High → `error`, Medium → `warning`, Low / Info → `note`), PoC URL은 location의 `uri`에 들어갑니다. `partialFingerprints["vulnIdentity/v1"]`은 코드 스캐닝이 실행 간에 같은 건을 맞춰 볼 수 있게 하는 안정적인 해시입니다. 탐지 결과 필드(`type`, `inject_type`, `param`, `payload`, `severity`, `detection_method`, `confidence` 등)는 결과의 `properties` 아래에 있고, `message.text`에는 `message_str`과 근거가 함께 담깁니다.
+SARIF에서는 엔벨로프가 `runs[0].properties`와 `runs[0].tool.driver.properties` 두 곳에 실려, GitHub 코드 스캐닝 같은 소비 도구도 컨텍스트를 그대로 받습니다. 각 결과의 `ruleId`는 `dalfox/cwe-<n>`(XSS는 `dalfox/cwe-79`, 오래된 라이브러리는 `dalfox/cwe-1104`)입니다. `level`은 `severity`를 따르고(High → `error`, Medium → `warning`, Low / Info → `note`), PoC URL은 location의 `uri`에 들어갑니다. `partialFingerprints["vulnIdentity/v2"]`는 엔드포인트, HTTP 메서드, 파라미터 위치와 탐지 결과 필드를 사용해 코드 스캐닝이 실행 간에 같은 항목을 식별하도록 돕습니다. 탐지 결과 필드(`type`, `inject_type`, `param`, `payload`, `severity`, `detection_method`, `confidence` 등)는 결과의 `properties` 아래에 있고, `message.text`에는 `message_str`과 근거가 함께 담깁니다.
+
+`vulnIdentity/v1`에서 업그레이드하면 이 지문을 사용하는 SARIF 도구가 첫 가져오기에서 기존 항목을 신규로 표시할 수 있습니다.
 
 카탈로그 메시지 ID는 `properties.dalfoxMessageId`에 들어갑니다.
 

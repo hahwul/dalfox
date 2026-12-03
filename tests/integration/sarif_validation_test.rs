@@ -271,10 +271,10 @@ fn test_sarif_partial_fingerprints() {
     assert_eq!(findings[0]["properties"]["dalfoxMessageId"], "12345");
     assert_eq!(findings[1]["properties"]["dalfoxMessageId"], "12346");
     // The dedup-driving fingerprint is the stable vulnerability identity
-    // (target + param + inject_type + cwe), 16-char lowercase hex.
-    let vuln_id = fingerprints["vulnIdentity/v1"]
+    // from the endpoint, HTTP method, parameter location and finding fields.
+    let vuln_id = fingerprints["vulnIdentity/v2"]
         .as_str()
-        .expect("vulnIdentity/v1 should be a string");
+        .expect("vulnIdentity/v2 should be a string");
     assert_eq!(vuln_id.len(), 16, "fingerprint must be 16 hex chars");
     assert!(vuln_id.chars().all(|c| c.is_ascii_hexdigit()));
 }

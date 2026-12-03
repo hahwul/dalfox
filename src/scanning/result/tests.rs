@@ -406,14 +406,13 @@ fn test_results_to_sarif_basic() {
     assert!(sarif.contains("\"severity\": \"High\""));
     // Stable fingerprint key present and a 16-char hex value, not the
     // catalog message_id.
-    assert!(sarif.contains("\"vulnIdentity/v1\""));
+    assert!(sarif.contains("\"vulnIdentity/v2\""));
     assert!(!sarif.contains("\"messageId\": \"606\""));
 }
 
 /// SARIF consumers (e.g. GitHub code scanning) dedupe re-runs by matching
 /// `partialFingerprints`. Two findings produced by different payload
-/// variants for the same vulnerability identity (target + param +
-/// inject_type + cwe) must therefore share a fingerprint.
+/// variants for the same recorded finding must therefore share a fingerprint.
 #[test]
 fn test_results_to_sarif_fingerprint_stable_across_payload_variants() {
     let mk = |payload: &str, data: &str| {
@@ -430,18 +429,15 @@ fn test_results_to_sarif_fingerprint_stable_across_payload_variants() {
             .message_str("X")
             .build()
     };
-    let a = mk("<svg/onload=alert(1)>", "https://h/s?q=%3Csvg%3E");
-    let b = mk("<img src=x onerror=alert(1)>", "https://h/s?q=%3Cimg%3E");
-    let sarif_a = Result::results_to_sarif(&[a], false, false);
-    let sarif_b = Result::results_to_sarif(&[b], false, false);
-    let extract_fp = |s: &str| -> String {
-        let key = "\"vulnIdentity/v1\": \"";
-        let i = s.find(key).expect("fingerprint key present");
-        let rest = &s[i + key.len()..];
-        let end = rest.find('"').expect("closing quote");
-        rest[..end].to_string()
-    };
-    assert_eq!(extract_fp(&sarif_a), extract_fp(&sarif_b));
+    for (a, b) in [
+        ("https://h/s?q=one", "https://h/s?q=two"),
+        ("https://h/s#one", "https://h/s#two?extra"),
+    ] {
+        assert_eq!(
+            sarif_fingerprints(mk("one", a)),
+            sarif_fingerprints(mk("two", b))
+        );
+    }
 }
 
 /// Distinct vulnerabilities must have distinct fingerprints — otherwise
@@ -462,16 +458,79 @@ fn test_results_to_sarif_fingerprint_distinct_for_different_targets() {
             .message_str("X")
             .build()
     };
-    let a = Result::results_to_sarif(&[mk("https://h/a?q=x", "q")], false, false);
-    let b = Result::results_to_sarif(&[mk("https://h/b?q=x", "q")], false, false);
-    let extract_fp = |s: &str| -> String {
-        let key = "\"vulnIdentity/v1\": \"";
-        let i = s.find(key).expect("fingerprint key present");
-        let rest = &s[i + key.len()..];
-        let end = rest.find('"').expect("closing quote");
-        rest[..end].to_string()
+    for (a, b) in [
+        ("https://h/a?q=x", "https://h/b?q=x"),
+        ("https://h/api/users", "https://h/api/orders"),
+        ("https://a.example.test", "https://b.example.test"),
+    ] {
+        assert_ne!(
+            sarif_fingerprints(mk(a, "q")),
+            sarif_fingerprints(mk(b, "q")),
+            "{a} and {b}"
+        );
+    }
+}
+
+fn sarif_fingerprints(finding: Result) -> serde_json::Value {
+    let report: serde_json::Value =
+        serde_json::from_str(&Result::results_to_sarif(&[finding], false, false)).unwrap();
+    report["runs"][0]["results"][0]["partialFingerprints"].clone()
+}
+
+#[test]
+fn sarif_fingerprint_keeps_unmodified_path_segments() {
+    let mut a = Result::builder(FindingType::Informational)
+        .data("https://example.test/api//value-a/users/?q=test")
+        .param("path_segment_1")
+        .method("GET")
+        .build();
+    a.location = "Path".to_string();
+    let mut b = a.clone();
+    b.data = "https://example.test/api//value-b/users/?q=changed".to_string();
+    let mut other_route = b.clone();
+    other_route.data = "https://example.test/api//value-b/orders/?q=changed".to_string();
+
+    assert_eq!(sarif_fingerprints(a), sarif_fingerprints(b.clone()));
+    assert_ne!(sarif_fingerprints(b), sarif_fingerprints(other_route));
+}
+
+#[test]
+fn sarif_fingerprint_distinguishes_methods_and_parameter_locations() {
+    let mut query = Result::builder(FindingType::Informational)
+        .data("https://example.test/path?q=test")
+        .param("q")
+        .method("GET")
+        .build();
+    query.location = "Query".to_string();
+    let mut other_method = query.clone();
+    other_method.method = "POST".to_string();
+    let mut header = query.clone();
+    header.location = "Header".to_string();
+    let mut other_param = query.clone();
+    other_param.param = "id".to_string();
+    let mut other_context = query.clone();
+    other_context.inject_type = "other context".to_string();
+
+    let fingerprint = sarif_fingerprints(query);
+    assert_ne!(fingerprint, sarif_fingerprints(other_method));
+    assert_ne!(fingerprint, sarif_fingerprints(header));
+    assert_ne!(fingerprint, sarif_fingerprints(other_param));
+    assert_ne!(fingerprint, sarif_fingerprints(other_context));
+}
+
+#[test]
+fn sarif_fingerprint_normalizes_appended_ast_path_values() {
+    let mk = |endpoint: &str, value: &str| {
+        Result::builder(FindingType::AstDetected)
+            .param("-")
+            .method("GET")
+            .data(format!("https://example.test/{endpoint}/{value}"))
+            .payload(value)
+            .build()
     };
-    assert_ne!(extract_fp(&a), extract_fp(&b));
+    let a = sarif_fingerprints(mk("users", "first"));
+    assert_eq!(a, sarif_fingerprints(mk("users", "second")));
+    assert_ne!(a, sarif_fingerprints(mk("orders", "second")));
 }
 
 #[test]
