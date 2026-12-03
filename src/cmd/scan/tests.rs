@@ -2697,16 +2697,28 @@ async fn test_render_results_baseline_counts_match_the_only_poc_filtered_set() {
 }
 
 #[tokio::test]
-async fn test_render_results_disabled_baseline_reports_itself() {
+async fn test_render_results_truncated_baseline_reports_itself() {
     // A pipeline must be able to tell "nothing new" from "the diff never ran".
-    let bl = crate::cmd::scan::baseline::load("/nonexistent/dalfox-baseline.json", "filter");
+    let known = ScanResult::builder(FindingType::Informational)
+        .data("https://example.com")
+        .param("component")
+        .build();
+    let baseline_file = tempfile::NamedTempFile::new().unwrap();
+    let baseline_path = baseline_file.path().to_str().unwrap();
+    let row = known.to_json_value(false, false);
+    std::fs::write(
+        baseline_path,
+        format!("{{\"meta\":{{\"findings_count\":2}}}}\n{row}\n"),
+    )
+    .unwrap();
+    let bl = crate::cmd::scan::baseline::load(baseline_path, "filter");
     let mut args = default_scan_args();
     args.format = "json".to_string();
-    args.baseline = Some("/nonexistent/dalfox-baseline.json".to_string());
+    args.baseline = Some(baseline_path.to_string());
     let out_path = temp_out_path("baseline_disabled_out");
     args.output = Some(out_path.clone());
 
-    let state = make_scan_state(vec![reflected_result("https://example.com", "q", "<x>")]);
+    let state = make_scan_state(vec![known]);
     let (final_results, _) = render_results(
         &args,
         &state,
@@ -2734,8 +2746,10 @@ async fn test_render_results_disabled_baseline_reports_itself() {
         v["meta"]["baseline"]["warning"]
             .as_str()
             .unwrap()
-            .contains("could not be read")
+            .contains("findings_count=2 but contains 1 finding entries")
     );
+    assert_eq!(v["meta"]["findings_count"], 1);
+    assert!(v["findings"][0].get("new").is_none());
 }
 
 #[tokio::test]

@@ -289,16 +289,37 @@ pub(crate) fn load(path: &str, mode: &str) -> Baseline {
     }
 
     let total = findings.len();
-    let mut keys = HashSet::with_capacity(total);
-    for value in findings {
-        let Ok(f) = serde_json::from_value::<BaselineFinding>(value) else {
-            continue;
+    // JSONL truncation at a line boundary still leaves valid JSON records.
+    // Check the report's declared count when present, including meta-only files.
+    if let Some(count) = meta.as_ref().and_then(|m| m.get("findings_count")) {
+        let Some(declared) = count.as_u64().and_then(|n| usize::try_from(n).ok()) else {
+            return disabled(format!(
+                "--baseline '{}' has an invalid meta.findings_count (expected a nonnegative integer)",
+                path
+            ));
         };
-        // A finding with no target URL and no parameter carries no identity —
-        // it is either not a finding object or a schema we don't understand.
-        if f.data.is_empty() && f.param.is_empty() {
-            continue;
+        if declared != total {
+            return disabled(format!(
+                "--baseline '{}' declares meta.findings_count={} but contains {} finding entries",
+                path, declared, total
+            ));
         }
+    }
+
+    let mut keys = HashSet::with_capacity(total);
+    for (index, value) in findings.into_iter().enumerate() {
+        let finding = if value.is_object() {
+            serde_json::from_value::<BaselineFinding>(value).ok()
+        } else {
+            None
+        };
+        let Some(f) = finding.filter(|f| !f.data.is_empty() || !f.param.is_empty()) else {
+            return disabled(format!(
+                "--baseline '{}' has an unrecognizable finding entry {}",
+                path,
+                index + 1
+            ));
+        };
         keys.insert(finding_key(FindingIdentity {
             data: &f.data,
             param: &f.param,
@@ -310,15 +331,6 @@ pub(crate) fn load(path: &str, mode: &str) -> Baseline {
             detection_method: &f.detection_method,
             payload: &f.payload,
         }));
-    }
-
-    // Entries were present but none of them looked like findings: the file
-    // parses as JSON but isn't a report we can diff against.
-    if total > 0 && keys.is_empty() {
-        return disabled(format!(
-            "--baseline '{}' has {} entries but none carry a recognizable finding schema",
-            path, total
-        ));
     }
 
     Baseline {
@@ -362,7 +374,7 @@ fn parse_report(
                 // The whole-document dry-run envelope has additional fields.
                 // Discovery JSONL uses the same shape as scan JSONL here and
                 // is rejected by `load` using its metadata mode.
-                _ if map.len() == 1 && map.contains_key("meta") => {
+                None if map.len() == 1 && map.contains_key("meta") => {
                     Ok((map.remove("meta"), Vec::new()))
                 }
                 _ => Err("top-level object has no `findings` array".to_string()),

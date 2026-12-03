@@ -53,7 +53,10 @@ fn report(findings: &[Result]) -> String {
         .map(|r| r.to_json_value(false, false))
         .collect();
     serde_json::json!({
-        "meta": { "dalfox_version": env!("CARGO_PKG_VERSION") },
+        "meta": {
+            "dalfox_version": env!("CARGO_PKG_VERSION"),
+            "findings_count": findings.len(),
+        },
         "findings": values,
     })
     .to_string()
@@ -261,6 +264,7 @@ fn a_malformed_report_disables_the_diff() {
         ("garbage.json", "not json at all {{{"),
         ("empty-file.json", "   \n  "),
         ("no-findings.json", "{\"scanned\":true,\"targets\":[]}"),
+        ("null-findings.json", "{\"meta\":{},\"findings\":null}"),
         // A --dry-run envelope carries a `meta` but describes a plan, not
         // findings; reading it as an empty backlog would be wrong.
         (
@@ -274,6 +278,72 @@ fn a_malformed_report_disables_the_diff() {
         let _ = std::fs::remove_file(&path);
         assert!(!bl.is_active(), "{} should have been rejected", name);
         assert!(bl.keys.is_empty());
+    }
+}
+
+#[test]
+fn baseline_rejects_a_findings_count_that_disagrees_with_the_rows() {
+    let row = r#"{"type":"I","data":"https://example.test/","param":"component"}"#;
+    for (name, body) in [
+        (
+            "missing-all.jsonl",
+            r#"{"meta":{"findings_count":1}}"#.to_string(),
+        ),
+        (
+            "missing-last.jsonl",
+            format!("{{\"meta\":{{\"findings_count\":2}}}}\n{row}\n"),
+        ),
+        (
+            "extra-row.json",
+            format!("{{\"meta\":{{\"findings_count\":0}},\"findings\":[{row}]}}"),
+        ),
+        (
+            "invalid-count.json",
+            format!("{{\"meta\":{{\"findings_count\":\"1\"}},\"findings\":[{row}]}}"),
+        ),
+    ] {
+        let path = tmp(name, &body);
+        let baseline = load(path.to_str().unwrap(), BASELINE_MODE_FILTER);
+        std::fs::remove_file(path).unwrap();
+
+        assert!(
+            baseline
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains("findings_count")),
+            "{name}: {:?}",
+            baseline.warning
+        );
+        assert!(baseline.keys.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn baseline_rejects_invalid_rows_even_when_it_has_a_valid_finding() {
+    let row = r#"{"type":"I","data":"https://example.test/","param":"component"}"#;
+    for (name, body) in [
+        (
+            "mixed.json",
+            format!("{{\"meta\":{{\"findings_count\":2}},\"findings\":[{row},{{}}]}}"),
+        ),
+        (
+            "mixed.jsonl",
+            format!("{{\"meta\":{{\"findings_count\":2}}}}\n{row}\n{{\"data\":42}}\n"),
+        ),
+    ] {
+        let path = tmp(name, &body);
+        let baseline = load(path.to_str().unwrap(), BASELINE_MODE_FILTER);
+        std::fs::remove_file(path).unwrap();
+
+        assert!(
+            baseline
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains("finding entry 2")),
+            "{name}: {:?}",
+            baseline.warning
+        );
+        assert!(baseline.keys.is_empty(), "{name}");
     }
 }
 
