@@ -347,6 +347,15 @@ struct Record {
     at: String,
 }
 
+/// The current local time as RFC 3339 with its UTC offset, for the `created`
+/// and `at` fields (`2026-12-03T14:05:09.5+05:30`).
+fn now_rfc3339() -> String {
+    let now = jiff::ZonedDateTime::now();
+    now.timestamp()
+        .display_with_offset(now.offset())
+        .to_string()
+}
+
 /// What reading an existing state file produced.
 struct Loaded {
     completed: HashSet<TargetIdentity>,
@@ -673,7 +682,7 @@ impl StateFile {
                 dalfox_state: STATE_FORMAT_VERSION,
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 config_hash: hash,
-                created: chrono::Local::now().to_rfc3339(),
+                created: now_rfc3339(),
             };
             let line = serde_json::to_string(&header)
                 .map_err(|e| format!("--state-file header could not be encoded: {}", e))?;
@@ -789,7 +798,7 @@ impl StateFile {
             method: identity.method.clone(),
             request_hash: identity.request_hash.clone(),
             outcome: outcome.as_str().to_string(),
-            at: chrono::Local::now().to_rfc3339(),
+            at: now_rfc3339(),
         };
         let Ok(line) = serde_json::to_string(&record) else {
             return;

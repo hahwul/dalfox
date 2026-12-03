@@ -45,7 +45,7 @@ macro_rules! dbg_log {
 pub fn log_prefix(color: &str, label: &str) -> String {
     format!(
         "\x1b[90m{}\x1b[0m \x1b[{color}m{label}\x1b[0m",
-        chrono::Local::now().format("%-I:%M%p")
+        jiff::ZonedDateTime::now().strftime("%-I:%M%p")
     )
 }
 

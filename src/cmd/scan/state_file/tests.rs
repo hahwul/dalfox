@@ -840,3 +840,17 @@ fn target_identity_ignores_rotated_cookie_header_values() {
     };
     assert_eq!(identity("a"), identity("b"));
 }
+
+/// `created` and `at` stay RFC 3339 with a numeric UTC offset, the form
+/// chrono's `to_rfc3339` wrote: no `Z` and no bracketed time zone name.
+#[test]
+fn now_rfc3339_writes_a_timestamp_with_its_offset() {
+    let at = now_rfc3339();
+    assert!(at.parse::<jiff::Timestamp>().is_ok(), "{at}");
+    assert!(!at.contains('['), "{at}");
+    let offset = at.as_bytes()[at.len() - 6..].to_vec();
+    assert!(
+        matches!(offset[0], b'+' | b'-') && offset[3] == b':',
+        "{at}"
+    );
+}

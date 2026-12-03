@@ -844,7 +844,7 @@ pub(crate) fn lift_cookie_headers(
 
 /// Current unix time in milliseconds (UTC).
 pub(crate) fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    jiff::Timestamp::now().as_millisecond()
 }
 
 /// Parse a lowercase status string back into `JobStatus`. Returns `None` for

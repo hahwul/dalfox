@@ -196,7 +196,9 @@ pub(crate) fn open_log_file(path: &str) -> std::io::Result<std::fs::File> {
 pub(crate) fn log(state: &AppState, level: &str, message: &str) {
     let message = crate::utils::log::sanitize_log_message(message);
     let message = message.as_ref();
-    let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let ts = jiff::ZonedDateTime::now()
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string();
     let (color, lvl) = match level {
         "INF" => ("\x1b[36m", "INF"),
         "WRN" => ("\x1b[33m", "WRN"),

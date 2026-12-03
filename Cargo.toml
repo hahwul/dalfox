@@ -47,7 +47,7 @@ console = "0.16"
 unicode-segmentation = "1"
 urlencoding = "2.1"
 base64 = "0.23"
-chrono = "0.4"
+jiff = "1"
 toml = "1"
 # YAML for `-i openapi` specs. serde_yaml is deprecated (and serde_yml is an
 # unmaintained shim); serde-saphyr is pure Rust (keeps the static binary),
@@ -64,7 +64,10 @@ sha2 = "0.11"
 hex = "0.4"
 regex = "1"
 same-file = "1"
-rmcp = { version = "3.0.1", features = ["server", "macros"] }
+# rmcp's default `chrono` feature is left off: it pulls in chrono, which is
+# unmaintained (RUSTSEC-2026-0543), only for `Annotations` setters dalfox
+# doesn't call.
+rmcp = { version = "3.12", default-features = false, features = ["base64", "server", "macros"] }
 schemars = { version = "1", features = ["derive"] }
 oxc_parser = "0.133.0"
 oxc_ast = "0.133.0"
