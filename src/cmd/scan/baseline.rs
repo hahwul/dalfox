@@ -193,7 +193,9 @@ fn identity_path<'a>(id: &FindingIdentity<'a>) -> Cow<'a, str> {
 /// is what distinguishes two AST findings that share a parameter label. Every
 /// other producer gets its detection method, which is constant per finding.
 fn evidence_family(evidence: &str, detection_method: &str) -> String {
-    if let Some((_, rest)) = evidence.split_once("(Source: ")
+    // Older reports may omit the method, so allow their existing evidence format.
+    if matches!(detection_method, "ast" | "")
+        && let Some((_, rest)) = evidence.split_once("(Source: ")
         && let Some((source, tail)) = rest.split_once(", Sink: ")
     {
         let sink = tail

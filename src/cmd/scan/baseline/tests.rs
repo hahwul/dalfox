@@ -264,6 +264,20 @@ fn ast_evidence_family_ignores_the_external_script_url() {
     );
 }
 
+#[test]
+fn non_ast_findings_ignore_source_and_sink_text() {
+    let mut reflected = Result::builder(FindingType::Verified)
+        .data("https://example.test/items")
+        .param("q")
+        .method("GET")
+        .evidence("Page text (Source: example, Sink: text)")
+        .build();
+    let verified = reflected.clone();
+    reflected.detection_method = FindingMethod::Reflection;
+
+    assert_ne!(key_for_result(&reflected), key_for_result(&verified));
+}
+
 // ------------------------------------------------------------------- loading
 
 #[test]
