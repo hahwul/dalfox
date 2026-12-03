@@ -16,6 +16,7 @@
 
 use crate::scanning::result::Result;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::args::BASELINE_MODE_ANNOTATE;
@@ -67,8 +68,8 @@ impl Baseline {
 
 /// The fields a finding's identity is derived from.
 ///
-/// Named rather than positional: [`finding_key`] used to take these as nine
-/// consecutive `&str` parameters, so any two could be swapped and still
+/// Named rather than positional: [`finding_key`] used to take consecutive
+/// `&str` parameters, so any two could be swapped and still
 /// compile. That is not a cosmetic risk here. The key is derived on two
 /// independent paths — from a live [`Result`] and from a loaded
 /// [`BaselineFinding`], whose field declaration orders differ — and both must
@@ -77,6 +78,7 @@ impl Baseline {
 /// is suppressed: the silent false-clean this module exists to avoid.
 struct FindingIdentity<'a> {
     data: &'a str,
+    method: &'a str,
     param: &'a str,
     location: &'a str,
     inject_type: &'a str,
@@ -96,7 +98,7 @@ struct FindingIdentity<'a> {
 /// does not read as a new finding.
 ///
 /// Included:
-///   - **host + path** via [`identity_path`],
+///   - **host + path** via [`identity_path`] and the **HTTP method**,
 ///   - **parameter name** and its **wire location** (a `q` in the query and a
 ///     `q` in a cookie are different findings),
 ///   - **injection context** (`inject_type`) and **CWE**,
@@ -110,12 +112,13 @@ struct FindingIdentity<'a> {
 fn finding_key(id: FindingIdentity<'_>) -> String {
     use std::fmt::Write as _;
 
-    let path = identity_path(id.data, id.location, id.payload);
+    let path = identity_path(&id);
     let family = evidence_family(id.evidence, id.detection_method);
     let mut key = String::new();
     // A field can contain a delimiter, so encode its byte length before its value.
     for field in [
-        &path,
+        path.as_ref(),
+        id.method,
         id.param,
         id.location,
         id.inject_type,
@@ -131,6 +134,7 @@ fn finding_key(id: FindingIdentity<'_>) -> String {
 pub(crate) fn key_for_result(r: &Result) -> String {
     finding_key(FindingIdentity {
         data: &r.data,
+        method: &r.method,
         param: &r.param,
         location: &r.location,
         inject_type: &r.inject_type,
@@ -142,54 +146,43 @@ pub(crate) fn key_for_result(r: &Result) -> String {
     })
 }
 
-/// The payload-invariant part of a finding URL: scheme + host + path, with the
-/// query and fragment dropped and a payload-carrying trailing path segment
-/// replaced by `*`.
-///
-/// Deliberately **not** `utils::target_identity_key` (the SARIF fingerprint
-/// helper), which drops the whole last path segment for any URL without a
-/// query. That is fine as the *containment* test it was written for, but as an
-/// *identity* key it collapses sibling endpoints: a header/cookie/body finding
-/// on `/api/v1/users` and one on `/api/v1/orders` would hash the same, and
-/// under `filter` mode the second would be suppressed as already-known — a
-/// silent false-clean, the one failure mode a gate must not have.
-///
-/// The trailing segment is only dropped when the payload actually lives there:
-///   - `location == "Path"` — path-parameter injection replaces a segment,
-///   - or the segment decodes to something containing the payload, which is how
-///     `build_dom_xss_poc_url` renders a `location.pathname` DOM finding.
-///
-/// Anything we can't prove is payload-carrying keeps its full path. That errs
-/// toward reporting a known finding as new (noise) rather than hiding a new one
-/// (a missed vulnerability), which is the right direction for a CI gate.
-fn identity_path(data: &str, location: &str, payload: &str) -> String {
-    let no_fragment = data.split('#').next().unwrap_or(data);
-    let path = no_fragment.split('?').next().unwrap_or(no_fragment);
-
-    let Some(slash) = path.rfind('/') else {
-        return path.to_string();
+/// Keep the route and mask only the path segment that carried the captured value.
+fn identity_path<'a>(id: &FindingIdentity<'a>) -> Cow<'a, str> {
+    let endpoint = id.data.split(['?', '#']).next().unwrap_or_default();
+    let path_index = if matches!(id.location, "Path" | "") {
+        id.param
+            .strip_prefix("path_segment_")
+            .and_then(|index| index.parse::<usize>().ok())
+    } else {
+        None
     };
-    let (parent, last) = path.split_at(slash + 1);
-    if last.is_empty() {
-        return path.to_string();
+    let ast = id.detection_method == "ast";
+    if (path_index.is_some() || id.location == "Path" || ast)
+        && let Ok(url) = url::Url::parse(endpoint)
+    {
+        let path = url.path();
+        let origin = &url[..url::Position::BeforePath];
+        if let Some(index) = path_index
+            && let Some(path) =
+                crate::scanning::url_inject::replace_nonempty_path_segment(path, index, "*")
+        {
+            return Cow::Owned(format!("{origin}{path}"));
+        }
+        if let Some((parent, last)) = path.rsplit_once('/')
+            && !last.is_empty()
+        {
+            // Older Path records may lack an index. DOM pathname records
+            // identify their appended value using the saved capture.
+            let legacy_path = id.location == "Path" && path_index.is_none();
+            let ast_value = ast
+                && !id.payload.is_empty()
+                && urlencoding::decode(last).is_ok_and(|value| value == id.payload);
+            if legacy_path || ast_value {
+                return Cow::Owned(format!("{origin}{parent}/*"));
+            }
+        }
     }
-
-    if location == "Path" || segment_carries_payload(last, payload) {
-        return format!("{}*", parent);
-    }
-    path.to_string()
-}
-
-/// Whether a path segment holds the payload — directly, or percent-encoded as
-/// the `url` crate writes it when a DOM-XSS POC pushes the payload onto the path.
-fn segment_carries_payload(segment: &str, payload: &str) -> bool {
-    if payload.is_empty() {
-        return false;
-    }
-    segment.contains(payload)
-        || urlencoding::decode(segment)
-            .map(|d| d.contains(payload))
-            .unwrap_or(false)
+    Cow::Borrowed(endpoint)
 }
 
 /// Reduce an evidence string to the part that is stable across runs.
@@ -200,10 +193,17 @@ fn segment_carries_payload(segment: &str, payload: &str) -> bool {
 /// is what distinguishes two AST findings that share a parameter label. Every
 /// other producer gets its detection method, which is constant per finding.
 fn evidence_family(evidence: &str, detection_method: &str) -> String {
-    if let Some((_, rest)) = evidence.split_once("(Source: ")
+    // Older reports may omit the method, so allow their existing evidence format.
+    if matches!(detection_method, "ast" | "")
+        && let Some((_, rest)) = evidence.split_once("(Source: ")
         && let Some((source, tail)) = rest.split_once(", Sink: ")
     {
-        let sink = tail.strip_suffix(')').unwrap_or(tail);
+        let sink = tail
+            .strip_suffix(']')
+            .and_then(|tail| tail.rsplit_once(") [script: "))
+            .map(|(sink, _)| sink)
+            .or_else(|| tail.strip_suffix(')'))
+            .unwrap_or(tail);
         return format!("src={};sink={}", source.trim(), sink.trim());
     }
     detection_method.to_string()
@@ -220,6 +220,8 @@ struct BaselineFinding {
     inject_type: String,
     #[serde(default)]
     data: String,
+    #[serde(default)]
+    method: String,
     #[serde(default)]
     param: String,
     #[serde(default)]
@@ -322,6 +324,7 @@ pub(crate) fn load(path: &str, mode: &str) -> Baseline {
         };
         keys.insert(finding_key(FindingIdentity {
             data: &f.data,
+            method: &f.method,
             param: &f.param,
             location: &f.location,
             inject_type: &f.inject_type,

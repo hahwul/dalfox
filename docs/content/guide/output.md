@@ -270,9 +270,9 @@ There is no separate baseline writer. An ordinary `-f json -o` (or `-f jsonl -o`
 
 Findings are matched on a fingerprint built from the vulnerability's identity, not from the run that surfaced it:
 
-**Included:** host + path · parameter name · parameter location (query / header / cookie / body / path) · injection context · CWE · finding tier · evidence family (the `Source → Sink` pair for DOM findings).
+**Included:** host + path · HTTP method · parameter name · parameter location (query / header / cookie / body / path) · injection context · CWE · finding tier · evidence family (the `Source → Sink` pair for DOM findings).
 
-**Excluded:** the payload and the query string it lands in, payload ordering, AST line/column numbers, timestamps, request/response captures.
+**Excluded:** the payload and the query string it lands in, payload ordering, AST line and column numbers, external script URLs in AST evidence, timestamps, and request and response captures. For an indexed path parameter, comparison masks the recorded segment and retains the rest of the path.
 
 So re-running the same scan matches cleanly even though every run embeds a different payload, and a bundler that shifts `app.js` line numbers does not bring back a triaged DOM finding. The tier is part of the fingerprint, so a finding that was `R` last week and is `V` today is reported as new. That escalation is what a gate should catch.
 
