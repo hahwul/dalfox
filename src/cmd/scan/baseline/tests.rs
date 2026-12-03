@@ -125,6 +125,62 @@ fn baseline_distinguishes_delimiters_in_adjacent_fields() {
 }
 
 #[test]
+fn baseline_does_not_hide_findings_from_another_http_method() {
+    let get = Result::builder(FindingType::Informational)
+        .data("https://example.test/items?q=example")
+        .param("q")
+        .method("GET")
+        .build();
+    let mut post = get.clone();
+    post.method = "POST".to_string();
+    let path = tmp("http-method.json", &report(std::slice::from_ref(&get)));
+    let baseline = load(path.to_str().unwrap(), BASELINE_MODE_FILTER);
+    std::fs::remove_file(path).unwrap();
+    let mut results = vec![get, post];
+
+    let meta = apply_baseline(&mut results, Some(&baseline)).unwrap();
+
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].method, "POST");
+    assert_eq!(meta["new"], 1);
+    assert_eq!(meta["known"], 1);
+}
+
+#[test]
+fn baseline_normalizes_only_the_indexed_path_segment() {
+    let mut known = Result::builder(FindingType::Informational)
+        .data("https://example.test/api//value-a/orders/?q=1")
+        .param("path_segment_1")
+        .method("GET")
+        .build();
+    known.location = "Path".to_string();
+    let mut variant = known.clone();
+    variant.data = "https://example.test/api//value-b/orders/?q=2".to_string();
+    let mut other_route = known.clone();
+    other_route.data = "https://example.test/api//value-a/users/?q=1".to_string();
+    let path = tmp("indexed-path.json", &report(std::slice::from_ref(&known)));
+    let baseline = load(path.to_str().unwrap(), BASELINE_MODE_FILTER);
+    std::fs::remove_file(path).unwrap();
+
+    assert!(!baseline.is_new(&variant));
+    assert!(baseline.is_new(&other_route));
+}
+
+#[test]
+fn baseline_keeps_endpoint_text_that_happens_to_contain_a_captured_value() {
+    let mut known = Result::builder(FindingType::Informational)
+        .data("https://example.test/api/orders")
+        .param("example")
+        .payload("order")
+        .build();
+    known.location = "Header".to_string();
+    let mut other = known.clone();
+    other.data = "https://example.test/api/reorders".to_string();
+
+    assert_ne!(key_for_result(&known), key_for_result(&other));
+}
+
+#[test]
 fn key_ignores_the_payload_in_the_url() {
     // Two runs of the same scan embed different payloads in `data`. That is
     // the single most common source of scan-to-scan variation, and it must
@@ -189,6 +245,23 @@ fn evidence_family_keeps_a_parenthesized_sink_intact() {
         "ast",
     );
     assert_eq!(family, "src=location.hash;sink=document.write()");
+}
+
+#[test]
+fn ast_evidence_family_ignores_the_external_script_url() {
+    let evidence = |bundle| {
+        format!(
+            "u.js:1:1 - f (Source: location.hash, Sink: document.write()) [script: https://example.test/{bundle}]"
+        )
+    };
+    assert_eq!(
+        evidence_family(&evidence("main-build-1.js"), "ast"),
+        "src=location.hash;sink=document.write()"
+    );
+    assert_eq!(
+        evidence_family(&evidence("main-build-1.js"), "ast"),
+        evidence_family(&evidence("main-build-2.js"), "ast")
+    );
 }
 
 // ------------------------------------------------------------------- loading
@@ -516,11 +589,7 @@ fn a_disabled_baseline_changes_nothing_but_still_reports_itself() {
 
 #[test]
 fn sibling_endpoints_without_a_query_stay_distinct() {
-    // The SARIF fingerprint helper drops the whole last path segment for any
-    // query-less URL, which collapses `/api/v1/users` into `/api/v1/`. Reused
-    // as a baseline identity it would suppress a genuinely new finding on a
-    // sibling endpoint — a silent false-clean, the one failure a gate must not
-    // have. Every non-query wire location is affected.
+    // Retaining the full route lets the gate surface findings on sibling endpoints.
     for location in ["Header", "Cookie", "Body", "JsonBody", "Fragment", ""] {
         let mut a = finding(FindingType::Verified, "https://h/api/v1/users", "X-Fwd");
         a.location = location.to_string();
@@ -537,8 +606,7 @@ fn sibling_endpoints_without_a_query_stay_distinct() {
 
 #[test]
 fn path_injection_findings_still_ignore_the_injected_segment() {
-    // The flip side: a path parameter puts the payload IN the last segment, so
-    // that segment must not participate or every run reports it as new.
+    // A legacy Path record without an index uses the trailing segment.
     let mut a = finding(FindingType::Verified, "https://h/p/level1/%3Cimg%3E", "seg");
     a.location = "Path".to_string();
     let mut b = finding(FindingType::Verified, "https://h/p/level1/%3Csvg%3E", "seg");
