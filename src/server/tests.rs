@@ -4315,6 +4315,64 @@ async fn test_list_scans_rejects_unparseable_limit() {
 }
 
 #[tokio::test]
+async fn test_get_result_keeps_polling_while_cancelled_worker_drains() {
+    let state = make_state(None, None, false, false, "cb");
+    let scan_id = "cancelled-draining".to_string();
+    let lease = {
+        let mut job = Job::new_queued("https://example.test/".to_string());
+        let lease = job.issue_worker_lease();
+        assert!(job.start().is_some());
+        state.jobs.lock().await.insert(scan_id.clone(), job);
+        lease
+    };
+    let cancelled = cancel_scan_handler(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(scan_id.clone()),
+        Query(Map::new()),
+    )
+    .await
+    .into_response();
+    assert_eq!(cancelled.status(), StatusCode::OK);
+
+    let poll = || async {
+        let response = get_result_handler(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path(scan_id.clone()),
+            Query(Map::new()),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_str::<serde_json::Value>(&response_body_string(response).await).unwrap()
+    };
+    let draining = poll().await;
+    assert_eq!(draining["data"]["status"], "cancelled");
+    assert_eq!(
+        draining["data"]["progress"]["suggested_poll_interval_ms"],
+        1000
+    );
+    assert_eq!(draining["data"]["settled"], false);
+    assert!(draining["data"].get("results").is_none());
+
+    let finding = crate::scanning::result::Result::builder(
+        crate::scanning::result::FindingType::Informational,
+    )
+    .param("component")
+    .build()
+    .to_sanitized(false, false);
+    state.jobs.lock().await.get_mut(&scan_id).unwrap().results = Some(Arc::new(vec![finding]));
+    drop(lease);
+
+    let settled = poll().await;
+    assert_eq!(settled["data"]["status"], "cancelled");
+    assert_eq!(settled["data"]["settled"], true);
+    assert_eq!(settled["data"]["progress"]["suggested_poll_interval_ms"], 0);
+    assert_eq!(settled["data"]["results"][0]["param"], "component");
+}
+
+#[tokio::test]
 async fn test_get_result_exposes_progress_for_error_jobs() {
     // F10: an Error job still surfaces its progress block (params discovered
     // before the failure) plus error_message, with a terminal poll interval of

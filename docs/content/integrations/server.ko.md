@@ -215,6 +215,7 @@ curl -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" http://127.0.0.1:6664/scan
   "data": {
     "target": "https://target.app?q=test",
     "status": "running",
+    "settled": false,
     "progress": {
       "params_total": 12,
       "params_tested": 5,
@@ -238,7 +239,7 @@ curl -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" http://127.0.0.1:6664/scan
   페이지가 잘리면 `pagination`에 `truncated_by_size: true`와 `max_page_bytes`가 붙고
   `has_more`가 `true`가 됩니다. `has_more`가 `false`가 될 때까지 `offset + returned`부터
   이어서 읽으세요. `deep_scan`에서 `include_response`를 켠 결과는 이 크기에 이릅니다.
-- `results`는 스캔의 워커가 끝난 뒤에 나타납니다. `done` 스캔의 탐지 결과이거나,
+- `results`는 워커가 탐지 결과를 저장한 뒤에 나타납니다. `done` 스캔의 탐지 결과이거나,
   `error` / `cancelled` 스캔의 부분 탐지 결과입니다. 대상에 끝내 닿지 못했거나 시작
   전에 취소된 스캔에는 `results` 자체가 없습니다. 실행 중에 취소한 스캔은 곧바로
   `cancelled`로 보고되지만, `results`는 워커가 정리를 마친 뒤(몇 초 걸릴 수 있음)에야
@@ -247,6 +248,8 @@ curl -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" http://127.0.0.1:6664/scan
   잠정적입니다. 스캔이 끝날 때 같은 파라미터의 `V`가 이미 증명한 `R` 탐지 결과를 지우므로,
   최종 목록이 더 짧을 수 있습니다. 이렇게 조회할 때마다 목록 전체를 다시 만들므로, 상태만
   확인할 때가 아니라 결과가 필요할 때 쓰세요.
+- 스캔이 종료 상태에 도달하고 워커가 정리를 마치면 `settled`가 `true`가 됩니다.
+  워커가 웹훅을 보내는 동안에도 저장된 결과를 조회할 수 있습니다.
 - 스캔이 실패했거나, `scan_timeout`을 다 썼거나, 서버 종료로 취소됐다면(`SERVER_SHUTDOWN:`)
   `error_message`가 붙습니다.
 - 스캔이 아직 `queued`이면 `progress`는 없습니다.
@@ -254,7 +257,8 @@ curl -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" http://127.0.0.1:6664/scan
   `requests_sent`의 큰 비중을 차지한다면 스캔이 사실상 돌지 않은 것이므로, 탐지 결과
   0건을 "깨끗함"이 아니라 "스캔되지 않음"으로 읽으세요.
 - `suggested_poll_interval_ms`는 10%를 넘으면 `3000`에서 `2000`으로, 80%를 넘으면
-  `1000`으로 줄고, 스캔이 종료되면 `0`이 됩니다.
+  `1000`으로 줄어듭니다. 종료 상태의 워커가 정리 중이면 `1000`을 반환하며,
+  `settled`가 `true`가 되면 `0`을 반환합니다.
 
 ### 스캔 목록 조회
 

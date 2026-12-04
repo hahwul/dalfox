@@ -124,7 +124,11 @@ pub(crate) async fn get_result_handler(
         (Err(msg), _) | (_, Err(msg)) => return r.err(StatusCode::BAD_REQUEST, msg),
     };
 
-    let snapshot = || async { state.jobs.lock().await.get(&id).cloned() };
+    // Read the lease state under the same lock as the results snapshot.
+    let snapshot = || async {
+        let jobs = state.jobs.lock().await;
+        jobs.get(&id).map(|job| (job.clone(), job.is_settled()))
+    };
     let mut job = snapshot().await;
 
     // `?partial=1`: the findings so far, while the worker has not stored the
@@ -135,7 +139,8 @@ pub(crate) async fn get_result_handler(
     // shorter.
     let mut live = None;
     if parse_bool_query(&params, "partial")
-        && let Some(j) = job.as_ref().filter(|j| reads_partial(j))
+        && let Some((j, settled)) = job.as_ref()
+        && reads_partial(j, *settled)
     {
         let rendered = crate::job::runner::sanitize_results(
             &j.progress.live_results.lock().await,
@@ -146,12 +151,15 @@ pub(crate) async fn get_result_handler(
         // that still has none here was read before that — never the emptied
         // list presented as "nothing found so far".
         job = snapshot().await;
-        live = job.as_ref().is_some_and(reads_partial).then_some(rendered);
+        live = job
+            .as_ref()
+            .is_some_and(|(job, settled)| reads_partial(job, *settled))
+            .then_some(rendered);
     }
 
     match job {
-        Some(j) => {
-            let progress_data = j.progress_payload(0);
+        Some((j, settled)) => {
+            let progress_data = j.progress_payload(settled);
             let duration_ms = j.duration_ms();
             let all = live.as_deref().or(j.results.as_deref().map(Vec::as_slice));
             let (results, pagination) = match all {
@@ -165,6 +173,7 @@ pub(crate) async fn get_result_handler(
             let payload = ResultPayload {
                 target: j.target_url.clone(),
                 status: j.status.clone(),
+                settled,
                 partial: live.is_some(),
                 results,
                 pagination,
@@ -203,11 +212,11 @@ pub(crate) const MAX_RESULT_PAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Whether `?partial=1` has anything to add: a scan that started, whose worker
 /// is still running, and whose settled results are not stored yet. A queued
 /// job, and one that failed before scanning, never had findings to show.
-fn reads_partial(job: &Job) -> bool {
+fn reads_partial(job: &Job, settled: bool) -> bool {
     matches!(job.status, JobStatus::Running | JobStatus::Cancelled)
         && job.started_at_ms.is_some()
         && job.results.is_none()
-        && !job.is_settled()
+        && !settled
 }
 
 /// CORS preflight. No API key is checked — a browser never attaches one to a

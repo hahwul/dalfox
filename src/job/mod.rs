@@ -929,7 +929,7 @@ pub(crate) struct ProgressPayload {
     pub(crate) requests_failed: u64,
     pub(crate) findings_so_far: u64,
     pub(crate) estimated_completion_pct: u32,
-    /// Recommended delay (ms) before next poll; 0 when done/cancelled.
+    /// Recommended delay (ms) before next poll. Zero when the job is settled.
     pub(crate) suggested_poll_interval_ms: u64,
 }
 
@@ -1159,11 +1159,10 @@ impl Job {
     }
 
     /// Live progress plus completion/poll hints; `None` while still queued.
-    /// Error is included so an early infra failure still exposes the counters
-    /// gathered before it failed. `terminal_poll_ms` is the poll advice once
-    /// terminal: REST says 0, MCP keeps advising 1000 until the worker has
-    /// drained (`settled`), so a client can safely retry its delete.
-    pub(crate) fn progress_payload(&self, terminal_poll_ms: u64) -> Option<ProgressPayload> {
+    /// Error is included so an early infrastructure failure still exposes the
+    /// counters gathered before it failed. Sample `settled` with the snapshot
+    /// so polling continues until a terminal worker has released its lease.
+    pub(crate) fn progress_payload(&self, settled: bool) -> Option<ProgressPayload> {
         if self.status == JobStatus::Queued {
             return None;
         }
@@ -1182,9 +1181,9 @@ impl Job {
         };
         // Monotonically decreasing with progress: back off while there is
         // little to see, then poll faster as the scan nears the finish.
-        let suggested_poll_interval_ms = if self.is_terminal() {
-            terminal_poll_ms
-        } else if estimated_completion_pct > 80 {
+        let suggested_poll_interval_ms = if settled {
+            0
+        } else if self.is_terminal() || estimated_completion_pct > 80 {
             1000
         } else if estimated_completion_pct > 10 {
             2000
