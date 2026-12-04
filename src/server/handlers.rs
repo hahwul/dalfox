@@ -132,9 +132,7 @@ pub(crate) async fn get_result_handler(
     let mut job = snapshot().await;
 
     // `?partial=1`: the findings so far, while the worker has not stored the
-    // settled list yet. Opt-in because it renders the whole list on every
-    // poll, and because `results` has always meant "the worker finished" to a
-    // client that does not ask. Provisional: the scan's end-of-run collapse
+    // settled list yet. The scan's end-of-run collapse
     // (an `R` its own `V` proves) has not run yet, so the settled list can be
     // shorter.
     let mut live = None;
@@ -142,9 +140,12 @@ pub(crate) async fn get_result_handler(
         && let Some((j, settled)) = job.as_ref()
         && reads_partial(j, *settled)
     {
-        let rendered = crate::job::runner::sanitize_results(
+        let rendered = crate::job::runner::sanitize_results_page(
             &j.progress.live_results.lock().await,
             &j.result_view,
+            offset,
+            limit,
+            MAX_RESULT_PAGE_BYTES,
         );
         // Report it with a snapshot taken *after* the read. The worker empties
         // the live list only once the settled results are stored, so a job
@@ -161,20 +162,21 @@ pub(crate) async fn get_result_handler(
         Some((j, settled)) => {
             let progress_data = j.progress_payload(settled);
             let duration_ms = j.duration_ms();
-            let all = live.as_deref().or(j.results.as_deref().map(Vec::as_slice));
-            let (results, pagination) = match all {
-                Some(all) => {
-                    let (page, pagination) =
-                        crate::job::page_results(all, offset, limit, MAX_RESULT_PAGE_BYTES);
-                    (Some(&all[page]), Some(pagination))
-                }
-                None => (None, None),
+            let (live_results, live_pagination) = live.unzip();
+            let (results, pagination) = if let Some(page) = live_results.as_deref() {
+                (Some(page), live_pagination)
+            } else if let Some(all) = &j.results {
+                let (page, pagination) =
+                    crate::job::page_results(all, offset, limit, MAX_RESULT_PAGE_BYTES);
+                (Some(&all[page]), Some(pagination))
+            } else {
+                (None, None)
             };
             let payload = ResultPayload {
                 target: j.target_url.clone(),
                 status: j.status.clone(),
                 settled,
-                partial: live.is_some(),
+                partial: live_results.is_some(),
                 results,
                 pagination,
                 error_message: j.error_message.clone(),

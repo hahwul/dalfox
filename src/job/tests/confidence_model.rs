@@ -22,7 +22,8 @@ fn live_and_settled_views_map_and_rank_the_same_way_as_cli() {
         ..Default::default()
     };
     let view = ResultView::of(&args);
-    let results = runner::sanitize_results(&[low_ast, promoted, info], &view);
+    let raw = [low_ast, promoted, info];
+    let results = runner::sanitize_results(&raw, &view);
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].result_type, FindingType::Reflected);
     assert_eq!(results[0].severity, "Info");
@@ -38,6 +39,12 @@ fn live_and_settled_views_map_and_rank_the_same_way_as_cli() {
     assert!(results[0].request.is_none() && results[0].response.is_none());
     assert_eq!(results[1].result_type, FindingType::Informational);
     assert_eq!(results[1].severity, "Critical");
+    let (page, pagination) = runner::sanitize_results_page(&raw, &view, 1, 1, usize::MAX);
+    assert_eq!(
+        serde_json::to_value(&page).unwrap(),
+        serde_json::to_value(&results[1..]).unwrap()
+    );
+    assert_eq!(pagination["total"], 2);
 }
 
 #[test]

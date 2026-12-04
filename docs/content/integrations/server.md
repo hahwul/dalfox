@@ -254,8 +254,8 @@ Response (while running):
   response then carries `results` and `"partial": true` until the worker
   settles. The list is provisional: when the scan ends it drops an `R` finding
   that a `V` on the same parameter already proves, so the settled list can be
-  shorter. Each such poll renders the whole list again, so use it when you want
-  the findings, not on every status check. A scan
+  shorter. Each poll applies the current confidence filter and deduplication
+  before rendering the requested page. A scan
   that never reached the target, or was cancelled before it started, has no
   `results` at all. A scan cancelled while running reports `cancelled` at once
   but only gains `results` when the worker drains, which can take a few seconds.

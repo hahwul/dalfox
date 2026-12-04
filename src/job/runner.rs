@@ -77,28 +77,50 @@ pub(crate) fn hydrate_target(url: &str, args: &ScanArgs) -> Result<Target, Strin
     Ok(t)
 }
 
-/// Raw findings as a caller sees them: confidence filter, then the AST fold,
-/// then sanitizing. One function so a mid-scan read and the settled results
-/// cannot disagree about what a finding looks like.
-///
-/// By reference, so it can run under the accumulator's lock without copying
-/// the request/response bodies a caller did not ask for.
-pub(crate) fn sanitize_results(
-    raw: &[ScanResult],
-    view: &super::ResultView,
-) -> Vec<SanitizedResult> {
+/// Apply the confidence filter and AST fold before selecting any page.
+fn visible_results<'a>(raw: &'a [ScanResult], view: &super::ResultView) -> Vec<&'a ScanResult> {
     let kept: Vec<&ScanResult> = raw
         .iter()
         .filter(|r| !r.below_min_confidence(view.min_confidence.as_deref()))
         .collect();
     crate::cmd::scan::dedupe_ast_results_for_model(kept, view.tier_model.as_deref())
+}
+
+fn sanitize_finding(finding: &ScanResult, view: &super::ResultView) -> SanitizedResult {
+    let mut sanitized = finding.to_sanitized(view.include_request, view.include_response);
+    sanitized.apply_tier_model(view.tier_model.as_deref());
+    sanitized
+}
+
+pub(super) fn sanitize_results(
+    raw: &[ScanResult],
+    view: &super::ResultView,
+) -> Vec<SanitizedResult> {
+    visible_results(raw, view)
         .into_iter()
-        .map(|r| {
-            let mut r = r.to_sanitized(view.include_request, view.include_response);
-            r.apply_tier_model(view.tier_model.as_deref());
-            r
-        })
+        .map(|finding| sanitize_finding(finding, view))
         .collect()
+}
+
+/// Render a live page without cloning findings outside the requested range.
+pub(crate) fn sanitize_results_page(
+    raw: &[ScanResult],
+    view: &super::ResultView,
+    offset: usize,
+    limit: usize,
+    max_page_bytes: usize,
+) -> (Vec<SanitizedResult>, serde_json::Value) {
+    let visible = visible_results(raw, view);
+    let mut page = Vec::new();
+    let (_, pagination) = super::page_results_from(
+        visible.len(),
+        offset,
+        limit,
+        max_page_bytes,
+        |index| sanitize_finding(visible[index], view),
+        |finding| page.push(finding),
+    );
+    (page, pagination)
 }
 
 /// What a finished scan left behind, for the caller to record in its own job
