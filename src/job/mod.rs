@@ -9,8 +9,9 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -971,6 +972,8 @@ pub(crate) struct Job {
     pub started_at_ms: Option<i64>,
     /// Unix ms when the scan reached a terminal state (done/error/cancelled).
     pub finished_at_ms: Option<i64>,
+    /// Monotonic time of the same transition, for retention and drain checks.
+    finished_at: Option<Instant>,
     /// Liveness handle for the worker that owns this job, if one was spawned.
     ///
     /// Held as a `Weak` so the job record never keeps the worker's side alive
@@ -1021,6 +1024,7 @@ impl Job {
             queued_at_ms: now_ms(),
             started_at_ms: None,
             finished_at_ms: None,
+            finished_at: None,
             worker_lease: None,
         }
     }
@@ -1089,11 +1093,26 @@ impl Job {
         if !self.is_terminal() {
             return false;
         }
-        let since = self
-            .finished_at_ms
-            .or(self.started_at_ms)
-            .unwrap_or(self.queued_at_ms);
-        now_ms() - since > WORKER_DRAIN_GRACE_SECS * 1000
+        let age = self
+            .finished_at
+            .map(|finished| finished.elapsed())
+            .unwrap_or_else(|| {
+                let since = self
+                    .finished_at_ms
+                    .or(self.started_at_ms)
+                    .unwrap_or(self.queued_at_ms);
+                wall_clock_age(now_ms(), since)
+            });
+        age > Duration::from_secs(WORKER_DRAIN_GRACE_SECS as u64)
+    }
+
+    fn finished_age_at(&self, now: Instant, wall_now: i64) -> Option<Duration> {
+        self.finished_at
+            .map(|finished| now.saturating_duration_since(finished))
+            .or_else(|| {
+                self.finished_at_ms
+                    .map(|finished| wall_clock_age(wall_now, finished))
+            })
     }
 
     /// Whether this job still occupies a concurrency slot.
@@ -1148,7 +1167,7 @@ impl Job {
         }
         self.status = JobStatus::Error;
         self.error_message = Some(msg);
-        self.finished_at_ms.get_or_insert_with(now_ms);
+        self.mark_finished();
         true
     }
 
@@ -1162,8 +1181,13 @@ impl Job {
             return false;
         }
         self.status = JobStatus::Cancelled;
-        self.finished_at_ms.get_or_insert_with(now_ms);
+        self.mark_finished();
         true
+    }
+
+    fn mark_finished(&mut self) {
+        self.finished_at_ms.get_or_insert_with(now_ms);
+        self.finished_at.get_or_insert_with(Instant::now);
     }
 
     /// Live progress plus completion/poll hints; `None` while still queued.
@@ -1210,23 +1234,21 @@ impl Job {
     }
 }
 
-/// Remove terminal jobs whose `finished_at_ms` is older than `retention_secs`
-/// seconds ago. The caller is expected to hold the jobs map's lock.
+fn wall_clock_age(now_ms: i64, recorded_ms: i64) -> Duration {
+    Duration::from_millis(now_ms.saturating_sub(recorded_ms).max(0) as u64)
+}
+
+/// Remove evictable jobs that went terminal more than `retention_secs` ago.
+/// The caller is expected to hold the jobs map's lock.
 pub(crate) fn purge_expired_jobs(jobs: &mut HashMap<String, Job>, retention_secs: i64) {
-    let cutoff = now_ms() - retention_secs * 1000;
+    let retention = Duration::from_secs(retention_secs.max(0) as u64);
+    let now = Instant::now();
+    let wall_now = now_ms();
     jobs.retain(|_, job| {
-        // A cancelled job is stamped terminal (status + finished_at_ms) the
-        // moment the user asks, while its worker keeps draining. Retention must
-        // not collect it out from under that worker — see `Job::is_evictable`.
-        // Bounded by `WORKER_DRAIN_GRACE_SECS` so a wedged worker cannot pin the
-        // entry (and its concurrency slot) forever.
-        if job.worker_alive() && !job.drain_window_expired() {
-            return true;
-        }
-        match job.finished_at_ms {
-            Some(finished) => finished >= cutoff,
-            None => true,
-        }
+        !job.is_evictable()
+            || job
+                .finished_age_at(now, wall_now)
+                .is_none_or(|age| age <= retention)
     });
 }
 
@@ -1250,14 +1272,20 @@ pub(crate) fn enforce_retention_cap(jobs: &mut HashMap<String, Job>, cap: usize)
     if cap == 0 || jobs.len() <= cap {
         return;
     }
-    let mut finished: Vec<(String, i64)> = jobs
+    let now = Instant::now();
+    let wall_now = now_ms();
+    let mut finished: Vec<_> = jobs
         .iter()
         .filter(|(_, job)| job.is_evictable())
-        .map(|(id, job)| (id.clone(), job.finished_at_ms.unwrap_or(job.queued_at_ms)))
+        .map(|(id, job)| {
+            let age = job
+                .finished_age_at(now, wall_now)
+                .unwrap_or_else(|| wall_clock_age(wall_now, job.queued_at_ms));
+            (id.clone(), age)
+        })
         .collect();
-    // Oldest first, then by id so two jobs finishing in the same millisecond
-    // evict deterministically rather than in HashMap iteration order.
-    finished.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    // Oldest first. Break ties by id for deterministic eviction.
+    finished.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let mut excess = jobs.len() - cap;
     for (id, _) in finished {
@@ -1316,9 +1344,13 @@ pub(crate) const MAX_CONCURRENT_PREFLIGHT: usize = 32;
 /// [`PURGE_MIN_INTERVAL_MS`], and (CAS) for only one of several concurrent
 /// callers.
 pub(crate) fn purge_due(last_purge_ms: &AtomicI64) -> bool {
-    let now = now_ms();
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    // Reserve zero for "no sweep yet", so the first request always sweeps.
+    let now = i64::try_from(EPOCH.get_or_init(Instant::now).elapsed().as_millis())
+        .unwrap_or(i64::MAX)
+        .saturating_add(1);
     let last = last_purge_ms.load(Ordering::Relaxed);
-    now - last >= PURGE_MIN_INTERVAL_MS
+    (last == 0 || now.saturating_sub(last) >= PURGE_MIN_INTERVAL_MS)
         && last_purge_ms
             .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()

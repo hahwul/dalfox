@@ -268,9 +268,8 @@ impl ScanRun {
             }
             _ => {}
         }
-        // An earlier finished_at_ms (set at cancel time) is kept: it records
-        // when the user asked to stop, not when the task noticed.
-        job.finished_at_ms.get_or_insert_with(super::now_ms);
+        // Keep the timestamps of an earlier cancellation.
+        job.mark_finished();
         job.status.clone()
     }
 }
