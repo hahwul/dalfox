@@ -700,12 +700,13 @@ fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
 /// to skip — modern servers send IMF-fixdate.
 fn parse_http_date_retry_ms(s: &str) -> Option<u64> {
     // Drop the leading weekday ("Wed, ") and parse the rest without `%a`:
-    // chrono rejects an IMF-fixdate whose weekday is inconsistent with the date,
+    // `%a` rejects an IMF-fixdate whose weekday is inconsistent with the date,
     // but a `Retry-After` hint shouldn't be discarded over a server's weekday
     // typo — the date/time is what matters.
     let date_part = s.split_once(", ").map(|(_, rest)| rest).unwrap_or(s);
-    let dt = chrono::NaiveDateTime::parse_from_str(date_part, "%d %b %Y %H:%M:%S GMT").ok()?;
-    let delta_ms = (dt.and_utc() - chrono::Utc::now()).num_milliseconds();
+    let dt = jiff::civil::DateTime::strptime("%d %b %Y %H:%M:%S GMT", date_part).ok()?;
+    let at = jiff::tz::TimeZone::UTC.to_timestamp(dt).ok()?;
+    let delta_ms = at.as_millisecond() - jiff::Timestamp::now().as_millisecond();
     Some(delta_ms.max(0) as u64)
 }
 

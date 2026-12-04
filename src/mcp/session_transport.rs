@@ -17,6 +17,7 @@ use super::DalfoxMcp;
 
 const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const OUTPUT_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+const DRAIN_DEADLINE_MESSAGE: &str = "MCP stdout did not close within the drain deadline";
 
 pub(super) struct SessionTransport<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> {
     io: AsyncRwTransport<RoleServer, SessionInput<R>, SessionOutput<W>>,
@@ -66,7 +67,15 @@ where
         &mut self,
         message: TxJsonRpcMessage<RoleServer>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
-        self.io.send(message)
+        // Armed before the first poll, so a send dropped before it ever runs
+        // is reported as well.
+        let unfinished = UnfinishedSend(Some(self.errors.clone()));
+        let send = self.io.send(message);
+        async move {
+            let result = send.await;
+            unfinished.finish();
+            result
+        }
     }
 
     async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleServer>> {
@@ -87,18 +96,42 @@ where
 
     async fn close(&mut self) -> Result<(), Self::Error> {
         self.session.disconnect();
-        // rmcp already gave responses time to drain. Closing the writer
-        // still waits for its lock, which a slow but active write can hold
-        // past that drain without ever hitting the per-write stall timeout.
+        // rmcp already gave responses time to drain, and aborts the sends
+        // still running before it closes (`UnfinishedSend` reports those).
+        // Closing the writer still waits for its lock, so keep a bound on it
+        // in case anything else holds the lock past that drain.
         tokio::time::timeout(OUTPUT_CLOSE_TIMEOUT, self.io.close())
             .await
             .unwrap_or_else(|_| {
                 Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "MCP stdout did not close within the drain deadline",
+                    DRAIN_DEADLINE_MESSAGE,
                 ))
             })
             .map_err(|error| record_transport_error(&self.errors, error))
+    }
+}
+
+/// Reports a message whose send was dropped before it finished. Since rmcp
+/// 3.12, a reply still being written when the shutdown drain times out is
+/// aborted rather than left holding the writer, so `close` succeeds and the
+/// cut-off reply would otherwise go unreported.
+struct UnfinishedSend(Option<watch::Sender<Option<Arc<io::Error>>>>);
+
+impl UnfinishedSend {
+    fn finish(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for UnfinishedSend {
+    fn drop(&mut self) {
+        if let Some(errors) = self.0.take() {
+            record_transport_error(
+                &errors,
+                io::Error::new(io::ErrorKind::TimedOut, DRAIN_DEADLINE_MESSAGE),
+            );
+        }
     }
 }
 

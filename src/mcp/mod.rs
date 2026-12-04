@@ -118,7 +118,7 @@ impl DalfoxMcp {
         // URLs, error/panic strings), and a raw CR/LF would let a submitter
         // forge a fabricated `[ts] [LVL] ...` line on the operator's console.
         let msg = crate::utils::log::sanitize_log_message(msg);
-        let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let ts = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S");
         // Through `emit`, which neither panics nor blocks when the client has
         // closed or stopped draining stderr.
         crate::utils::term::emit(true, format!("[{}] [{}] {}\n", ts, level, msg));
