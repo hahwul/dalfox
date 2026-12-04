@@ -1422,7 +1422,25 @@ pub(crate) fn page_results(
     limit: usize,
     max_page_bytes: usize,
 ) -> (std::ops::Range<usize>, serde_json::Value) {
-    let total = all.len();
+    page_results_from(
+        all.len(),
+        offset,
+        limit,
+        max_page_bytes,
+        |index| &all[index],
+        |_| {},
+    )
+}
+
+/// Select a page while constructing candidate findings on demand.
+fn page_results_from<T: std::borrow::Borrow<SanitizedResult>>(
+    total: usize,
+    offset: usize,
+    limit: usize,
+    max_page_bytes: usize,
+    mut result_at: impl FnMut(usize) -> T,
+    mut keep: impl FnMut(T),
+) -> (std::ops::Range<usize>, serde_json::Value) {
     let start = offset.min(total);
     let requested_end = if limit == 0 {
         total
@@ -1433,9 +1451,10 @@ pub(crate) fn page_results(
     // Count the JSON array's brackets and separators as well as each finding.
     let mut used = 2usize;
     let mut end = start;
-    for r in &all[start..requested_end] {
+    for index in start..requested_end {
+        let result = result_at(index);
         let mut bytes = JsonByteCount(usize::from(end > start));
-        let bytes = match serde_json::to_writer(&mut bytes, r) {
+        let bytes = match serde_json::to_writer(&mut bytes, result.borrow()) {
             Ok(()) => bytes.0,
             // `SanitizedResult` has no serialization failure mode today — no
             // non-string map keys, no non-finite floats. Should one ever
@@ -1450,6 +1469,7 @@ pub(crate) fn page_results(
             break;
         }
         used = used.saturating_add(bytes);
+        keep(result);
         end += 1;
     }
 
