@@ -1393,6 +1393,20 @@ pub(crate) fn scan_list_json(
     })
 }
 
+/// Count the encoded bytes without holding a copy of the JSON.
+struct JsonByteCount(usize);
+
+impl std::io::Write for JsonByteCount {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Page a finding list by `(offset, limit)` and a byte budget: the range to
 /// serve and the `pagination` descriptor a client continues from. Shared by
 /// MCP `get_results_dalfox` and REST `GET /scan/{id}`.
@@ -1417,15 +1431,13 @@ pub(crate) fn page_results(
         start.saturating_add(limit).min(total)
     };
 
-    // Trim the page to the byte budget. Measured by serializing each candidate
-    // rather than estimating from its string fields: the exact number can't
-    // drift when a field is added to `SanitizedResult`, and the work is bounded
-    // by the budget itself (one extra pass over at most `max_page_bytes`).
-    let mut used = 0usize;
+    // Count the JSON array's brackets and separators as well as each finding.
+    let mut used = 2usize;
     let mut end = start;
     for r in &all[start..requested_end] {
-        let bytes = match serde_json::to_vec(r) {
-            Ok(v) => v.len(),
+        let mut bytes = JsonByteCount(usize::from(end > start));
+        let bytes = match serde_json::to_writer(&mut bytes, r) {
+            Ok(()) => bytes.0,
             // `SanitizedResult` has no serialization failure mode today — no
             // non-string map keys, no non-finite floats. Should one ever
             // appear, charge the whole budget rather than counting the finding

@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn page_results_counts_the_complete_json_array() {
+    use crate::scanning::result::{FindingType, Result};
+
+    let finding = Result::builder(FindingType::Informational)
+        .evidence("quotes: \"a\"\nnon-ASCII: 한글")
+        .build()
+        .to_sanitized(false, false);
+    let findings = vec![finding.clone(), finding];
+    let exact_size = serde_json::to_vec(&findings).unwrap().len();
+
+    let (page, pagination) = page_results(&findings, 0, 0, exact_size - 1);
+    assert_eq!(page, 0..1);
+    assert_eq!(pagination["truncated_by_size"], true);
+    assert_eq!(pagination["returned"], 1);
+    assert_eq!(pagination["has_more"], true);
+
+    let (page, pagination) = page_results(&findings, 0, 0, exact_size);
+    assert_eq!(page, 0..2);
+    assert!(pagination.get("truncated_by_size").is_none());
+}
+
+#[test]
 fn test_normalize_proxy_empty_is_absent_unroutable_is_error() {
     // REST/MCP treat empty as "no proxy" (templated `?proxy=`). The CLI's
     // `validate_proxy_url` rejects empty instead — that split is deliberate.
