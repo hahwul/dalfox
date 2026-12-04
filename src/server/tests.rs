@@ -3812,7 +3812,14 @@ async fn test_mark_job_error_drops_the_raw_findings() {
         None,
     )
     .await;
-    assert!(live.lock().await.is_empty());
+    let raw = live.lock().await;
+    assert!(raw.is_empty());
+    assert_eq!(
+        raw.capacity(),
+        0,
+        "an error must release the raw result buffer"
+    );
+    drop(raw);
 
     // A job purged in the meantime is simply not there to mark.
     mark_job_error(&state, "gone", "http://t/", "late".to_string(), None).await;
