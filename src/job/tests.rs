@@ -1882,6 +1882,7 @@ async fn soft_failures_surface_as_job_warnings() {
         serde_json::to_value(crate::server::types::ResultPayload {
             target: j.target_url.clone(),
             status: j.status.clone(),
+            settled: j.is_settled(),
             partial: false,
             results: None,
             pagination: None,

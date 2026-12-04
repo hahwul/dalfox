@@ -31,6 +31,7 @@ Runs an async HTTP API (axum) that exposes the same scanning engine.
 - `GET /scan` — submit via query params (JSONP friendly)
 - `GET /scan/{id}` — status + results; `?partial=1` adds the findings so far (`"partial": true`) while the scan is still running. `results` comes with `pagination` `{total, offset, limit, returned, has_more}`; page with `?offset=&limit=`. A response carries at most 16 MiB of findings (`truncated_by_size`), so read `has_more` and continue from `offset + returned`
 - `DELETE /scan/{id}` — cancel
+- After cancellation, poll `GET /scan/{id}` until `settled: true`. A scan can report `cancelled` while its worker is still saving partial results. Follow `progress.suggested_poll_interval_ms` while the worker finishes.
 - `GET /scans` — list jobs (supports `?status=running`)
 - `GET /result/{id}` — alias of `/scan/{id}`
 - `POST /preflight` — discovery only. During server shutdown, new and interrupted preflights receive `503`.

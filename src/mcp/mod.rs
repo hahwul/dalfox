@@ -751,7 +751,7 @@ target, proxy, blind_callback_url, or include_* settings of a later call."
         // Cancellation publishes a terminal status before the worker has
         // necessarily released its lease, so poll advice stays non-zero until
         // `settled` and a client can safely retry delete_scan_dalfox.
-        if let Some(progress) = job.progress_payload(if settled { 0 } else { 1000 }) {
+        if let Some(progress) = job.progress_payload(settled) {
             out["progress"] = serde_json::json!(progress);
         }
         Some(out)
