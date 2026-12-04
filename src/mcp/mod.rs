@@ -708,12 +708,12 @@ target, proxy, blind_callback_url, or include_* settings of a later call."
             (job.clone(), job.is_settled())
         };
 
-        let (results_slice, pagination) = paginate_results(job.results.as_deref(), offset, limit);
-        // Sampled before `results_slice` is moved into the response body below.
+        let (results_slice, pagination) =
+            paginate_results(job.results.as_deref().map(Vec::as_slice), offset, limit);
         // `error_message` counts as target-derived: a scan whose authenticated
         // session died reports the URL the *origin* redirected it to, so the
         // banner has to ride along even on a body with no findings at all.
-        let carries_target_content = results_slice.as_ref().is_some_and(|r| !r.is_empty())
+        let carries_target_content = results_slice.is_some_and(|r| !r.is_empty())
             || job.error_message.is_some()
             || !job.warnings.is_empty();
         let mut out = serde_json::json!({

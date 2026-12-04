@@ -82,10 +82,10 @@ pub(super) const MAX_RESULTS_PAGE_BYTES: usize = 2 * 1024 * 1024;
 ///   with `total=0` so the client can distinguish "no findings yet" from
 ///   "zero findings".
 pub(super) fn paginate_results(
-    results: Option<&Vec<SanitizedResult>>,
+    results: Option<&[SanitizedResult]>,
     offset: usize,
     limit: usize,
-) -> (Option<Vec<SanitizedResult>>, serde_json::Value) {
+) -> (Option<&[SanitizedResult]>, serde_json::Value) {
     let Some(all) = results else {
         return (
             None,
@@ -99,5 +99,5 @@ pub(super) fn paginate_results(
         );
     };
     let (page, pagination) = crate::job::page_results(all, offset, limit, MAX_RESULTS_PAGE_BYTES);
-    (Some(all[page].to_vec()), pagination)
+    (Some(&all[page]), pagination)
 }
