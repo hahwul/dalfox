@@ -106,6 +106,7 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 - A second shutdown signal interrupts the REST server's HTTP and scan-worker drains.
 - MCP stdio shutdown cancels queued/running scans and preflights before draining responses. Stdio I/O failures and expired stdout deadlines shut down the session with an error. Optional progress notifications must not delay cancellation or wait deadlines.
 - Both server and MCP support real cancellation via `AtomicBool` flags checked in scan loops.
+- REST result polls and MCP scan status report `settled` separately from terminal status and keep a nonzero polling interval until the worker releases its lease.
 - Both include progress tracking (params_total/tested, requests_sent, findings_so_far).
 - Use shared error codes from `cmd::error_codes` for application-level errors.
 - A daemon outlives its log reader: outside `src/cmd/` nothing calls `println!`/`eprintln!` directly (guarded by `job_reachable_modules_never_print_directly`). Use `cprintln!`/`ceprintln!`, which go through `utils::term::emit`: in daemon mode that is a bounded queue to a writer thread, so a closed or stalled stdout/stderr neither panics nor blocks a job.

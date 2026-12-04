@@ -137,18 +137,18 @@ pub(crate) async fn mark_job_error(
     client: Option<reqwest::Client>,
 ) {
     let reason = msg.clone();
-    let (transitioned, live) = match state.jobs.lock().await.get_mut(job_id) {
+    let (transitioned, progress) = match state.jobs.lock().await.get_mut(job_id) {
         Some(job) => (
             job.fail(msg).then(|| job.callback_url.clone()),
-            Some(job.progress.live_results.clone()),
+            Some(job.progress.clone()),
         ),
         None => (None, None),
     };
     // Every error exit comes through here, a worker panic included, and none
     // of them stores results: without this the raw findings (request and
     // response bodies) stay on the job record until retention drops it.
-    if let Some(live) = live {
-        live.lock().await.clear();
+    if let Some(progress) = progress {
+        progress.discard_live_results().await;
     }
     if let Some(callback_url) = transitioned {
         send_terminal_webhook(
@@ -347,7 +347,7 @@ pub(crate) async fn run_scan_job(state: AppState, job_id: String, url: String, o
             None => (None, None, None, Vec::new()),
         };
     // The settled results are stored; drop the raw copy a partial read used.
-    progress.live_results.lock().await.clear();
+    progress.discard_live_results().await;
     // Derive the webhook/log label from the status actually stored, not from the
     // pre-lock `was_cancelled`/`panicked` snapshot: a DELETE cancel landing in
     // the window between those reads and this lock flips the job to `cancelled`,
@@ -472,8 +472,25 @@ pub(crate) async fn send_terminal_webhook(
     // When the caller has no parsed target (e.g. pre-start cancellation),
     // fall back to a default client. Webhook delivery should not silently
     // drop just because the scan never got far enough to build a target.
-    let client = client.unwrap_or_default();
     let log_destination = callback_log_origin(&cb_url);
+    let client = client.map_or_else(
+        || {
+            crate::ensure_crypto_provider();
+            reqwest::Client::builder().build()
+        },
+        Ok,
+    );
+    let client = match client {
+        Ok(client) => client,
+        Err(err) => {
+            log(
+                state,
+                "CALLBACK",
+                &format!("could not build HTTP client for {log_destination}: {err}"),
+            );
+            return;
+        }
+    };
     let result = client
         .post(&cb_url)
         .json(&payload)

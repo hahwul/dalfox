@@ -327,6 +327,8 @@ pub(crate) struct ResultPayload<'a> {
     /// The original target URL submitted for scanning.
     pub(crate) target: String,
     pub(crate) status: JobStatus,
+    /// The job is terminal and its worker has released the lease.
+    pub(crate) settled: bool,
     /// Borrowed from the job snapshot: polls used to deep-clone the whole
     /// finding list just to serialize it once.
     #[serde(skip_serializing_if = "Option::is_none")]

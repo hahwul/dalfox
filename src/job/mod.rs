@@ -9,8 +9,9 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -894,6 +895,14 @@ pub(crate) struct JobProgress {
     pub live_results: Arc<tokio::sync::Mutex<Vec<crate::scanning::result::Result>>>,
 }
 
+impl JobProgress {
+    /// Release the raw results and their buffer after the job publishes its outcome.
+    pub(crate) async fn discard_live_results(&self) {
+        let discarded = std::mem::take(&mut *self.live_results.lock().await);
+        drop(discarded);
+    }
+}
+
 /// How a job's raw findings become the results a caller sees: the request's
 /// opt-in raw-traffic flags and its confidence floor.
 #[derive(Clone, Default)]
@@ -929,7 +938,7 @@ pub(crate) struct ProgressPayload {
     pub(crate) requests_failed: u64,
     pub(crate) findings_so_far: u64,
     pub(crate) estimated_completion_pct: u32,
-    /// Recommended delay (ms) before next poll; 0 when done/cancelled.
+    /// Recommended delay (ms) before next poll. Zero when the job is settled.
     pub(crate) suggested_poll_interval_ms: u64,
 }
 
@@ -963,6 +972,8 @@ pub(crate) struct Job {
     pub started_at_ms: Option<i64>,
     /// Unix ms when the scan reached a terminal state (done/error/cancelled).
     pub finished_at_ms: Option<i64>,
+    /// Monotonic time of the same transition, for retention and drain checks.
+    finished_at: Option<Instant>,
     /// Liveness handle for the worker that owns this job, if one was spawned.
     ///
     /// Held as a `Weak` so the job record never keeps the worker's side alive
@@ -1013,6 +1024,7 @@ impl Job {
             queued_at_ms: now_ms(),
             started_at_ms: None,
             finished_at_ms: None,
+            finished_at: None,
             worker_lease: None,
         }
     }
@@ -1081,11 +1093,26 @@ impl Job {
         if !self.is_terminal() {
             return false;
         }
-        let since = self
-            .finished_at_ms
-            .or(self.started_at_ms)
-            .unwrap_or(self.queued_at_ms);
-        now_ms() - since > WORKER_DRAIN_GRACE_SECS * 1000
+        let age = self
+            .finished_at
+            .map(|finished| finished.elapsed())
+            .unwrap_or_else(|| {
+                let since = self
+                    .finished_at_ms
+                    .or(self.started_at_ms)
+                    .unwrap_or(self.queued_at_ms);
+                wall_clock_age(now_ms(), since)
+            });
+        age > Duration::from_secs(WORKER_DRAIN_GRACE_SECS as u64)
+    }
+
+    fn finished_age_at(&self, now: Instant, wall_now: i64) -> Option<Duration> {
+        self.finished_at
+            .map(|finished| now.saturating_duration_since(finished))
+            .or_else(|| {
+                self.finished_at_ms
+                    .map(|finished| wall_clock_age(wall_now, finished))
+            })
     }
 
     /// Whether this job still occupies a concurrency slot.
@@ -1140,7 +1167,7 @@ impl Job {
         }
         self.status = JobStatus::Error;
         self.error_message = Some(msg);
-        self.finished_at_ms.get_or_insert_with(now_ms);
+        self.mark_finished();
         true
     }
 
@@ -1154,16 +1181,20 @@ impl Job {
             return false;
         }
         self.status = JobStatus::Cancelled;
-        self.finished_at_ms.get_or_insert_with(now_ms);
+        self.mark_finished();
         true
     }
 
+    fn mark_finished(&mut self) {
+        self.finished_at_ms.get_or_insert_with(now_ms);
+        self.finished_at.get_or_insert_with(Instant::now);
+    }
+
     /// Live progress plus completion/poll hints; `None` while still queued.
-    /// Error is included so an early infra failure still exposes the counters
-    /// gathered before it failed. `terminal_poll_ms` is the poll advice once
-    /// terminal: REST says 0, MCP keeps advising 1000 until the worker has
-    /// drained (`settled`), so a client can safely retry its delete.
-    pub(crate) fn progress_payload(&self, terminal_poll_ms: u64) -> Option<ProgressPayload> {
+    /// Error is included so an early infrastructure failure still exposes the
+    /// counters gathered before it failed. Sample `settled` with the snapshot
+    /// so polling continues until a terminal worker has released its lease.
+    pub(crate) fn progress_payload(&self, settled: bool) -> Option<ProgressPayload> {
         if self.status == JobStatus::Queued {
             return None;
         }
@@ -1182,9 +1213,9 @@ impl Job {
         };
         // Monotonically decreasing with progress: back off while there is
         // little to see, then poll faster as the scan nears the finish.
-        let suggested_poll_interval_ms = if self.is_terminal() {
-            terminal_poll_ms
-        } else if estimated_completion_pct > 80 {
+        let suggested_poll_interval_ms = if settled {
+            0
+        } else if self.is_terminal() || estimated_completion_pct > 80 {
             1000
         } else if estimated_completion_pct > 10 {
             2000
@@ -1203,23 +1234,21 @@ impl Job {
     }
 }
 
-/// Remove terminal jobs whose `finished_at_ms` is older than `retention_secs`
-/// seconds ago. The caller is expected to hold the jobs map's lock.
+fn wall_clock_age(now_ms: i64, recorded_ms: i64) -> Duration {
+    Duration::from_millis(now_ms.saturating_sub(recorded_ms).max(0) as u64)
+}
+
+/// Remove evictable jobs that went terminal more than `retention_secs` ago.
+/// The caller is expected to hold the jobs map's lock.
 pub(crate) fn purge_expired_jobs(jobs: &mut HashMap<String, Job>, retention_secs: i64) {
-    let cutoff = now_ms() - retention_secs * 1000;
+    let retention = Duration::from_secs(retention_secs.max(0) as u64);
+    let now = Instant::now();
+    let wall_now = now_ms();
     jobs.retain(|_, job| {
-        // A cancelled job is stamped terminal (status + finished_at_ms) the
-        // moment the user asks, while its worker keeps draining. Retention must
-        // not collect it out from under that worker — see `Job::is_evictable`.
-        // Bounded by `WORKER_DRAIN_GRACE_SECS` so a wedged worker cannot pin the
-        // entry (and its concurrency slot) forever.
-        if job.worker_alive() && !job.drain_window_expired() {
-            return true;
-        }
-        match job.finished_at_ms {
-            Some(finished) => finished >= cutoff,
-            None => true,
-        }
+        !job.is_evictable()
+            || job
+                .finished_age_at(now, wall_now)
+                .is_none_or(|age| age <= retention)
     });
 }
 
@@ -1243,14 +1272,20 @@ pub(crate) fn enforce_retention_cap(jobs: &mut HashMap<String, Job>, cap: usize)
     if cap == 0 || jobs.len() <= cap {
         return;
     }
-    let mut finished: Vec<(String, i64)> = jobs
+    let now = Instant::now();
+    let wall_now = now_ms();
+    let mut finished: Vec<_> = jobs
         .iter()
         .filter(|(_, job)| job.is_evictable())
-        .map(|(id, job)| (id.clone(), job.finished_at_ms.unwrap_or(job.queued_at_ms)))
+        .map(|(id, job)| {
+            let age = job
+                .finished_age_at(now, wall_now)
+                .unwrap_or_else(|| wall_clock_age(wall_now, job.queued_at_ms));
+            (id.clone(), age)
+        })
         .collect();
-    // Oldest first, then by id so two jobs finishing in the same millisecond
-    // evict deterministically rather than in HashMap iteration order.
-    finished.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    // Oldest first. Break ties by id for deterministic eviction.
+    finished.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let mut excess = jobs.len() - cap;
     for (id, _) in finished {
@@ -1309,9 +1344,13 @@ pub(crate) const MAX_CONCURRENT_PREFLIGHT: usize = 32;
 /// [`PURGE_MIN_INTERVAL_MS`], and (CAS) for only one of several concurrent
 /// callers.
 pub(crate) fn purge_due(last_purge_ms: &AtomicI64) -> bool {
-    let now = now_ms();
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    // Reserve zero for "no sweep yet", so the first request always sweeps.
+    let now = i64::try_from(EPOCH.get_or_init(Instant::now).elapsed().as_millis())
+        .unwrap_or(i64::MAX)
+        .saturating_add(1);
     let last = last_purge_ms.load(Ordering::Relaxed);
-    now - last >= PURGE_MIN_INTERVAL_MS
+    (last == 0 || now.saturating_sub(last) >= PURGE_MIN_INTERVAL_MS)
         && last_purge_ms
             .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
@@ -1393,6 +1432,20 @@ pub(crate) fn scan_list_json(
     })
 }
 
+/// Count the encoded bytes without holding a copy of the JSON.
+struct JsonByteCount(usize);
+
+impl std::io::Write for JsonByteCount {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Page a finding list by `(offset, limit)` and a byte budget: the range to
 /// serve and the `pagination` descriptor a client continues from. Shared by
 /// MCP `get_results_dalfox` and REST `GET /scan/{id}`.
@@ -1409,7 +1462,25 @@ pub(crate) fn page_results(
     limit: usize,
     max_page_bytes: usize,
 ) -> (std::ops::Range<usize>, serde_json::Value) {
-    let total = all.len();
+    page_results_from(
+        all.len(),
+        offset,
+        limit,
+        max_page_bytes,
+        |index| &all[index],
+        |_| {},
+    )
+}
+
+/// Select a page while constructing candidate findings on demand.
+fn page_results_from<T: std::borrow::Borrow<SanitizedResult>>(
+    total: usize,
+    offset: usize,
+    limit: usize,
+    max_page_bytes: usize,
+    mut result_at: impl FnMut(usize) -> T,
+    mut keep: impl FnMut(T),
+) -> (std::ops::Range<usize>, serde_json::Value) {
     let start = offset.min(total);
     let requested_end = if limit == 0 {
         total
@@ -1417,15 +1488,14 @@ pub(crate) fn page_results(
         start.saturating_add(limit).min(total)
     };
 
-    // Trim the page to the byte budget. Measured by serializing each candidate
-    // rather than estimating from its string fields: the exact number can't
-    // drift when a field is added to `SanitizedResult`, and the work is bounded
-    // by the budget itself (one extra pass over at most `max_page_bytes`).
-    let mut used = 0usize;
+    // Count the JSON array's brackets and separators as well as each finding.
+    let mut used = 2usize;
     let mut end = start;
-    for r in &all[start..requested_end] {
-        let bytes = match serde_json::to_vec(r) {
-            Ok(v) => v.len(),
+    for index in start..requested_end {
+        let result = result_at(index);
+        let mut bytes = JsonByteCount(usize::from(end > start));
+        let bytes = match serde_json::to_writer(&mut bytes, result.borrow()) {
+            Ok(()) => bytes.0,
             // `SanitizedResult` has no serialization failure mode today — no
             // non-string map keys, no non-finite floats. Should one ever
             // appear, charge the whole budget rather than counting the finding
@@ -1439,6 +1509,7 @@ pub(crate) fn page_results(
             break;
         }
         used = used.saturating_add(bytes);
+        keep(result);
         end += 1;
     }
 

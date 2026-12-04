@@ -222,6 +222,7 @@ Response (while running):
   "data": {
     "target": "https://target.app?q=test",
     "status": "running",
+    "settled": false,
     "progress": {
       "params_total": 12,
       "params_tested": 5,
@@ -247,17 +248,19 @@ Response (while running):
   `has_more` is `true`. Read `has_more` and continue from
   `offset + returned` until it is `false`: findings with `include_response`
   from a `deep_scan` reach that size.
-- `results` appears once the scan's worker has finished: the findings of a
+- `results` appears once the scan's worker has saved the findings of a
   `done` scan, or the partial findings of an `error` / `cancelled` one. To read
   the findings so far while a scan is still running, add `?partial=1`: the
   response then carries `results` and `"partial": true` until the worker
   settles. The list is provisional: when the scan ends it drops an `R` finding
   that a `V` on the same parameter already proves, so the settled list can be
-  shorter. Each such poll renders the whole list again, so use it when you want
-  the findings, not on every status check. A scan
+  shorter. Each poll applies the current confidence filter and deduplication
+  before rendering the requested page. A scan
   that never reached the target, or was cancelled before it started, has no
   `results` at all. A scan cancelled while running reports `cancelled` at once
   but only gains `results` when the worker drains, which can take a few seconds.
+- `settled` becomes `true` once the scan is terminal and its worker has
+  finished. Results can be available while the worker finishes sending a webhook.
 - `error_message` is added when a scan failed, ran out of its `scan_timeout`,
   or was cancelled by a server shutdown (`SERVER_SHUTDOWN:`).
 - `progress` is absent while the scan is still `queued`.
@@ -265,7 +268,8 @@ Response (while running):
   TLS, timeout). When it is a large share of `requests_sent`, the scan did not
   really run: read zero findings as "not scanned", not "clean".
 - `suggested_poll_interval_ms` drops from `3000` to `2000` past 10% and to
-  `1000` past 80%, and is `0` once the scan is terminal.
+  `1000` past 80%. It stays at `1000` while a terminal scan's worker is
+  finishing and becomes `0` once `settled` is `true`.
 
 ### List scans
 

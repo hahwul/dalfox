@@ -3689,12 +3689,16 @@ async fn test_get_result_returns_findings_so_far_only_when_asked() {
     job.progress.live_results.lock().await.push(finding);
     state.jobs.lock().await.insert("run".to_string(), job);
 
-    let get = |partial: bool| {
+    let get = |partial: bool, offset: Option<usize>| {
         let state = state.clone();
         async move {
             let mut params = Map::new();
             if partial {
                 params.insert("partial".to_string(), "1".to_string());
+            }
+            if let Some(offset) = offset {
+                params.insert("offset".to_string(), offset.to_string());
+                params.insert("limit".to_string(), "1".to_string());
             }
             let resp = get_result_handler(
                 State(state),
@@ -3709,11 +3713,11 @@ async fn test_get_result_returns_findings_so_far_only_when_asked() {
         }
     };
 
-    let plain = get(false).await;
+    let plain = get(false, None).await;
     assert!(plain.get("results").is_none(), "{plain}");
     assert!(plain.get("partial").is_none(), "{plain}");
 
-    let partial = get(true).await;
+    let partial = get(true, None).await;
     assert_eq!(partial["status"], "running");
     assert_eq!(partial["partial"], true);
     let results = partial["results"].as_array().expect("findings so far");
@@ -3731,8 +3735,25 @@ async fn test_get_result_returns_findings_so_far_only_when_asked() {
         .unwrap()
         .result_view
         .include_request = true;
-    let with_request = get(true).await;
+    let with_request = get(true, None).await;
     assert_eq!(with_request["results"][0]["request"], "GET /?q=x HTTP/1.1");
+
+    let live = state.jobs.lock().await["run"].progress.live_results.clone();
+    live.lock().await.push(
+        crate::scanning::result::Result::builder(
+            crate::scanning::result::FindingType::Informational,
+        )
+        .param("component")
+        .message_id(1)
+        .build(),
+    );
+    let second_page = get(true, Some(1)).await;
+    assert_eq!(second_page["partial"], true);
+    assert_eq!(second_page["pagination"]["total"], 2);
+    assert_eq!(second_page["pagination"]["offset"], 1);
+    assert_eq!(second_page["pagination"]["returned"], 1);
+    assert_eq!(second_page["pagination"]["has_more"], false);
+    assert_eq!(second_page["results"][0]["param"], "component");
 
     // A scan that failed before scanning never had findings: `?partial=1`
     // must not dress its absent results up as an empty provisional list, even
@@ -3743,7 +3764,7 @@ async fn test_get_result_returns_findings_so_far_only_when_asked() {
         job.status = JobStatus::Error;
         job.issue_worker_lease()
     };
-    let failed = get(true).await;
+    let failed = get(true, None).await;
     assert!(failed.get("partial").is_none(), "{failed}");
     assert!(failed.get("results").is_none(), "{failed}");
     drop(lease);
@@ -3755,7 +3776,7 @@ async fn test_get_result_returns_findings_so_far_only_when_asked() {
         job.status = JobStatus::Queued;
         job.started_at_ms = None;
     }
-    let queued = get(true).await;
+    let queued = get(true, None).await;
     assert!(queued.get("partial").is_none(), "{queued}");
 
     // Once settled, `?partial=1` is just the settled list.
@@ -3765,7 +3786,7 @@ async fn test_get_result_returns_findings_so_far_only_when_asked() {
         job.status = JobStatus::Done;
         job.results = Some(Arc::new(vec![]));
     }
-    let settled = get(true).await;
+    let settled = get(true, None).await;
     assert!(settled.get("partial").is_none(), "{settled}");
     assert_eq!(settled["results"], serde_json::json!([]));
 }
@@ -3791,7 +3812,14 @@ async fn test_mark_job_error_drops_the_raw_findings() {
         None,
     )
     .await;
-    assert!(live.lock().await.is_empty());
+    let raw = live.lock().await;
+    assert!(raw.is_empty());
+    assert_eq!(
+        raw.capacity(),
+        0,
+        "an error must release the raw result buffer"
+    );
+    drop(raw);
 
     // A job purged in the meantime is simply not there to mark.
     mark_job_error(&state, "gone", "http://t/", "late".to_string(), None).await;
@@ -4312,6 +4340,64 @@ async fn test_list_scans_rejects_unparseable_limit() {
         .await
         .into_response();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_get_result_keeps_polling_while_cancelled_worker_drains() {
+    let state = make_state(None, None, false, false, "cb");
+    let scan_id = "cancelled-draining".to_string();
+    let lease = {
+        let mut job = Job::new_queued("https://example.test/".to_string());
+        let lease = job.issue_worker_lease();
+        assert!(job.start().is_some());
+        state.jobs.lock().await.insert(scan_id.clone(), job);
+        lease
+    };
+    let cancelled = cancel_scan_handler(
+        State(state.clone()),
+        HeaderMap::new(),
+        Path(scan_id.clone()),
+        Query(Map::new()),
+    )
+    .await
+    .into_response();
+    assert_eq!(cancelled.status(), StatusCode::OK);
+
+    let poll = || async {
+        let response = get_result_handler(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path(scan_id.clone()),
+            Query(Map::new()),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_str::<serde_json::Value>(&response_body_string(response).await).unwrap()
+    };
+    let draining = poll().await;
+    assert_eq!(draining["data"]["status"], "cancelled");
+    assert_eq!(
+        draining["data"]["progress"]["suggested_poll_interval_ms"],
+        1000
+    );
+    assert_eq!(draining["data"]["settled"], false);
+    assert!(draining["data"].get("results").is_none());
+
+    let finding = crate::scanning::result::Result::builder(
+        crate::scanning::result::FindingType::Informational,
+    )
+    .param("component")
+    .build()
+    .to_sanitized(false, false);
+    state.jobs.lock().await.get_mut(&scan_id).unwrap().results = Some(Arc::new(vec![finding]));
+    drop(lease);
+
+    let settled = poll().await;
+    assert_eq!(settled["data"]["status"], "cancelled");
+    assert_eq!(settled["data"]["settled"], true);
+    assert_eq!(settled["data"]["progress"]["suggested_poll_interval_ms"], 0);
+    assert_eq!(settled["data"]["results"][0]["param"], "component");
 }
 
 #[tokio::test]

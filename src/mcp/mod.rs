@@ -225,7 +225,7 @@ impl DalfoxMcp {
             .map(|j| run.settle(j, sanitized, scan_args.scan_timeout, true));
         // The settled results are stored; the raw accumulator shares the job's
         // `progress` and would otherwise live as long as the job record.
-        progress.live_results.lock().await.clear();
+        progress.discard_live_results().await;
 
         // Derive the log label from the status actually stored, not the pre-lock
         // was_cancelled/panicked snapshot — a cancel_scan_dalfox landing between
@@ -708,12 +708,12 @@ target, proxy, blind_callback_url, or include_* settings of a later call."
             (job.clone(), job.is_settled())
         };
 
-        let (results_slice, pagination) = paginate_results(job.results.as_deref(), offset, limit);
-        // Sampled before `results_slice` is moved into the response body below.
+        let (results_slice, pagination) =
+            paginate_results(job.results.as_deref().map(Vec::as_slice), offset, limit);
         // `error_message` counts as target-derived: a scan whose authenticated
         // session died reports the URL the *origin* redirected it to, so the
         // banner has to ride along even on a body with no findings at all.
-        let carries_target_content = results_slice.as_ref().is_some_and(|r| !r.is_empty())
+        let carries_target_content = results_slice.is_some_and(|r| !r.is_empty())
             || job.error_message.is_some()
             || !job.warnings.is_empty();
         let mut out = serde_json::json!({
@@ -751,7 +751,7 @@ target, proxy, blind_callback_url, or include_* settings of a later call."
         // Cancellation publishes a terminal status before the worker has
         // necessarily released its lease, so poll advice stays non-zero until
         // `settled` and a client can safely retry delete_scan_dalfox.
-        if let Some(progress) = job.progress_payload(if settled { 0 } else { 1000 }) {
+        if let Some(progress) = job.progress_payload(settled) {
             out["progress"] = serde_json::json!(progress);
         }
         Some(out)
