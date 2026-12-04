@@ -133,6 +133,56 @@ fn test_duration_ms_clamps_clock_stepback_to_zero() {
 }
 
 #[test]
+fn wall_clock_step_forward_does_not_expire_a_recently_cancelled_job() {
+    let mut job = Job::new_queued("https://example.test/".to_string());
+    let lease = job.issue_worker_lease();
+    assert!(job.cancel());
+    // Simulate the system clock jumping an hour between cancellation and the
+    // next capacity or retention check.
+    job.finished_at_ms = Some(now_ms() - 3_600_000);
+    assert!(job.occupies_capacity());
+    assert!(!job.is_evictable());
+
+    let mut jobs = HashMap::from([("cancelled".to_string(), job)]);
+    purge_expired_jobs(&mut jobs, 60);
+    assert!(jobs.contains_key("cancelled"));
+
+    drop(lease);
+    assert!(jobs["cancelled"].is_evictable());
+    purge_expired_jobs(&mut jobs, 60);
+    assert!(jobs.contains_key("cancelled"));
+}
+
+#[test]
+fn retention_cap_uses_completion_order_across_a_wall_clock_step() {
+    let mut older = Job::new_queued("https://example.test/older".to_string());
+    let mut newer = Job::new_queued("https://example.test/newer".to_string());
+    assert!(older.cancel());
+    assert!(newer.cancel());
+    // The clock stepped backward between the two completions.
+    older.finished_at_ms = Some(now_ms() + 60_000);
+    newer.finished_at_ms = Some(now_ms());
+    let mut jobs = HashMap::from([
+        ("a-older".to_string(), older),
+        ("b-newer".to_string(), newer),
+    ]);
+
+    enforce_retention_cap(&mut jobs, 1);
+
+    assert!(jobs.contains_key("b-newer"));
+}
+
+#[test]
+fn finished_job_age_ignores_a_backward_wall_clock_step() {
+    let mut job = Job::new_queued("https://example.test/".to_string());
+    assert!(job.fail("test job".to_string()));
+    job.finished_at_ms = Some(now_ms() + 60_000);
+    let elapsed = Duration::from_secs(120);
+    let later = job.finished_at.unwrap() + elapsed;
+    assert_eq!(job.finished_age_at(later, now_ms()), Some(elapsed));
+}
+
+#[test]
 fn test_purge_expired_jobs_removes_old_terminal_jobs() {
     let mut jobs = HashMap::new();
     let mut old = Job::new_queued("old".to_string());
