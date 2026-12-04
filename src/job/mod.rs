@@ -894,6 +894,14 @@ pub(crate) struct JobProgress {
     pub live_results: Arc<tokio::sync::Mutex<Vec<crate::scanning::result::Result>>>,
 }
 
+impl JobProgress {
+    /// Release the raw results and their buffer after the job publishes its outcome.
+    pub(crate) async fn discard_live_results(&self) {
+        let discarded = std::mem::take(&mut *self.live_results.lock().await);
+        drop(discarded);
+    }
+}
+
 /// How a job's raw findings become the results a caller sees: the request's
 /// opt-in raw-traffic flags and its confidence floor.
 #[derive(Clone, Default)]

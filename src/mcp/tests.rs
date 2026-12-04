@@ -584,6 +584,33 @@ async fn test_run_job_without_credentials_is_untouched_by_session_monitoring() {
 }
 
 #[tokio::test]
+async fn test_mark_job_error_sync_releases_raw_findings_even_during_a_read() {
+    let mcp = DalfoxMcp::new();
+    let job = test_job(JobStatus::Running, None);
+    let live = job.progress.live_results.clone();
+    let mut busy = live.lock().await;
+    busy.push(
+        crate::scanning::result::Result::builder(
+            crate::scanning::result::FindingType::Informational,
+        )
+        .build(),
+    );
+    mcp.lock_jobs().insert("failed-worker".to_string(), job);
+
+    mark_job_error_sync(&mcp.jobs, "failed-worker", "worker failed".to_string());
+
+    let retained = {
+        let jobs = mcp.lock_jobs();
+        let job = &jobs["failed-worker"];
+        assert_eq!(job.status, JobStatus::Error);
+        job.progress.live_results.clone()
+    };
+    assert!(!Arc::ptr_eq(&retained, &live));
+    assert_eq!(retained.lock().await.capacity(), 0);
+    assert_eq!(busy.len(), 1);
+}
+
+#[tokio::test]
 async fn test_mark_job_error_sync_preserves_terminal_status() {
     // Regression for the run_job parse-error path. run_job flips the job to
     // Running and releases the jobs lock before parse_target runs, so a
