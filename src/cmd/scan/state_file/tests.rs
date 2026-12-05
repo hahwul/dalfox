@@ -337,6 +337,34 @@ fn a_record_appended_after_a_torn_tail_stays_readable() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[test]
+fn invalid_utf8_in_one_record_preserves_other_completions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resume.jsonl");
+    let args = args_with(&path);
+    let filename = path.to_str().unwrap();
+    {
+        let state = StateFile::open(filename, &args).unwrap();
+        record(&state, "https://a.test/", "GET", TargetOutcome::Completed);
+    }
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"{\"target\":\"https://b.test/\xe2\x82")
+        .unwrap();
+    {
+        let state = StateFile::open(filename, &args).expect("resume after invalid UTF-8");
+        assert_eq!(state.corrupt_lines, 1);
+        assert!(is_completed(&state, "https://a.test/", "GET"));
+        record(&state, "https://c.test/", "GET", TargetOutcome::Completed);
+    }
+    let state = StateFile::open_read_only(filename, &args).unwrap();
+    assert_eq!(state.corrupt_lines, 1);
+    assert!(is_completed(&state, "https://a.test/", "GET"));
+    assert!(is_completed(&state, "https://c.test/", "GET"));
+}
+
 // `echo > scan.state` leaves one byte, so a length check alone skipped the
 // header and the next run refused the file dalfox itself had just written.
 #[test]
