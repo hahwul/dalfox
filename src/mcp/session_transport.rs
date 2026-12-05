@@ -214,8 +214,17 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for SessionOutput<W> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        self.get_mut()
-            .poll_output(cx, |write, cx| write.poll_write(cx, buf))
+        self.get_mut().poll_output(cx, |write, cx| {
+            match write.poll_write(cx, buf) {
+                // The framed transport would report this as WriteZero above
+                // this wrapper. Record it here so the shared failure signal
+                // stops the session even if stdin stays open.
+                Poll::Ready(Ok(0)) if !buf.is_empty() => {
+                    Poll::Ready(Err(io::ErrorKind::WriteZero.into()))
+                }
+                result => result,
+            }
+        })
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
