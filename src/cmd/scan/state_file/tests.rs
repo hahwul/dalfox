@@ -428,6 +428,90 @@ fn a_changed_configuration_resets_the_file() {
     let _ = std::fs::remove_file(&backup);
 }
 
+#[test]
+fn repeated_resets_keep_each_previous_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resume");
+    let filename = path.to_str().unwrap();
+    let normal = args_with(&path);
+    let changed = ScanArgs {
+        deep_scan: true,
+        ..args_with(&path)
+    };
+    let mut saved = Vec::new();
+
+    for (index, args) in [&normal, &changed, &normal].into_iter().enumerate() {
+        let state = StateFile::open(filename, args).unwrap();
+        if let Some(backup) = state.reset_backup.as_deref() {
+            for (saved_path, content) in &saved {
+                assert_eq!(read(Path::new(saved_path)), *content);
+            }
+            saved.push((backup.to_string(), read(Path::new(backup))));
+            assert!(
+                saved
+                    .last()
+                    .unwrap()
+                    .1
+                    .contains(&format!("https://test.invalid/{}/", index - 1))
+            );
+        }
+        record(
+            &state,
+            &format!("https://test.invalid/{index}/"),
+            "GET",
+            TargetOutcome::Completed,
+        );
+    }
+    assert_eq!(saved.len(), 2);
+}
+
+#[test]
+fn backup_refuses_to_replace_the_config_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resume");
+    let config = dir.path().join("resume.bak");
+    std::fs::write(&path, "current journal").unwrap();
+    std::fs::write(&config, "existing config").unwrap();
+
+    let error = backup_state_file(
+        path.to_str().unwrap(),
+        &args_with(&path),
+        &[],
+        Some(&config),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("backup and the config file must use separate files"),
+        "{error}"
+    );
+    assert_eq!(read(&path), "current journal");
+    assert_eq!(read(&config), "existing config");
+}
+
+#[test]
+fn backup_reports_a_missing_parent_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing").join("resume");
+    let error =
+        backup_state_file(path.to_str().unwrap(), &args_with(&path), &[], None).unwrap_err();
+    assert!(error.contains("could not be created"), "{error}");
+    assert!(!path.parent().unwrap().exists());
+}
+
+#[test]
+fn failed_backup_move_cleans_up_its_own_reservation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resume");
+    let backup = dir.path().join("resume.bak");
+    std::fs::write(&backup, "earlier backup").unwrap();
+
+    let error =
+        backup_state_file(path.to_str().unwrap(), &args_with(&path), &[], None).unwrap_err();
+    assert!(error.contains("could not be moved"), "{error}");
+    assert_eq!(read(&backup), "earlier backup");
+    assert!(!dir.path().join("resume.bak.1").exists());
+}
+
 // A readable file that is not a state file is refused, not overwritten. One
 // typo (`--state-file urls.txt`) would otherwise eat the target list.
 #[test]

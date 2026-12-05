@@ -1495,6 +1495,41 @@ fn test_scan_reports_after_state_reset_warning_when_stderr_is_closed() {
 }
 
 #[test]
+fn test_scan_reset_preserves_an_existing_state_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("resume");
+    let backup = dir.path().join("resume.bak");
+    let numbered_backup = dir.path().join("resume.bak.1");
+    let journal = "{\"dalfox_state\":2,\"version\":\"3.3.0\",\"config_hash\":\"old-config\",\"created\":\"fixture\"}\n";
+    std::fs::write(&state, journal).unwrap();
+    std::fs::write(&backup, "earlier backup").unwrap();
+
+    let blocked = scan_with_resume_file(dir.path())
+        .args(["--output", "resume.bak.1"])
+        .output()
+        .unwrap();
+    assert_eq!(blocked.status.code(), Some(2));
+    let diagnostic: serde_json::Value = serde_json::from_slice(&blocked.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "FILE_READ_ERROR");
+    assert_eq!(
+        diagnostic["message"],
+        "--output must use a different file from the --state-file backup"
+    );
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), journal);
+    assert!(!numbered_backup.exists());
+
+    let result = scan_with_resume_file(dir.path()).output().unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("previous state kept at 'resume.bak.1'"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "earlier backup");
+    assert_eq!(std::fs::read_to_string(&numbered_backup).unwrap(), journal);
+    assert_ne!(std::fs::read_to_string(&state).unwrap(), journal);
+}
+
+#[test]
 fn test_scan_reports_after_corrupt_state_warning_when_stderr_is_closed() {
     let dir = tempfile::tempdir().unwrap();
     let mut command = scan_with_resume_file(dir.path());
