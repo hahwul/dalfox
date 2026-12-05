@@ -52,6 +52,75 @@ async fn losing_mcp_output_cancels_the_session_while_input_stays_open() {
     drop(input);
 }
 
+#[tokio::test]
+async fn mcp_session_reports_a_zero_byte_write_with_stdin_open() {
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncWrite, AsyncWriteExt, DuplexStream, duplex};
+
+    struct StopsWriting {
+        inner: DuplexStream,
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl AsyncWrite for StopsWriting {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if self.stopped.load(Ordering::Relaxed) {
+                Poll::Ready(Ok(0))
+            } else {
+                Pin::new(&mut self.inner).poll_write(cx, buf)
+            }
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.inner).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.inner).poll_shutdown(cx)
+        }
+    }
+
+    let session = DalfoxMcp::new();
+    session
+        .lock_jobs()
+        .insert("running".into(), test_job(JobStatus::Running, None));
+    let (mut input, read) = duplex(1024);
+    let (inner, output) = duplex(1024);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let write = StopsWriting {
+        inner,
+        stopped: stopped.clone(),
+    };
+    let service = session.clone();
+    let server = tokio::spawn(async move {
+        run_mcp_session(read, write, service)
+            .await
+            .map_err(|error| error.downcast_ref::<Arc<io::Error>>().map(|e| e.kind()))
+    });
+    let output = initialize_mcp_test_pipes(&mut input, output).await;
+    stopped.store(true, Ordering::Relaxed);
+    let ping = rpc(2, "ping", serde_json::json!({}));
+    input
+        .write_all(format!("{ping}\n").as_bytes())
+        .await
+        .unwrap();
+
+    let result = tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("a zero-byte stdout write must close the session with stdin open")
+        .unwrap();
+    assert_eq!(result, Err(Some(io::ErrorKind::WriteZero)));
+    assert_eq!(session.lock_jobs()["running"].status, JobStatus::Cancelled);
+    drop((input, output));
+}
+
 async fn initialize_mcp_test_pipes(
     input: &mut tokio::io::DuplexStream,
     output: tokio::io::DuplexStream,
