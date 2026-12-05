@@ -2073,6 +2073,54 @@ impl Drop for KillOnDrop {
 
 #[cfg(unix)]
 #[test]
+fn test_server_accepts_bare_ipv6_bind_address() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+    use std::time::Duration;
+
+    // The address parser is tested independently on hosts without IPv6.
+    if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_err() {
+        return;
+    }
+
+    let mut child = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_dalfox"))
+            .args(["server", "--host", "::1", "--port", "0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn dalfox server"),
+    );
+    let stdout = child.0.stdout.take().expect("piped stdout");
+    let (send_addr, recv_addr) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some((_, address)) = line.split_once("listening on http://") {
+                let _ = send_addr.send(address.parse::<SocketAddr>());
+                break;
+            }
+        }
+    });
+    let timeout = Duration::from_secs(10);
+    let addr = recv_addr
+        .recv_timeout(timeout)
+        .expect("server announced its listener")
+        .expect("listener address is a socket address");
+    assert_eq!(addr.ip(), Ipv6Addr::LOCALHOST);
+
+    let mut conn = TcpStream::connect_timeout(&addr, timeout).expect("connect to IPv6 listener");
+    conn.set_read_timeout(Some(timeout)).unwrap();
+    write!(
+        conn,
+        "GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("send a health check");
+    let mut reply = String::new();
+    conn.read_to_string(&mut reply).expect("read health reply");
+    assert!(reply.starts_with("HTTP/1.1 200 OK\r\n"), "{reply}");
+}
+
+#[cfg(unix)]
+#[test]
 fn test_second_shutdown_signal_interrupts_an_inflight_http_request() {
     use std::io::{BufRead, BufReader};
     use std::sync::mpsc;
