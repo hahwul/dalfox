@@ -2332,6 +2332,33 @@ async fn test_run_server_returns_on_bind_failure_after_state_build() {
     drop(guard_listener);
 }
 
+#[cfg(unix)]
+#[test]
+fn log_file_can_write_to_a_pipe_with_a_reader() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.log");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut reader = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .unwrap();
+    let mut writer = open_log_file(path.to_str().unwrap()).unwrap();
+    writer.write_all(b"line\n").unwrap();
+    let mut line = [0; 5];
+    reader.read_exact(&mut line).unwrap();
+    assert_eq!(&line, b"line\n");
+}
+
 #[tokio::test]
 async fn test_run_server_reports_an_unwritable_log_file() {
     // `--log-file` is proven writable before serving; that failure has to reach
