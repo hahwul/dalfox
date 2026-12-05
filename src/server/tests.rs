@@ -6590,15 +6590,15 @@ async fn test_options_preflights_are_source_gated() {
 async fn test_run_server_warns_about_misconfiguration_before_serving() {
     use std::os::unix::fs::PermissionsExt;
 
-    // Occupy a port so `run_server` returns right after the warnings.
-    let guard = tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
-        .await
-        .expect("bind guard listener");
-    let addr = guard.local_addr().expect("guard addr");
-
     // `api_key` splits the warnings into two runs: the short-key warning needs
     // a key, and the gate warning only fires when there is none.
-    let boot = async |host: Ipv4Addr, api_key: &str, label: &str| -> String {
+    let boot = async |host: Ipv4Addr, api_key: &str, label: &str| -> (SocketAddr, String) {
+        // Occupy the exact address so the second bind fails on every host.
+        let guard = tokio::net::TcpListener::bind((host, 0))
+            .await
+            .expect("bind guard listener");
+        let addr = guard.local_addr().expect("guard addr");
+
         // Pre-create the log file world-readable, the way an in-place upgrade
         // from a version without `open_log_file` leaves it.
         let path = temp_log_path(label);
@@ -6606,7 +6606,7 @@ async fn test_run_server_warns_about_misconfiguration_before_serving() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
             .expect("seed log file mode");
 
-        let err = run_server(ServerArgs {
+        let result = run_server(ServerArgs {
             port: addr.port(),
             host: host.to_string(),
             api_key: Some(api_key.to_string()),
@@ -6623,16 +6623,18 @@ async fn test_run_server_warns_about_misconfiguration_before_serving() {
             callback_param_name: "callback".to_string(),
             cors_allow_methods: None,
             cors_allow_headers: None,
-        })
-        .await;
+        });
+        let err = tokio::time::timeout(Duration::from_secs(5), result)
+            .await
+            .expect("server exits when the address is occupied");
         assert!(err.is_err(), "the occupied port must still surface");
 
         let logged = std::fs::read_to_string(&path).expect("read back the log file");
         let _ = std::fs::remove_file(&path);
-        logged
+        (addr, logged)
     };
 
-    let with_key = boot(Ipv4Addr::LOCALHOST, "short-key", "startup-warnings-keyed").await;
+    let (_, with_key) = boot(Ipv4Addr::LOCALHOST, "short-key", "startup-warnings-keyed").await;
     assert!(
         with_key.contains("--api-key is shorter than the recommended"),
         "nothing rate-limits a wrong key, so a short one has to be called out, \
@@ -6654,7 +6656,7 @@ async fn test_run_server_warns_about_misconfiguration_before_serving() {
          `open_log_file` cannot fix on its own, got:\n{with_key}"
     );
 
-    let no_key = boot(Ipv4Addr::UNSPECIFIED, "", "startup-warnings-open").await;
+    let (addr, no_key) = boot(Ipv4Addr::UNSPECIFIED, "", "startup-warnings-open").await;
     assert!(
         no_key.contains(&format!(
             "bound to non-loopback address {addr} with NO API key"
@@ -6666,8 +6668,6 @@ async fn test_run_server_warns_about_misconfiguration_before_serving() {
         "'*' switches the cross-site gate off exactly like --jsonp and must be \
          flagged the same way, got:\n{no_key}"
     );
-
-    drop(guard);
 }
 
 #[test]
