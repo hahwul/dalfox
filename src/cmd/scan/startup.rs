@@ -111,12 +111,21 @@ fn validate_non_empty_inputs(args: &ScanArgs) -> Result<(), String> {
 /// An empty parent (`out.json`) is the current directory. Permission and
 /// disk-full errors are still left to the write itself.
 fn validate_output_path(path: &str) -> Result<(), String> {
+    let last_component = path
+        .rsplit(std::path::is_separator)
+        .next()
+        .unwrap_or_default();
     let path = Path::new(path);
     if path.is_dir() {
         return Err(format!(
             "--output: '{}' is a directory; specify a file",
             path.display()
         ));
+    }
+    // Path::parent normalizes trailing separators and `.` before checking the
+    // parent directory. Opening the original path still requires a file name.
+    if matches!(last_component, "" | "." | "..") {
+        return Err("--output: specify a file name".to_string());
     }
     let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) else {
         return Ok(());
@@ -644,6 +653,10 @@ mod tests {
         assert!(err.contains("is not a directory"), "{err}");
         let err = validate_output_path(&path(&dir)).unwrap_err();
         assert!(err.contains("is a directory; specify a file"), "{err}");
+        for invalid in ["", "report.json/", "report.json/.", "report.json/.."] {
+            let err = validate_output_path(invalid).unwrap_err();
+            assert!(err.contains("specify a file"), "{err}");
+        }
         assert!(validate_output_path("out.json").is_ok());
         assert!(validate_output_path(&path(&dir.join("out.json"))).is_ok());
 
