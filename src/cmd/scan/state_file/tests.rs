@@ -428,6 +428,43 @@ fn a_changed_configuration_resets_the_file() {
     let _ = std::fs::remove_file(&backup);
 }
 
+#[test]
+fn repeated_resets_keep_each_previous_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resume");
+    let filename = path.to_str().unwrap();
+    let normal = args_with(&path);
+    let changed = ScanArgs {
+        deep_scan: true,
+        ..args_with(&path)
+    };
+    let mut saved = Vec::new();
+
+    for (index, args) in [&normal, &changed, &normal].into_iter().enumerate() {
+        let state = StateFile::open(filename, args).unwrap();
+        if let Some(backup) = state.reset_backup.as_deref() {
+            for (saved_path, content) in &saved {
+                assert_eq!(read(Path::new(saved_path)), *content);
+            }
+            saved.push((backup.to_string(), read(Path::new(backup))));
+            assert!(
+                saved
+                    .last()
+                    .unwrap()
+                    .1
+                    .contains(&format!("https://test.invalid/{}/", index - 1))
+            );
+        }
+        record(
+            &state,
+            &format!("https://test.invalid/{index}/"),
+            "GET",
+            TargetOutcome::Completed,
+        );
+    }
+    assert_eq!(saved.len(), 2);
+}
+
 // A readable file that is not a state file is refused, not overwritten. One
 // typo (`--state-file urls.txt`) would otherwise eat the target list.
 #[test]

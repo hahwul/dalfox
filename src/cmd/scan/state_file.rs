@@ -534,6 +534,80 @@ pub(crate) struct StateFile {
     pub(crate) reset_backup: Option<String>,
 }
 
+/// Keep the old journal before creating a new one for the changed configuration.
+fn backup_state_file(
+    path: &str,
+    args: &ScanArgs,
+    target_files: &[PathBuf],
+    config_path: Option<&Path>,
+) -> Result<String, String> {
+    use crate::utils::fs::paths_refer_to_same_file;
+
+    const OUTPUT_CONFLICT: &str = "--output must use a different file from the --state-file backup";
+    let mut index = 0;
+    loop {
+        let backup = if index == 0 {
+            format!("{path}.bak")
+        } else {
+            format!("{path}.bak.{index}")
+        };
+        let backup_path = Path::new(&backup);
+        let output_conflicts = || {
+            args.output
+                .as_deref()
+                .is_some_and(|output| paths_refer_to_same_file(Path::new(output), backup_path))
+        };
+        if output_conflicts() {
+            return Err(OUTPUT_CONFLICT.into());
+        }
+        if target_files
+            .iter()
+            .any(|input| paths_refer_to_same_file(input, backup_path))
+        {
+            return Err("--state-file backup and target input must use separate files".into());
+        }
+        if config_path.is_some_and(|config| paths_refer_to_same_file(config, backup_path)) {
+            return Err("--state-file backup and the config file must use separate files".into());
+        }
+        if let Some(input) =
+            super::startup::auxiliary_input_alias(args, backup_path, args.baseline.as_deref())
+        {
+            return Err(format!(
+                "--state-file backup and {input} must use separate files"
+            ));
+        }
+
+        // Reserve the candidate exclusively so concurrent resets cannot select
+        // the same name. Only replace our own empty reservation.
+        match std::fs::File::create_new(backup_path) {
+            Ok(reservation) => drop(reservation),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                index += 1;
+                continue;
+            }
+            Err(error) => {
+                return Err(format!(
+                    "--state-file backup '{backup}' could not be created: {error}"
+                ));
+            }
+        }
+
+        // Different spellings of a new path can start resolving to the same
+        // file once it exists on a case-insensitive filesystem.
+        if output_conflicts() {
+            let _ = std::fs::remove_file(backup_path);
+            return Err(OUTPUT_CONFLICT.into());
+        }
+        if let Err(error) = std::fs::rename(path, backup_path) {
+            let _ = std::fs::remove_file(backup_path);
+            return Err(format!(
+                "--state-file '{path}' has to be started over but could not be moved to '{backup}': {error}"
+            ));
+        }
+        return Ok(backup);
+    }
+}
+
 impl StateFile {
     /// Open `path` for a scanning run: read what previous runs completed under
     /// the same configuration, then position the file for appends.
@@ -600,67 +674,15 @@ impl StateFile {
             return Ok(state);
         }
 
-        // A reset starts a new file, and the old one is moved aside rather
-        // than truncated. It is a legitimate record of real work — an
-        // authenticated campaign resumed with a rotated `--cookies` value hits
-        // this path — and "your progress is in scan.state.bak" is recoverable
-        // where an in-place truncate is not.
         if state.reset_reason.is_some() {
-            let backup = format!("{}.bak", path);
-            let output_conflicts = || {
-                args.output.as_deref().is_some_and(|output| {
-                    crate::utils::fs::paths_refer_to_same_file(
-                        std::path::Path::new(output),
-                        std::path::Path::new(&backup),
-                    )
-                })
-            };
-            const CONFLICT: &str =
-                "--output must use a different file from the --state-file backup";
-            if output_conflicts() {
-                return Err(CONFLICT.into());
-            }
-            if target_files
-                .iter()
-                .any(|input| crate::utils::fs::paths_refer_to_same_file(input, Path::new(&backup)))
-            {
-                return Err("--state-file backup and target input must use separate files".into());
-            }
-            if config_path.is_some_and(|config| {
-                crate::utils::fs::paths_refer_to_same_file(config, Path::new(&backup))
-            }) {
-                return Err(
-                    "--state-file backup and the config file must use separate files".into(),
-                );
-            }
-            if let Some(input) = super::startup::auxiliary_input_alias(
-                args,
-                Path::new(&backup),
-                args.baseline.as_deref(),
-            ) {
-                return Err(format!(
-                    "--state-file backup and {input} must use separate files"
-                ));
-            }
-            std::fs::rename(path, &backup).map_err(|e| {
-                format!(
-                    "--state-file '{}' has to be started over but could not be moved to '{}': {}",
-                    path, backup, e
-                )
-            })?;
-            // On a case-insensitive filesystem a differently spelled name may
-            // only resolve to this backup once the rename creates it.
-            if output_conflicts() {
-                let backup = crate::utils::log::sanitize_log_message(&backup);
-                return Err(format!(
-                    "{CONFLICT}. The previous state was saved to '{backup}'"
-                ));
-            }
-            state.reset_backup = Some(backup);
+            state.reset_backup = Some(backup_state_file(path, args, target_files, config_path)?);
         }
 
         let mut options = OpenOptions::new();
-        options.create(true).append(true);
+        options
+            .create(true)
+            .create_new(state.reset_backup.is_some())
+            .append(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
