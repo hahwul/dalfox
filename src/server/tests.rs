@@ -6577,11 +6577,12 @@ async fn test_options_preflights_are_source_gated() {
     );
 }
 
-/// The startup warnings are the only signal an operator gets for four
+/// The startup warnings are the only signal an operator gets for several
 /// misconfigurations that all fail silently at runtime: a log file the previous
 /// version left world-readable, an origin pattern that could not compile (its
 /// web UI just starts getting 403s), an API key short enough to guess, and a
-/// cross-site gate switched off by `--allowed-origins '*'`. They run once, at
+/// cross-site gate switched off by `--allowed-origins '*'`, or a public bind
+/// address without an API key. They run once, at
 /// boot, on a path no other test reaches — so drive `run_server` far enough to
 /// emit them and read them back out of the log file they must reach.
 #[cfg(unix)]
@@ -6590,14 +6591,14 @@ async fn test_run_server_warns_about_misconfiguration_before_serving() {
     use std::os::unix::fs::PermissionsExt;
 
     // Occupy a port so `run_server` returns right after the warnings.
-    let guard = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+    let guard = tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
         .await
         .expect("bind guard listener");
     let addr = guard.local_addr().expect("guard addr");
 
     // `api_key` splits the warnings into two runs: the short-key warning needs
     // a key, and the gate warning only fires when there is none.
-    let boot = async |api_key: Option<&str>, label: &str| -> String {
+    let boot = async |host: Ipv4Addr, api_key: &str, label: &str| -> String {
         // Pre-create the log file world-readable, the way an in-place upgrade
         // from a version without `open_log_file` leaves it.
         let path = temp_log_path(label);
@@ -6607,8 +6608,8 @@ async fn test_run_server_warns_about_misconfiguration_before_serving() {
 
         let err = run_server(ServerArgs {
             port: addr.port(),
-            host: Ipv4Addr::LOCALHOST.to_string(),
-            api_key: api_key.map(str::to_string),
+            host: host.to_string(),
+            api_key: Some(api_key.to_string()),
             log_file: Some(path.to_string_lossy().into_owned()),
             rate_limit: None,
             scan_timeout: None,
@@ -6631,7 +6632,7 @@ async fn test_run_server_warns_about_misconfiguration_before_serving() {
         logged
     };
 
-    let with_key = boot(Some("short-key"), "startup-warnings-keyed").await;
+    let with_key = boot(Ipv4Addr::LOCALHOST, "short-key", "startup-warnings-keyed").await;
     assert!(
         with_key.contains("--api-key is shorter than the recommended"),
         "nothing rate-limits a wrong key, so a short one has to be called out, \
@@ -6653,7 +6654,13 @@ async fn test_run_server_warns_about_misconfiguration_before_serving() {
          `open_log_file` cannot fix on its own, got:\n{with_key}"
     );
 
-    let no_key = boot(None, "startup-warnings-open").await;
+    let no_key = boot(Ipv4Addr::UNSPECIFIED, "", "startup-warnings-open").await;
+    assert!(
+        no_key.contains(&format!(
+            "bound to non-loopback address {addr} with NO API key"
+        )),
+        "{no_key}"
+    );
     assert!(
         no_key.contains("--allowed-origins '*' is enabled with NO API key"),
         "'*' switches the cross-site gate off exactly like --jsonp and must be \
