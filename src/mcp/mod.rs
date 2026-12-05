@@ -915,6 +915,7 @@ is safe to delete."
             .into_iter()
             .map(|(id, job)| resources::ScanRow {
                 scan_id: id.clone(),
+                queued_at_ms: job.queued_at_ms,
                 target: job.target_url.clone(),
                 status: job.status.clone(),
                 // `results` is only stored once the scan settles; until then
@@ -1400,8 +1401,8 @@ impl rmcp::handler::server::ServerHandler for DalfoxMcp {
     ///
     /// Listing the scans themselves — rather than only the template — is what
     /// puts real, clickable findings in a host's context picker. Retention
-    /// allows a thousand jobs, so the listing pages; the cursor is the offset
-    /// into the same newest-first order `list_scans_dalfox` uses.
+    /// allows a thousand jobs, so the listing pages through the same
+    /// newest-first order `list_scans_dalfox` uses.
     async fn list_resources(
         &self,
         request: Option<rmcp::model::PaginatedRequestParams>,
