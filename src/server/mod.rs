@@ -78,7 +78,7 @@ fn parse_bind_addr(host: &str, port: u16) -> Result<SocketAddr, AddrParseError> 
 
 /// Run the REST API server until it shuts down gracefully.
 ///
-/// Returns `Err` when the server cannot bind or install its shutdown handlers.
+/// Returns `Err` when startup fails, including configuration and bind errors.
 /// A supervisor —
 /// systemd, a container runtime, `dalfox server || alert` — reads the exit
 /// status, not stderr, so a failed start that exits 0 is indistinguishable from
@@ -93,13 +93,7 @@ pub async fn run_server(args: ServerArgs) -> Result<(), String> {
         }
     };
 
-    let mut api_key = args.api_key.clone();
-    if api_key.is_none()
-        && let Ok(v) = std::env::var("DALFOX_API_KEY")
-        && !v.is_empty()
-    {
-        api_key = Some(v);
-    }
+    let api_key = load_api_key(args.api_key).inspect_err(|error| crate::ceprintln!("{error}"))?;
 
     // Parse allowed origins into the exact list, the compiled (anchored)
     // patterns, and the `*` opt-in. See `cors::compile_allowed_origins`.
@@ -204,14 +198,12 @@ pub async fn run_server(args: ServerArgs) -> Result<(), String> {
     // operator cannot lengthen, and refusing to start would be worse than
     // running with a weak one they were told about.
     //
-    // Counted in characters, matching what the message and the docs promise —
-    // `len()` would let a 12-character non-ASCII key past a byte comparison.
-    // The exact count stays out of the message: `constant_time_eq` deliberately
+    // The exact length stays out of the message: `constant_time_eq` deliberately
     // confines key length to a timing difference, and this line is written to
     // stdout and to `--log-file`, where it would become a durable one.
     if !auth_disabled
         && let Some(key) = state.api_key.as_deref()
-        && key.chars().count() < MIN_RECOMMENDED_API_KEY_LEN
+        && key.len() < MIN_RECOMMENDED_API_KEY_LEN
     {
         log(
             &state,

@@ -7,6 +7,33 @@
 
 use super::*;
 
+pub(super) fn load_api_key(cli_key: Option<String>) -> Result<Option<String>, String> {
+    let (key, source) = match cli_key {
+        Some(key) => (key, "--api-key"),
+        None => match std::env::var("DALFOX_API_KEY") {
+            Ok(key) => (key, "DALFOX_API_KEY"),
+            Err(std::env::VarError::NotPresent) => return Ok(None),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err("DALFOX_API_KEY must be valid UTF-8".to_string());
+            }
+        },
+    };
+    validate_configured_key(&key).map_err(|message| format!("{source} {message}"))?;
+    Ok(Some(key))
+}
+
+fn validate_configured_key(key: &str) -> Result<(), &'static str> {
+    // HTTP parsers strip whitespace at the edges. Validate against the same
+    // header representation read by presented_api_key so accepted keys can
+    // reach the byte-for-byte comparison.
+    let valid_header =
+        axum::http::HeaderValue::from_str(key).is_ok_and(|value| value.to_str().is_ok());
+    if key.trim() != key || !valid_header {
+        return Err("must be an ASCII HTTP header value without leading or trailing whitespace");
+    }
+    Ok(())
+}
+
 /// Constant-time byte comparison. Returns false for differing lengths
 /// without iterating, which leaks length only — never the contents. Used
 /// for the API-key check so an attacker can't recover the key byte-by-byte
@@ -217,7 +244,17 @@ pub(crate) fn authorize_request(state: &AppState, headers: &HeaderMap) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::host_name_of;
+    use super::{host_name_of, validate_configured_key};
+
+    #[test]
+    fn configured_key_must_survive_http_header_parsing() {
+        for valid in ["", "plain-key", "two words", "a\tb"] {
+            assert!(validate_configured_key(valid).is_ok());
+        }
+        for invalid in [" leading", "trailing\t", "line\nbreak", "café"] {
+            assert!(validate_configured_key(invalid).is_err());
+        }
+    }
 
     #[test]
     fn host_name_of_drops_the_port() {
