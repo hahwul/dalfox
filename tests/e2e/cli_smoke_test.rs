@@ -1954,6 +1954,45 @@ fn test_server_startup_reports_bind_failure_with_closed_stdout() {
 }
 
 #[test]
+fn test_server_rejects_invalid_api_key_before_binding() {
+    use std::ffi::OsString;
+
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port().to_string();
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let cases = [
+        ("--api-key", OsString::from("test-secret\n")),
+        ("DALFOX_API_KEY", OsString::from(" test-secret")),
+        #[cfg(unix)]
+        ("DALFOX_API_KEY", {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(b"test-secret\xff".to_vec())
+        }),
+    ];
+    for (source, key) in cases {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dalfox"));
+        command
+            .arg("--config")
+            .arg(config.path())
+            .args(["server", "--host", "127.0.0.1", "--port", &port])
+            .env_remove("DALFOX_API_KEY");
+        if source == "--api-key" {
+            command.arg(source).arg(key);
+        } else {
+            command.env(source, key);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stderr.contains(source), "missing key diagnostic: {stderr}");
+        assert!(!stderr.contains("test-secret"));
+        assert!(!stdout.contains("test-secret"));
+        assert!(!stdout.contains("Failed to bind"));
+    }
+}
+
+#[test]
 fn test_mcp_startup_initializes_with_a_config_warning_and_closed_stderr() {
     let dir = tempfile::tempdir().unwrap();
     // An explicitly requested missing config emits a diagnostic during startup.
