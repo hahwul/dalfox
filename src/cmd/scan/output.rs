@@ -266,7 +266,8 @@ pub(crate) async fn render_dry_run(
         out
     };
 
-    if write_output_or_stdout(args, &report) || all_targets_skipped(all_targets, &skipped) {
+    if write_output_or_stdout(args, &report).failed() || all_targets_skipped(all_targets, &skipped)
+    {
         return ScanOutcome::Error;
     }
     ScanOutcome::Clean
@@ -353,7 +354,8 @@ pub(crate) async fn render_only_discovery(
         }
     };
 
-    if write_output_or_stdout(args, &report) || all_targets_skipped(all_targets, &skipped) {
+    if write_output_or_stdout(args, &report).failed() || all_targets_skipped(all_targets, &skipped)
+    {
         return ScanOutcome::Error;
     }
     ScanOutcome::Clean
@@ -568,6 +570,19 @@ pub(crate) fn stream_key(result: &Result) -> String {
     )
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ReportDelivery {
+    Written,
+    ClosedPipe,
+    Failed,
+}
+
+impl ReportDelivery {
+    pub(super) fn failed(self) -> bool {
+        self == Self::Failed
+    }
+}
+
 /// Take ownership of findings after all producers have stopped and render the final report.
 pub(crate) async fn render_results(
     args: &ScanArgs,
@@ -577,7 +592,7 @@ pub(crate) async fn render_results(
     requests: RequestTally,
     stream_findings_enabled: bool,
     baseline: Option<&Baseline>,
-) -> (Vec<Result>, bool) {
+) -> (Vec<Result>, ReportDelivery) {
     // Moving the findings also moves their captured requests and responses.
     let mut kept = std::mem::take(&mut *state.results.lock().await);
     let skipped_targets = state.skipped_targets.clone();
@@ -973,9 +988,9 @@ pub(crate) async fn render_results(
         output
     };
 
-    let output_write_failed = write_output_or_stdout(args, &output_content);
+    let delivery = write_output_or_stdout(args, &output_content);
 
-    (final_results, output_write_failed)
+    (final_results, delivery)
 }
 
 /// Create-or-truncate `path` and write `content`, `0600` on Unix.
@@ -999,7 +1014,7 @@ fn write_report_file(path: &str, content: &str) -> std::io::Result<()> {
 }
 
 /// Write a rendered report to `--output`, or to stdout when no file was asked
-/// for. Returns whether the write failed, except for a closed stdout pipe.
+/// for. An early pipe close keeps the normal exit code but interrupts delivery.
 ///
 /// Shared by the end-of-scan renderer and by the `--dry-run` /
 /// `--only-discovery` previews. Those two return before `render_results`, which
@@ -1007,8 +1022,7 @@ fn write_report_file(path: &str, content: &str) -> std::io::Result<()> {
 /// silently ignored and the command still exited 0 — a pipeline consuming that
 /// file read a stale one, or failed on a missing one, with no indication that
 /// dalfox had skipped the write.
-fn write_output_or_stdout(args: &ScanArgs, output_content: &str) -> bool {
-    let mut output_write_failed = false;
+fn write_output_or_stdout(args: &ScanArgs, output_content: &str) -> ReportDelivery {
     if let Some(output_path) = &args.output {
         // The scan may have created a new state file since startup validation.
         if super::startup::output_conflicts_with_state(args) {
@@ -1017,7 +1031,7 @@ fn write_output_or_stdout(args: &ScanArgs, output_content: &str) -> bool {
                 crate::cmd::error_codes::INVALID_INPUT_TYPE,
                 super::startup::OUTPUT_STATE_CONFLICT,
             );
-            return true;
+            return ReportDelivery::Failed;
         }
         let diagnostic_path = crate::utils::log::sanitize_log_message(output_path);
         // Surface `..` traversal so the operator notices before a
@@ -1049,6 +1063,7 @@ fn write_output_or_stdout(args: &ScanArgs, output_content: &str) -> bool {
                         "Results written to {diagnostic_path}"
                     );
                 }
+                ReportDelivery::Written
             }
             Err(e) => {
                 // A failed `--output` write is a hard failure, not a log line:
@@ -1062,7 +1077,7 @@ fn write_output_or_stdout(args: &ScanArgs, output_content: &str) -> bool {
                     std::io::stderr().lock(),
                     "Error writing to file {diagnostic_path}: {e}"
                 );
-                output_write_failed = true;
+                ReportDelivery::Failed
             }
         }
     } else {
@@ -1071,16 +1086,19 @@ fn write_output_or_stdout(args: &ScanArgs, output_content: &str) -> bool {
         } else {
             Cow::Owned(strip_ansi(output_content))
         };
-        let mut stdout = std::io::stdout().lock();
-        let written = writeln!(stdout, "{content}").and_then(|()| stdout.flush());
-        if let Err(error) = written
-            && error.kind() != std::io::ErrorKind::BrokenPipe
-        {
+        write_stdout_report(std::io::stdout().lock(), &content)
+    }
+}
+
+fn write_stdout_report(mut stdout: impl std::io::Write, content: &str) -> ReportDelivery {
+    match writeln!(stdout, "{content}").and_then(|()| stdout.flush()) {
+        Ok(()) => ReportDelivery::Written,
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ReportDelivery::ClosedPipe,
+        Err(error) => {
             crate::ceprintln!("Error writing report to stdout: {error}");
-            output_write_failed = true;
+            ReportDelivery::Failed
         }
     }
-    output_write_failed
 }
 
 /// Decide the process exit code from what the scan actually produced.
@@ -1096,7 +1114,7 @@ pub(crate) async fn derive_outcome(
     state: &ScanState,
     final_results: &[Result],
     requests: RequestTally,
-    output_write_failed: bool,
+    report_delivery: ReportDelivery,
 ) -> ScanOutcome {
     // `--fail-on high` narrows what counts as a finding for the exit code:
     // a run whose only findings are `R`s is "no finding" below, so it exits 0
@@ -1162,7 +1180,7 @@ pub(crate) async fn derive_outcome(
     // same as an all-unreachable run: the operator asked for results on disk and
     // didn't get them. Report it via the exit code so scripts don't read it as a
     // clean/successful pass.
-    if output_write_failed {
+    if report_delivery.failed() {
         return ScanOutcome::Error;
     }
 
@@ -1201,5 +1219,43 @@ pub(crate) async fn derive_outcome(
         ScanOutcome::Findings
     } else {
         ScanOutcome::Clean
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::scan::{commit_reported_targets, state_file::StateFile};
+
+    #[test]
+    fn closed_stdout_keeps_deferred_findings_retryable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resume");
+        let filename = path.to_str().unwrap();
+        let args = ScanArgs::default();
+        let target = Target::for_url(url::Url::parse("https://fixture.invalid/").unwrap());
+        let state = StateFile::open(filename, &args).unwrap();
+        state.defer_completed(&target);
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let interrupted = write_stdout_report(writer, "fixture report");
+        assert_eq!(interrupted, ReportDelivery::ClosedPipe);
+        assert!(!interrupted.failed());
+        commit_reported_targets(Some(&state), interrupted, RequestTally::default());
+        assert!(
+            !StateFile::open_read_only(filename, &args)
+                .unwrap()
+                .is_completed(&target)
+        );
+
+        let delivered = write_stdout_report(std::io::sink(), "fixture report");
+        assert_eq!(delivered, ReportDelivery::Written);
+        commit_reported_targets(Some(&state), delivered, RequestTally::default());
+        assert!(
+            StateFile::open_read_only(filename, &args)
+                .unwrap()
+                .is_completed(&target)
+        );
     }
 }
