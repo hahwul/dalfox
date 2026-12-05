@@ -91,6 +91,9 @@ clap_mangen = "0.3"
 clap_complete = "4"
 tempfile = "3.27.0"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [profile.release]
 lto = true
 codegen-units = 1

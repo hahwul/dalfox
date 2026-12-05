@@ -2143,6 +2143,50 @@ impl Drop for KillOnDrop {
 
 #[cfg(unix)]
 #[test]
+fn test_server_reports_a_log_pipe_without_a_reader() {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("server.log");
+    assert!(Command::new("mkfifo").arg(&log).status().unwrap().success());
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let mut child = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_dalfox"))
+            .arg("--config")
+            .arg(config.path())
+            .args(["server", "--host", "127.0.0.1", "--port", "0", "--log-file"])
+            .arg(&log)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn server with log pipe"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "server stalled opening the log pipe"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(2));
+    let mut stderr = String::new();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(stderr.contains("Cannot open --log-file"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
 fn test_server_accepts_bare_ipv6_bind_address() {
     use std::io::{BufRead, BufReader, Read};
     use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};

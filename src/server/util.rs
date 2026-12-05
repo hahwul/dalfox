@@ -184,7 +184,9 @@ pub(crate) fn open_log_file(path: &str) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        // A named pipe can lose its reader or fill up. Neither should block
+        // the server at startup or while logging a request.
+        opts.mode(0o600).custom_flags(libc::O_NONBLOCK);
     }
     opts.open(path)
 }
