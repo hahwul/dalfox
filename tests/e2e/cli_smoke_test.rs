@@ -1192,6 +1192,37 @@ fn test_report_cannot_overwrite_target_input() {
 }
 
 #[test]
+fn test_scan_rejects_output_paths_without_a_file_name() {
+    let dir = tempfile::tempdir().unwrap();
+    for (config, output) in [
+        ("[scan]\n", Some("")),
+        ("[scan]\n", Some("report.json/")),
+        ("[scan]\noutput = \"\"\n", None),
+    ] {
+        std::fs::write(dir.path().join("config.toml"), config).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dalfox"));
+        command.current_dir(dir.path()).args([
+            "--config",
+            "config.toml",
+            "scan",
+            "http://[",
+            "--dry-run",
+            "--format",
+            "json",
+        ]);
+        if let Some(path) = output {
+            command.args(["--output", path]);
+        }
+        let result = command.stdin(Stdio::null()).output().unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+        assert_eq!(error["code"], "FILE_READ_ERROR");
+        assert_eq!(error["message"], "--output: specify a file name");
+    }
+}
+
+#[test]
 fn test_scan_writes_cannot_overwrite_auxiliary_inputs() {
     let dir = tempfile::tempdir().expect("create fixture directory");
     std::fs::write(dir.path().join("config.toml"), "[scan]\n").expect("write isolated config");
