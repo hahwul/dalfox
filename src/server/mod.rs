@@ -13,7 +13,7 @@
 //! keeps resolving everything through `use super::*` unchanged.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{AddrParseError, IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -69,6 +69,13 @@ pub(crate) use util::*;
 /// over a network.
 const MIN_RECOMMENDED_API_KEY_LEN: usize = 24;
 
+fn parse_bind_addr(host: &str, port: u16) -> Result<SocketAddr, AddrParseError> {
+    host.parse::<IpAddr>()
+        .map(|ip| SocketAddr::new(ip, port))
+        // Preserve bracketed IPv6 literals, including numeric scope IDs.
+        .or_else(|_| format!("{host}:{port}").parse())
+}
+
 /// Run the REST API server until it shuts down gracefully.
 ///
 /// Returns `Err` when the server cannot bind or install its shutdown handlers.
@@ -77,11 +84,10 @@ const MIN_RECOMMENDED_API_KEY_LEN: usize = 24;
 /// status, not stderr, so a failed start that exits 0 is indistinguishable from
 /// a clean shutdown.
 pub async fn run_server(args: ServerArgs) -> Result<(), String> {
-    let addr_str = format!("{}:{}", args.host, args.port);
-    let addr: SocketAddr = match addr_str.parse() {
+    let addr = match parse_bind_addr(&args.host, args.port) {
         Ok(a) => a,
         Err(e) => {
-            let msg = format!("Invalid bind address {}: {}", addr_str, e);
+            let msg = format!("Invalid bind address {}:{}: {}", args.host, args.port, e);
             crate::ceprintln!("{}", msg);
             return Err(msg);
         }
@@ -109,9 +115,8 @@ pub async fn run_server(args: ServerArgs) -> Result<(), String> {
         .clone()
         .unwrap_or_else(|| "Content-Type,X-API-KEY,Authorization".to_string());
 
-    // Hostnames accepted in the `Host` header. The bind host is always one of
-    // them (an operator who ran `--host dalfox.internal` means it), and
-    // `auth::check_host` additionally accepts IP literals and `localhost`.
+    // Hostnames accepted in the `Host` header. `auth::check_host` also
+    // accepts IP literals and `localhost`.
     let mut allowed_hosts: Vec<String> = args
         .allowed_hosts
         .as_deref()
@@ -187,7 +192,7 @@ pub async fn run_server(args: ServerArgs) -> Result<(), String> {
                 "bound to non-loopback address {} with NO API key — the API is an \
                  unauthenticated SSRF / scan-launch relay reachable by anyone on this \
                  network. Set --api-key (or DALFOX_API_KEY), or bind to 127.0.0.1.",
-                addr_str
+                addr
             ),
         );
     }
@@ -296,7 +301,7 @@ pub async fn run_server(args: ServerArgs) -> Result<(), String> {
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) => {
-            let msg = format!("Failed to bind {}: {}", addr_str, e);
+            let msg = format!("Failed to bind {}: {}", addr, e);
             log(&state, "ERR", &msg);
             return Err(msg);
         }

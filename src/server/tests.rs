@@ -11,6 +11,18 @@ use std::collections::HashMap as Map;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
+#[test]
+fn parse_bind_addr_accepts_ip_literals() {
+    for (host, expected) in [
+        ("127.0.0.1", "127.0.0.1:6664"),
+        ("::1", "[::1]:6664"),
+        ("[::1]", "[::1]:6664"),
+        ("[fe80::1%3]", "[fe80::1%3]:6664"),
+    ] {
+        assert_eq!(parse_bind_addr(host, 6664).unwrap().to_string(), expected);
+    }
+    assert!(parse_bind_addr("127.0.0.1:1234", 6664).is_err());
+}
 fn make_state(
     api_key: Option<&str>,
     origins: Option<Vec<&str>>,
