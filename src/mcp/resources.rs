@@ -24,11 +24,11 @@
 //! *client*, often without a tool call in sight, so the warning has to travel
 //! with the bytes rather than sit in the tool description that fetched them.
 
+use rmcp::ErrorData;
 use rmcp::model::{
     Annotations, ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
     ReadResourceResult, Resource, ResourceContents, ResourceTemplate, Role,
 };
-use rmcp::{ErrorData, model::Cursor};
 
 use crate::job::JobStatus;
 
@@ -45,8 +45,8 @@ const SCAN_URI_PREFIX: &str = "dalfox://scan/";
 /// Resources returned per `resources/list` page.
 ///
 /// Every tracked scan is listed, and retention allows a thousand of them, so
-/// the listing pages like any other. The cursor is the offset into the same
-/// newest-first ordering `list_scans_dalfox` uses.
+/// the listing pages through the same newest-first ordering
+/// `list_scans_dalfox` uses.
 const RESOURCES_PAGE: usize = 50;
 
 /// Scans carried by one read of [`SCANS_URI`].
@@ -75,6 +75,7 @@ pub(super) fn scan_id_from_uri(uri: &str) -> Option<&str> {
 /// One row of the scan index: what `resources/list` needs to describe a job.
 pub(super) struct ScanRow {
     pub(super) scan_id: String,
+    pub(super) queued_at_ms: i64,
     pub(super) target: String,
     pub(super) status: JobStatus,
     pub(super) findings: usize,
@@ -138,19 +139,34 @@ pub(super) fn list_page(
     scans: &[ScanRow],
 ) -> Result<ListResourcesResult, ErrorData> {
     let cursor = request.and_then(|r| r.cursor);
-    let offset = decode_cursor(cursor.as_ref())?;
+    let start = match cursor.as_deref() {
+        None => 0,
+        Some(cursor) => {
+            let (queued_at_ms, scan_id) = decode_cursor(cursor)?;
+            // Search by the last row's sort key so inserts and removals
+            // before it do not shift this page, even if that row was removed.
+            scans.partition_point(|row| {
+                row.queued_at_ms > queued_at_ms
+                    || (row.queued_at_ms == queued_at_ms && row.scan_id.as_str() <= scan_id)
+            })
+        }
+    };
     let mut resources = Vec::with_capacity(RESOURCES_PAGE + 1);
     // The index rides on the first page only; it is one fixed entry, not part
     // of the paginated collection.
-    if offset == 0 {
+    if cursor.is_none() {
         resources.push(index_resource());
     }
-    let end = offset.saturating_add(RESOURCES_PAGE).min(scans.len());
-    let start = offset.min(scans.len());
-    resources.extend(scans[start..end].iter().map(scan_resource));
+    let end = (start + RESOURCES_PAGE).min(scans.len());
+    let page = &scans[start..end];
+    resources.extend(page.iter().map(scan_resource));
+    let next_cursor = page
+        .last()
+        .filter(|_| end < scans.len())
+        .map(|row| format!("{}:{}", row.queued_at_ms, row.scan_id));
     Ok(ListResourcesResult {
         resources,
-        next_cursor: (end < scans.len()).then(|| Cursor::from(end.to_string())),
+        next_cursor,
         ..Default::default()
     })
 }
@@ -182,19 +198,13 @@ pub(super) fn json_contents(uri: &str, body: &serde_json::Value) -> ReadResource
     }])
 }
 
-/// A cursor is the offset into the scan listing, as a decimal string.
-///
-/// An unparseable one is refused rather than silently treated as page zero: a
-/// client that pages with a cursor it did not get from us would otherwise walk
-/// the list from the top forever.
-fn decode_cursor(cursor: Option<&Cursor>) -> Result<usize, ErrorData> {
-    match cursor {
-        None => Ok(0),
-        Some(c) => c.parse::<usize>().map_err(|_| {
-            ErrorData::invalid_params(
-                format!("invalid cursor '{}' — pass back the nextCursor exactly", c),
-                None,
-            )
-        }),
-    }
+/// The cursor encodes the last row's queue timestamp and scan ID.
+fn decode_cursor(cursor: &str) -> Result<(i64, &str), ErrorData> {
+    cursor
+        .split_once(':')
+        .filter(|(_, id)| !id.is_empty())
+        .and_then(|(timestamp, id)| Some((timestamp.parse().ok()?, id)))
+        .ok_or_else(|| {
+            ErrorData::invalid_params("invalid cursor — pass back the nextCursor exactly", None)
+        })
 }

@@ -3952,6 +3952,7 @@ fn resource_pages_stay_honest_about_what_is_left() {
     let scans: Vec<resources::ScanRow> = (0..120)
         .map(|i| resources::ScanRow {
             scan_id: format!("id{i}"),
+            queued_at_ms: 120 - i as i64,
             target: format!("http://example.com/{i}"),
             status: JobStatus::Done,
             findings: i,
@@ -4441,6 +4442,58 @@ impl Drop for WireClient {
     fn drop(&mut self) {
         self.server.abort();
     }
+}
+
+#[tokio::test]
+async fn resource_cursor_survives_job_insertions_and_deletions() {
+    let session = DalfoxMcp::new();
+    let scan_id = |i| format!("{i:064x}");
+    {
+        let mut jobs = session.lock_jobs();
+        for i in 0..60 {
+            let mut job = test_job(JobStatus::Done, Some(vec![]));
+            job.queued_at_ms = 1_000;
+            jobs.insert(scan_id(i), job);
+        }
+    }
+    let mut client = WireClient::start_with_session(session.clone()).await;
+    client
+        .send(rpc(2, "resources/list", serde_json::json!({})))
+        .await;
+    let first = client.response(2).await;
+    assert_eq!(first["result"]["resources"].as_array().unwrap().len(), 51);
+    assert_eq!(
+        first["result"]["resources"][50]["uri"],
+        resources::scan_uri(&scan_id(49))
+    );
+    let cursor = first["result"]["nextCursor"].as_str().expect("next cursor");
+
+    {
+        let mut jobs = session.lock_jobs();
+        jobs.remove(&scan_id(0));
+        jobs.remove(&scan_id(49));
+        let mut newer = test_job(JobStatus::Done, Some(vec![]));
+        newer.queued_at_ms = 1_001;
+        jobs.insert(scan_id(60), newer);
+    }
+
+    client
+        .send(rpc(
+            3,
+            "resources/list",
+            serde_json::json!({"cursor": cursor}),
+        ))
+        .await;
+    let second = client.response(3).await;
+    let uris: Vec<&str> = second["result"]["resources"]
+        .as_array()
+        .expect("remaining resources")
+        .iter()
+        .map(|resource| resource["uri"].as_str().unwrap())
+        .collect();
+    let expected: Vec<_> = (50..60).map(|i| resources::scan_uri(&scan_id(i))).collect();
+    assert_eq!(uris, expected);
+    assert!(second["result"].get("nextCursor").is_none());
 }
 
 #[tokio::test]
