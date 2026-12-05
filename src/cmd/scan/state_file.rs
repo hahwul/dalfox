@@ -403,7 +403,7 @@ fn load(path: &str, hash: &str) -> Result<Loaded, String> {
         })
     };
 
-    let raw = match crate::utils::fs::read_bounded(
+    let raw = match crate::utils::fs::read_bounded_bytes(
         std::path::Path::new(path),
         MAX_STATE_FILE_BYTES,
         "state file",
@@ -419,19 +419,24 @@ fn load(path: &str, hash: &str) -> Result<Loaded, String> {
         }
     };
 
-    if raw.trim().is_empty() {
+    // Decode each line independently so bad bytes in a record cannot hide
+    // completed targets elsewhere in the journal.
+    let mut lines = raw
+        .split(|&b| b == b'\n')
+        .map(std::str::from_utf8)
+        .filter(|line| !matches!(line, Ok(line) if line.trim().is_empty()));
+    let Some(header_line) = lines.next() else {
         return fresh(None).map(|l| Loaded { blank: true, ..l });
-    }
+    };
 
-    let mut lines = raw.lines().filter(|l| !l.trim().is_empty());
-    let header: Header = match lines.next().map(serde_json::from_str::<Header>) {
-        Some(Ok(h)) => h,
-        _ => {
-            return Err(format!(
-                "--state-file '{}' is not a dalfox state file (no state header on its first line); move it aside or point --state-file elsewhere",
-                path
-            ));
-        }
+    let Some(header) = header_line
+        .ok()
+        .and_then(|line| serde_json::from_str::<Header>(line).ok())
+    else {
+        return Err(format!(
+            "--state-file '{}' is not a dalfox state file (no state header on its first line); move it aside or point --state-file elsewhere",
+            path
+        ));
     };
     if header.dalfox_state != STATE_FORMAT_VERSION {
         return fresh(Some(format!(
@@ -449,8 +454,11 @@ fn load(path: &str, hash: &str) -> Result<Loaded, String> {
     let mut prior = std::collections::HashMap::new();
     let mut corrupt_lines = 0usize;
     for line in lines {
-        match serde_json::from_str::<Record>(line) {
-            Ok(r) => {
+        match line
+            .ok()
+            .and_then(|line| serde_json::from_str::<Record>(line).ok())
+        {
+            Some(r) => {
                 let key = TargetIdentity {
                     target: r.target,
                     method: r.method,
@@ -461,7 +469,7 @@ fn load(path: &str, hash: &str) -> Result<Loaded, String> {
                 // any earlier completion would make the next run skip it.
                 prior.insert(key, r.outcome);
             }
-            Err(_) => corrupt_lines += 1,
+            None => corrupt_lines += 1,
         }
     }
 

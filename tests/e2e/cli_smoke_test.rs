@@ -1480,6 +1480,34 @@ fn test_scan_reports_after_corrupt_state_warning_when_stderr_is_closed() {
     assert!(!dir.path().join("resume.bak").exists());
 }
 
+#[test]
+fn test_scan_dry_run_recovers_from_invalid_utf8_in_state_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = scan_with_resume_file(dir.path());
+    let first = command.output().expect("initialize resume journal");
+    assert_eq!(first.status.code(), Some(2), "{first:?}");
+    let path = dir.path().join("resume");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"{\"target\":\"https://b.test/\xe2\x82")
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let preview = command.arg("--dry-run").output().expect("preview resume");
+    let stderr = String::from_utf8_lossy(&preview.stderr);
+    assert_eq!(preview.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("1 unreadable line(s) skipped"), "{stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(report["dry_run"], true);
+    assert_eq!(
+        report["meta"]["skipped"][0]["error_code"],
+        "CONNECTION_FAILED"
+    );
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
 fn scan_with_resume_file(dir: &std::path::Path) -> Command {
     std::fs::write(dir.join("config.toml"), "[scan]\n").unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_dalfox"));

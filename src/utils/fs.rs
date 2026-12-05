@@ -82,6 +82,16 @@ pub(crate) fn is_over_cap(e: &std::io::Error) -> bool {
 /// file", …). It appears verbatim in the error message so users see
 /// which limit they tripped without parsing the source.
 pub fn read_bounded(path: &Path, max_bytes: u64, label: &str) -> std::io::Result<String> {
+    decode_utf8(read_bounded_bytes(path, max_bytes, label)?)
+}
+
+/// Read a regular file with a hard byte cap when the caller validates records
+/// individually.
+pub(crate) fn read_bounded_bytes(
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> std::io::Result<Vec<u8>> {
     let md = std::fs::metadata(path)?;
     if !md.is_file() {
         return Err(std::io::Error::new(
@@ -102,7 +112,7 @@ pub fn read_bounded(path: &Path, max_bytes: u64, label: &str) -> std::io::Result
             ),
         ));
     }
-    read_bounded_utf8(std::fs::File::open(path)?, max_bytes, label)
+    read_bytes(std::fs::File::open(path)?, max_bytes, label)
 }
 
 /// Read up to `max_bytes` from the start of `path` for cheap content sniffing,
@@ -135,20 +145,29 @@ pub(crate) fn read_stdin_bounded(max_bytes: u64, label: &str) -> std::io::Result
 }
 
 fn read_bounded_utf8(reader: impl Read, max_bytes: u64, label: &str) -> std::io::Result<String> {
+    decode_utf8(read_bytes(reader, max_bytes, label)?)
+}
+
+fn read_bytes(reader: impl Read, max_bytes: u64, label: &str) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader
         .take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
-    decode_bounded_utf8(bytes, max_bytes, label)
+    check_byte_limit(&bytes, max_bytes, label)?;
+    Ok(bytes)
 }
 
-fn decode_bounded_utf8(bytes: Vec<u8>, max_bytes: u64, label: &str) -> std::io::Result<String> {
+fn check_byte_limit(bytes: &[u8], max_bytes: u64, label: &str) -> std::io::Result<()> {
     if bytes.len() as u64 > max_bytes {
         return Err(std::io::Error::new(
             OVER_CAP_KIND,
             format!("{label} exceeded {max_bytes}-byte cap during read"),
         ));
     }
+    Ok(())
+}
+
+fn decode_utf8(bytes: Vec<u8>) -> std::io::Result<String> {
     String::from_utf8(bytes).map_err(|err| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -250,7 +269,9 @@ fn read_bounded_within<R: Read + Send + 'static>(
         if !announced {
             let _ = first_byte_tx.send(());
         }
-        let result = read_result.and_then(|()| decode_bounded_utf8(buf, max_bytes, &label));
+        let result = read_result
+            .and_then(|()| check_byte_limit(&buf, max_bytes, &label))
+            .and_then(|()| decode_utf8(buf));
         let _ = done_tx.send(result);
     });
 
