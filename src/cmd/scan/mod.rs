@@ -733,7 +733,7 @@ pub async fn run_scan_with_config_path(
             sf.downgrade_completed(identity.clone());
         }
     }
-    let (final_results, output_write_failed) = output::render_results(
+    let (final_results, report_delivery) = output::render_results(
         args,
         &state,
         &all_targets,
@@ -744,15 +744,7 @@ pub async fn run_scan_with_config_path(
     )
     .await;
 
-    // The report is out: targets held back as "findings not yet reported" can
-    // now be recorded `completed`. Left unrecorded when the write failed or the
-    // run is incomplete, so the next run scans them again.
-    if let Some(sf) = &state.state_file
-        && !output_write_failed
-        && !requests.is_incomplete()
-    {
-        sf.commit_deferred();
-    }
+    commit_reported_targets(state.state_file.as_deref(), report_delivery, requests);
 
     // Request/Response are displayed inline under each POC in plain mode.
     if args.format == "plain" && !args.silence {
@@ -773,9 +765,23 @@ pub async fn run_scan_with_config_path(
         &state,
         &final_results,
         requests,
-        output_write_failed,
+        report_delivery,
     )
     .await
+}
+
+/// Complete deferred entries once the report has been delivered in full.
+fn commit_reported_targets(
+    state_file: Option<&state_file::StateFile>,
+    delivery: output::ReportDelivery,
+    requests: output::RequestTally,
+) {
+    if delivery == output::ReportDelivery::Written
+        && !requests.is_incomplete()
+        && let Some(state_file) = state_file
+    {
+        state_file.commit_deferred();
+    }
 }
 
 #[cfg(test)]

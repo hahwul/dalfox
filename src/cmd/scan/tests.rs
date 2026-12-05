@@ -1737,7 +1737,7 @@ async fn a_transport_incomplete_empty_scan_does_not_exit_clean() {
     let path = temp_out_path("incomplete_exit_code");
     args.output = Some(path.clone());
     let state = make_scan_state(vec![]);
-    let (results, output_write_failed) = render_results(
+    let (results, report_delivery) = render_results(
         &args,
         &state,
         &refs(&urls),
@@ -1759,7 +1759,7 @@ async fn a_transport_incomplete_empty_scan_does_not_exit_clean() {
         &state,
         &results,
         requests,
-        output_write_failed,
+        report_delivery,
     )
     .await;
     assert_eq!(
@@ -2024,7 +2024,7 @@ async fn test_parameter_cap_marks_empty_scan_incomplete() {
     );
 
     let targets = refs(std::slice::from_ref(&url));
-    let (results, output_write_failed) = render_results(
+    let (results, report_delivery) = render_results(
         &args,
         &state,
         &targets,
@@ -2043,7 +2043,7 @@ async fn test_parameter_cap_marks_empty_scan_incomplete() {
         &state,
         &results,
         crate::cmd::scan::output::RequestTally::default(),
-        output_write_failed,
+        report_delivery,
     )
     .await;
 
@@ -2966,7 +2966,7 @@ async fn test_render_results_stdout_path_returns_results() {
         a
     };
     let state = make_scan_state(vec![reflected_result("https://example.com", "q", "<x>")]);
-    let (final_results, write_failed) = render_results(
+    let (final_results, report_delivery) = render_results(
         &args,
         &state,
         &refs(&["https://example.com".to_string()]),
@@ -2977,7 +2977,10 @@ async fn test_render_results_stdout_path_returns_results() {
     )
     .await;
     assert_eq!(final_results.len(), 1);
-    assert!(!write_failed, "stdout path never reports a write failure");
+    assert!(
+        !report_delivery.failed(),
+        "stdout path must write successfully"
+    );
 }
 
 #[tokio::test]
@@ -2995,7 +2998,7 @@ async fn test_render_results_reports_output_write_failure() {
             .to_string(),
     );
     let state = make_scan_state(vec![reflected_result("https://example.com", "q", "<x>")]);
-    let (_results, write_failed) = render_results(
+    let (_results, report_delivery) = render_results(
         &args,
         &state,
         &refs(&["https://example.com".to_string()]),
@@ -3006,7 +3009,7 @@ async fn test_render_results_reports_output_write_failure() {
     )
     .await;
     assert!(
-        write_failed,
+        report_delivery.failed(),
         "unwritable --output path must report a write failure"
     );
 }
@@ -4742,7 +4745,7 @@ async fn render_and_exit(
     let path = temp_out_path(tag);
     args.output = Some(path.clone());
     let urls = vec!["https://example.com".to_string()];
-    let (results, write_failed) = render_results(
+    let (results, report_delivery) = render_results(
         &args,
         &state,
         &refs(&urls),
@@ -4758,7 +4761,7 @@ async fn render_and_exit(
         &state,
         &results,
         requests,
-        write_failed,
+        report_delivery,
     )
     .await;
     let content = std::fs::read_to_string(&path).expect("report written");
@@ -5352,7 +5355,7 @@ async fn ast_skipped_scripts_surface_in_the_meta_envelope() {
     args.format = "plain".to_string();
     args.output = Some(temp_out_path("ast_skip_plain"));
     let urls = vec!["https://example.com".to_string()];
-    let (results, write_failed) = render_results(
+    let (results, report_delivery) = render_results(
         &args,
         &state,
         &refs(&urls),
@@ -5362,7 +5365,7 @@ async fn ast_skipped_scripts_surface_in_the_meta_envelope() {
         None,
     )
     .await;
-    assert!(results.is_empty() && !write_failed);
+    assert!(results.is_empty() && !report_delivery.failed());
 }
 
 mod confidence_model;
