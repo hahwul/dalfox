@@ -62,6 +62,16 @@ pub fn sanitize_log_message(msg: &str) -> std::borrow::Cow<'_, str> {
     crate::utils::term::escape_controls(msg, |b| b == b'\t')
 }
 
+/// A destination label for daemon logs. Paths, queries, fragments and userinfo
+/// can all carry credentials, so keep only the scheme, host and port.
+pub(crate) fn target_log_origin(target: &str) -> String {
+    url::Url::parse(target)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|| "<invalid target URL>".to_string())
+}
+
 /// Print `msg` on stderr the first time this process sees it. For warnings
 /// about a run-wide input (a file named by a flag) raised from code that runs
 /// once per target and per injection surface, which would otherwise repeat
@@ -76,5 +86,19 @@ pub(crate) fn eprintln_once(msg: String) {
         .insert(msg.clone());
     if first {
         crate::ceprintln!("{msg}");
+    }
+}
+
+#[cfg(test)]
+mod target_log_tests {
+    use super::target_log_origin;
+
+    #[test]
+    fn daemon_logs_use_only_the_target_origin() {
+        assert_eq!(
+            target_log_origin("https://user:secret@example.test:8443/private?a=token#session"),
+            "https://example.test:8443"
+        );
+        assert_eq!(target_log_origin("user secret"), "<invalid target URL>");
     }
 }

@@ -172,12 +172,8 @@ pub(crate) fn at_capacity_message(state: &AppState) -> String {
 
 /// Open (creating if needed) the `--log-file` for appending.
 ///
-/// On Unix the file is created `0600`. The log records target URLs verbatim,
-/// and a scan target routinely carries the credential that made it worth
-/// scanning — a session id, a signed URL, an `?api_key=` — so the default
-/// `0644` published every submitted URL to every local account on the host.
-/// The mode only applies at creation, so an existing file keeps whatever
-/// permissions the operator gave it.
+/// On Unix the file is created `0600` because diagnostics can contain
+/// sensitive data. An existing file keeps the permissions the operator gave it.
 pub(crate) fn open_log_file(path: &str) -> std::io::Result<std::fs::File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.create(true).append(true);

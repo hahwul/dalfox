@@ -256,7 +256,11 @@ pub(crate) async fn run_scan_job(state: AppState, job_id: String, url: String, o
             log(
                 &state,
                 "JOB",
-                &format!("cancelled-pre-start id={} url={}", job_id, url),
+                &format!(
+                    "cancelled-pre-start id={} origin={}",
+                    job_id,
+                    crate::utils::log::target_log_origin(&url)
+                ),
             );
             // Honor opts.proxy / follow_redirects / TLS settings on this
             // path the same way the mid-flight cancel path does — otherwise
@@ -308,13 +312,13 @@ pub(crate) async fn run_scan_job(state: AppState, job_id: String, url: String, o
     // https target is scanned with certificate validation disabled (the
     // default unless the request sent `insecure=false`). Ops triaging a MITM
     // scenario can then see it per job.
+    let origin = target.url.origin().ascii_serialization();
     if target.insecure && target.url.scheme().eq_ignore_ascii_case("https") {
         log(
             &state,
             "JOB",
             &format!(
-                "insecure-tls id={} url={} (TLS certificate validation disabled; send insecure=false to enforce)",
-                job_id, url
+                "insecure-tls id={job_id} origin={origin} (TLS certificate validation disabled; send insecure=false to enforce)"
             ),
         );
     }
@@ -363,11 +367,9 @@ pub(crate) async fn run_scan_job(state: AppState, job_id: String, url: String, o
         &state,
         "JOB",
         &format!(
-            "{}{} id={} url={}",
+            "{}{} id={job_id} origin={origin}",
             status_label,
-            if run.timed_out { " (scan_timeout)" } else { "" },
-            job_id,
-            url
+            if run.timed_out { " (scan_timeout)" } else { "" }
         ),
     );
 
