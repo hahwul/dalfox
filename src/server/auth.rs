@@ -169,7 +169,9 @@ fn check_cross_site(state: &AppState, headers: &HeaderMap) -> Result<(), Denied>
 
     // `Origin` first: a configured web UI is cross-site by definition, and must
     // keep working even though the fetch-metadata check below would reject it.
-    if let Some(origin) = headers.get("Origin").and_then(|v| v.to_str().ok()) {
+    if let Some(origin) =
+        request_origin(headers).map_err(|()| Denied::CrossSite("malformed Origin".to_string()))?
+    {
         return if origin_allowed(state, origin) {
             Ok(())
         } else {
@@ -181,8 +183,15 @@ fn check_cross_site(state: &AppState, headers: &HeaderMap) -> Result<(), Denied>
     // to fetch metadata. `same-origin` is a page served by us — we serve no
     // HTML, but it costs nothing to allow. `none` is a user-initiated
     // navigation, i.e. the operator typing the URL or opening a bookmark.
-    if let Some(site) = headers.get("Sec-Fetch-Site").and_then(|v| v.to_str().ok()) {
-        let site = site.trim();
+    let sites = headers.get_all("Sec-Fetch-Site");
+    let mut sites = sites.iter();
+    if let Some(site) = sites.next() {
+        let site = site
+            .to_str()
+            .ok()
+            .filter(|_| sites.next().is_none())
+            .ok_or_else(|| Denied::CrossSite("malformed Sec-Fetch-Site".to_string()))?
+            .trim();
         if !(site.eq_ignore_ascii_case("same-origin") || site.eq_ignore_ascii_case("none")) {
             return Err(Denied::CrossSite(format!("Sec-Fetch-Site: {}", site)));
         }
