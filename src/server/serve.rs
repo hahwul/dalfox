@@ -63,9 +63,8 @@ fn nofile_soft_limit(limits: &str) -> Option<usize> {
 
 /// Request-body middleware: the whole body must arrive within `timeout` of the
 /// request head. A deadline rather than a gap between chunks — one byte every
-/// few seconds resets a gap forever, and a body is read before the handler
-/// can check an API key. Past it the body read fails, which the handlers
-/// answer as a 400.
+/// few seconds resets a gap forever. Past the deadline the body read fails,
+/// which the handlers answer as a 400.
 pub(crate) async fn body_deadline(
     timeout: Duration,
     request: axum::extract::Request,

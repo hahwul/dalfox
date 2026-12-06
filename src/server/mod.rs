@@ -387,10 +387,13 @@ pub(crate) fn build_router(
             [(axum::http::header::ALLOW, "GET,POST,OPTIONS")],
         )
     };
+    let authorize_json =
+        axum::middleware::from_fn_with_state(state.clone(), authorize_json_request);
     Router::new()
         .route(
             "/scan",
             post(start_scan_handler)
+                .route_layer(authorize_json.clone())
                 .get(get_scan_handler)
                 .options(options_scan_handler)
                 .head(scan_method_not_allowed)
@@ -398,7 +401,10 @@ pub(crate) fn build_router(
         )
         .route("/scans", get(list_scans_handler))
         .route("/scans", options(options_scan_handler))
-        .route("/preflight", post(preflight_handler))
+        .route(
+            "/preflight",
+            post(preflight_handler).route_layer(authorize_json),
+        )
         .route("/preflight", options(options_scan_handler))
         .route("/result/{id}", get(get_result_handler))
         .route("/result/{id}", options(options_scan_handler))
