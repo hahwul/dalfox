@@ -1607,7 +1607,16 @@ async fn run_mcp_session(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let transport = session_transport::SessionTransport::new(read, write, session.clone());
     let errors = transport.errors();
-    let running = rmcp::service::serve_server(session, transport).await?;
+    let running = rmcp::service::serve_server(session, transport)
+        .await
+        .map_err(|initialize_error| -> Box<dyn std::error::Error> {
+            // rmcp receives EOF for both a closed stream and a read failure.
+            // The transport retains the I/O cause during initialization too.
+            match errors.borrow().clone() {
+                Some(io_error) => io_error.into(),
+                None => initialize_error.into(),
+            }
+        })?;
     wait_for_mcp(running).await?;
     if let Some(error) = errors.borrow().clone() {
         return Err(error.into());
