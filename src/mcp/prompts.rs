@@ -131,12 +131,16 @@ pub(super) fn get(request: &GetPromptRequestParams) -> Result<GetPromptResult, E
             ))
         }
         TRIAGE_PROMPT => {
-            let scan_id = argument(ARG_SCAN_ID).ok_or_else(|| {
-                ErrorData::invalid_params(
-                    format!("{TRIAGE_PROMPT} needs a '{ARG_SCAN_ID}' argument"),
-                    None,
-                )
-            })?;
+            let scan_id = argument(ARG_SCAN_ID)
+                .filter(|id| {
+                    id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                })
+                .ok_or_else(|| {
+                    ErrorData::invalid_params(
+                        format!("{TRIAGE_PROMPT} needs the 64-character '{ARG_SCAN_ID}' issued by dalfox"),
+                        None,
+                    )
+                })?;
             Ok(result(
                 "Explain what a finished dalfox scan found",
                 format!(
