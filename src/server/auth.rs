@@ -82,6 +82,8 @@ pub(crate) enum Denied {
     /// A browser issued this request from another site. Carries the signal
     /// that fired (the `Origin` value, or the `Sec-Fetch-Site` token).
     CrossSite(String),
+    /// A present `Host` header did not contain one valid authority.
+    MalformedHost,
     /// The `Host` header names something that isn't this server, which is what
     /// a DNS-rebinding attack looks like. Carries the offending host.
     UntrustedHost(String),
@@ -91,6 +93,7 @@ impl Denied {
     pub(crate) fn status(&self) -> StatusCode {
         match self {
             Denied::Unauthorized => StatusCode::UNAUTHORIZED,
+            Denied::MalformedHost => StatusCode::BAD_REQUEST,
             Denied::CrossSite(_) | Denied::UntrustedHost(_) => StatusCode::FORBIDDEN,
         }
     }
@@ -102,6 +105,7 @@ impl Denied {
     fn message(&self) -> String {
         match self {
             Denied::Unauthorized => "unauthorized".to_string(),
+            Denied::MalformedHost => "expected one valid Host header".to_string(),
             Denied::CrossSite(signal) => format!(
                 "refused: cross-site browser request ({}). This API can start scans and POST \
                  their results to any callback_url, so requests driven by another web page are \
@@ -128,6 +132,7 @@ impl Denied {
     pub(crate) fn log_message(&self, route: &str) -> String {
         match self {
             Denied::Unauthorized => format!("Unauthorized access to {}", route),
+            Denied::MalformedHost => format!("blocked request to {} with malformed Host", route),
             Denied::CrossSite(signal) => {
                 format!(
                     "blocked cross-site browser request to {} ({})",
@@ -188,11 +193,29 @@ fn check_cross_site(state: &AppState, headers: &HeaderMap) -> Result<(), Denied>
 
 /// Extract the host portion of an authority, dropping the port and the
 /// brackets around an IPv6 literal (`[::1]:6664` -> `::1`).
-fn host_name_of(authority: &str) -> &str {
-    match authority.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or(rest),
-        None => authority.split(':').next().unwrap_or(authority),
+fn host_name_of(authority: &axum::http::uri::Authority) -> Option<&str> {
+    let raw = authority.as_str();
+    // URI authorities also allow userinfo. A Host header cannot contain it.
+    if raw.contains('@') {
+        return None;
     }
+    let host = authority.host();
+    let suffix = &raw[host.len()..];
+    if host.is_empty()
+        || (!suffix.is_empty()
+            && !suffix.strip_prefix(':').is_some_and(|port| {
+                port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok()
+            }))
+    {
+        return None;
+    }
+    if let Some(ip) = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+    {
+        return ip.parse::<std::net::Ipv6Addr>().ok().map(|_| ip);
+    }
+    Some(host)
 }
 
 /// `Host` allow-list, which is what stops DNS rebinding. Rebinding needs a
@@ -201,16 +224,22 @@ fn host_name_of(authority: &str) -> &str {
 /// slipping past [`check_cross_site`]. An IP-literal `Host` cannot be rebound,
 /// so it is always accepted; a name must be `localhost` or explicitly allowed.
 fn check_host(state: &AppState, headers: &HeaderMap) -> Result<(), Denied> {
-    let Some(authority) = headers.get("Host").and_then(|v| v.to_str().ok()) else {
+    let all_hosts = headers.get_all(axum::http::header::HOST);
+    let mut hosts = all_hosts.iter();
+    let Some(value) = hosts.next() else {
         // Absent `Host` can't be evaluated: HTTP/2 carries the authority in the
         // pseudo-header instead, and non-browser clients may omit it entirely.
         return Ok(());
     };
-    let authority = authority.trim();
-    if authority.is_empty() {
-        return Ok(());
+    if hosts.next().is_some() {
+        return Err(Denied::MalformedHost);
     }
-    let name = host_name_of(authority);
+    let authority = value
+        .to_str()
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .ok_or(Denied::MalformedHost)?;
+    let name = host_name_of(&authority).ok_or(Denied::MalformedHost)?;
     if name.parse::<std::net::IpAddr>().is_ok()
         || name.eq_ignore_ascii_case("localhost")
         || state
@@ -258,21 +287,19 @@ mod tests {
 
     #[test]
     fn host_name_of_drops_the_port() {
-        assert_eq!(host_name_of("localhost:6664"), "localhost");
-        assert_eq!(host_name_of("example.com"), "example.com");
+        assert_eq!(
+            host_name_of(&"localhost:6664".parse().unwrap()),
+            Some("localhost")
+        );
+        assert_eq!(
+            host_name_of(&"example.com".parse().unwrap()),
+            Some("example.com")
+        );
     }
 
     #[test]
     fn host_name_of_unbrackets_an_ipv6_literal() {
-        assert_eq!(host_name_of("[::1]:6664"), "::1");
-        assert_eq!(host_name_of("[::1]"), "::1");
-    }
-
-    #[test]
-    fn host_name_of_reads_a_bare_ipv6_literal_as_empty() {
-        // A bare IPv6 `Host` is not valid HTTP (the literal needs brackets),
-        // so everything from the first `:` is taken for a port. Pinned here so
-        // that a change to this is deliberate.
-        assert_eq!(host_name_of("::1"), "");
+        assert_eq!(host_name_of(&"[::1]:6664".parse().unwrap()), Some("::1"));
+        assert_eq!(host_name_of(&"[::1]".parse().unwrap()), Some("::1"));
     }
 }

@@ -5841,6 +5841,29 @@ async fn test_wildcard_origin_opts_out_of_the_cross_site_gate() {
 }
 
 #[tokio::test]
+async fn test_health_rejects_malformed_or_repeated_host() {
+    let state = make_state(None, None, false, false, "callback");
+    for host in ["", "::1", "localhost:invalid", "[localhost]", "localhost:"] {
+        let reply = health_handler(
+            State(state.clone()),
+            header_map(&[("Host", host)]),
+            Query(Map::new()),
+        )
+        .await;
+        assert_eq!(
+            reply.into_response().status(),
+            StatusCode::BAD_REQUEST,
+            "Host {host:?}"
+        );
+    }
+
+    let mut headers = header_map(&[("Host", "localhost")]);
+    headers.append("Host", HeaderValue::from_static("localhost"));
+    let reply = health_handler(State(state), headers, Query(Map::new())).await;
+    assert_eq!(reply.into_response().status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn test_untrusted_host_is_refused_but_ip_literals_and_localhost_pass() {
     // DNS rebinding: the attacker's own hostname re-resolves to this machine,
     // after which the browser calls the request same-origin and sends no
