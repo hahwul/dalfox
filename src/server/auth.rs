@@ -54,14 +54,18 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// `--cors-allow-headers` has always advertised `Authorization`). `X-API-KEY`
 /// wins when both are sent, so a wrong one is never rescued by the other.
 fn presented_api_key(headers: &HeaderMap) -> Option<&str> {
-    if let Some(h) = headers.get("X-API-KEY") {
-        return h.to_str().ok();
+    let keys = headers.get_all("X-API-KEY");
+    let mut keys = keys.iter();
+    if let Some(key) = keys.next() {
+        return key.to_str().ok().filter(|_| keys.next().is_none());
     }
-    let (scheme, token) = headers
-        .get("Authorization")?
-        .to_str()
-        .ok()?
-        .split_once(' ')?;
+    let authorization = headers.get_all(axum::http::header::AUTHORIZATION);
+    let mut authorization = authorization.iter();
+    let bearer = authorization.next()?.to_str().ok()?;
+    if authorization.next().is_some() {
+        return None;
+    }
+    let (scheme, token) = bearer.split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }
 
