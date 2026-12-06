@@ -8,24 +8,21 @@ use axum::http::HeaderValue;
 // Validate JSONP callback name to prevent XSS via callback parameter.
 // Rules:
 // - 1..=64 length
-// - First char: [A-Za-z_$]
-// - Subsequent chars: [A-Za-z0-9_$\.]
+// - Dot-separated components start with [A-Za-z_$] and continue with [A-Za-z0-9_$]
 pub(crate) fn validate_jsonp_callback(cb: &str) -> Option<String> {
     let cb = cb.trim();
     if cb.is_empty() || cb.len() > 64 {
         return None;
     }
-    let mut chars = cb.chars();
-    let first = chars.next()?;
-    if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
-        return None;
-    }
-    for c in chars {
-        if !(c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.') {
-            return None;
-        }
-    }
-    Some(cb.to_string())
+    cb.split('.')
+        .all(|part| {
+            let mut bytes = part.bytes();
+            bytes
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$'))
+                && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+        })
+        .then(|| cb.to_string())
 }
 
 /// Build the final HTTP response body, applying JSONP wrapping when a valid callback is present.

@@ -133,8 +133,9 @@ server prints a startup warning when `--jsonp` is enabled without an API key.
 
 With `--jsonp` on, every endpoint honours the callback parameter: the body is
 wrapped as `name(json);` and served as `application/javascript`. The callback
-name must be 1–64 characters from `[A-Za-z0-9_$.]`, starting with a letter,
-`_` or `$`; any other value is ignored and plain JSON comes back.
+name can have up to 64 characters. Each dot-separated component starts with a
+letter, `_` or `$` and can contain ASCII letters, digits, `_` and `$`. An invalid
+name yields plain JSON.
 
 ## Endpoints
 
