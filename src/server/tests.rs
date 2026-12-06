@@ -285,6 +285,20 @@ fn test_check_api_key_variants() {
 }
 
 #[test]
+fn test_repeated_scan_api_credentials_are_refused() {
+    let state = make_state(Some("server-key"), None, false, false, "callback");
+    for (header, valid) in [
+        ("X-API-KEY", "server-key"),
+        ("Authorization", "Bearer server-key"),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.append(header, HeaderValue::from_static(valid));
+        headers.append(header, HeaderValue::from_static("other"));
+        assert!(!check_api_key(&state, &headers), "{header}");
+    }
+}
+
+#[test]
 fn test_check_api_key_accepts_a_bearer_token() {
     let state = make_state(Some("secret"), None, false, false, "callback");
     let with = |name: &'static str, value: &'static str| {
@@ -488,6 +502,7 @@ async fn test_get_scan_handler_unauthorized_and_bad_request_jsonp() {
             .await
             .into_response();
     assert_eq!(unauthorized_resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(unauthorized_resp.headers()["WWW-Authenticate"], "Bearer");
     assert!(
         unauthorized_resp
             .headers()

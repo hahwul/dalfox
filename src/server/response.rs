@@ -164,13 +164,20 @@ impl<'a> Reply<'a> {
     pub(crate) fn deny(&self, denied: &Denied, route: &str) -> ApiReply {
         log(self.state, "AUTH", &denied.log_message(route));
         let resp = denied.api_response();
-        make_api_response(
+        let mut reply = make_api_response(
             self.state,
             self.headers,
             self.params,
             denied.status(),
             &resp,
-        )
+        );
+        if matches!(denied, Denied::Unauthorized) {
+            reply.1.insert(
+                axum::http::header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Bearer"),
+            );
+        }
+        reply
     }
 
     /// Preamble of every API-key route: the full authorization gate, then the
