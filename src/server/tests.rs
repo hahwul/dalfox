@@ -2809,7 +2809,7 @@ async fn test_preflight_handler_returns_permit_when_client_disconnects() {
 }
 
 #[tokio::test]
-async fn test_unauthorized_json_posts_get_a_final_reply_before_the_body() {
+async fn test_json_posts_refuse_unauthorized_and_oversized_requests_before_upload() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let deadline = Duration::from_secs(10);
@@ -2831,22 +2831,51 @@ async fn test_unauthorized_json_posts_get_a_final_reply_before_the_body() {
     ));
 
     for path in ["/scan", "/preflight"] {
+        for (credential, length, expected) in [
+            ("", 2, 401),
+            ("", 201, 401),
+            ("X-API-KEY: secret\r\n", 201, 413),
+        ] {
+            let mut conn = BufReader::new(tokio::net::TcpStream::connect(addr).await.unwrap());
+            let request = format!(
+                "POST {path} HTTP/1.1\r\n\
+                 Host: {addr}\r\n\
+                 Expect: 100-continue\r\n\
+                 {credential}Content-Type: application/json\r\n\
+                 Content-Length: {length}\r\n\
+                 Connection: close\r\n\r\n"
+            );
+            conn.write_all(request.as_bytes()).await.unwrap();
+            let mut status = String::new();
+            tokio::time::timeout(Duration::from_secs(5), conn.read_line(&mut status))
+                .await
+                .expect("server answered before the body deadline")
+                .unwrap();
+            assert!(
+                status.starts_with(&format!("HTTP/1.1 {expected} ")),
+                "{path}: {status}"
+            );
+        }
+
         let mut conn = BufReader::new(tokio::net::TcpStream::connect(addr).await.unwrap());
+        let bytes = " ".repeat(201);
         let request = format!(
             "POST {path} HTTP/1.1\r\n\
              Host: {addr}\r\n\
-             Expect: 100-continue\r\n\
+             X-API-KEY: secret\r\n\
              Content-Type: application/json\r\n\
-             Content-Length: 2\r\n\
-             Connection: close\r\n\r\n"
+             Transfer-Encoding: chunked\r\n\
+             Connection: close\r\n\r\n\
+             {:x}\r\n{bytes}\r\n0\r\n\r\n",
+            bytes.len()
         );
         conn.write_all(request.as_bytes()).await.unwrap();
         let mut status = String::new();
         tokio::time::timeout(Duration::from_secs(5), conn.read_line(&mut status))
             .await
-            .expect("server answered before the body deadline")
+            .expect("server answered the chunked request")
             .unwrap();
-        assert_eq!(status.trim_end(), "HTTP/1.1 401 Unauthorized", "{path}");
+        assert!(status.starts_with("HTTP/1.1 413 "), "{path}: {status}");
     }
     server.abort();
 }

@@ -289,22 +289,36 @@ pub(crate) fn authorize_request(state: &AppState, headers: &HeaderMap) -> Result
     }
 }
 
-/// Reject unauthorized JSON posts before the extractor polls their bodies.
-pub(crate) async fn authorize_json_request(
-    State(state): State<AppState>,
+/// Check authorization and declared size before the JSON extractor polls the body.
+pub(crate) async fn check_json_request_head(
+    State((state, max_body_bytes)): State<(AppState, usize)>,
     path: MatchedPath,
     request: Request,
     next: Next,
 ) -> Response {
-    let Err(denied) = authorize_request(&state, request.headers()) else {
+    let headers = request.headers();
+    let authorization = authorize_request(&state, headers);
+    let oversized = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|length| length > max_body_bytes as u64);
+    if authorization.is_ok() && !oversized {
         return next.run(request).await;
-    };
-    match Query::try_from_uri(request.uri()) {
-        Ok(Query(params)) => Reply::new(&state, request.headers(), &params)
-            .deny(&denied, path.as_str())
-            .into_response(),
-        Err(rejection) => rejection.into_response(),
     }
+    let Query(params) = match Query::try_from_uri(request.uri()) {
+        Ok(query) => query,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let reply = Reply::new(&state, headers, &params);
+    match authorization {
+        Err(denied) => reply.deny(&denied, path.as_str()),
+        Ok(()) => reply.err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("invalid request body: exceeds the {max_body_bytes}-byte limit"),
+        ),
+    }
+    .into_response()
 }
 
 #[cfg(test)]
