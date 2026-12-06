@@ -103,6 +103,7 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 5. Keep server and MCP behavior non-breaking.
 - Server jobs are in-memory, async, and status-based (`queued/running/done/error/cancelled`).
 - MCP is stdio/JSON-RPC; avoid stdout noise in MCP mode (banner/log behavior matters).
+- The MCP `dalfox://scans` resource caps both the row count and serialized array size. Its `pagination` reports how much of the index fit.
 - A second shutdown signal interrupts the REST server's HTTP and scan-worker drains.
 - MCP stdio shutdown cancels queued/running scans and preflights before draining responses. Stdio I/O failures and expired stdout deadlines shut down the session with an error. Optional progress notifications must not delay cancellation or wait deadlines.
 - Both server and MCP support real cancellation via `AtomicBool` flags checked in scan loops.

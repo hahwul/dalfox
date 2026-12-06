@@ -861,6 +861,7 @@ is safe to delete."
             filter_status,
             params.offset,
             params.limit,
+            None,
         )))
     }
 
@@ -871,6 +872,7 @@ is safe to delete."
         filter_status: Option<JobStatus>,
         offset: usize,
         limit: usize,
+        max_page_bytes: Option<usize>,
     ) -> serde_json::Value {
         let mut out = crate::job::scan_list_json(
             &self.lock_jobs(),
@@ -878,6 +880,7 @@ is safe to delete."
             offset,
             limit,
             true,
+            max_page_bytes,
         );
         // Same rule as a findings page: a row's `error_message` or `warnings` can quote the
         // origin (a session-loss reason carries the `Location` it landed on),
@@ -895,14 +898,15 @@ is safe to delete."
 
     /// The body of the `dalfox://scans` resource.
     ///
-    /// Bounded, unlike the tool it mirrors: `resources/read` takes no page
-    /// parameters, so an unbounded body would serialize every retained job —
-    /// a thousand rows, each carrying a caller-supplied URL of unbounded
-    /// length — into one JSON-RPC message. The `pagination` descriptor it
-    /// comes back with reports the cut, and `list_scans_dalfox` is where the
-    /// rest is.
+    /// `resources/read` has no page parameters. Cap the row count and array
+    /// size, and report the cut so the reader can continue via `list_scans_dalfox`.
     fn scan_index_body(&self) -> serde_json::Value {
-        self.scans_json(None, 0, resources::INDEX_PAGE_SCANS)
+        self.scans_json(
+            None,
+            0,
+            resources::INDEX_PAGE_SCANS,
+            Some(resources::MAX_INDEX_PAGE_BYTES),
+        )
     }
 
     /// Every tracked job, newest first — the ordering `resources/list` pages

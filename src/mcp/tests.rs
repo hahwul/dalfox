@@ -5094,6 +5094,50 @@ async fn the_scan_index_resource_bounds_itself() {
     );
 }
 
+#[tokio::test]
+async fn the_scan_index_resource_bounds_large_rows_on_the_wire() {
+    let mcp = DalfoxMcp::new();
+    {
+        let mut jobs = mcp.lock_jobs();
+        for i in 0..3 {
+            let mut job = test_job(JobStatus::Done, None);
+            job.queued_at_ms = i;
+            job.target_url = format!("https://example.test/?q={}", "a".repeat(1024 * 1024));
+            jobs.insert(format!("scan{i}"), job);
+        }
+    }
+    let mut client = WireClient::start_with_session(mcp.clone()).await;
+    for (request_id, expected_rows) in [(2, 1), (3, 0)] {
+        if expected_rows == 0 {
+            mcp.lock_jobs()
+                .get_mut("scan2")
+                .unwrap()
+                .target_url
+                .push_str(&"a".repeat(1024 * 1024));
+        }
+        client
+            .send(rpc(
+                request_id,
+                "resources/read",
+                serde_json::json!({"uri": resources::SCANS_URI}),
+            ))
+            .await;
+        let response = client.response(request_id).await;
+        let text = response["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(
+            text.len() < 2 * 1024 * 1024,
+            "index reply was {} bytes",
+            text.len()
+        );
+        let index: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(index["total"], 3);
+        assert_eq!(index["scans"].as_array().unwrap().len(), expected_rows);
+        assert_eq!(index["pagination"]["returned"], expected_rows);
+        assert_eq!(index["pagination"]["has_more"], true);
+        assert_eq!(index["pagination"]["truncated_by_size"], true);
+    }
+}
+
 /// `results` is stored only when a scan settles, so a running scan's row must
 /// carry the live tally — not "0 findings so far", which reads as clean.
 #[test]

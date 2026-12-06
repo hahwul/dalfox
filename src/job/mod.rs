@@ -1377,57 +1377,88 @@ pub(crate) fn jobs_newest_first<'a>(
 /// failed scan and `warnings` when there are any — otherwise `status: "error",
 /// result_count: 0`, or a cancelled scan whose session died, reads exactly like
 /// a clean scan. `with_settled` adds MCP's per-row worker-drain flag.
+/// `max_page_bytes` bounds the serialized `scans` array for resource readers.
 pub(crate) fn scan_list_json(
     jobs: &HashMap<String, Job>,
     filter: Option<&JobStatus>,
     offset: usize,
     limit: usize,
     with_settled: bool,
+    max_page_bytes: Option<usize>,
 ) -> serde_json::Value {
+    #[derive(Serialize)]
+    struct ScanRow<'a> {
+        scan_id: &'a str,
+        target: &'a str,
+        status: &'a JobStatus,
+        result_count: usize,
+        queued_at_ms: i64,
+        started_at_ms: Option<i64>,
+        finished_at_ms: Option<i64>,
+        duration_ms: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        settled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error_message: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        warnings: Option<&'a [String]>,
+    }
+
     let rows = jobs_newest_first(
         jobs.iter()
             .filter(|(_, job)| filter.is_none_or(|f| &job.status == f)),
     );
     let total = rows.len();
     let start = offset.min(total);
-    let end = if limit == 0 {
+    let requested_end = if limit == 0 {
         total
     } else {
         start.saturating_add(limit).min(total)
     };
-    let scans: Vec<serde_json::Value> = rows[start..end]
-        .iter()
-        .map(|(id, job)| {
-            let mut row = serde_json::json!({
-                "scan_id": id,
-                "target": job.target_url,
-                "status": job.status,
-                "result_count": job.results.as_ref().map_or(0, |r| r.len()),
-                "queued_at_ms": job.queued_at_ms,
-                "started_at_ms": job.started_at_ms,
-                "finished_at_ms": job.finished_at_ms,
-                "duration_ms": job.duration_ms(),
-            });
-            if with_settled {
-                row["settled"] = serde_json::json!(job.is_settled());
+    let mut scans = Vec::new();
+    let mut used = 2usize; // The serialized array's brackets.
+    for &(id, job) in &rows[start..requested_end] {
+        let row = ScanRow {
+            scan_id: id,
+            target: &job.target_url,
+            status: &job.status,
+            result_count: job.results.as_ref().map_or(0, |r| r.len()),
+            queued_at_ms: job.queued_at_ms,
+            started_at_ms: job.started_at_ms,
+            finished_at_ms: job.finished_at_ms,
+            duration_ms: job.duration_ms(),
+            settled: with_settled.then(|| job.is_settled()),
+            error_message: job.error_message.as_deref(),
+            warnings: (!job.warnings.is_empty()).then_some(job.warnings.as_slice()),
+        };
+        if let Some(max_page_bytes) = max_page_bytes {
+            // Count the borrowed row before materializing any large strings.
+            let mut bytes = JsonByteCount(usize::from(!scans.is_empty()));
+            if serde_json::to_writer(&mut bytes, &row).is_err()
+                || used.saturating_add(bytes.0) > max_page_bytes
+            {
+                break;
             }
-            if let Some(msg) = &job.error_message {
-                row["error_message"] = serde_json::json!(msg);
-            }
-            if !job.warnings.is_empty() {
-                row["warnings"] = serde_json::json!(job.warnings);
-            }
-            row
-        })
-        .collect();
+            used += bytes.0;
+        }
+        scans.push(row);
+    }
+    let end = start + scans.len();
+    let mut pagination = serde_json::json!({
+        "offset": offset,
+        "limit": limit,
+        "returned": scans.len(),
+        "has_more": end < total,
+    });
+    if let Some(max_page_bytes) = max_page_bytes
+        && end < requested_end
+    {
+        pagination["truncated_by_size"] = serde_json::json!(true);
+        pagination["max_page_bytes"] = serde_json::json!(max_page_bytes);
+    }
     serde_json::json!({
         "total": total,
-        "pagination": {
-            "offset": offset,
-            "limit": limit,
-            "returned": scans.len(),
-            "has_more": end < total,
-        },
+        "pagination": pagination,
         "scans": scans,
     })
 }

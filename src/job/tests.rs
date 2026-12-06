@@ -2174,6 +2174,7 @@ fn settle_keeps_session_lost_on_a_cancelled_job() {
         0,
         10,
         false,
+        None,
     )["scans"][0];
     assert_eq!(row["status"], "cancelled");
     assert_eq!(row["result_count"], 0);
