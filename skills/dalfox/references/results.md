@@ -348,6 +348,10 @@ only under the default `--on-session-loss abort`).
 
 ## Exit Codes (CLI)
 
+When Ctrl-C leaves targets whose analysis never started in `--dry-run` or
+`--only-discovery`, Dalfox reports the completed work and exits `2`. The
+JSON/JSONL metadata includes `incomplete: true` and `targets_interrupted`.
+
 - `0` — Scan finished cleanly, zero findings
 - `1` — Scan finished with one or more findings **of any tier**, counted after
   `--only-poc` and dedup. A lone `R`, or a single `I` from

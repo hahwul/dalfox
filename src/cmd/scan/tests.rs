@@ -1023,6 +1023,7 @@ fn make_scan_state(results: Vec<ScanResult>) -> ScanState {
         scan_idx: Arc::new(AtomicUsize::new(0)),
         overall_done: Arc::new(AtomicUsize::new(0)),
         total_targets: 0,
+        preview_interrupted_targets: 0,
         spinner_allowed: false,
         no_color: true,
         dedup: Default::default(),
@@ -3863,6 +3864,85 @@ async fn analysis_dispatches_nothing_after_ctrl_c() {
         "no target may be preflighted after Ctrl-C"
     );
     assert_eq!(groups["h"].len(), 5, "undispatched targets must be kept");
+}
+
+#[tokio::test]
+async fn previews_report_partial_results_when_analysis_is_interrupted() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_on_request = cancel.clone();
+    let app = Router::new().route(
+        "/first",
+        get(move || {
+            let cancel = cancel_on_request.clone();
+            async move {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                ([("content-type", "text/html")], "<html>ok</html>")
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let targets = vec![
+        parse_target(&format!("{base}/first?name=fixture")).unwrap(),
+        parse_target(&format!("{base}/second?name=fixture")).unwrap(),
+        parse_target(&format!("{base}/third?name=fixture")).unwrap(),
+    ];
+    let target_refs: Vec<_> = targets.iter().map(super::TargetRef::from).collect();
+    let dir = tempfile::tempdir().unwrap();
+    let report_file = dir.path().join("preview.txt");
+
+    for dry_run in [true, false] {
+        cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        let mut args = analysis_only_args(1);
+        args.dry_run = dry_run;
+        args.only_discovery = !dry_run;
+        args.max_targets_per_host = 2;
+        args.skip_ast_analysis = true;
+        args.inject_marker = Some("fixture".to_string());
+        args.output = Some(report_file.to_string_lossy().into_owned());
+        let mut state = make_scan_state(vec![]);
+        state.total_targets = targets.len();
+        let mut groups = host_group(targets.clone());
+        state.preview_interrupted_targets =
+            super::analysis::run_preflight_and_analysis(&args, &mut groups, &state, &cancel).await;
+
+        for format in ["json", "jsonl", "plain"] {
+            args.format = format.to_string();
+            let outcome = if dry_run {
+                render_dry_run(&args, &groups, &state, &target_refs).await
+            } else {
+                render_only_discovery(&args, &groups, &state, &target_refs).await
+            };
+            assert_eq!(outcome, ScanOutcome::Error, "{dry_run} {format}");
+            let text = std::fs::read_to_string(&report_file).unwrap();
+            if format == "plain" {
+                if dry_run {
+                    assert!(text.contains("Targets (interrupted): 1"), "{text}");
+                }
+                assert!(text.contains("/first"), "{text}");
+                assert!(!text.contains("/second"), "{text}");
+                continue;
+            }
+            let header = if format == "jsonl" {
+                text.lines().next().unwrap()
+            } else {
+                &text
+            };
+            let report: serde_json::Value = serde_json::from_str(header).unwrap();
+            let meta = &report["meta"];
+            assert_eq!(meta["incomplete"], true);
+            assert_eq!(meta["targets_interrupted"], 1);
+            assert_eq!(meta["targets_skipped"], 1);
+            assert_eq!(meta["skipped"][0]["target"], targets[2].url.as_str());
+            if dry_run {
+                assert_eq!(meta["targets_scannable"], 1);
+            }
+            assert!(text.contains("/first"), "{text}");
+            assert!(!text.contains("/second"), "{text}");
+        }
+    }
+    server.abort();
 }
 
 // The shared bound is still a bound: with `--max-concurrent-targets 1`, targets

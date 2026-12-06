@@ -156,7 +156,10 @@ pub(crate) async fn render_dry_run(
     let total_input_targets = state.total_targets + state.dedup.collapsed + state.resumed_skipped;
     // The plan counts input occurrences, while the detailed skip list has
     // at most one row per target key.
-    let total_skipped = state.total_targets.saturating_sub(dry_run_targets.len());
+    let interrupted = state.preview_interrupted_targets;
+    let total_skipped = state
+        .total_targets
+        .saturating_sub(dry_run_targets.len() + interrupted);
 
     let report = if args.format == "json" || args.format == "jsonl" {
         let mut meta = serde_json::json!({
@@ -171,6 +174,10 @@ pub(crate) async fn render_dry_run(
         });
         if state.unparsable_lines > 0 {
             meta["targets_unparsable"] = serde_json::json!(state.unparsable_lines);
+        }
+        if interrupted > 0 {
+            meta["incomplete"] = serde_json::json!(true);
+            meta["targets_interrupted"] = serde_json::json!(interrupted);
         }
         // The resume filter has already been applied to this plan, so the
         // counts above describe what is *left* to scan, not the input list.
@@ -203,6 +210,9 @@ pub(crate) async fn render_dry_run(
         let _ = writeln!(out, "  Targets (input):     {}", total_input_targets);
         let _ = writeln!(out, "  Targets (scannable): {}", dry_run_targets.len());
         let _ = writeln!(out, "  Targets (skipped):   {}", total_skipped);
+        if interrupted > 0 {
+            let _ = writeln!(out, "  Targets (interrupted): {interrupted}");
+        }
         for e in skipped_entries(all_targets, &skipped) {
             let _ = writeln!(
                 out,
@@ -266,7 +276,9 @@ pub(crate) async fn render_dry_run(
         out
     };
 
-    if write_output_or_stdout(args, &report).failed() || all_targets_skipped(all_targets, &skipped)
+    if write_output_or_stdout(args, &report).failed()
+        || interrupted > 0
+        || all_targets_skipped(all_targets, &skipped)
     {
         return ScanOutcome::Error;
     }
@@ -285,7 +297,10 @@ pub(crate) async fn render_only_discovery(
     // every other JSON/JSONL output dalfox emits.
     let mut entries: Vec<serde_json::Value> = Vec::new();
     let analyzed_targets = host_groups.values().map(Vec::len).sum::<usize>();
-    let total_skipped = state.total_targets.saturating_sub(analyzed_targets);
+    let interrupted = state.preview_interrupted_targets;
+    let total_skipped = state
+        .total_targets
+        .saturating_sub(analyzed_targets + interrupted);
     for group in host_groups.values() {
         for target in group {
             for p in &target.reflection_params {
@@ -320,6 +335,10 @@ pub(crate) async fn render_only_discovery(
             if state.unparsable_lines > 0 {
                 meta["targets_unparsable"] = serde_json::json!(state.unparsable_lines);
             }
+            if interrupted > 0 {
+                meta["incomplete"] = serde_json::json!(true);
+                meta["targets_interrupted"] = serde_json::json!(interrupted);
+            }
             if let Some(resumed) = resumed {
                 meta["resumed"] = resumed;
             }
@@ -343,6 +362,11 @@ pub(crate) async fn render_only_discovery(
             }
         }
         _ => {
+            if interrupted > 0 {
+                crate::ceprintln!(
+                    "Warning: parameter discovery was interrupted before analyzing {interrupted} target(s)"
+                );
+            }
             let mut out = String::new();
             for e in &entries {
                 let _ = writeln!(
@@ -358,7 +382,9 @@ pub(crate) async fn render_only_discovery(
         }
     };
 
-    if write_output_or_stdout(args, &report).failed() || all_targets_skipped(all_targets, &skipped)
+    if write_output_or_stdout(args, &report).failed()
+        || interrupted > 0
+        || all_targets_skipped(all_targets, &skipped)
     {
         return ScanOutcome::Error;
     }

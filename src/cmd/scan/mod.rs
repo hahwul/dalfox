@@ -156,6 +156,8 @@ pub(crate) struct ScanState {
     pub(crate) scan_idx: Arc<AtomicUsize>,
     pub(crate) overall_done: Arc<AtomicUsize>,
     pub(crate) total_targets: usize,
+    /// Preview input occurrences whose analysis never started due to Ctrl-C.
+    pub(crate) preview_interrupted_targets: usize,
     pub(crate) spinner_allowed: bool,
     pub(crate) no_color: bool,
     /// What `--dedup-urls` collapsed during target resolution, reported in the
@@ -575,7 +577,7 @@ pub async fn run_scan_with_config_path(
     // scanning loop, and result rendering. `host_groups`, `all_targets`,
     // `overall_ticker`, and `cancel_flag` stay as `run_scan` locals (passed
     // explicitly) because their lifetimes/ownership differ per stage.
-    let state = ScanState {
+    let mut state = ScanState {
         results,
         findings_count,
         skipped_targets,
@@ -591,6 +593,7 @@ pub async fn run_scan_with_config_path(
         scan_idx,
         overall_done,
         total_targets,
+        preview_interrupted_targets: 0,
         spinner_allowed,
         no_color: nc,
         dedup,
@@ -614,7 +617,8 @@ pub async fn run_scan_with_config_path(
 
     // Preflight + parameter analysis for every target (bounded concurrency);
     // replaces each host group with the targets that survived preflight.
-    analysis::run_preflight_and_analysis(args, &mut host_groups, &state, &cancel_flag).await;
+    state.preview_interrupted_targets =
+        analysis::run_preflight_and_analysis(args, &mut host_groups, &state, &cancel_flag).await;
 
     // Blind payloads are stored attack traffic: only the survivors get them,
     // not targets capped out by `--max-targets-per-host` or dropped by

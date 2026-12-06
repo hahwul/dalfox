@@ -427,6 +427,8 @@ dalfox scan scope.txt --only-poc v -f json -o .dalfox/baseline.json
 | `1` | 정상 완료, 티어와 무관하게 탐지 결과 하나 이상 |
 | `2` | 입력/설정/런타임 오류, 또는 `-o` 파일을 쓰지 못한 경우. 탐지 결과가 없을 때는 다음도 해당: 모든 대상을 건너뜀(접속 불가, 맞지 않는 콘텐츠 타입 등. `--dry-run`과 `--only-discovery`도 마찬가지이며, 이때 JSON/JSONL에 건너뛴 대상과 `error_code`가 들어갑니다), 대상의 스캔 워커가 중단됨(`INTERNAL_ERROR`), 요청의 10% 이상(최소 3건)이 응답을 받지 못함, 기본값 `--on-session-loss abort`에서 스캔 도중 세션이 끊어짐, 대상이 파라미터 상한 512개에 걸림(`TRUNCATED_PARAM_CAP`). 이런 경우에도 탐지 결과가 있었다면 `1`로 끝납니다. `--fail-on high`에서는 이 행의 "탐지 결과"가 `high` 등급 결과를 뜻하며, 다른 결과만 있는 실행이 Ctrl-C, `--limit`, `--scan-timeout`으로 중간에 끝나도 `2`입니다 |
 
+`--dry-run`이나 `--only-discovery` 도중 Ctrl-C로 일부 대상의 분석을 시작하지 못하면, Dalfox는 완료한 결과를 출력하고 종료 코드 `2`를 반환합니다. JSON과 JSONL에서는 `meta.incomplete`가 `true`이고, 분석을 시작하지 못한 대상 수는 `meta.targets_interrupted`에 표시됩니다. `meta.targets_skipped`에는 연결 실패나 호스트별 상한 등으로 건너뛴 대상 수가 표시됩니다.
+
 `1`은 모든 티어를 포함합니다. `R` 하나나 `--detect-outdated-libs`가 만든 `I` 하나도 `V`와 똑같이 빌드를 실패시킵니다. Dalfox가 악용 가능하다고 판단한 것만 게이트로 삼으려면 `--only-poc v`를 주고 종료 코드를 그대로 쓰세요. 종료 코드가 정해지기 전에 필터가 적용됩니다. `--min-confidence high`도 등급 기준으로 똑같이 동작해, `low` 탐지 결과만 있던 실행은 `0`으로 끝나고, 그 결과는 리포트에서도 빠집니다. 결과는 리포트에 남기고 종료 코드만 거르려면 `--fail-on high`를 쓰세요. 보고된 결과 중 `high` 등급이 있을 때만 `1`로 끝나며, `high`가 아닌 결과(`R`, `I`, `low` 등급의 `V`나 AST 흐름)는 실행을 실패시키지 않습니다. (`jq`로 `severity == "High"`를 거는 방식도 지금은 거의 같은 집합을 얻습니다. severity가 티어를 따라가기 때문입니다. `V`는 `High`, `A`는 `Medium`, `R`은 `Info`입니다. 예외는 `I` 라이브러리 결과로, 권고(advisory)의 severity를 그대로 가지므로 `High`일 수 있습니다. [탐지 모델](../detection-model/) 참고.)
 
 `--baseline`은 같은 종료 코드를 신규 여부로 좁힙니다. 기본 `filter` 모드에서는 억제된 건이 종료 코드 판정에 들어가지 않으므로, 백로그가 전부 베이스라인에 들어 있는 실행은 `0`으로 끝납니다. [베이스라인](#베이스라인-새로-생긴-것만-보고하기) 참고.
