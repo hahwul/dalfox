@@ -275,6 +275,48 @@ fn test_scan_keeps_input_error_exit_when_stderr_is_closed() {
     }
 }
 
+#[test]
+fn test_plain_multi_target_scan_finishes_when_stdout_is_closed() {
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .arg("--config")
+        .arg(config.path())
+        .args([
+            "scan",
+            UNREACHABLE_TARGET,
+            &format!("{UNREACHABLE_TARGET}other"),
+        ])
+        .args(NO_SCAN_FLAGS)
+        .args(["--dedup-urls", "off", "--format", "plain"])
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+}
+
+#[test]
+fn test_plain_input_error_escapes_newlines_in_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .arg("--config")
+        .arg(config.path())
+        .args(["scan", UNREACHABLE_TARGET, "--format", "plain", "-S", "-o"])
+        .arg(dir.path().join("missing\nfolder").join("report.json"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostic.contains(r"missing\nfolder"), "{diagnostic:?}");
+    assert_eq!(diagnostic.lines().count(), 1, "{diagnostic:?}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn test_scan_reports_stdout_write_errors() {
@@ -1220,6 +1262,37 @@ fn test_scan_rejects_output_paths_without_a_file_name() {
         assert_eq!(error["code"], "FILE_READ_ERROR");
         assert_eq!(error["message"], "--output: specify a file name");
     }
+}
+
+#[test]
+fn test_scan_cannot_turn_a_target_list_into_a_state_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let list = dir.path().join("urls.txt");
+    let alias = dir.path().join("journal.jsonl");
+    let contents = " \n\n";
+    std::fs::write(&list, contents).unwrap();
+    std::fs::hard_link(&list, &alias).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .arg("--config")
+        .arg(config.path())
+        .args(["scan", UNREACHABLE_TARGET, "--format", "json", "-S"])
+        .arg(&list)
+        .arg("--state-file")
+        .arg(&alias)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "INVALID_INPUT_TYPE");
+    assert_eq!(
+        diagnostic["message"],
+        "--state-file and target input must use separate files"
+    );
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), contents);
 }
 
 #[test]
@@ -2174,6 +2247,60 @@ impl Drop for KillOnDrop {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_scan_reports_an_output_pipe_without_a_reader() {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("report.json");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&report)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let mut child = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_dalfox"))
+            .arg("--config")
+            .arg(config.path())
+            .args(["scan", UNREACHABLE_TARGET])
+            .args(NO_SCAN_FLAGS)
+            .args(["--format", "json", "--dry-run", "-S", "--output"])
+            .arg(&report)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "scan stalled opening the output pipe"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    assert_eq!(status.code(), Some(2));
+    let mut stderr = String::new();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(stderr.contains("Error writing to file"), "{stderr:?}");
 }
 
 #[cfg(unix)]

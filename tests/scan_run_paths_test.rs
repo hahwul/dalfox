@@ -154,9 +154,7 @@ async fn host_cap_keeps_the_retained_duplicate_scannable() {
     args.output = Some(output.to_string_lossy().into_owned());
 
     let outcome = run_scan(&args).await;
-    server.abort();
     let report = std::fs::read_to_string(&output).expect("dry-run report");
-    std::fs::remove_file(output).expect("remove report");
     let report: serde_json::Value = serde_json::from_str(&report).expect("JSON report");
 
     assert_eq!(outcome, dalfox::cmd::scan::ScanOutcome::Clean);
@@ -165,6 +163,18 @@ async fn host_cap_keeps_the_retained_duplicate_scannable() {
     assert_eq!(report["meta"]["targets_skipped"], 1);
     assert!(report["meta"].get("skipped").is_none());
     assert_eq!(report["targets"][0]["target"], target);
+
+    args.dry_run = false;
+    args.only_discovery = true;
+    let outcome = run_scan(&args).await;
+    server.abort();
+    let report = std::fs::read_to_string(&output).expect("discovery report");
+    std::fs::remove_file(output).expect("remove report");
+    let report: serde_json::Value = serde_json::from_str(&report).expect("JSON report");
+
+    assert_eq!(outcome, dalfox::cmd::scan::ScanOutcome::Clean);
+    assert_eq!(report["meta"]["targets_skipped"], 1);
+    assert!(report["meta"].get("skipped").is_none());
 }
 
 #[tokio::test]

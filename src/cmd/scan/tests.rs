@@ -4159,6 +4159,7 @@ async fn a_worker_panic_fails_the_target_instead_of_reading_clean() {
         crate::cmd::error_codes::INTERNAL_ERROR,
         "{summary}"
     );
+    assert_eq!(report["meta"]["incomplete"], true);
     assert!(
         !matches!(outcome, ScanOutcome::Clean),
         "a panicked scan must not exit 0"

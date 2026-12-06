@@ -200,6 +200,7 @@ fn emit_error(format: &str, code: &str, message: &str) {
         };
         let _ = writeln!(stderr, "{}", diagnostic.unwrap_or_default());
     } else {
+        let message = crate::utils::log::sanitize_log_message(message);
         let _ = writeln!(stderr, "Error: {message}");
     }
 }
@@ -303,29 +304,33 @@ pub async fn run_scan_with_config_path(
     // loop polls this flag at safe points and exits cleanly. A second
     // SIGINT exits immediately (escape hatch for hung tasks).
     let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Dropping the set also stops the listener when a library caller returns
+    // from this scan while its runtime is still active.
+    let mut signal_tasks = tokio::task::JoinSet::new();
     {
         let cf = cancel_flag.clone();
         let silence = args.silence;
-        tokio::spawn(async move {
+        signal_tasks.spawn(async move {
             // First Ctrl-C: graceful — set the flag and let the scan
             // loop drain in-flight requests at the next checkpoint.
             // Message goes to stderr so it never pollutes the JSON /
             // JSONL / SARIF / TOML payload on stdout. Honor --silence
             // explicitly.
-            if tokio::signal::ctrl_c().await.is_ok() {
-                if !silence {
-                    eprintln!(
-                        "\n[!] Ctrl-C received — stopping in-flight tasks (press again to force exit)"
-                    );
-                }
-                cf.store(true, std::sync::atomic::Ordering::Relaxed);
+            if tokio::signal::ctrl_c().await.is_err() {
+                return;
+            }
+            cf.store(true, Ordering::Relaxed);
+            if !silence {
+                crate::ceprintln!(
+                    "\n[!] Ctrl-C received — stopping in-flight tasks (press again to force exit)"
+                );
             }
             // Second Ctrl-C: hard exit so a hung HTTP request can't
             // strand the user. Use process::exit so we skip any
             // outstanding awaits.
             if tokio::signal::ctrl_c().await.is_ok() {
                 if !silence {
-                    eprintln!("[!] Second Ctrl-C — exiting now");
+                    crate::ceprintln!("[!] Second Ctrl-C — exiting now");
                 }
                 std::process::exit(130); // 128 + SIGINT(2)
             }
@@ -710,7 +715,7 @@ pub async fn run_scan_with_config_path(
 
     if args.format == "plain" && !args.silence && total_targets > 1 {
         logging::stop_overall_ticker(overall_ticker).await;
-        println!();
+        crate::cprintln!("");
     }
 
     // Output results: dedupe, --only-poc filter, --limit, per-target summary,

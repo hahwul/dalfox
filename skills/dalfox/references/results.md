@@ -322,7 +322,7 @@ target key.
 
 ## Incomplete Runs
 
-`meta.incomplete: true` means the run was **not fully tested**. Three causes:
+`meta.incomplete: true` means the run was **not fully tested**. Causes include:
 
 - **Severe transport loss** — at least 10% of requests (and at least 3) got no
   answer (a body cut off mid-read, or a discovery probe refused with 429,
@@ -332,6 +332,8 @@ target key.
   `"status": "incomplete"` (ran, session gone by the end) or `"status":
   "skipped"` (never ran, aborted with its host), plus `"error_code":
   "SESSION_LOST"` and the triggering signal in `"error_message"`.
+- **Worker failure** — a target worker stopped unexpectedly. Its summary row
+  carries `"status": "skipped"` and `"error_code": "INTERNAL_ERROR"`.
 - **Stopped early** — Ctrl-C, `--limit`, or `--scan-timeout` cut a target
   short, or the run stopped before reaching it. Such a target that found
   nothing carries `"status": "incomplete"`. A `--scan-timeout` cut adds
