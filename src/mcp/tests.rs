@@ -4068,6 +4068,41 @@ fn resource_pages_stay_honest_about_what_is_left() {
 }
 
 #[tokio::test]
+async fn missing_resource_errors_do_not_echo_the_requested_uri() {
+    let responses = round_trip(&[
+        rpc(
+            1,
+            "initialize",
+            serde_json::json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "dalfox-tests", "version": "0"}
+            }),
+        ),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        rpc(
+            2,
+            "resources/read",
+            serde_json::json!({"uri": "https://example.test/?token=private-marker"}),
+        ),
+        rpc(
+            3,
+            "resources/read",
+            serde_json::json!({"uri": "dalfox://scan/private-marker"}),
+        ),
+    ])
+    .await;
+    for id in [2, 3] {
+        assert_eq!(responses[&id]["error"]["code"], -32002);
+        assert!(
+            !responses[&id]["error"]
+                .to_string()
+                .contains("private-marker")
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_wire_serves_scans_as_resources() {
     let (target, server) = spawn_expiring_target(usize::MAX).await;
     let responses = round_trip(&[

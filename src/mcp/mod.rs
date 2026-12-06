@@ -1445,14 +1445,14 @@ impl rmcp::handler::server::ServerHandler for DalfoxMcp {
             return match self.results_json_for_scan(scan_id, 0, 0) {
                 Some(body) => Ok(resources::json_contents(uri, &body).into()),
                 None => Err(ErrorData::resource_not_found(
-                    format!("no scan with id '{scan_id}' — it may have been purged"),
+                    "scan not found. It may have been purged",
                     None,
                 )),
             };
         }
         Err(ErrorData::resource_not_found(
             format!(
-                "unknown resource '{uri}' — dalfox serves {} and {}",
+                "unknown resource. Dalfox serves {} and {}",
                 resources::SCANS_URI,
                 resources::SCAN_URI_TEMPLATE
             ),
