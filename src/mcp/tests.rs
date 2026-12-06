@@ -4346,6 +4346,40 @@ fn triage_prompt_refuses_noncanonical_scan_ids() {
 }
 
 #[tokio::test]
+async fn static_catalogs_reject_continuation_cursors() {
+    let responses = round_trip(&[
+        rpc(
+            1,
+            "initialize",
+            serde_json::json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "dalfox-tests", "version": "0"}
+            }),
+        ),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        rpc(
+            2,
+            "prompts/list",
+            serde_json::json!({"cursor": "another-catalog"}),
+        ),
+        rpc(
+            3,
+            "resources/templates/list",
+            serde_json::json!({"cursor": "another-catalog"}),
+        ),
+        rpc(4, "prompts/list", serde_json::json!({})),
+        rpc(5, "resources/templates/list", serde_json::json!({})),
+    ])
+    .await;
+    for id in [2, 3] {
+        assert_eq!(responses[&id]["error"]["code"], -32602);
+    }
+    assert!(responses[&4]["result"]["prompts"].is_array());
+    assert!(responses[&5]["result"]["resourceTemplates"].is_array());
+}
+
+#[tokio::test]
 async fn the_wire_offers_prompts_and_completes_scan_ids() {
     // A scan id is a 64-character digest: the one argument on this surface
     // nobody types, and the reason completions are declared at all.
