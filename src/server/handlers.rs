@@ -84,7 +84,8 @@ async fn queue_scan(r: &Reply<'_>, url: String, mut opts: ScanOptions) -> ApiRep
         }
         return r.busy(at_capacity_message(r.state));
     };
-    log(r.state, "JOB", &format!("queued id={} url={}", id, url));
+    let origin = crate::utils::log::target_log_origin(&url);
+    log(r.state, "JOB", &format!("queued id={id} origin={origin}"));
 
     // `limits` is what the scan actually runs with once the server-wide
     // `--rate-limit` / `--scan-timeout` caps are folded in (0 = unlimited) —
