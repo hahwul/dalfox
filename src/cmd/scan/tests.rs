@@ -1451,7 +1451,8 @@ async fn previews_exit_error_when_every_target_was_skipped() {
     args.format = "json".to_string();
     args.output = Some(temp_out_path("preview_all_skipped"));
 
-    let state = make_scan_state(vec![]);
+    let mut state = make_scan_state(vec![]);
+    state.total_targets = all.len();
     {
         let mut skipped = state.skipped_targets.lock().await;
         skipped.insert(all[0].clone(), crate::cmd::error_codes::CONNECTION_FAILED);
@@ -1481,21 +1482,23 @@ async fn previews_exit_error_when_every_target_was_skipped() {
     let outcome = render_dry_run(&args, &none, &state, &refs(&all)).await;
     assert!(matches!(outcome, ScanOutcome::Error));
     let report = read_report();
+    assert_eq!(report["meta"]["targets_skipped"], 2);
     assert_eq!(
         report["meta"]["skipped"][1]["error_code"],
         "DNS_RESOLUTION_FAILED"
     );
 
     // One survivor => not "everything skipped".
-    let mixed: Vec<String> = all
-        .iter()
-        .cloned()
-        .chain(["http://127.0.0.1:1/z".to_string()])
-        .collect();
-    let outcome = render_only_discovery(&args, &none, &state, &refs(&mixed)).await;
+    let survivor = "http://127.0.0.1:1/z";
+    let mixed: Vec<String> = all.iter().cloned().chain([survivor.to_string()]).collect();
+    state.total_targets = mixed.len();
+    let survivors = host_group(vec![parse_target(survivor).unwrap()]);
+    let outcome = render_only_discovery(&args, &survivors, &state, &refs(&mixed)).await;
     assert!(matches!(outcome, ScanOutcome::Clean));
-    let outcome = render_dry_run(&args, &none, &state, &refs(&mixed)).await;
+    assert_eq!(read_report()["meta"]["targets_skipped"], 2);
+    let outcome = render_dry_run(&args, &survivors, &state, &refs(&mixed)).await;
     assert!(matches!(outcome, ScanOutcome::Clean));
+    assert_eq!(read_report()["meta"]["targets_skipped"], 2);
     let _ = std::fs::remove_file(args.output.as_ref().unwrap());
 }
 
