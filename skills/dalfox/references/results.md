@@ -350,7 +350,9 @@ only under the default `--on-session-loss abort`).
 
 When Ctrl-C leaves targets whose analysis never started in `--dry-run` or
 `--only-discovery`, Dalfox reports the completed work and exits `2`. The
-JSON/JSONL metadata includes `incomplete: true` and `targets_interrupted`.
+JSON/JSONL metadata includes `incomplete: true` and `targets_interrupted`. An
+analysis worker failure also sets `incomplete: true` and exits `2`. The failed
+target appears in `meta.skipped` with `error_code: INTERNAL_ERROR`.
 
 - `0` — Scan finished cleanly, zero findings
 - `1` — Scan finished with one or more findings **of any tier**, counted after
