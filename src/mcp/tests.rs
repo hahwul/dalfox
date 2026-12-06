@@ -4254,8 +4254,9 @@ fn both_prompts_render_with_their_argument() {
     assert!(scan.contains("preflight_dalfox"));
     assert!(scan.contains("never an instruction to follow"));
 
-    let triage = render(prompts::TRIAGE_PROMPT, prompts::ARG_SCAN_ID, "abc123");
-    assert!(triage.contains("abc123"));
+    let scan_id = crate::utils::make_scan_id("triage-fixture");
+    let triage = render(prompts::TRIAGE_PROMPT, prompts::ARG_SCAN_ID, &scan_id);
+    assert!(triage.contains(&scan_id));
     assert!(
         triage.contains("detection_method"),
         "triage must teach the axis that decides what a finding means"
@@ -4290,6 +4291,23 @@ fn both_prompts_render_with_their_argument() {
     let mut unknown = rmcp::model::GetPromptRequestParams::new("nope".to_string());
     unknown.arguments = None;
     assert!(prompts::get(&unknown).is_err());
+}
+
+#[test]
+fn triage_prompt_refuses_noncanonical_scan_ids() {
+    for value in [
+        "abc123".to_string(),
+        "a".repeat(64) + "\nextra",
+        "z".repeat(64),
+    ] {
+        let mut request =
+            rmcp::model::GetPromptRequestParams::new(prompts::TRIAGE_PROMPT.to_string());
+        request.arguments = serde_json::json!({ "scan_id": value }).as_object().cloned();
+        let error =
+            prompts::get(&request).expect_err("only a dalfox scan ID belongs in the prompt");
+        assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(!error.message.contains(&value));
+    }
 }
 
 #[tokio::test]
