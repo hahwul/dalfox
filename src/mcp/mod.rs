@@ -1414,9 +1414,10 @@ impl rmcp::handler::server::ServerHandler for DalfoxMcp {
 
     async fn list_resource_templates(
         &self,
-        _request: Option<rmcp::model::PaginatedRequestParams>,
+        request: Option<rmcp::model::PaginatedRequestParams>,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListResourceTemplatesResult, ErrorData> {
+        reject_single_page_cursor(request)?;
         Ok(resources::templates())
     }
 
@@ -1462,9 +1463,10 @@ impl rmcp::handler::server::ServerHandler for DalfoxMcp {
 
     async fn list_prompts(
         &self,
-        _request: Option<rmcp::model::PaginatedRequestParams>,
+        request: Option<rmcp::model::PaginatedRequestParams>,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListPromptsResult, ErrorData> {
+        reject_single_page_cursor(request)?;
         Ok(prompts::list())
     }
 
@@ -1517,6 +1519,19 @@ impl rmcp::handler::server::ServerHandler for DalfoxMcp {
             .collect();
         Ok(completion_of(matches))
     }
+}
+
+/// A catalog with one page never issues a continuation cursor.
+fn reject_single_page_cursor(
+    request: Option<rmcp::model::PaginatedRequestParams>,
+) -> Result<(), ErrorData> {
+    if request.is_some_and(|request| request.cursor.is_some()) {
+        return Err(ErrorData::invalid_params(
+            "invalid cursor: this list fits on one page",
+            None,
+        ));
+    }
+    Ok(())
 }
 
 /// Wrap completion values, honouring the spec's 100-value ceiling and
