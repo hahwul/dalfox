@@ -88,11 +88,7 @@ pub(super) struct ScanRow {
 /// No status here: the result this rides on already carries the live one, and
 /// the two disagreeing would be worse than saying nothing.
 pub(super) fn scan_link(scan_id: &str, target: &str) -> rmcp::model::ContentBlock {
-    rmcp::model::ContentBlock::ResourceLink(resource_for(
-        scan_id,
-        target,
-        format!("Dalfox scan of {target}"),
-    ))
+    rmcp::model::ContentBlock::ResourceLink(resource_for(scan_id, target, ""))
 }
 
 /// The `Resource` descriptor for one listed scan.
@@ -101,17 +97,19 @@ pub(super) fn scan_link(scan_id: &str, target: &str) -> rmcp::model::ContentBloc
 /// "0 findings" for a scan that is still running reads as "clean", which is
 /// the one confusion this whole surface is built to avoid.
 fn scan_resource(row: &ScanRow) -> Resource {
-    let description = format!(
-        "Dalfox scan of {} — {}, {} findings so far",
-        row.target, row.status, row.findings
-    );
-    resource_for(&row.scan_id, &row.target, description)
+    let summary = format!(" — {}, {} findings so far", row.status, row.findings);
+    resource_for(&row.scan_id, &row.target, &summary)
 }
 
-fn resource_for(scan_id: &str, target: &str, description: String) -> Resource {
+fn resource_for(scan_id: &str, target: &str, summary: &str) -> Resource {
+    // Hosts can display or persist these labels without opening the resource.
+    let origin = url::Url::parse(target)
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|_| "unknown origin".to_string());
+    let title = format!("Scan {}: {origin}", crate::utils::short_scan_id(scan_id));
     Resource::new(scan_uri(scan_id), format!("scan_{scan_id}"))
-        .with_title(format!("Scan: {target}"))
-        .with_description(description)
+        .with_title(title)
+        .with_description(format!("Dalfox scan of {origin}{summary}"))
         .with_mime_type("application/json")
         // `audience: [assistant]` and a low priority: a findings blob is
         // reference material for the model, not something to render to the
@@ -207,4 +205,36 @@ fn decode_cursor(cursor: &str) -> Result<(i64, &str), ErrorData> {
         .ok_or_else(|| {
             ErrorData::invalid_params("invalid cursor — pass back the nextCursor exactly", None)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_descriptors_use_only_the_target_origin() {
+        let scan = ScanRow {
+            scan_id: "abc1234".to_string(),
+            queued_at_ms: 1,
+            target: "https://user:secret@example.test:8443/private?a=token#session".to_string(),
+            status: JobStatus::Done,
+            findings: 2,
+        };
+        let listed = scan_resource(&scan);
+        let rmcp::model::ContentBlock::ResourceLink(link) = scan_link(&scan.scan_id, &scan.target)
+        else {
+            panic!("expected a resource link");
+        };
+        for descriptor in [listed, link] {
+            assert_eq!(
+                descriptor.title.as_deref(),
+                Some("Scan abc1234: https://example.test:8443")
+            );
+            let description = descriptor.description.unwrap();
+            assert!(description.starts_with("Dalfox scan of https://example.test:8443"));
+            for secret in ["user", "secret", "private", "token", "session"] {
+                assert!(!description.contains(secret));
+            }
+        }
+    }
 }
