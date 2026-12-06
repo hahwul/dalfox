@@ -337,6 +337,9 @@ fn test_validate_jsonp_callback_accepts_and_rejects() {
     assert!(validate_jsonp_callback("").is_none());
     assert!(validate_jsonp_callback("1abc").is_none());
     assert!(validate_jsonp_callback("a-b").is_none());
+    for invalid in ["namespace.", "namespace..handle", "namespace.1handle"] {
+        assert!(validate_jsonp_callback(invalid).is_none(), "{invalid}");
+    }
     assert!(validate_jsonp_callback(&"a".repeat(65)).is_none());
 }
 

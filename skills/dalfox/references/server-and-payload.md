@@ -69,7 +69,7 @@ Body errors: over `--max-body-bytes` → `413`, no JSON `Content-Type` → `415`
 
 **Authentication**: when `--api-key` is set, every endpoint requires it in `X-API-KEY` (or `Authorization: Bearer <key>`) except `GET /health` and the `OPTIONS` CORS preflights — a browser attaches no key to a preflight. Reads (`GET /scan/{id}`, `/scans`) are included. `/health` and the preflights stay key-free but are still subject to the cross-site/`Host` gate. There is no per-caller identity: any caller holding the key can read or cancel any scan. Nothing rate-limits a wrong key, so use at least 24 random characters (the server warns below that).
 
-**JSONP**: with `--jsonp`, every endpoint wraps its response when the callback query parameter is present (in practice a browser `<script>` can only issue GETs). The callback name is strict — 1–64 chars, first `[A-Za-z_$]`, then `[A-Za-z0-9_$.]`; anything else gets plain JSON. Every response with a body carries `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` (the bodyless `OPTIONS` 204s do not).
+**JSONP**: with `--jsonp`, every endpoint wraps its response when the callback query parameter is present (in practice a browser `<script>` can only issue GETs). The callback name is 1–64 characters. Each dot-separated component starts with `[A-Za-z_$]` and continues with `[A-Za-z0-9_$]`. An invalid name yields plain JSON. Every response with a body carries `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` (the bodyless `OPTIONS` 204s do not).
 
 Use the server when:
 - You want a long-lived scan service for a team / pipeline
