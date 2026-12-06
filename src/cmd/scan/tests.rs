@@ -1503,6 +1503,53 @@ async fn previews_exit_error_when_every_target_was_skipped() {
     let _ = std::fs::remove_file(args.output.as_ref().unwrap());
 }
 
+#[tokio::test]
+async fn previews_report_worker_failure_alongside_a_healthy_target() {
+    let failed = parse_target("https://example.test/failed").unwrap();
+    let healthy = target_with_params(
+        "https://example.test/healthy?name=1",
+        vec![make_param("name", Location::Query)],
+    );
+    let all = [
+        super::TargetRef::from(&failed),
+        super::TargetRef::from(&healthy),
+    ];
+    let survivors = host_group(vec![healthy]);
+    let mut state = make_scan_state(vec![]);
+    state.total_targets = all.len();
+    state
+        .skipped_targets
+        .lock()
+        .await
+        .insert(failed.state_key(), crate::cmd::error_codes::INTERNAL_ERROR);
+    let dir = tempfile::tempdir().unwrap();
+    let report_path = dir.path().join("preview.json");
+    let mut args = default_scan_args();
+    args.output = Some(report_path.to_string_lossy().into_owned());
+
+    for dry_run in [true, false] {
+        let (outcome, results_key) = if dry_run {
+            (
+                render_dry_run(&args, &survivors, &state, &all).await,
+                "targets",
+            )
+        } else {
+            (
+                render_only_discovery(&args, &survivors, &state, &all).await,
+                "params",
+            )
+        };
+        assert_eq!(outcome, ScanOutcome::Error);
+        let report: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
+        assert_eq!(report["meta"]["incomplete"], true);
+        assert!(report["meta"].get("targets_interrupted").is_none());
+        assert_eq!(report["meta"]["targets_skipped"], 1);
+        assert_eq!(report["meta"]["skipped"][0]["error_code"], "INTERNAL_ERROR");
+        assert_eq!(report[results_key].as_array().unwrap().len(), 1);
+    }
+}
+
 /// `--dry-run` must quote the same number REST / MCP preflight do: both the
 /// reflection and the DOM-verification halves, nothing for fragment params.
 #[test]

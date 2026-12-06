@@ -30,6 +30,12 @@ fn all_targets_skipped(
         && all_targets.iter().all(|t| skipped.contains_key(&t.key))
 }
 
+fn has_worker_failure(skipped: &std::collections::HashMap<String, &'static str>) -> bool {
+    skipped
+        .values()
+        .any(|&code| code == crate::cmd::error_codes::INTERNAL_ERROR)
+}
+
 /// Skipped targets with their error codes, sorted by target for stable output.
 fn skipped_entries(
     all_targets: &[TargetRef],
@@ -157,6 +163,7 @@ pub(crate) async fn render_dry_run(
     // The plan counts input occurrences, while the detailed skip list has
     // at most one row per target key.
     let interrupted = state.preview_interrupted_targets;
+    let incomplete = interrupted > 0 || has_worker_failure(&skipped);
     let total_skipped = state
         .total_targets
         .saturating_sub(dry_run_targets.len() + interrupted);
@@ -175,8 +182,10 @@ pub(crate) async fn render_dry_run(
         if state.unparsable_lines > 0 {
             meta["targets_unparsable"] = serde_json::json!(state.unparsable_lines);
         }
-        if interrupted > 0 {
+        if incomplete {
             meta["incomplete"] = serde_json::json!(true);
+        }
+        if interrupted > 0 {
             meta["targets_interrupted"] = serde_json::json!(interrupted);
         }
         // The resume filter has already been applied to this plan, so the
@@ -277,7 +286,7 @@ pub(crate) async fn render_dry_run(
     };
 
     if write_output_or_stdout(args, &report).failed()
-        || interrupted > 0
+        || incomplete
         || all_targets_skipped(all_targets, &skipped)
     {
         return ScanOutcome::Error;
@@ -298,6 +307,7 @@ pub(crate) async fn render_only_discovery(
     let mut entries: Vec<serde_json::Value> = Vec::new();
     let analyzed_targets = host_groups.values().map(Vec::len).sum::<usize>();
     let interrupted = state.preview_interrupted_targets;
+    let incomplete = interrupted > 0 || has_worker_failure(&skipped);
     let total_skipped = state
         .total_targets
         .saturating_sub(analyzed_targets + interrupted);
@@ -335,8 +345,10 @@ pub(crate) async fn render_only_discovery(
             if state.unparsable_lines > 0 {
                 meta["targets_unparsable"] = serde_json::json!(state.unparsable_lines);
             }
-            if interrupted > 0 {
+            if incomplete {
                 meta["incomplete"] = serde_json::json!(true);
+            }
+            if interrupted > 0 {
                 meta["targets_interrupted"] = serde_json::json!(interrupted);
             }
             if let Some(resumed) = resumed {
@@ -383,7 +395,7 @@ pub(crate) async fn render_only_discovery(
     };
 
     if write_output_or_stdout(args, &report).failed()
-        || interrupted > 0
+        || incomplete
         || all_targets_skipped(all_targets, &skipped)
     {
         return ScanOutcome::Error;
@@ -1196,14 +1208,8 @@ pub(crate) async fn derive_outcome(
     // no findings for the same reason as the session-loss block: a run that
     // confirmed a `V` elsewhere should still exit 1, not 2 — `meta.incomplete`
     // and the per-target INTERNAL_ERROR entry carry the partial-ness either way.
-    if !failing {
-        let skipped = state.skipped_targets.lock().await;
-        if skipped
-            .values()
-            .any(|code| *code == crate::cmd::error_codes::INTERNAL_ERROR)
-        {
-            return ScanOutcome::Error;
-        }
+    if !failing && has_worker_failure(&*state.skipped_targets.lock().await) {
+        return ScanOutcome::Error;
     }
 
     // A requested `--output` file that couldn't be written is a hard failure,
