@@ -6475,6 +6475,37 @@ async fn test_api_responses_are_never_cacheable() {
     );
 }
 
+#[tokio::test]
+async fn test_router_errors_use_no_store_and_nosniff() {
+    crate::ensure_crypto_provider();
+    let state = make_state(None, None, false, false, "callback");
+    let app = build_router(state, 32, Duration::from_secs(5));
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (method, path, status) in [
+        (reqwest::Method::GET, "/unknown", StatusCode::NOT_FOUND),
+        (
+            reqwest::Method::POST,
+            "/health",
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+    ] {
+        let reply = client
+            .request(method, format!("http://{addr}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), status);
+        assert_eq!(reply.headers()["Cache-Control"], "no-store");
+        assert_eq!(reply.headers()["X-Content-Type-Options"], "nosniff");
+    }
+    server.abort();
+}
+
 /// The log records every submitted target URL verbatim, and a scan target
 /// routinely carries the credential that made it worth scanning. Creating the
 /// file `0644` published all of it to every local account on the host.
