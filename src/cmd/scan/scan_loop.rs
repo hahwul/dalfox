@@ -214,7 +214,7 @@ pub(crate) async fn run_scan_loop(
                 if let Some(ref mp) = multi_pb_for_printer {
                     let _ = mp.println(&rendered);
                 } else {
-                    println!("{}", rendered);
+                    crate::utils::term::emit(false, format!("{rendered}\n"));
                 }
             }
         });

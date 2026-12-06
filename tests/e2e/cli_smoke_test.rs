@@ -277,12 +277,15 @@ fn test_scan_keeps_input_error_exit_when_stderr_is_closed() {
 
 #[test]
 fn test_plain_multi_target_scan_finishes_when_stdout_is_closed() {
-    let config = tempfile::NamedTempFile::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let report = dir.path().join("report.txt");
+    std::fs::write(&config, "[scan]\n").unwrap();
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
         .arg("--config")
-        .arg(config.path())
+        .arg(config)
         .args([
             "scan",
             UNREACHABLE_TARGET,
@@ -290,12 +293,15 @@ fn test_plain_multi_target_scan_finishes_when_stdout_is_closed() {
         ])
         .args(NO_SCAN_FLAGS)
         .args(["--dedup-urls", "off", "--format", "plain"])
+        .arg("--output")
+        .arg(&report)
         .stdin(Stdio::null())
         .stdout(writer)
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(report.is_file());
 }
 
 #[test]
