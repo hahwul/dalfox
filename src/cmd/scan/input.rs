@@ -1153,23 +1153,31 @@ fn source_name(s: &str) -> &str {
 }
 
 /// Record paths actually selected as target files, after auto mode resolves
-/// any URL/file ambiguity, and check that the report cannot truncate them.
+/// any URL/file ambiguity, and protect them from report and journal writes.
 fn register_target_input_file(
     args: &ScanArgs,
     path: &Path,
     target_files: &mut Vec<PathBuf>,
 ) -> Result<(), ScanOutcome> {
-    if args
-        .output
-        .as_deref()
-        .is_some_and(|output| crate::utils::fs::paths_refer_to_same_file(path, Path::new(output)))
-    {
-        emit_error(
-            &args.format,
-            crate::cmd::error_codes::INVALID_INPUT_TYPE,
-            "--output and target input must use separate files",
-        );
-        return Err(ScanOutcome::Error);
+    let state_file = if args.dry_run || args.only_discovery {
+        None
+    } else {
+        args.state_file.as_deref()
+    };
+    for (flag, writer) in [
+        ("--output", args.output.as_deref()),
+        ("--state-file", state_file),
+    ] {
+        if writer.is_some_and(|writer| {
+            crate::utils::fs::paths_refer_to_same_file(path, Path::new(writer))
+        }) {
+            emit_error(
+                &args.format,
+                crate::cmd::error_codes::INVALID_INPUT_TYPE,
+                &format!("{flag} and target input must use separate files"),
+            );
+            return Err(ScanOutcome::Error);
+        }
     }
     target_files.push(path.to_path_buf());
     Ok(())

@@ -284,6 +284,8 @@ pub(crate) async fn render_only_discovery(
     // output and the `{meta, params}` envelope shape that matches
     // every other JSON/JSONL output dalfox emits.
     let mut entries: Vec<serde_json::Value> = Vec::new();
+    let analyzed_targets = host_groups.values().map(Vec::len).sum::<usize>();
+    let total_skipped = state.total_targets.saturating_sub(analyzed_targets);
     for group in host_groups.values() {
         for target in group {
             for p in &target.reflection_params {
@@ -321,8 +323,10 @@ pub(crate) async fn render_only_discovery(
             if let Some(resumed) = resumed {
                 meta["resumed"] = resumed;
             }
+            if total_skipped > 0 {
+                meta["targets_skipped"] = serde_json::json!(total_skipped);
+            }
             if !skipped.is_empty() {
-                meta["targets_skipped"] = serde_json::json!(skipped.len());
                 meta["skipped"] = serde_json::json!(skipped_entries(all_targets, &skipped));
             }
             if args.format == "json" {
@@ -801,19 +805,17 @@ pub(crate) async fn render_results(
         summary
     };
 
-    // One field for "don't trust this run": a target's session died, or a
-    // significant share of this run's requests never reached the target. The
-    // session half is read straight off the summary we just built so the flag
-    // and the per-target statuses can't disagree; the transport half covers the
-    // case the summary cannot see — a target that resets or drops injection
-    // requests answers the reachability probe fine, so every per-target status
-    // stays `clean` while most payloads were never actually delivered.
-    let session_died = target_summary
-        .iter()
-        .any(|t| t["error_code"] == crate::cmd::error_codes::SESSION_LOST);
+    // Transport loss also matters when it is only visible in the request
+    // tally, with no specific target error in the summary.
+    let target_failed = target_summary.iter().any(|t| {
+        matches!(
+            t["error_code"].as_str(),
+            Some(crate::cmd::error_codes::SESSION_LOST | crate::cmd::error_codes::INTERNAL_ERROR)
+        )
+    });
     let lost_too_many_requests = requests.is_incomplete();
     let stopped_early = !state.interrupted_targets.lock().await.is_empty();
-    let scan_incomplete = session_died || lost_too_many_requests || stopped_early;
+    let scan_incomplete = target_failed || lost_too_many_requests || stopped_early;
 
     // One envelope, built once and rendered by every format. Previously the
     // `json` and `jsonl` arms each inlined their own copy of this object next
@@ -1008,7 +1010,9 @@ fn write_report_file(path: &str, content: &str) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        // If the destination is a FIFO, a missing reader or full pipe must
+        // surface as a write error instead of leaving the scan stuck.
+        opts.mode(0o600).custom_flags(libc::O_NONBLOCK);
     }
     opts.open(path)?.write_all(content.as_bytes())
 }

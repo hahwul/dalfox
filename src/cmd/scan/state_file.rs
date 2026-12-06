@@ -830,22 +830,25 @@ impl StateFile {
             outcome: outcome.as_str().to_string(),
             at: now_rfc3339(),
         };
-        let Ok(line) = serde_json::to_string(&record) else {
+        let Ok(mut line) = serde_json::to_vec(&record) else {
             return;
         };
+        line.push(b'\n');
 
-        // One `writeln!` of a sub-4KiB line on an O_APPEND handle, under this
-        // lock, so concurrent per-target tasks cannot interleave a record.
-        match writeln!(file, "{}", line).and_then(|_| file.flush()) {
+        // Append the encoded record and its terminator in the same write
+        // where possible. The lock serializes all writers in this scan.
+        match file.write_all(&line).and_then(|_| file.flush()) {
             Ok(()) => {
                 prior.insert(identity, outcome.as_str().to_string());
             }
             Err(e) => {
                 *guard = None;
                 if !self.write_failed.swap(true, Ordering::Relaxed) && !self.silence {
-                    eprintln!(
+                    let path = crate::utils::log::sanitize_log_message(&self.path);
+                    crate::ceprintln!(
                         "Warning: --state-file '{}' stopped recording ({}); the scan continues but is no longer resumable from this point",
-                        self.path, e
+                        path,
+                        e
                     );
                 }
             }

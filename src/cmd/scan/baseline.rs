@@ -266,6 +266,13 @@ pub(crate) fn load(path: &str, mode: &str) -> Baseline {
         }
     };
 
+    if meta.as_ref().is_some_and(|m| !m.is_object()) {
+        return disabled(format!(
+            "--baseline '{}' metadata must be a JSON object",
+            path
+        ));
+    }
+
     if meta.as_ref().and_then(|m| m["mode"].as_str()) == Some("only_discovery") {
         return disabled(format!(
             "--baseline '{}' is an only-discovery report, which contains parameter data instead of scan findings",
@@ -402,6 +409,12 @@ fn parse_report(
                 if let Some(m) = map.remove("meta") {
                     if meta.is_some() {
                         return Err(format!("line {}: duplicate metadata record", i + 1));
+                    }
+                    if !map.is_empty() {
+                        return Err(format!(
+                            "line {}: metadata record has unexpected fields",
+                            i + 1
+                        ));
                     }
                     meta = Some(m);
                 } else {

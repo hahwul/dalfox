@@ -306,9 +306,9 @@ fn daemon_writer(stderr: bool) -> &'static std::sync::mpsc::SyncSender<DaemonOut
 
 /// Write `text` to stdout or stderr.
 ///
-/// A one-shot command writes stdout directly. A closed stdout pipe panics the
-/// print and `main`'s panic hook turns that into a quiet exit. Stderr is best
-/// effort so a lost diagnostic cannot hide an error or interrupt a report.
+/// A one-shot command writes banners and diagnostics directly, on a
+/// best-effort basis. Reports and other artifacts handle their write errors
+/// separately so a lost diagnostic cannot interrupt their delivery.
 ///
 /// A daemon must outlive its log reader instead. Printing directly, `dalfox
 /// server | tee` exited — with status 0, so no supervisor restarted it — on the
@@ -318,13 +318,14 @@ fn daemon_writer(stderr: bool) -> &'static std::sync::mpsc::SyncSender<DaemonOut
 /// goes to a writer thread through a bounded queue: the caller never blocks
 /// and never panics, and lines are dropped while the reader is not keeping up.
 pub fn emit(stderr: bool, text: String) {
+    use std::io::Write as _;
+
     if daemon_mode() {
         let _ = daemon_writer(stderr).try_send(DaemonOut::Text(text));
     } else if stderr {
-        use std::io::Write as _;
         let _ = std::io::stderr().lock().write_all(text.as_bytes());
     } else {
-        print!("{text}");
+        let _ = std::io::stdout().lock().write_all(text.as_bytes());
     }
 }
 

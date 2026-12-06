@@ -435,6 +435,40 @@ fn baseline_rejects_invalid_rows_even_when_it_has_a_valid_finding() {
 }
 
 #[test]
+fn baseline_rejects_malformed_metadata_records() {
+    let row = r#"{"type":"I","data":"https://example.test/","param":"component"}"#;
+    for (name, body, reason) in [
+        (
+            "bad-envelope.json",
+            format!(r#"{{"meta":null,"findings":[{row}]}}"#),
+            "metadata must be a JSON object",
+        ),
+        (
+            "bad-meta.jsonl",
+            format!("{{\"meta\":[]}}\n{row}\n"),
+            "metadata must be a JSON object",
+        ),
+        (
+            "mixed-meta.jsonl",
+            format!("{{\"meta\":{{}},\"param\":\"other\"}}\n{row}\n"),
+            "metadata record has unexpected fields",
+        ),
+    ] {
+        let path = tmp(name, &body);
+        let baseline = load(path.to_str().unwrap(), BASELINE_MODE_FILTER);
+        std::fs::remove_file(path).unwrap();
+
+        assert!(
+            baseline
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains(reason))
+        );
+        assert!(baseline.keys.is_empty());
+    }
+}
+
+#[test]
 fn discovery_jsonl_is_rejected_as_a_baseline() {
     let meta = r#"{"meta":{"mode":"only_discovery"}}"#;
     let param =
