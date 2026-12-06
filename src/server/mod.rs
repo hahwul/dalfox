@@ -387,13 +387,15 @@ pub(crate) fn build_router(
             [(axum::http::header::ALLOW, "GET,POST,OPTIONS")],
         )
     };
-    let authorize_json =
-        axum::middleware::from_fn_with_state(state.clone(), authorize_json_request);
+    let check_json_head = axum::middleware::from_fn_with_state(
+        (state.clone(), max_body_bytes),
+        check_json_request_head,
+    );
     Router::new()
         .route(
             "/scan",
             post(start_scan_handler)
-                .route_layer(authorize_json.clone())
+                .route_layer(check_json_head.clone())
                 .get(get_scan_handler)
                 .options(options_scan_handler)
                 .head(scan_method_not_allowed)
@@ -403,7 +405,7 @@ pub(crate) fn build_router(
         .route("/scans", options(options_scan_handler))
         .route(
             "/preflight",
-            post(preflight_handler).route_layer(authorize_json),
+            post(preflight_handler).route_layer(check_json_head),
         )
         .route("/preflight", options(options_scan_handler))
         .route("/result/{id}", get(get_result_handler))
@@ -413,9 +415,7 @@ pub(crate) fn build_router(
         .route("/scan/{id}", options(options_scan_handler))
         .route("/health", get(health_handler))
         .route("/health", options(options_scan_handler))
-        // Explicit request-body cap for every route. Replaces axum's implicit
-        // 2 MiB default so the bound is documented and operator-tunable; a
-        // body over the limit is rejected with 413 before handler code runs.
+        // Apply the same cap to streamed bodies with no declared length.
         .layer(axum::extract::DefaultBodyLimit::max(max_body_bytes))
         // A body that does not arrive in time fails the read (a 400) instead
         // of holding its connection open for good: the header timeout in
