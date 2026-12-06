@@ -71,6 +71,25 @@ fn new_file_gets_a_header_and_no_completions() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[test]
+fn a_write_error_disables_journal_appends_without_recording_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.jsonl");
+    let mut args = args_with(&path);
+    args.silence = false;
+    let mut state = StateFile::open(path.to_str().unwrap(), &args).unwrap();
+    let contents = read(&path);
+    *state.handle.get_mut().unwrap() = Some(std::fs::File::open(&path).unwrap());
+
+    let url = "https://example.test/";
+    record(&state, url, "GET", TargetOutcome::Completed);
+
+    assert!(state.write_failed.load(Ordering::Relaxed));
+    assert!(state.handle.lock().unwrap().is_none());
+    assert!(state.prior.lock().unwrap().is_empty());
+    assert_eq!(read(&path), contents);
+}
+
 #[cfg(unix)]
 #[test]
 fn read_only_state_file_reports_symlink_resolution_errors() {
