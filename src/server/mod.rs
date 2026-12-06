@@ -417,6 +417,7 @@ pub(crate) fn build_router(
         .layer(axum::middleware::from_fn(move |request, next| {
             body_deadline(body_read_timeout, request, next)
         }))
+        .layer(axum::middleware::from_fn(protect_router_errors))
         .with_state(state)
 }
 

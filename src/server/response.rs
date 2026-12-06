@@ -79,12 +79,17 @@ pub(crate) fn make_api_response<T: Serialize>(
     // JSONP (chosen by `build_response_body`).
     let content_type = ct.unwrap_or("application/json; charset=utf-8");
     cors.insert("Content-Type", HeaderValue::from_static(content_type));
+    set_response_security_headers(&mut cors);
+    (status, cors, body)
+}
+
+fn set_response_security_headers(headers: &mut HeaderMap) {
     // Forbid MIME sniffing on every API response. The body reflects
     // attacker-influenced input (target URLs, payload/evidence strings, error
     // messages); `nosniff` stops a browser from re-interpreting a JSON or
     // JSONP body as HTML and executing it, closing a content-type-confusion
     // XSS path regardless of how a client loads the response.
-    cors.insert(
+    headers.insert(
         "X-Content-Type-Options",
         HeaderValue::from_static("nosniff"),
     );
@@ -96,8 +101,19 @@ pub(crate) fn make_api_response<T: Serialize>(
     // and replay it to a caller who never presented the key, and the browser
     // disk cache keeps a JSONP result around for whoever reads the profile
     // next. `no-store` is the only directive that keeps it out of both.
-    cors.insert("Cache-Control", HeaderValue::from_static("no-store"));
-    (status, cors, body)
+    headers.insert("Cache-Control", HeaderValue::from_static("no-store"));
+}
+
+/// Routing and extractor rejections can bypass the API response builder.
+pub(crate) async fn protect_router_errors(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let mut response = next.run(request).await;
+    if response.status().is_client_error() || response.status().is_server_error() {
+        set_response_security_headers(response.headers_mut());
+    }
+    response
 }
 
 pub(crate) type ApiReply = (StatusCode, HeaderMap, String);
