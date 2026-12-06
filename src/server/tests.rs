@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
-    routing::{any, post},
+    routing::any,
 };
 use std::collections::HashMap as Map;
 use std::net::Ipv4Addr;
@@ -2809,19 +2809,64 @@ async fn test_preflight_handler_returns_permit_when_client_disconnects() {
 }
 
 #[tokio::test]
+async fn test_unauthorized_json_posts_get_a_final_reply_before_the_body() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let deadline = Duration::from_secs(10);
+    let app = build_router(
+        make_state(Some("secret"), None, false, false, "cb"),
+        200,
+        deadline,
+    );
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve_connections(
+        listener,
+        app,
+        std::future::pending(),
+        deadline,
+        8,
+    ));
+
+    for path in ["/scan", "/preflight"] {
+        let mut conn = BufReader::new(tokio::net::TcpStream::connect(addr).await.unwrap());
+        let request = format!(
+            "POST {path} HTTP/1.1\r\n\
+             Host: {addr}\r\n\
+             Expect: 100-continue\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: 2\r\n\
+             Connection: close\r\n\r\n"
+        );
+        conn.write_all(request.as_bytes()).await.unwrap();
+        let mut status = String::new();
+        tokio::time::timeout(Duration::from_secs(5), conn.read_line(&mut status))
+            .await
+            .expect("server answered before the body deadline")
+            .unwrap();
+        assert_eq!(status.trim_end(), "HTTP/1.1 401 Unauthorized", "{path}");
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn test_json_body_rejections_map_to_413_415_and_400() {
-    // Same layering as run_server: the cap sits on the router, the extractor
-    // inside the handler turns it into a JsonRejection.
-    let app = Router::new()
-        .route("/scan", post(start_scan_handler))
-        .route("/preflight", post(preflight_handler))
-        .layer(axum::extract::DefaultBodyLimit::max(200))
-        .with_state(make_state(None, None, false, false, "cb"));
+    let app = build_router(
+        make_state(Some("secret"), None, false, false, "cb"),
+        200,
+        Duration::from_secs(10),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     crate::ensure_crypto_provider();
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(header_map(&[("X-API-KEY", "secret")]))
+        .build()
+        .unwrap();
     for path in ["scan", "preflight"] {
         let url = format!("http://{addr}/{path}");
         let big =

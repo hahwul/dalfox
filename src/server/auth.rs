@@ -6,6 +6,11 @@
 //! separate checks.
 
 use super::*;
+use axum::{
+    extract::{MatchedPath, Request},
+    middleware::Next,
+    response::Response,
+};
 
 pub(super) fn load_api_key(cli_key: Option<String>) -> Result<Option<String>, String> {
     let (key, source) = match cli_key {
@@ -281,6 +286,24 @@ pub(crate) fn authorize_request(state: &AppState, headers: &HeaderMap) -> Result
         Ok(())
     } else {
         Err(Denied::Unauthorized)
+    }
+}
+
+/// Reject unauthorized JSON posts before the extractor polls their bodies.
+pub(crate) async fn authorize_json_request(
+    State(state): State<AppState>,
+    path: MatchedPath,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Err(denied) = authorize_request(&state, request.headers()) else {
+        return next.run(request).await;
+    };
+    match Query::try_from_uri(request.uri()) {
+        Ok(Query(params)) => Reply::new(&state, request.headers(), &params)
+            .deny(&denied, path.as_str())
+            .into_response(),
+        Err(rejection) => rejection.into_response(),
     }
 }
 
