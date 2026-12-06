@@ -213,6 +213,34 @@ async fn mcp_eof_bounds_the_drain_even_when_stdout_keeps_making_progress() {
 }
 
 #[tokio::test]
+async fn mcp_session_reports_a_read_error_during_initialization() {
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, ReadBuf};
+
+    struct BrokenInput;
+
+    impl AsyncRead for BrokenInput {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(io::ErrorKind::PermissionDenied.into()))
+        }
+    }
+
+    let error = run_mcp_session(BrokenInput, tokio::io::sink(), DalfoxMcp::new())
+        .await
+        .unwrap_err();
+    let io_error = error
+        .downcast_ref::<Arc<io::Error>>()
+        .expect("underlying stdin error");
+    assert_eq!(io_error.kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[tokio::test]
 async fn mcp_session_reports_a_read_error_after_initialization() {
     use std::io;
     use std::pin::Pin;
