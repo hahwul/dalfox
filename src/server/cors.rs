@@ -130,6 +130,32 @@ pub(crate) fn origin_allowed(state: &AppState, origin: &str) -> bool {
             .any(|re| re.is_match(origin))
 }
 
+/// Read the single serialized origin sent by browsers. A present but invalid
+/// value must stay distinguishable from an absent header for the source gate.
+pub(crate) fn request_origin(headers: &HeaderMap) -> Result<Option<&str>, ()> {
+    let origins = headers.get_all(axum::http::header::ORIGIN);
+    let mut origins = origins.iter();
+    let Some(value) = origins.next() else {
+        return Ok(None);
+    };
+    let origin = value.to_str().map_err(|_| ())?;
+    if origins.next().is_some() {
+        return Err(());
+    }
+    if origin == "null" {
+        return Ok(Some(origin));
+    }
+    let (_, authority) = origin.split_once("://").ok_or(())?;
+    if authority.contains(['/', '\\', '?', '#', '@', ','])
+        || authority.ends_with(':')
+        || origin.bytes().any(|byte| byte.is_ascii_whitespace())
+        || !url::Url::parse(origin).is_ok_and(|url| url.has_host())
+    {
+        return Err(());
+    }
+    Ok(Some(origin))
+}
+
 pub(crate) fn build_cors_headers(state: &AppState, req_headers: &HeaderMap) -> HeaderMap {
     let mut headers = HeaderMap::new();
     if state.allowed_origins.is_none() {
@@ -167,14 +193,13 @@ pub(crate) fn build_cors_headers(state: &AppState, req_headers: &HeaderMap) -> H
     headers.insert("Vary", "Origin".parse().expect("static Vary header"));
 
     // Reflect allowed origins
-    if let Some(origin_val) = req_headers.get("Origin")
-        && let Ok(origin_str) = origin_val.to_str()
+    if let Ok(Some(origin)) = request_origin(req_headers)
+        && origin_allowed(state, origin)
     {
-        // `allow_all_origins` is handled by the early return above, so this
-        // only ever decides the exact/regex cases here.
-        if origin_allowed(state, origin_str) {
-            headers.insert("Access-Control-Allow-Origin", origin_val.clone());
-        }
+        headers.insert(
+            "Access-Control-Allow-Origin",
+            req_headers[axum::http::header::ORIGIN].clone(),
+        );
     }
 
     headers.insert("Access-Control-Allow-Methods", allow_methods);

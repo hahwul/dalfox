@@ -5701,6 +5701,31 @@ async fn test_cross_site_gate_applies_to_every_authenticated_route() {
 }
 
 #[tokio::test]
+async fn test_health_rejects_malformed_browser_source_headers() {
+    let mut state = make_state(None, Some(vec!["regex:.*"]), false, false, "callback");
+    state.allowed_origin_regexes = compile_allowed_origins(Some("regex:.*")).regexes;
+    let mut repeated_origin = header_map(&[("Origin", "https://ui.example")]);
+    repeated_origin.append("Origin", HeaderValue::from_static("https://ui.example"));
+    let mut repeated_site = header_map(&[("Sec-Fetch-Site", "same-origin")]);
+    repeated_site.append("Sec-Fetch-Site", HeaderValue::from_static("none"));
+    let mut opaque_site = HeaderMap::new();
+    opaque_site.insert("Sec-Fetch-Site", HeaderValue::from_bytes(&[0xff]).unwrap());
+    for headers in [
+        header_map(&[("Origin", "https://ui.example/path")]),
+        header_map(&[("Origin", "")]),
+        repeated_origin,
+        repeated_site,
+        opaque_site,
+    ] {
+        let reply = health_handler(State(state.clone()), headers, Query(Map::new()))
+            .await
+            .into_response();
+        assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+        assert!(!reply.headers().contains_key("Access-Control-Allow-Origin"));
+    }
+}
+
+#[tokio::test]
 async fn test_health_stays_open_without_an_api_key() {
     // The gate must not turn /health into an authenticated endpoint.
     let state = make_state(Some("secret"), None, false, false, "callback");
