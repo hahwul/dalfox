@@ -159,12 +159,13 @@ async fn drop_targets_without_inject_marker(
     }
 }
 
+/// Analyze the target groups and return the number of undispatched preview targets.
 pub(crate) async fn run_preflight_and_analysis(
     args: &ScanArgs,
     host_groups: &mut std::collections::BTreeMap<String, Vec<Target>>,
     state: &ScanState,
     cancel: &std::sync::atomic::AtomicBool,
-) {
+) -> usize {
     let skipped_targets = state.skipped_targets.clone();
 
     drop_targets_without_inject_marker(args, host_groups, &skipped_targets).await;
@@ -209,12 +210,12 @@ pub(crate) async fn run_preflight_and_analysis(
     // values (`scraper::Html`) across awaits, so these tasks are spawned with
     // `spawn_local` rather than `tokio::spawn`.
     let local = LocalSet::new();
-    let processed: Vec<Vec<Target>> = local
+    let preview = args.dry_run || args.only_discovery;
+    let (processed, preview_interrupted) = local
         .run_until(async move {
             let mut handles = Vec::with_capacity(drained.len());
-            // Targets never dispatched because Ctrl-C arrived. Handed to the
-            // scan loop untouched, which reports them `incomplete`.
-            let mut undispatched: Vec<(usize, Target)> = Vec::new();
+            let mut undispatched = Vec::new();
+            let mut preview_interrupted = 0;
 
             let mut drained = drained.into_iter();
             while let Some((gi, target)) = drained.next() {
@@ -228,7 +229,12 @@ pub(crate) async fn run_preflight_and_analysis(
                     _ = super::scan_loop::poll_cancel(cancel) => None,
                 };
                 let Some(permit) = permit.filter(|_| !cancel.load(Ordering::Relaxed)) else {
-                    undispatched.extend(std::iter::once((gi, target)).chain(drained));
+                    if preview {
+                        preview_interrupted = 1 + drained.len();
+                    } else {
+                        // The scan loop reports these targets as incomplete.
+                        undispatched.extend(std::iter::once((gi, target)).chain(drained));
+                    }
                     break;
                 };
                 // Kept outside the task so a panicking task can still be reported
@@ -283,7 +289,7 @@ pub(crate) async fn run_preflight_and_analysis(
             for (gi, target) in undispatched {
                 processed[gi].push(target);
             }
-            processed
+            (processed, preview_interrupted)
         })
         .await;
 
@@ -291,6 +297,7 @@ pub(crate) async fn run_preflight_and_analysis(
     for (group, survivors) in host_groups.values_mut().zip(processed) {
         *group = survivors;
     }
+    preview_interrupted
 }
 
 /// The per-target handles the preflight/analysis task needs.
