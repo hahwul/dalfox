@@ -576,8 +576,10 @@ before the server finishes sending outstanding responses.
 
 `resources/list` returns the index plus one entry per tracked scan (paged with a cursor),
 so a host's context picker shows real scans rather than a template to fill in. A read of
-the index stops at 200 rows. `resources/read` takes no page parameters, so the
-body's `pagination` says where it was cut. The results of `scan_with_dalfox` and
+the index returns up to 200 rows and caps the serialized `scans` array at 2 MiB.
+`resources/read` takes no page parameters, so `pagination` reports how many rows
+fit and whether the byte budget cut the list. To continue, call `list_scans_dalfox`
+with `offset` set to `pagination.returned`. The results of `scan_with_dalfox` and
 `get_results_dalfox` also carry a `resource_link` content block pointing at the scan,
 letting a client attach the findings instead of asking the model to re-quote them. The link is omitted for clients that negotiated a protocol revision older than
 `2025-06-18`, which cannot parse the block type.

@@ -669,6 +669,7 @@ pub(crate) async fn list_scans_handler(
         offset,
         limit,
         false,
+        None,
     );
     r.ok(body)
 }

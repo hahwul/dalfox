@@ -49,12 +49,11 @@ const SCAN_URI_PREFIX: &str = "dalfox://scan/";
 /// `list_scans_dalfox` uses.
 const RESOURCES_PAGE: usize = 50;
 
-/// Scans carried by one read of [`SCANS_URI`].
-///
-/// A resource read has no page parameters, so the body has to bound itself;
-/// the `pagination` it carries reports the cut. Rows are small (no findings),
-/// which is why this is far larger than the findings page budget.
+/// Maximum number of scan rows in a read of [`SCANS_URI`].
 pub(super) const INDEX_PAGE_SCANS: usize = 200;
+
+/// Maximum serialized scan array size before the JSON-RPC string is escaped.
+pub(super) const MAX_INDEX_PAGE_BYTES: usize = 2 * 1024 * 1024;
 
 /// The canonical URI for one scan id.
 pub(super) fn scan_uri(scan_id: &str) -> String {

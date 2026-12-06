@@ -564,8 +564,10 @@ MCP 서버는 활성(대기 중이거나 실행 중인) 스캔을 최대 100개,
 
 `resources/list`는 목록과 함께 추적 중인 스캔을 하나씩 돌려줍니다(커서로 페이징). 호스트의
 컨텍스트 선택기에 빈 템플릿이 아니라 실제 스캔이 뜬다는 뜻입니다. 목록 리소스를 읽을 때는
-200행에서 끊습니다. `resources/read`에는 페이지 인자가 없으므로, 어디서 잘렸는지는
-본문의 `pagination`이 말해 줍니다. `scan_with_dalfox`와 `get_results_dalfox`의
+최대 200행을 반환하며, 직렬화된 `scans` 배열은 2 MiB로 제한합니다.
+`resources/read`에는 페이지 인자가 없으므로 `pagination`에서 반환된 행 수와 크기 제한으로
+잘렸는지 확인할 수 있습니다. 나머지 행을 읽으려면 `list_scans_dalfox`의 `offset`에
+`pagination.returned`를 지정하세요. `scan_with_dalfox`와 `get_results_dalfox`의
 결과에는 그 스캔을 가리키는 `resource_link` 콘텐츠 블록도 함께 실려서, 모델이 결과를 다시
 인용하게 하는 대신 클라이언트가 탐지 결과를 그대로 첨부할 수 있습니다. 이 블록을 해석하지
 못하는 `2025-06-18` 이전 리비전을 협상한 클라이언트에게는 붙이지 않습니다.

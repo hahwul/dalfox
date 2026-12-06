@@ -48,8 +48,9 @@ Terminal jobs auto-purge after 1 hour.
 - **Resources.** `dalfox://scans` is the job index (same body as `list_scans_dalfox`)
   and `dalfox://scan/{scan_id}` is one scan (same body as `get_results_dalfox`). Every
   tracked scan is also listed individually by `resources/list`, which pages with a
-  cursor, and a read of `dalfox://scans` bounds itself at 200 rows (it takes no page
-  parameters — `pagination` reports the cut). `scan_with_dalfox` and `get_results_dalfox` results include a
+  cursor. A read of `dalfox://scans` caps the `scans` array at 200 rows and 2 MiB
+  of JSON. Continue via `list_scans_dalfox` with `offset` set to `pagination.returned`.
+  `scan_with_dalfox` and `get_results_dalfox` results include a
   `resource_link` content block pointing at that scan, so a host can attach the findings
   instead of re-fetching them (omitted for clients that negotiated a revision older than
   2025-06-18, which cannot parse the block). Resource contents carry
