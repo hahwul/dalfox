@@ -4046,15 +4046,16 @@ fn resource_pages_stay_honest_about_what_is_left() {
     // Retention allows a thousand jobs, so the listing pages. A page that
     // dropped the tail without a cursor would quietly hide scans a user can
     // see in list_scans_dalfox.
-    let scans: Vec<resources::ScanRow> = (0..120)
-        .map(|i| resources::ScanRow {
-            scan_id: format!("id{i}"),
-            queued_at_ms: 120 - i as i64,
-            target: format!("http://example.com/{i}"),
-            status: JobStatus::Done,
-            findings: i,
-        })
-        .collect();
+    let scans = DalfoxMcp::new();
+    {
+        let mut jobs = scans.lock_jobs();
+        for i in 0..120 {
+            let mut job = test_job(JobStatus::Done, None);
+            job.queued_at_ms = 120 - i;
+            job.target_url = format!("http://example.com/{i}");
+            jobs.insert(format!("id{i}"), job);
+        }
+    }
 
     let first = resources::list_page(None, &scans).expect("first page");
     // 50 scans plus the index, which rides the first page only.
@@ -4629,6 +4630,45 @@ impl Drop for WireClient {
 }
 
 #[tokio::test]
+async fn scan_id_completion_caps_sorted_prefix_matches() {
+    let session = DalfoxMcp::new();
+    let scan_id = |i| format!("a{i:063x}");
+    {
+        let mut jobs = session.lock_jobs();
+        for i in 0..105 {
+            let mut job = test_job(JobStatus::Done, None);
+            job.queued_at_ms = 1_000 + i64::from(i == 104);
+            jobs.insert(scan_id(i), job);
+        }
+        let mut newer = test_job(JobStatus::Done, None);
+        newer.queued_at_ms = 1_002;
+        jobs.insert("b".repeat(64), newer);
+    }
+
+    let mut client = WireClient::start_with_session(session).await;
+    client
+        .send(rpc(
+            2,
+            "completion/complete",
+            serde_json::json!({
+                "ref": {"type": "ref/prompt", "name": prompts::TRIAGE_PROMPT},
+                "argument": {"name": "scan_id", "value": "a"}
+            }),
+        ))
+        .await;
+    let reply = client.response(2).await;
+    let completion = &reply["result"]["completion"];
+    let values = completion["values"].as_array().unwrap();
+    assert_eq!(values.len(), 100);
+    assert_eq!(values[0], scan_id(104));
+    for (i, value) in values[1..].iter().enumerate() {
+        assert_eq!(*value, scan_id(i));
+    }
+    assert_eq!(completion["total"], 105);
+    assert_eq!(completion["hasMore"], true);
+}
+
+#[tokio::test]
 async fn resource_cursor_survives_job_insertions_and_deletions() {
     let session = DalfoxMcp::new();
     let scan_id = |i| format!("{i:064x}");
@@ -5152,9 +5192,16 @@ fn scan_index_reports_live_findings_for_a_running_scan() {
             .store(7, std::sync::atomic::Ordering::Relaxed);
         jobs.insert("running".to_string(), running);
     }
-    let rows = mcp.scan_index();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].findings, 7);
+    let page = resources::list_page(None, &mcp).unwrap();
+    assert_eq!(page.resources.len(), 2);
+    assert_eq!(page.resources[1].uri, resources::scan_uri("running"));
+    assert!(
+        page.resources[1]
+            .description
+            .as_deref()
+            .unwrap()
+            .contains("7 findings so far")
+    );
 }
 
 /// `preflight_dalfox` used to ignore the request's cancellation token: a
