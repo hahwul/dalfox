@@ -63,8 +63,8 @@ fn nofile_soft_limit(limits: &str) -> Option<usize> {
 
 /// Request-body middleware: the whole body must arrive within `timeout` of the
 /// request head. A deadline rather than a gap between chunks — one byte every
-/// few seconds resets a gap forever. Past the deadline the body read fails,
-/// which the handlers answer as a 400.
+/// few seconds resets a gap forever. Past the deadline the body read fails
+/// once and the input stream is released. The handlers answer with a 400.
 pub(crate) async fn body_deadline(
     timeout: Duration,
     request: axum::extract::Request,
@@ -74,17 +74,18 @@ pub(crate) async fn body_deadline(
     let deadline = tokio::time::Instant::now() + timeout;
     let request = request.map(|body| {
         let chunks =
-            futures::stream::unfold(body.into_data_stream(), move |mut chunks| async move {
-                match tokio::time::timeout_at(deadline, chunks.next()).await {
-                    Ok(chunk) => chunk.map(|chunk| (chunk.map_err(std::io::Error::other), chunks)),
-                    Err(_) => Some((
-                        Err(std::io::Error::new(
+            futures::stream::try_unfold(body.into_data_stream(), move |mut chunks| async move {
+                let chunk = tokio::time::timeout_at(deadline, chunks.next())
+                    .await
+                    .map_err(|_| {
+                        std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
                             format!("request body not received within {}s", timeout.as_secs()),
-                        )),
-                        chunks,
-                    )),
-                }
+                        )
+                    })?
+                    .transpose()
+                    .map_err(std::io::Error::other)?;
+                Ok::<_, std::io::Error>(chunk.map(|chunk| (chunk, chunks)))
             });
         axum::body::Body::from_stream(chunks)
     });
@@ -233,6 +234,48 @@ mod tests {
     const GET: &[u8] = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
     /// More than loopback socket buffers hold, so an unread response stalls.
     const BIG: usize = 64 * 1024 * 1024;
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_out_request_body_stops_streaming_after_one_error() {
+        use axum::{body::Body, extract::Request, http::StatusCode};
+        use futures::StreamExt;
+        use hyper::service::Service;
+        use hyper_util::service::TowerToHyperService;
+
+        let owner = Arc::new(());
+        let input = Arc::downgrade(&owner);
+        let body = Body::from_stream(futures::stream::poll_fn(move |_| {
+            let _ = &owner;
+            Poll::<Option<std::io::Result<axum::body::Bytes>>>::Pending
+        }));
+        let app = axum::Router::new()
+            .route(
+                "/",
+                axum::routing::post(move |request: Request| {
+                    let input = input.clone();
+                    async move {
+                        let mut body = request.into_body().into_data_stream();
+                        let error = body.next().await.unwrap().unwrap_err();
+                        assert!(
+                            error
+                                .to_string()
+                                .contains("request body not received within")
+                        );
+                        assert!(body.next().await.is_none(), "the timeout ends the body");
+                        assert!(input.upgrade().is_none(), "the input stream was released");
+                        StatusCode::BAD_REQUEST
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn(|request, next| {
+                body_deadline(Duration::from_secs(1), request, next)
+            }));
+        let response = TowerToHyperService::new(app)
+            .call(Request::post("/").body(body).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
 
     /// Serve `/` (answers after 300ms) and `/big`; returns the address and the
     /// shutdown trigger.
