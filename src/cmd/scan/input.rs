@@ -733,7 +733,7 @@ pub(crate) async fn resolve_targets(
         // stderr, so a run that left part of the spec untested never reads as
         // full coverage of it. The count also rides in the scan-meta envelope
         // as `targets_unparsable` (added to the return value below).
-        eprintln!(
+        crate::ceprintln!(
             "[warn] skipped {} {} operation(s) — e.g. {}",
             spec_skipped,
             input_type,
@@ -741,9 +741,10 @@ pub(crate) async fn resolve_targets(
         );
     }
     if spec_unscanned_methods > 0 {
-        eprintln!(
+        crate::ceprintln!(
             "[warn] not scanning {} DELETE/HEAD/OPTIONS {} operation(s) (destructive or no body to reflect)",
-            spec_unscanned_methods, input_type
+            spec_unscanned_methods,
+            input_type
         );
     }
 
@@ -752,7 +753,7 @@ pub(crate) async fn resolve_targets(
         // is not full coverage of that list, and a `--silence`d JSON consumer
         // has no other way to learn it. (The count also rides in the scan-meta
         // envelope as `targets_unparsable`.)
-        eprintln!(
+        crate::ceprintln!(
             "[warn] skipped {} unparsable target-list line(s){}",
             unparsable_lines,
             if unparsable_sample.is_empty() {
