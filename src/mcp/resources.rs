@@ -30,7 +30,10 @@ use rmcp::model::{
     ReadResourceResult, Resource, ResourceContents, ResourceTemplate, Role,
 };
 
-use crate::job::JobStatus;
+use std::sync::atomic::Ordering;
+
+use super::DalfoxMcp;
+use crate::job::{JobStatus, jobs_newest_first};
 
 /// The scan index: every job this process still tracks.
 pub(super) const SCANS_URI: &str = "dalfox://scans";
@@ -72,12 +75,11 @@ pub(super) fn scan_id_from_uri(uri: &str) -> Option<&str> {
 }
 
 /// One row of the scan index: what `resources/list` needs to describe a job.
-pub(super) struct ScanRow {
-    pub(super) scan_id: String,
-    pub(super) queued_at_ms: i64,
-    pub(super) target: String,
-    pub(super) status: JobStatus,
-    pub(super) findings: usize,
+struct ScanRow {
+    scan_id: String,
+    target: String,
+    status: JobStatus,
+    findings: usize,
 }
 
 /// A `resource_link` content block pointing at one scan.
@@ -128,39 +130,52 @@ fn index_resource() -> Resource {
         .with_mime_type("application/json")
 }
 
-/// Build one page of `resources/list`.
-///
-/// `scans` arrives in the order the index uses (newest first).
+/// Snapshot the requested page, then render its descriptors outside the jobs lock.
 pub(super) fn list_page(
     request: Option<PaginatedRequestParams>,
-    scans: &[ScanRow],
+    session: &DalfoxMcp,
 ) -> Result<ListResourcesResult, ErrorData> {
     let cursor = request.and_then(|r| r.cursor);
-    let start = match cursor.as_deref() {
-        None => 0,
-        Some(cursor) => {
-            let (queued_at_ms, scan_id) = decode_cursor(cursor)?;
+    let after = cursor.as_deref().map(decode_cursor).transpose()?;
+    let (scans, next_cursor) = {
+        let jobs = session.lock_jobs();
+        let ordered_jobs = jobs_newest_first(jobs.iter());
+        let start = after.map_or(0, |(queued_at_ms, scan_id)| {
             // Search by the last row's sort key so inserts and removals
             // before it do not shift this page, even if that row was removed.
-            scans.partition_point(|row| {
-                row.queued_at_ms > queued_at_ms
-                    || (row.queued_at_ms == queued_at_ms && row.scan_id.as_str() <= scan_id)
+            ordered_jobs.partition_point(|(id, job)| {
+                job.queued_at_ms > queued_at_ms
+                    || (job.queued_at_ms == queued_at_ms && id.as_str() <= scan_id)
             })
-        }
+        });
+        let end = (start + RESOURCES_PAGE).min(ordered_jobs.len());
+        let page = &ordered_jobs[start..end];
+        let next_cursor = page
+            .last()
+            .filter(|_| end < ordered_jobs.len())
+            .map(|(id, job)| format!("{}:{id}", job.queued_at_ms));
+        let scans: Vec<_> = page
+            .iter()
+            .map(|&(id, job)| ScanRow {
+                scan_id: id.clone(),
+                target: job.target_url.clone(),
+                status: job.status.clone(),
+                // Findings are stored once the job settles. Until then use the live tally.
+                findings: job.results.as_ref().map_or_else(
+                    || job.progress.findings_so_far.load(Ordering::Relaxed) as usize,
+                    |results| results.len(),
+                ),
+            })
+            .collect();
+        (scans, next_cursor)
     };
-    let mut resources = Vec::with_capacity(RESOURCES_PAGE + 1);
+    let mut resources = Vec::with_capacity(scans.len() + usize::from(after.is_none()));
     // The index rides on the first page only; it is one fixed entry, not part
     // of the paginated collection.
-    if cursor.is_none() {
+    if after.is_none() {
         resources.push(index_resource());
     }
-    let end = (start + RESOURCES_PAGE).min(scans.len());
-    let page = &scans[start..end];
-    resources.extend(page.iter().map(scan_resource));
-    let next_cursor = page
-        .last()
-        .filter(|_| end < scans.len())
-        .map(|row| format!("{}:{}", row.queued_at_ms, row.scan_id));
+    resources.extend(scans.iter().map(scan_resource));
     Ok(ListResourcesResult {
         resources,
         next_cursor,
@@ -214,7 +229,6 @@ mod tests {
     fn scan_descriptors_use_only_the_target_origin() {
         let scan = ScanRow {
             scan_id: "abc1234".to_string(),
-            queued_at_ms: 1,
             target: "https://user:secret@example.test:8443/private?a=token#session".to_string(),
             status: JobStatus::Done,
             findings: 2,

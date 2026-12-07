@@ -909,35 +909,6 @@ is safe to delete."
         )
     }
 
-    /// Every tracked job, newest first — the ordering `resources/list` pages
-    /// over, and the order completions offer scan ids in.
-    fn scan_index(&self) -> Vec<resources::ScanRow> {
-        let jobs = self.lock_jobs();
-        crate::job::jobs_newest_first(jobs.iter())
-            .into_iter()
-            .map(|(id, job)| resources::ScanRow {
-                scan_id: id.clone(),
-                queued_at_ms: job.queued_at_ms,
-                target: job.target_url.clone(),
-                status: job.status.clone(),
-                // `results` is only stored once the scan settles; until then
-                // the live tally is the one the description can honestly
-                // show. Reading `results` alone listed every running scan as
-                // "0 findings so far" — the "reads as clean" misread the
-                // description exists to prevent.
-                findings: job.results.as_ref().map_or_else(
-                    || {
-                        job.progress
-                            .findings_so_far
-                            .load(std::sync::atomic::Ordering::Relaxed)
-                            as usize
-                    },
-                    |r| r.len(),
-                ),
-            })
-            .collect()
-    }
-
     /// Preflight check: discover parameters and estimate scan impact without sending attack payloads.
     #[tool(
         name = "preflight_dalfox",
@@ -1411,7 +1382,7 @@ impl rmcp::handler::server::ServerHandler for DalfoxMcp {
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListResourcesResult, ErrorData> {
         self.purge_expired_jobs();
-        resources::list_page(request, &self.scan_index())
+        resources::list_page(request, self)
     }
 
     async fn list_resource_templates(
@@ -1492,7 +1463,7 @@ impl rmcp::handler::server::ServerHandler for DalfoxMcp {
         request: rmcp::model::CompleteRequestParams,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CompleteResult, ErrorData> {
-        use rmcp::model::Reference;
+        use rmcp::model::{CompleteResult, CompletionInfo, Reference};
         let wants_scan_id = match &request.r#ref {
             Reference::Prompt(p) => {
                 p.name == prompts::TRIAGE_PROMPT && request.argument.name == prompts::ARG_SCAN_ID
@@ -1509,17 +1480,29 @@ impl rmcp::handler::server::ServerHandler for DalfoxMcp {
             // An argument with nothing to suggest gets an empty list, not an
             // error: the spec treats completion as advisory, and a client
             // asking about `target` is not doing anything wrong.
-            return Ok(rmcp::model::CompleteResult::default());
+            return Ok(CompleteResult::default());
         }
         self.purge_expired_jobs();
         let typed = request.argument.value.as_str();
-        let matches: Vec<String> = self
-            .scan_index()
-            .into_iter()
-            .map(|row| row.scan_id)
-            .filter(|id| id.starts_with(typed))
-            .collect();
-        Ok(completion_of(matches))
+        let (values, total) = {
+            let jobs = self.lock_jobs();
+            let matching =
+                crate::job::jobs_newest_first(jobs.iter().filter(|(id, _)| id.starts_with(typed)));
+            let total = matching.len();
+            let values = matching
+                .into_iter()
+                .take(CompletionInfo::MAX_VALUES)
+                .map(|(id, _)| id.clone())
+                .collect();
+            (values, total)
+        };
+        let completion = CompletionInfo::with_pagination(
+            values,
+            Some(total.min(u32::MAX as usize) as u32),
+            total > CompletionInfo::MAX_VALUES,
+        )
+        .unwrap_or_default();
+        Ok(CompleteResult::new(completion))
     }
 }
 
@@ -1534,26 +1517,6 @@ fn reject_single_page_cursor(
         ));
     }
     Ok(())
-}
-
-/// Wrap completion values, honouring the spec's 100-value ceiling and
-/// reporting honestly when the list was cut.
-fn completion_of(mut values: Vec<String>) -> rmcp::model::CompleteResult {
-    let total = values.len();
-    let capped = total > rmcp::model::CompletionInfo::MAX_VALUES;
-    values.truncate(rmcp::model::CompletionInfo::MAX_VALUES);
-    // `with_pagination` re-checks the ceiling the truncation above enforces,
-    // so it cannot fail here; falling back to an empty list rather than
-    // unwrapping keeps a future change to that constant from panicking a
-    // live server.
-    rmcp::model::CompleteResult::new(
-        rmcp::model::CompletionInfo::with_pagination(
-            values,
-            Some(total.min(u32::MAX as usize) as u32),
-            capped,
-        )
-        .unwrap_or_default(),
-    )
 }
 
 /// Deserialize a tool call's arguments into that tool's parameter type, purely
