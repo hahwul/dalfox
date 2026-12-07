@@ -276,6 +276,73 @@ fn test_scan_keeps_input_error_exit_when_stderr_is_closed() {
 }
 
 #[test]
+fn test_scan_writes_preview_when_skipped_input_warnings_cannot_be_delivered() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "[scan]\n").unwrap();
+    let spec = r#"{
+        "openapi":"3.0.0",
+        "servers":[{"url":"http://127.0.0.1:1"}],
+        "paths":{
+            "/ok":{"get":{},"head":{}},
+            "/bad":{"get":{"servers":[{"url":"wss://127.0.0.1:1/socket"}]}}
+        }
+    }"#;
+    let list = format!("mailto:user@example.test\n{UNREACHABLE_TARGET}\n");
+
+    for (input_type, contents, expected_warnings) in [
+        (
+            "file",
+            list.as_str(),
+            &["skipped 1 unparsable target-list line"][..],
+        ),
+        (
+            "openapi",
+            spec,
+            &[
+                "skipped 1 openapi operation",
+                "not scanning 1 DELETE/HEAD/OPTIONS",
+            ][..],
+        ),
+    ] {
+        let input = dir.path().join(format!("input-{input_type}.txt"));
+        let report = dir.path().join(format!("report-{input_type}.json"));
+        std::fs::write(&input, contents).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dalfox"));
+        command
+            .arg("--config")
+            .arg(&config)
+            .args(["scan", "-i", input_type])
+            .arg(input)
+            .args(NO_SCAN_FLAGS)
+            .args(["--dry-run", "--format", "json", "-S", "--output"])
+            .arg(&report)
+            .stdin(Stdio::null());
+
+        let open = command.output().unwrap();
+        assert_eq!(open.status.code(), Some(2), "{input_type}: {open:?}");
+        let stderr = String::from_utf8_lossy(&open.stderr);
+        for warning in expected_warnings {
+            assert!(stderr.contains(warning), "{input_type}: {stderr}");
+        }
+        let expected: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+        assert_eq!(expected["meta"]["targets_unparsable"], 1);
+        assert_eq!(expected["meta"]["targets_skipped"], 1);
+        std::fs::remove_file(&report).unwrap();
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let closed = command.stderr(writer).output().unwrap();
+        assert_eq!(closed.status.code(), Some(2), "{input_type}: {closed:?}");
+        assert!(closed.stdout.is_empty(), "{input_type}: {closed:?}");
+        let actual: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+        assert_eq!(actual, expected, "{input_type}");
+    }
+}
+
+#[test]
 fn test_plain_multi_target_scan_finishes_when_stdout_is_closed() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
