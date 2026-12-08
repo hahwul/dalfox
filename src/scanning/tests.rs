@@ -2717,6 +2717,58 @@ async fn test_fetch_ext_js_counts_only_in_scope_scripts_past_the_file_cap() {
     );
 }
 
+/// A chunk listed only as `<link rel="modulepreload">` (how Vite ships the
+/// modules an entry imports) is fetched and analyzed like a `<script src>`.
+#[tokio::test]
+async fn test_fetch_ext_js_detects_dom_xss_in_modulepreload_chunk() {
+    let addr = start_ext_js_server(
+        r#"document.getElementById("r").innerHTML = location.hash.substring(1);"#,
+    )
+    .await;
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let client = target.build_client_or_default();
+    let html = r#"<html><head>
+        <script type="module" src="/entry.js"></script>
+        <link rel="modulepreload" href="/app.js">
+        </head><body><div id="r"></div></body></html>"#;
+    let (findings, _, _) =
+        fetch_and_analyze_external_js(&client, &target, html, &ext_js_scan_args(true)).await;
+    assert!(
+        findings.iter().any(|f| f.evidence.contains("/app.js")),
+        "expected a finding citing the preloaded chunk; got {findings:#?}"
+    );
+}
+
+/// Preloads that repeat a `<script src>` URL (written relative or absolute)
+/// share its slot, so they do not push the next new chunk past the cap.
+#[tokio::test]
+async fn test_fetch_ext_js_dedups_preloads_before_the_file_cap() {
+    let addr = start_ext_js_server("var ok = 1;").await;
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let client = target.build_client_or_default();
+    let cap = crate::scanning::ast_dom_phase::MAX_EXTERNAL_JS_FILES;
+    let scripts: String = (0..cap - 1)
+        .map(|i| format!(r#"<script src="/app.js?n={i}"></script>"#))
+        .collect();
+    let html = format!(
+        r#"<html><head>
+        <link rel="modulepreload" href="/app.js?n=0">
+        <link rel="modulepreload" href="http://{addr}/app.js?n=1">
+        <link rel="modulepreload" href="/big.js">
+        <link rel="modulepreload" href="/app.js?n=last">
+        </head><body>{scripts}</body></html>"#
+    );
+
+    let (_, _, skips) =
+        fetch_and_analyze_external_js(&client, &target, &html, &ext_js_scan_args(true)).await;
+
+    assert_eq!(
+        skips.size, 1,
+        "/big.js takes the last slot under the cap, so it is fetched"
+    );
+    assert_eq!(skips.limit, 1, "only /app.js?n=last is past the cap");
+}
+
 /// exclude_url matching the script URL → script skipped, empty result.
 #[tokio::test]
 async fn test_fetch_ext_js_exclude_url_skips_script() {

@@ -243,7 +243,8 @@ pub(crate) struct ScanWithDalfoxParams {
     #[serde(default)]
     pub skip_ast_analysis: bool,
 
-    /// Fetch and AST-analyze same-origin external <script src> bundles for DOM-XSS.
+    /// Fetch and AST-analyze same-origin external <script src> bundles and
+    /// <link rel="modulepreload"> chunks for DOM-XSS.
     /// Off by default to preserve request budget. Default: false
     #[serde(default)]
     pub analyze_external_js: bool,

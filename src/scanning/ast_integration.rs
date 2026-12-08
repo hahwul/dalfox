@@ -501,30 +501,93 @@ pub(crate) fn is_js_mime_essence(script_type: &str) -> bool {
 /// resolved relative to `base` (the response URL). Cross-origin srcs are dropped.
 pub(crate) fn extract_same_origin_script_srcs(html: &str, base: &url::Url) -> Vec<url::Url> {
     let document = crate::utils::html::parse_document_bounded(html);
-    let selector = selectors::script();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for element in document.select(selector) {
-        if !script_type_is_javascript(element.value()) {
+    push_same_origin_script_srcs(&document, base, &mut seen, &mut out);
+    out
+}
+
+/// The scripts the external-JS preflight pass fetches: the same-origin
+/// `<script src>` URLs in document order, then the same-origin
+/// `<link rel="modulepreload" href>` URLs not already listed.
+///
+/// Bundlers such as Vite list the chunks an entry module imports only as
+/// `modulepreload` links, so without them the code in those chunks is never
+/// read. Preloads go last so that a page with many of them cannot push a
+/// `<script src>` past the fetch cap, and a URL listed both ways is kept once,
+/// at its `<script src>` position.
+pub(crate) fn extract_same_origin_external_js_urls(html: &str, base: &url::Url) -> Vec<url::Url> {
+    let document = crate::utils::html::parse_document_bounded(html);
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    push_same_origin_script_srcs(&document, base, &mut seen, &mut out);
+    for element in document.select(selectors::link_with_rel_and_href()) {
+        let element = element.value();
+        if !link_is_script_modulepreload(element) {
             continue;
         }
-        let src = match element.value().attr("src") {
-            Some(s) if !s.trim().is_empty() => s.trim(),
-            _ => continue,
-        };
-        let resolved = match base.join(src) {
-            Ok(u) => u,
-            Err(_) => continue,
-        };
-        if !crate::utils::http::is_same_origin(&resolved, base) {
-            continue;
-        }
-        let key = resolved.as_str().to_string();
-        if seen.insert(key) {
-            out.push(resolved);
+        if let Some(href) = element.attr("href") {
+            push_same_origin_url(href, base, &mut seen, &mut out);
         }
     }
     out
+}
+
+/// A `<link>` whose `rel` token list holds `modulepreload` (ASCII
+/// case-insensitive) and whose `as`, if given, is `script`. Another `as`
+/// (`worker`, say) preloads a module that cannot touch the page's DOM.
+fn link_is_script_modulepreload(element: &scraper::node::Element) -> bool {
+    let is_modulepreload = element.attr("rel").is_some_and(|rel| {
+        rel.split_ascii_whitespace()
+            .any(|token| token.eq_ignore_ascii_case("modulepreload"))
+    });
+    let as_script = match element.attr("as") {
+        None => true,
+        Some(value) => {
+            let value = value.trim_ascii();
+            value.is_empty() || value.eq_ignore_ascii_case("script")
+        }
+    };
+    is_modulepreload && as_script
+}
+
+fn push_same_origin_script_srcs(
+    document: &Html,
+    base: &url::Url,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<url::Url>,
+) {
+    for element in document.select(selectors::script()) {
+        if !script_type_is_javascript(element.value()) {
+            continue;
+        }
+        if let Some(src) = element.value().attr("src") {
+            push_same_origin_url(src, base, seen, out);
+        }
+    }
+}
+
+/// Resolve `raw` against `base` and push it when it is non-empty, parses,
+/// is same-origin with `base` and has not been seen yet.
+fn push_same_origin_url(
+    raw: &str,
+    base: &url::Url,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<url::Url>,
+) {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return;
+    }
+    let Ok(resolved) = base.join(raw) else {
+        return;
+    };
+    if !crate::utils::http::is_same_origin(&resolved, base) {
+        return;
+    }
+    if seen.insert(resolved.as_str().to_string()) {
+        out.push(resolved);
+    }
 }
 
 /// Generate an executable POC payload based on the source and sink

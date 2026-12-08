@@ -91,6 +91,35 @@ async fn two_scripts_page() -> impl IntoResponse {
     )
 }
 
+/// The shape of a Vite production build: the entry module imports a chunk
+/// that the page lists only as a `modulepreload` link, and the sink is in
+/// the chunk.
+async fn vite_page() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        r#"<!DOCTYPE html><html><head>
+            <script type="module" crossorigin src="/assets/index.js"></script>
+            <link rel="modulepreload" crossorigin href="/assets/render.js">
+        </head><body><div id="result"></div></body></html>"#,
+    )
+}
+
+/// Vite entry module: imports the chunk and calls it, no sink of its own.
+async fn vite_entry_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/javascript")],
+        r#"import{r as o}from"./render.js";o();"#,
+    )
+}
+
+/// Vite chunk with the sink.
+async fn vite_chunk_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/javascript")],
+        r#"function r(){document.getElementById("result").innerHTML=decodeURIComponent(location.hash.slice(1))}export{r};"#,
+    )
+}
+
 /// /js/:n — harmless for n < 16, DOM-XSS sink for n >= 16.
 async fn numbered_js(AxumPath(n): AxumPath<u32>) -> impl IntoResponse {
     let body = if n >= 16 {
@@ -112,7 +141,10 @@ async fn start_server() -> SocketAddr {
         .route("/big.js", get(big_js))
         .route("/big", get(big_js_page))
         .route("/many", get(many_page))
-        .route("/js/{n}", get(numbered_js));
+        .route("/js/{n}", get(numbered_js))
+        .route("/vite", get(vite_page))
+        .route("/assets/index.js", get(vite_entry_js))
+        .route("/assets/render.js", get(vite_chunk_js));
 
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -333,5 +365,25 @@ async fn test_ext_js_include_url_allows_only_matched_script() {
     assert!(
         findings.is_empty(),
         "sinky app.js should be skipped when include_url allows only vendor.js; got: {findings:?}"
+    );
+}
+
+/// A chunk listed only as `<link rel="modulepreload">` is fetched and
+/// analyzed, so a sink in it is found from the entry page.
+#[tokio::test]
+async fn test_ext_js_finds_dom_xss_in_modulepreload_chunk() {
+    let _serial = crate::common::RUN_SCAN_LOCK.lock().await;
+    let addr = start_server().await;
+    let (args, out) = make_scan_args(addr, "/vite", true, vec![], vec![]);
+    scan::run_scan(&args).await;
+    let findings = read_findings(&out);
+    let cites_chunk = findings.iter().any(|f| {
+        f["evidence"]
+            .as_str()
+            .is_some_and(|e| e.contains("/assets/render.js"))
+    });
+    assert!(
+        cites_chunk,
+        "expected a finding citing the preloaded chunk; got: {findings:?}"
     );
 }

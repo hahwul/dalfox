@@ -449,9 +449,9 @@ is a `400`. `callback_url` must be `http://` or `https://` (empty means no
 webhook).
 
 `analyze_external_js` is opt-in (default `false`): set it `true` to fetch
-same-origin `<script src>` bundles at preflight time and AST-analyze them for
-DOM XSS. Useful for SPAs whose sink logic lives entirely in external bundles.
-Off by default because it costs extra requests.
+same-origin `<script src>` bundles and `<link rel="modulepreload">` chunks
+at preflight time and AST-analyze them for DOM XSS. Useful for SPAs whose
+sink logic lives entirely in external bundles. Off by default because it costs extra requests.
 
 `rate_limit` caps the scan's outbound requests/second (`0` = unlimited, the
 default), enforced across all worker tasks. The server-wide `--rate-limit` flag

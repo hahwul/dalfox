@@ -126,9 +126,10 @@ set it `false` to enforce certificate validation and reject self-signed or
 expired certs. Mirrors the `--insecure` CLI flag.
 
 `analyze_external_js` is opt-in (default `false`): set it `true` to fetch
-same-origin `<script src>` bundles at preflight time and run AST DOM-XSS
-analysis on them. Useful for SPAs where all sink logic lives in external
-bundles and the page has no server-side reflection. Caps: 16 files,
+same-origin `<script src>` bundles and `<link rel="modulepreload">` chunks
+at preflight time and run AST DOM-XSS analysis on them. Useful for SPAs
+where all sink logic lives in external bundles and the page has no
+server-side reflection. Caps: 16 files (`<script src>` first, each URL once),
 512 KiB per file. (The `--include-url` / `--exclude-url` scope filters are
 CLI-only; there is no MCP argument for them, and sending one is an error.)
 
