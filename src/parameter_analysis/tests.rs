@@ -843,9 +843,7 @@ async fn test_analyze_parameters_with_skip_flags_finishes_cleanly() {
     assert!(target.reflection_params.is_empty());
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // Pure char-classification helpers (cases not covered above)
-// ─────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn test_extract_reflected_segment_none_without_markers() {
@@ -878,7 +876,7 @@ fn test_find_ascii_ci() {
     assert_eq!(find_ascii_ci("xy%3C", "%3c"), Some(2));
 }
 
-// ===== Issue #1072: quote-escape classification =====
+// Issue #1072: quote-escape classification
 
 /// Build the reflected segment of an escape probe: `A <dq> B <sq> C <bs> D`,
 /// optionally wrapped in surrounding noise to prove the slice extraction is
@@ -1656,7 +1654,6 @@ fn test_effective_wire_name() {
     assert_eq!(plain.effective_wire_name(), "q");
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // `send_probe_request_for_param` — request-shape coverage for the body
 // locations that only had unreachable-endpoint (failure-path) tests.
 //
@@ -1666,7 +1663,6 @@ fn test_effective_wire_name() {
 // negative rather than an error (see the multipart absent-param fix, #1260 /
 // #1261). Asserting the response text is not enough for that class of bug;
 // these tests assert the request the server actually received.
-// ─────────────────────────────────────────────────────────────────────────
 
 /// Echoes the raw request body back inside an HTML shell so the probe's
 /// marker/special extraction sees exactly what was sent, and records each body
@@ -1807,9 +1803,7 @@ async fn active_probe_json_body_array_root_matches_the_real_injection() {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Cookie params must not be probed with a character that ends the cookie.
-// ---------------------------------------------------------------------------
 
 fn probe_test_target(cookies: &[(&str, &str)]) -> Target {
     let mut target = crate::target_parser::parse_target("http://example.test/").expect("target");

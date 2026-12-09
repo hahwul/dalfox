@@ -104,7 +104,7 @@ fn spin_glyph_always_contains_its_frame() {
     }
 }
 
-// ---- ShimmerSpinner delegate methods --------------------------------
+// ShimmerSpinner delegate methods
 
 fn hidden_spinner() -> ShimmerSpinner {
     ShimmerSpinner::new(
@@ -142,7 +142,7 @@ fn shimmer_spinner_println_does_not_panic() {
     sp.println("discovered 3 parameters");
 }
 
-// ---- wave_tracker rendering -----------------------------------------
+// wave_tracker rendering
 
 /// Capture draw target so we can drive the `{wave}` closure through a real
 /// indicatif render and inspect what it emitted. indicatif never hands a

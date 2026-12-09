@@ -62,7 +62,7 @@ fn report(findings: &[Result]) -> String {
     .to_string()
 }
 
-// ---------------------------------------------------------------- key identity
+// key identity
 
 /// The identity key is derived on two independent paths — from a live `Result`
 /// and from a `BaselineFinding` parsed back out of a written report — and the
@@ -278,7 +278,7 @@ fn non_ast_findings_ignore_source_and_sink_text() {
     assert_ne!(key_for_result(&reflected), key_for_result(&verified));
 }
 
-// ------------------------------------------------------------------- loading
+// loading
 
 #[test]
 fn loads_a_json_report_and_matches_its_own_findings() {
@@ -527,7 +527,7 @@ fn a_newer_patch_or_minor_version_still_diffs() {
     assert!(!bl.is_new(&known));
 }
 
-// --------------------------------------------------------------- apply modes
+// apply modes
 
 fn active_baseline(keys: &[&Result], mode: &str) -> Baseline {
     Baseline {
@@ -633,7 +633,7 @@ fn a_disabled_baseline_changes_nothing_but_still_reports_itself() {
     );
 }
 
-// ------------------------------------------------------- review regressions
+// review regressions
 
 #[test]
 fn sibling_endpoints_without_a_query_stay_distinct() {

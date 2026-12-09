@@ -1,6 +1,6 @@
 use super::*;
 
-// ===== Algorithm: exact closer sequences =====
+// Algorithm: exact closer sequences
 
 #[test]
 fn closes_plain_string() {
@@ -69,7 +69,7 @@ fn covers_scanner_state_edges() {
     assert_eq!(compute_js_breakout("x // foo"), "\n");
 }
 
-// ===== oxc-validated correctness =====
+// oxc-validated correctness
 //
 // The decisive proof, browser-free: reconstruct `prefix + breakout +
 // ;alert(1)` and parse it with the same oxc parser the scanner uses. The
@@ -177,7 +177,7 @@ fn naive_breakout_fails_on_nested_scenarios() {
     }
 }
 
-// ===== Template generation =====
+// Template generation
 
 #[test]
 fn breakout_templates_cover_common_nestings_and_carry_placeholder() {
@@ -224,7 +224,7 @@ fn generated_templates_execute_for_their_nesting() {
     }
 }
 
-// ===== Issue #1072: escaped-quote breakouts (server escapes `"` -> `\"`) =====
+// Issue #1072: escaped-quote breakouts (server escapes `"` -> `\"`)
 
 /// Model the mock server's `escape_quotes` filter: backslash-escape JS quotes.
 fn escape_quotes(s: &str) -> String {
@@ -324,7 +324,7 @@ fn template_expression_nesting_is_capped_too() {
     assert!(compute_js_breakout(&prefix).is_empty());
 }
 
-// ===== enclosing_js_quote =====
+// enclosing_js_quote
 
 #[test]
 fn enclosing_js_quote_picks_innermost_delimiter() {

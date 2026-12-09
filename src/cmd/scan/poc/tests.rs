@@ -212,9 +212,7 @@ fn multipart_httpie_poc_forces_multipart() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // Shell quoting — parameter names are target-derived and unfiltered
-// ─────────────────────────────────────────────────────────────────────────
 
 /// Parameter names reach the POC renderers straight from the target page:
 /// `discovery::form` takes whatever `name=` attribute the HTML carries and
@@ -429,9 +427,7 @@ fn httpie_escape_name_escapes_request_item_separators() {
     assert_eq!(httpie_escape_name("user_id"), "user_id");
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // Terminal control bytes — findings quote target-controlled bytes
-// ─────────────────────────────────────────────────────────────────────────
 
 /// Every ANSI-colored marker the renderer itself emits, so a test can ask
 /// "is there any escape byte here that we didn't put there?".
@@ -528,7 +524,7 @@ fn finding_block_keeps_waf_bypass_whitespace_in_the_poc() {
     );
 }
 
-// ---- POCs must reproduce the request the scan actually sent ---------------
+// POCs must reproduce the request the scan actually sent
 
 /// A finding shaped exactly as the scan records it: `data` is the as-sent URL
 /// and `location` the param's wire location.

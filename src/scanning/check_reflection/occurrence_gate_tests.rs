@@ -15,7 +15,7 @@ fn inert(html: &str, payload: &str) -> bool {
     reflection_inert_at_every_occurrence(html, payload)
 }
 
-// ---- the echoes this gate exists to stop reporting -------------------------
+// the echoes this gate exists to stop reporting
 
 #[test]
 fn text_attribute_and_js_string_together_are_inert() {
@@ -90,7 +90,7 @@ fn text_inside_an_svg_integration_point_is_text() {
     assert!(inert(html, "alert(1)"));
 }
 
-// ---- echoes that keep the finding -----------------------------------------
+// echoes that keep the finding
 
 #[test]
 fn a_single_quoted_attribute_the_payload_closes_is_live() {
@@ -420,7 +420,7 @@ fn only_an_html_document_is_segmented() {
     assert!(reflection_is_inert(html, "<svg onload=alert(1)>", false));
 }
 
-// ---- scope -----------------------------------------------------------------
+// scope
 
 #[test]
 fn reflection_probes_are_never_suppressed() {
@@ -480,7 +480,7 @@ fn decoded_variants_are_vetted_too() {
     assert!(!inert(&html, &sent));
 }
 
-// ---- helpers ---------------------------------------------------------------
+// helpers
 
 fn anchor_of(payload: &str) -> String {
     payload_anchor(&payload_variants(payload)).to_string()

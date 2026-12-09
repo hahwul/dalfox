@@ -1,9 +1,8 @@
 //! Preflight + parameter-analysis stage. For every target (bounded by
 //! `--max-concurrent-targets`, one bound shared across all host groups) this
-//! runs the content-type/CSP/WAF preflight, parameter discovery + mining, and
-//! initial-response AST DOM analysis,
-//! replacing each host group with the targets that survived preflight. Lifted
-//! verbatim out of `run_scan`; the shared handles arrive via [`ScanState`].
+//! runs the content-type/CSP/WAF preflight, parameter discovery and mining,
+//! and initial-response AST DOM analysis. Only targets that survive
+//! preflight stay in their host group.
 
 use super::ScanState;
 use super::args::ScanArgs;
@@ -171,12 +170,7 @@ pub(crate) async fn run_preflight_and_analysis(
     drop_targets_without_inject_marker(args, host_groups, &skipped_targets).await;
     apply_per_host_cap(args, host_groups, &skipped_targets).await;
 
-    // One bound for the whole stage, shared by every host group — the same
-    // shape as the scan stage's `global_semaphore`. This used to be a fresh
-    // semaphore + LocalSet per host group, awaited before the next group
-    // started, so `--max-concurrent-targets` only ever applied *within* one
-    // host: a mass scan where every URL is a different host ran preflight,
-    // discovery and mining strictly one target at a time.
+    // Share one limit across hosts so single-target groups can run in parallel.
     let sem = Arc::new(tokio::sync::Semaphore::new(
         crate::utils::semaphore_permits(args.max_concurrent_targets),
     ));
@@ -300,12 +294,7 @@ pub(crate) async fn run_preflight_and_analysis(
     preview_interrupted
 }
 
-/// The per-target handles the preflight/analysis task needs.
-///
-/// Bundled rather than passed positionally: the task body used to capture
-/// fourteen separately-cloned locals, and every new one meant another
-/// `let x_clone = x_outer.clone();` line at the spawn site. `Clone` here is a
-/// handful of refcount bumps, the same cost as before.
+/// Inputs and shared state for one target's preflight and analysis task.
 #[derive(Clone)]
 pub(crate) struct TargetTaskCtx {
     pub(crate) args_clone: ScanArgs,

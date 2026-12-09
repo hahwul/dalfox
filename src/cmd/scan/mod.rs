@@ -114,12 +114,7 @@ impl From<&Target> for TargetRef {
     }
 }
 
-/// Shared scan state threaded through the preflight/analysis loop
-/// ([`analysis`]), the scanning loop ([`scan_loop`]), and result rendering
-/// ([`output`]). Bundles the cross-task `Arc` handles plus the few scalars the
-/// stages need so each stage takes a single `&ScanState` instead of a dozen
-/// parameters. Each stage rebinds the fields to owned locals up front, so the
-/// moved-out stage bodies stay verbatim from the pre-split `run_scan`.
+/// Shared state for [`analysis`], [`scan_loop`], and [`output`].
 ///
 /// Every per-target map and set here is keyed by [`Target::state_key`], never
 /// by URL alone: one URL can carry several targets (`GET` and `POST` from an
@@ -338,11 +333,7 @@ pub async fn run_scan_with_config_path(
             }
         });
     }
-    // Whether ephemeral spinners may render at all: only on an interactive
-    // stdout TTY and when not silenced. Individual call sites still gate on
-    // their own `enabled` (e.g. single-target runs only). The actual spinner
-    // lives in `logging::start_spinner`, along with the log_* helpers that
-    // were closures here before the module split.
+    // Each stage may further restrict spinner display.
     let spinner_allowed = crate::utils::term::stdout_is_tty() && !args.silence;
     // Initialize global encoders once for downstream POC/path handling
     if GLOBAL_ENCODERS.get().is_none() {

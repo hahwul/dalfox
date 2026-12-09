@@ -599,9 +599,7 @@ fn json_body_no_data_builds_object() {
     assert_eq!(v["q"], "PAY");
 }
 
-// ---------------------------------------------------------------------------
 // Cookie params are headers by Location but must be injected into `Cookie`.
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_param_is_cookie_distinguishes_cookies_from_headers() {

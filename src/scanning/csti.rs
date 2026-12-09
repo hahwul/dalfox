@@ -122,22 +122,12 @@ fn custom_delimiters(tech: &TechType, body: &str) -> bool {
     }
 }
 
-/// The server-template framework whose compiler evaluates server-rendered
-/// `{{…}}` *and* whose compile root is locatable in static HTML, or `None`.
+/// Identify a framework that compiles server-rendered `{{…}}` at a root
+/// visible in static HTML.
 ///
-/// Gated to a detection via an in-DOM root attribute, so neither a script
-/// reference (`angular.js` — says nothing about where, or whether, an app is
-/// bootstrapped) nor Vue's `data-v-` precompiled-SFC marker (a runtime-only
-/// build that never interpolates server markup) qualifies. Angular 2+
-/// (`ng-version`, AOT) and the bare-`{{…}}`-literal fallback heuristic are
-/// excluded for free — they are not root-attribute evidence. React and Vue 3
-/// without in-DOM templates never compile server interpolation.
-///
-/// The evidence strings mirror `tech_detect`'s `BODY_RULES`; the end-to-end
-/// tests run the real detector, so a drift breaks them (in the safe direction —
-/// a disabled probe, never a false positive).
-// ponytail: a Vue app mounted on a bare `<div id="app">` (no `v-app`) has no
-// static root signal, so it is a known miss — locating it needs a browser.
+/// Only root-attribute evidence from `tech_detect`'s `BODY_RULES` qualifies.
+/// Script references and precompiled component markers can identify a
+/// framework without locating a root.
 pub(crate) fn server_template_framework(target: &Target) -> Option<TechType> {
     let tech = target.tech_info.as_ref()?;
     for d in &tech.detected {

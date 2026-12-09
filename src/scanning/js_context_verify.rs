@@ -451,8 +451,7 @@ fn callee_identifier_is_sink(callee: &Expression<'_>) -> bool {
 /// `window.eval(…)` is the global; `calc.eval(…)` / `timer.setTimeout(…)` are
 /// some library's method and do not run their string argument as JavaScript.
 /// Chains of globals count too (`window.top.eval`, `document.defaultView`).
-// ponytail: an alias (`var w = window; w.eval(…)`) is a miss; tracking it
-// needs binding resolution, and guessing reopens the `calc.eval` FP.
+/// Recognizes explicit globals. Alias resolution requires binding information.
 fn is_global_object(expr: &Expression<'_>) -> bool {
     const GLOBALS: &[&str] = &["window", "self", "globalThis", "top", "parent", "frames"];
     match expr {

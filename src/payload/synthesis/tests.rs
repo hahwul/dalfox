@@ -484,7 +484,6 @@ fn observed_breakout_none_is_purely_additive() {
     assert!(out.iter().any(|p| p == "\"]});alert(1)//"));
 }
 
-// ===================================================================
 // Effectiveness benchmark (deterministic): does synthesis add executable,
 // verifiable payloads the static catalog cannot express for a given filter?
 //
@@ -501,7 +500,6 @@ fn observed_breakout_none_is_purely_additive() {
 // yields zero verifiable payloads and synthesis yields some — and (2) synthesis
 // contributes verifiable payloads that are NOT already in the catalog (net-new
 // coverage). Either assertion can fail if synthesis is ineffective.
-// ===================================================================
 
 /// True when `payload` uses no character the filter strips (survives intact).
 fn survives(payload: &str, blocked: &[char]) -> bool {
@@ -796,10 +794,8 @@ fn raw_js_context_offers_regex_literal_breakout() {
     );
 }
 
-// ===================================================================
 // Leading-window ("positional") filter bypass — issue: partial-encoding
 // filters that only entity-encode / strip a fixed leading window of the value.
-// ===================================================================
 
 #[test]
 fn positional_pad_emitted_only_for_html_context() {
@@ -948,10 +944,8 @@ fn positional_pad_is_fp_safe_against_a_non_positional_filter() {
     );
 }
 
-// ===================================================================
 // Paren-free / backtick-free execution — for filters that strip `(` `)` and
 // backticks, neutralising every standard `alert(1)` / `alert`1`` primitive.
-// ===================================================================
 
 /// Parse `payload` dropped into a `delim`-quoted attribute (the injection point)
 /// and return whether the id-marker element carries an on* handler holding a

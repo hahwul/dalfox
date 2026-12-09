@@ -266,9 +266,8 @@ enum DaemonOut {
     Flush(std::sync::mpsc::Sender<()>),
 }
 
-/// Lines a daemon may have queued for its log reader before new ones are
-/// dropped. ponytail: dropped silently; count and report them if operators
-/// ever need to know a stalled reader lost lines.
+/// Maximum queued messages per daemon log stream. New log lines are silently
+/// dropped while the queue is full.
 const DAEMON_OUT_QUEUE: usize = 1024;
 
 /// The queue feeding `stderr`'s writer thread, or stdout's. One each: a reader

@@ -2011,10 +2011,8 @@ async fn test_purge_expired_jobs_removes_old_terminal_jobs() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // mcp/mod.rs — analyze_external_js field on ScanWithDalfoxParams is wired
 // through to ScanArgs and does not cause scan_with_dalfox to reject.
-// ─────────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_scan_with_dalfox_analyze_external_js_queues_successfully() {
@@ -2109,7 +2107,6 @@ async fn test_run_scan_job_analyze_external_js_produces_external_js_findings() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Method / encoder normalization at the MCP boundary.
 //
 // The MCP request bypasses clap's value parsers exactly like a config file
@@ -2119,7 +2116,6 @@ async fn test_run_scan_job_analyze_external_js_produces_external_js_findings() {
 // answer with 405/501 — and `"GET junk"` failed `Method::from_str` and silently
 // degraded to GET. Either way the scan settled `done` with zero findings and no
 // error, indistinguishable from a genuinely clean target.
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn test_scan_with_dalfox_sends_uppercased_method_on_the_wire() {
@@ -2429,7 +2425,6 @@ async fn test_scan_with_dalfox_bounds_retained_finished_scans() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Proxy: accepted, then silently resolved away
 //
 // `Target::build_client` resolves the proxy with `reqwest::Proxy::all(..).ok()`
@@ -2438,7 +2433,6 @@ async fn test_scan_with_dalfox_bounds_retained_finished_scans() {
 // proxy / tunnel the agent asked for, putting traffic on a path it did not
 // intend — and still settled `done`, reporting a successful scan. Both MCP
 // tools now refuse it at the boundary, matching the REST server.
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn test_scan_with_dalfox_rejects_unusable_proxy() {
@@ -2935,9 +2929,7 @@ fn get_results_documents_the_failed_request_counter_it_returns() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Tool-argument surface: unknown fields are refused, REST spellings are mapped
-// ---------------------------------------------------------------------------
 
 /// The false-clean this guards against: rmcp deserializes a tool call's
 /// `arguments` straight into `ScanWithDalfoxParams`, so before
@@ -3129,9 +3121,7 @@ fn scan_tool_schema_advertises_one_spelling_and_closes_the_object() {
     }
 }
 
-// ---------------------------------------------------------------------------
 // MCP structured-output contract (outputSchema / structuredContent / metadata)
-// ---------------------------------------------------------------------------
 
 /// Deserialize a tool response's `structuredContent` into its declared mirror
 /// type, which carries `deny_unknown_fields`.

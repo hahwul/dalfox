@@ -2643,9 +2643,6 @@ const MAX_UPLOADED_FILE_URLS: usize = 4;
 /// `param` targets a file part (see [`url_inject::multipart_file_target`]).
 /// Same destination gate as `form_action_url`: these come from the target's
 /// response and are fetched with the operator's credentials.
-///
-/// ponytail: only the captured filename is matched; a server that renames
-/// uploads (hash names) is reached through `--sxss-url` instead.
 pub(crate) fn uploaded_file_urls(
     target: &Target,
     param: &Param,

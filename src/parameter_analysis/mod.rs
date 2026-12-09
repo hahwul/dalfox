@@ -591,13 +591,10 @@ fn extract_reflected_segment(body: &str) -> Option<&str> {
     Some(&rest[..end_rel])
 }
 
-/// Every OPEN…CLOSE reflection in `body`, NUL-joined for
-/// [`FilterFingerprint::from_segment`] (NUL keeps a trailing `&` from pairing
-/// with the next segment's `lt;`). A param echoed twice with different
-/// handling (an escaped `<title>` copy before a raw body copy) is classified
-/// by what any copy let through, not by whichever comes first.
+/// Join up to `MAX_SEGMENTS` marked reflections so each copy contributes to
+/// [`FilterFingerprint::from_segment`]. NUL separators prevent an HTML entity
+/// from forming across two reflections.
 fn joined_reflected_segments(body: &str) -> String {
-    // ponytail: first 64 copies; a hostile echo-everything page needs no more.
     const MAX_SEGMENTS: usize = 64;
     let mut segments = Vec::new();
     let mut rest = body;

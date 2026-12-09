@@ -765,9 +765,7 @@ fn test_to_json_value_respects_include_flags() {
     assert!(without_optional.get("type_description").is_some());
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // Tests for scan metadata envelope in non-JSON formats (issue #1093)
-// ─────────────────────────────────────────────────────────────────────────
 
 fn mk_meta() -> ScanMetadata {
     ScanMetadata {
@@ -990,9 +988,7 @@ fn test_informational_finding_omits_confidence_in_json() {
     assert!(v.get("confidence_reason").is_none(), "got: {}", v);
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // Markdown report — the target must not be able to write the report's shape
-// ─────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn markdown_param_cannot_forge_rows_or_headings() {

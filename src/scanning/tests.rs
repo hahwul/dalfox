@@ -2976,7 +2976,7 @@ fn count_new_matching_results_folds_ast_duplicates() {
     );
 }
 
-// ---- build_request_text: the displayed PoC HTTP request ------------------
+// build_request_text: the displayed PoC HTTP request
 
 use crate::target_parser::Target;
 
@@ -3401,7 +3401,7 @@ fn build_request_text_multipart_synthesizes_field_when_absent() {
     );
 }
 
-// ---- ast_source_uses_browser_url_surface --------------------------------
+// ast_source_uses_browser_url_surface
 
 #[test]
 fn ast_source_browser_url_surface_detects_each_source() {
@@ -3438,7 +3438,7 @@ fn ast_source_browser_url_surface_ignores_safe_sources() {
     }
 }
 
-// ---- compute_waf_strategy -----------------------------------------------
+// compute_waf_strategy
 
 #[test]
 fn compute_waf_strategy_off_returns_none() {
@@ -3487,7 +3487,7 @@ fn compute_waf_strategy_detected_waf_returns_strategy() {
     assert!(super::compute_waf_strategy(&target, &args).is_some());
 }
 
-// ---- generate_param_jobs: per-parameter work-unit assembly --------------
+// generate_param_jobs: per-parameter work-unit assembly
 
 fn target_with_params(params: Vec<Param>) -> Target {
     Target {
@@ -4277,7 +4277,6 @@ fn url_attr_reflection_in_a_normal_href_is_still_recognised() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // estimate_param_requests — the shared preflight/dry-run request estimator
 //
 // `run_scanning` fans a parameter out into a reflection payload set AND a DOM
@@ -4288,7 +4287,6 @@ fn url_attr_reflection_in_a_normal_href_is_still_recognised() {
 // estimates now call this, so it is worth pinning each branch directly rather
 // than only through a live-target preflight (which never reaches the
 // no-context and JS-context arms).
-// ---------------------------------------------------------------------------
 
 fn param_with_context(ctx: Option<InjectionContext>) -> Param {
     Param {
@@ -4397,9 +4395,7 @@ fn test_dom_payloads_with_probe_data_honor_encoders_none() {
     assert!(encoded.len() > none.len());
 }
 
-// ---------------------------------------------------------------------------
 // Scan-core defect regressions (A1)
-// ---------------------------------------------------------------------------
 
 /// Bind an axum app on an ephemeral loopback port and return its base address.
 async fn spawn_regression_app(app: axum::Router) -> std::net::SocketAddr {
