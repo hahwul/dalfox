@@ -1,7 +1,6 @@
 //! Result-rendering stages: the `--dry-run` and `--only-discovery` early-exit
 //! reports, and the end-of-scan output path (dedupe → `--only-poc` filter →
 //! `--limit` → per-target summary → format-specific render → file/stdout).
-//! Lifted verbatim out of `run_scan`; shared handles arrive via [`ScanState`].
 
 use super::ScanOutcome;
 use super::ScanState;

@@ -1720,7 +1720,7 @@ async fn test_mid_body_failure_counts_as_failed_request() {
     );
 }
 
-// ---- adaptive WAF cooldown policy (waf_block_cooldown_ms) ----
+// adaptive WAF cooldown policy (waf_block_cooldown_ms)
 
 #[test]
 fn content_block_does_not_cooldown_in_default_mode() {
@@ -1953,7 +1953,7 @@ fn test_inert_encoded_reflection_keeps_case_folded_reflection_no_echo() {
     );
 }
 
-// ---- issue #1153: inert dangerous-scheme reflection (self-/canonical-link
+// issue #1153: inert dangerous-scheme reflection (self-/canonical-link
 // echo, body text, non-URL attr) must be demoted; an executable scheme-start
 // in a URL-valued attribute must be kept. ----
 
@@ -2411,7 +2411,6 @@ fn test_attr_name_before_eq_is_bounded() {
     assert_eq!(attr_name_before_eq(&long, long.len() - 1), None);
 }
 
-// ---------------------------------------------------------------------------
 // `check_reflection_with_hpp_url` — the request path behind `--hpp`.
 //
 // This function had no test at all: every one of its branches (the
@@ -2420,7 +2419,6 @@ fn test_attr_name_before_eq_is_bounded() {
 // scan. It is also the one reflection entry point that takes a pre-built URL
 // string instead of deriving it from the target, so a malformed URL from
 // `build_hpp_url` degrades here rather than at the call site.
-// ---------------------------------------------------------------------------
 
 #[test]
 fn hpp_response_gate_requires_a_browser_executable_response_type() {

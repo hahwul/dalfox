@@ -1292,8 +1292,7 @@ type UrlScope = (
     (Vec<regex::Regex>, Vec<regex::Regex>),
 );
 
-// ponytail: single-entry cache; concurrent server/MCP jobs with different
-// scopes recompile on each switch (still correct). Key by job if that shows up.
+// The cache holds one scope. Jobs with different scopes evict each other's entry.
 fn compiled_url_scope(include: &[String], exclude: &[String]) -> std::sync::Arc<UrlScope> {
     use std::sync::{Arc, Mutex};
     static CACHE: Mutex<Option<Arc<UrlScope>>> = Mutex::new(None);

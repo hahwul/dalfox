@@ -953,9 +953,7 @@ async fn test_preflight_enforcing_meta_csp_beats_report_only_header() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // Shared fixtures for the POC / output rendering tests below.
-// ─────────────────────────────────────────────────────────────────────────
 
 /// Minimal `Param` with sensible defaults; only `name`/`location` vary per test.
 fn make_param(name: &str, location: Location) -> Param {
@@ -1041,9 +1039,7 @@ fn temp_out_path(tag: &str) -> String {
     p.to_string_lossy().into_owned()
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // poc.rs — httpie POC rendering (was entirely uncovered)
-// ─────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn test_generate_poc_httpie_query() {
@@ -1110,9 +1106,7 @@ fn test_generate_poc_httpie_jsonbody() {
     assert!(out.contains("'field=<x>'"), "got: {}", out);
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // poc.rs — curl JsonBody / MultipartBody and escaping (were uncovered)
-// ─────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn test_generate_poc_curl_jsonbody_emits_json_content_type() {
@@ -1167,9 +1161,7 @@ fn test_generate_poc_curl_single_quotes_quotes_and_backslashes() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // poc.rs — render_finding_block (full plain block; was uncovered)
-// ─────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn test_render_finding_block_reflected_plain() {
@@ -1374,9 +1366,7 @@ fn test_render_finding_block_curl_poc_type_has_no_ansi_on_poc_line() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // output.rs — render_only_discovery (sync; json / jsonl / plain)
-// ─────────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_render_only_discovery_plain() {
@@ -1435,9 +1425,7 @@ async fn test_render_only_discovery_jsonl() {
     assert!(matches!(outcome, ScanOutcome::Clean));
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // output.rs — render_dry_run (async; needs ScanState)
-// ─────────────────────────────────────────────────────────────────────────
 
 /// A dead host or typo'd URL must not read as a clean pass in the preview
 /// modes either: every input target skipped => Error, and the skip codes are in
@@ -1688,9 +1676,7 @@ async fn test_render_dry_run_warns_on_unresolved_explicit_params() {
     assert_eq!(missing, vec!["seg:path".to_string()]);
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // output.rs — render_results (async; all format branches via file output)
-// ─────────────────────────────────────────────────────────────────────────
 
 async fn render_results_to_file(
     mut args: ScanArgs,
@@ -2543,7 +2529,6 @@ fn test_stream_findings_disabled_by_end_of_scan_transforms() {
     assert_eq!(super::stream_findings_blocker(&json), Some("--format"));
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // output.rs — `--baseline` end-to-end through render_results (issue #1274)
 //
 // The unit-level key/mode behavior lives in `baseline/tests.rs`; these check
@@ -2551,7 +2536,6 @@ fn test_stream_findings_disabled_by_end_of_scan_transforms() {
 // summary, that the returned vector (which decides the exit code) shrinks,
 // and that the `meta.baseline` block survives each renderer — TOML in
 // particular, where a nested table has to be emitted after the scalars.
-// ─────────────────────────────────────────────────────────────────────────
 
 /// A `Reflected` finding with distinct evidence, so `dedupe_ast_results`
 /// (which keys on `inject_type|method|evidence`) doesn't collapse the pair
@@ -3065,9 +3049,7 @@ async fn test_render_results_reports_output_write_failure() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // logging.rs — log lines + spinner gating
-// ─────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn test_log_helpers_emit_in_plain_mode() {
@@ -3104,9 +3086,7 @@ async fn test_start_spinner_runs_and_stops() {
     let _ = done_rx.await;
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // input.rs — resolve_targets (target resolution, dedup, scope filters)
-// ─────────────────────────────────────────────────────────────────────────
 
 use super::input::resolve_targets;
 
@@ -3414,9 +3394,7 @@ async fn test_resolve_targets_parse_error_errors() {
     assert!(matches!(resolve(&args).await, Err(ScanOutcome::Error)));
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // mod.rs — emit_error (structured stderr error for each format)
-// ─────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn test_emit_error_renders_all_format_branches() {
@@ -3427,11 +3405,9 @@ fn test_emit_error_renders_all_format_branches() {
     super::emit_error("plain", crate::cmd::error_codes::FILE_READ_ERROR, "io fail");
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // HAR input resolution (issue #1095). These exercise `resolve_targets` end to
 // end — explicit `-i har`, content-based auto-detection, CLI override append,
 // and the shared url|method dedupe — with no network involved.
-// ─────────────────────────────────────────────────────────────────────────
 
 mod har_input {
     use super::*;
@@ -3651,9 +3627,7 @@ mod har_input {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // analysis.rs — analyze_external_js branch in run_preflight_and_analysis
-// ─────────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_run_preflight_and_analysis_analyze_external_js_produces_finding() {
@@ -4157,9 +4131,7 @@ fn test_finalize_scan_args_folds_globals_and_expands_include_all() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // output.rs — report file permissions
-// ─────────────────────────────────────────────────────────────────────────
 
 #[cfg(unix)]
 #[tokio::test]

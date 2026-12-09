@@ -474,9 +474,7 @@ fn jwt_alg_none_empty_signature_is_discovered() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Splice step
-// ---------------------------------------------------------------------------
 
 #[test]
 fn step_splice_reglues_prefix_and_suffix() {
@@ -504,9 +502,7 @@ fn step_splice_preserves_rest_of_document_byte_for_byte() {
     assert_eq!(out, "<note><to>PAY</to><body>hi</body></note>");
 }
 
-// ---------------------------------------------------------------------------
 // GraphQL variable-field detection
-// ---------------------------------------------------------------------------
 
 #[test]
 fn graphql_variables_string_leaf_is_detected() {

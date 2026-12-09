@@ -458,14 +458,12 @@ fn large_script_above_inline_cap_runs_on_large_stack_without_crashing() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // JS-context payload × transform matrix (issue #1124)
 //
 // Extends the #1118/#1123 matrix pattern to the JS-context evidence kind. Each
 // row states how a server transformed the reflected payload (via the shared
 // `reflect` helper) and the verdict that transform should yield, instead of
 // hand-writing the script body per case.
-// ---------------------------------------------------------------------------
 #[test]
 fn test_js_context_evidence_matrix() {
     use crate::scanning::dom_evidence_fixtures::{Transform, reflect};

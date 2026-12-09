@@ -1026,8 +1026,7 @@ impl<'a> DomXssVisitor<'a> {
         // the argument out: decided per call where the calls are seen
         // (`tainted_param_defaults`, IIFE seeds), assumed for a callback or
         // handler the runtime calls with however many arguments it likes.
-        // ponytail: a named function never called in this script (an inline
-        // `onload="show()"`) gets no default taint.
+        // Named functions called only outside this script get no default taint.
         for param in &params.items {
             if self.webpack_binding_writes.is_some() {
                 self.probe_webpack_pattern_defaults(&param.pattern);
@@ -1106,15 +1105,9 @@ impl<'a> DomXssVisitor<'a> {
         }
     }
 
-    /// Walk a `{ … }` block. A `let` / `const` / `class` it declares is a new
-    /// binding for the block: it starts with none of what the walk knows
-    /// about an outer variable of the same name (a minifier reuses `s` for
-    /// both), and what it holds when the block ends does not reach the outer
-    /// one. That is the taint, and with it what pins or names a URL value:
-    /// left shared, the inner declarator would rewrite the outer name's lead
-    /// while it is hidden.
-    /// ponytail: an outer name's instance class and element tag are still
-    /// shared with the block's.
+    /// Track taint and URL facts separately for shadowing `let`, `const`,
+    /// and `class` bindings. Instance class and element tag facts are still
+    /// shared by name across the block boundary.
     fn walk_block(&mut self, statements: &[Statement<'a>]) {
         let mut names = HashSet::new();
         for statement in statements {

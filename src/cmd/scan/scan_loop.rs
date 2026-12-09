@@ -1,8 +1,7 @@
 //! The scanning loop. For every host group it spawns bounded per-target
 //! `run_scanning` tasks (honoring `--scan-timeout`, `--limit`, SIGINT
 //! cancellation, and the optional indicatif overall bar), and runs the
-//! mid-scan finding-streaming printer when enabled. Lifted verbatim out of
-//! `run_scan`; shared handles arrive via [`ScanState`].
+//! mid-scan finding-streaming printer when enabled.
 
 use super::ScanState;
 use super::args::ScanArgs;
@@ -133,8 +132,6 @@ pub(crate) async fn run_scan_loop(
     cancel_flag: Arc<AtomicBool>,
     stream_findings_enabled: bool,
 ) {
-    // Rebind shared state to owned locals so the loop body below stays
-    // identical to the pre-split `run_scan`.
     let results = state.results.clone();
     let findings_count = state.findings_count.clone();
     let multi_pb = state.multi_pb.clone();
@@ -223,24 +220,11 @@ pub(crate) async fn run_scan_loop(
         (None, None)
     };
 
-    // One `ScanArgs` for the whole run. This used to be cloned per host group —
-    // a deep copy of every `String`/`Vec<String>` field once per distinct host.
     let args_arc = Arc::new(args.clone());
-    // What the engine reads of it, resolved once for the whole run.
     let engine_opts = Arc::new(crate::engine_options::EngineOptions::from(args));
 
-    // Bound on host-group tasks alive at once. Previously one task was spawned
-    // per distinct host with no gate, so a target file spanning N hosts created
-    // N tasks — each holding a target list and, when a progress bar is drawn,
-    // each running the payload precount below before acquiring a single target
-    // permit. That is CPU and memory proportional to the host count rather than
-    // to the configured concurrency.
-    //
-    // Deliberately *loose* rather than mirroring `max_concurrent_targets`: a
-    // group can occupy a slot while holding zero target permits (during the
-    // precount, while walking targets skipped for session loss, and while
-    // draining at the end), so a tight bound would leave the target semaphore —
-    // the real throttle — idle. This only has to stop unbounded growth.
+    // Cap live host groups to bound memory on large target lists. Leave enough
+    // group slots to keep target permits busy while some groups prepare or drain.
     let group_semaphore = Arc::new(tokio::sync::Semaphore::new(host_group_slots(
         args.max_concurrent_targets,
     )));
@@ -253,12 +237,6 @@ pub(crate) async fn run_scan_loop(
     // `JoinSet` note in `scanning::run_scanning`.
     let mut group_handles = tokio::task::JoinSet::new();
 
-    // Stop dispatching once the user pressed Ctrl-C or `--limit` was reached.
-    // Checked *after* the permit is granted, not before: dispatch now blocks on
-    // `acquire_owned()`, so a check made before that await reads state from
-    // however long ago the loop parked. On a run with more host groups than
-    // slots that window is seconds, and admitting one more group then costs a
-    // full synchronous payload precount before its inner loop notices.
     let should_stop = |flag: &AtomicBool, count: &std::sync::atomic::AtomicUsize| {
         flag.load(Ordering::Relaxed)
             || args
@@ -268,7 +246,6 @@ pub(crate) async fn run_scan_loop(
 
     let mut pending_groups = host_groups.into_iter();
     while let Some((host, group)) = pending_groups.next() {
-        // Backpressure: block dispatch once `group_slots` groups are live.
         let group_permit = if should_stop(&cancel_flag, &findings_count) {
             None
         } else {
@@ -368,12 +345,7 @@ pub(crate) async fn run_scan_loop(
     }
 }
 
-/// The handles one host group's scan task needs.
-///
-/// Bundled rather than captured one by one: the task body took fifteen
-/// separately-cloned locals, so adding a handle meant editing two places that
-/// had to stay in step. Cloning this is the same set of refcount bumps the
-/// individual `let … = ….clone();` lines performed.
+/// Inputs and shared state for one host group's scan task.
 pub(crate) struct HostGroupCtx {
     pub(crate) host: String,
     pub(crate) group: Vec<Target>,
@@ -437,14 +409,7 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
     } = ctx;
     // Released when this group finishes, admitting the next one.
     let _group_permit = group_permit;
-    // The bar starts empty: each target's `run_scanning` grows it by the
-    // exact tick count `generate_param_jobs` computes for that target (see
-    // `inc_length` there). This used to be a synchronous precount here —
-    // regenerating every parameter's reflection + DOM payload set (~8 ms of
-    // CPU per parameter, no yield) before the group dispatched a single
-    // target — and it still disagreed with the real tick count, since it
-    // ignored the payload cap, WAF expansion, shared payloads and
-    // fragment-only params.
+    // Each target grows the bar when `generate_param_jobs` knows its tick count.
     let overall_pb: Option<Arc<indicatif::ProgressBar>> = if let Some(ref mp) = multi_pb_clone {
         let pb = mp.add(indicatif::ProgressBar::new(0));
         // See `crate::scanning::req_per_sec_tracker` for why we

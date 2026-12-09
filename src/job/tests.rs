@@ -467,9 +467,7 @@ fn enforce_retention_cap_never_evicts_active_jobs() {
     assert!(!jobs.contains_key("done"));
 }
 
-// ---------------------------------------------------------------------------
 // Worker leases: a cancelled job is stamped terminal while its worker drains
-// ---------------------------------------------------------------------------
 //
 // `cancel_scan_handler` sets `status = Cancelled` and `finished_at_ms` the
 // moment the user asks, so `is_terminal()` is true while the worker is still
@@ -662,9 +660,7 @@ fn enforce_retention_cap_zero_disables_the_cap() {
     assert_eq!(jobs.len(), 4);
 }
 
-// ---------------------------------------------------------------------------
 // job::spec — the shared REST/MCP request → ScanArgs mapping
-// ---------------------------------------------------------------------------
 
 use crate::job::spec::ScanRequestSpec;
 
@@ -1328,9 +1324,7 @@ fn test_validate_remote_providers_error_cannot_forge_a_log_line() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // REST ↔ MCP accepted-option parity
-// ---------------------------------------------------------------------------
 
 /// Every spelling a `deny_unknown_fields` struct accepts, recovered from the
 /// error serde raises for an unknown key ("unknown field `x`, expected one of

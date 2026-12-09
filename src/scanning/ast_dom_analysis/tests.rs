@@ -3515,7 +3515,7 @@ $('#root').find('.target').append(q);
     );
 }
 
-// ===== Issue #1021: jQuery $() / jQuery() selector-to-HTML constructor =====
+// Issue #1021: jQuery $() / jQuery() selector-to-HTML constructor
 
 #[test]
 fn jquery_constructor_hash_to_html_is_sink() {
@@ -3618,7 +3618,7 @@ fn jquery_constructor_untainted_selector_no_finding() {
     );
 }
 
-// ===== Issue #1022: dynamic import() code-execution sink =====
+// Issue #1022: dynamic import() code-execution sink
 
 #[test]
 fn dynamic_import_hash_is_sink() {
@@ -3667,7 +3667,7 @@ fn dynamic_import_constant_specifier_no_finding() {
     );
 }
 
-// ===== Issue #1024: fetch()/XMLHttpRequest response source =====
+// Issue #1024: fetch()/XMLHttpRequest response source
 
 #[test]
 fn fetch_text_response_to_innerhtml() {
@@ -4058,7 +4058,6 @@ document.getElementById('o').innerHTML = rsp.text();
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // Stack-overflow hardening. The analyzed JavaScript comes from the scanned
 // (attacker-controlled) page, and oxc's recursive-descent parser has no depth
 // guard, so deeply nested hostile input must not crash the scanner via an
@@ -4067,7 +4066,6 @@ document.getElementById('o').innerHTML = rsp.text();
 // (source_nesting_exceeds_limit), and a large parse stack + length cap
 // (MAX_ANALYZE_SOURCE_BYTES). Each `analyze()` here would abort the whole test
 // process if its vector regressed.
-// ─────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn source_nesting_guard_flags_pathological_input_only() {
@@ -4260,9 +4258,7 @@ fn recursion_guard_caps_then_restores_depth() {
     );
 }
 
-// =========================================================================
 // Trusted Types awareness (issue #1097)
-// =========================================================================
 
 /// Helper: count DOM-XSS findings for `code`, with optional enforcement.
 fn tt_findings(code: &str, enforced: bool) -> Vec<DomXssVulnerability> {
@@ -4885,9 +4881,7 @@ xhr.open('GET', location.hash);
     );
 }
 
-// ---------------------------------------------------------------------------
 // Promise combinator roots (`Promise.all` / `Promise.resolve`)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_promise_all_indexed_element_reaches_sink() {
@@ -4946,9 +4940,7 @@ Promise.resolve('static').then(function (v) {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Taint arriving as a callback's *return* value
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_string_replace_replacer_function_return() {
@@ -5004,9 +4996,7 @@ document.getElementById('c').innerHTML = t3;
     );
 }
 
-// ---------------------------------------------------------------------------
 // Tagged templates
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_tagged_template_tag_returns_interpolated_value() {
@@ -5051,9 +5041,7 @@ document.getElementById('c').innerHTML = justStrings`<article>${raw}</article>`;
     );
 }
 
-// ---------------------------------------------------------------------------
 // Taint-forwarding constructors (`new Proxy(...)`, collections)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_proxy_get_trap_forwards_taint() {
@@ -5105,9 +5093,7 @@ document.getElementById('b').innerHTML = when;
     );
 }
 
-// ---------------------------------------------------------------------------
 // Class accessors
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_class_getter_returns_constructor_argument() {
@@ -5173,9 +5159,7 @@ document.getElementById('c').innerHTML = t.title;
     );
 }
 
-// ---------------------------------------------------------------------------
 // Object.assign and iteration-callback exec sinks
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_object_assign_onto_location_href() {
@@ -5259,9 +5243,7 @@ document.getElementById('out').textContent = steps.length + nums.length + fns.le
     );
 }
 
-// ---------------------------------------------------------------------------
 // IndexedDB stored records as a source
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_indexeddb_get_result_reaches_sink() {
@@ -5315,9 +5297,7 @@ document.getElementById('c').innerHTML = got;
     );
 }
 
-// ---------------------------------------------------------------------------
 // CSS custom property round-trip
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_css_custom_property_round_trip() {

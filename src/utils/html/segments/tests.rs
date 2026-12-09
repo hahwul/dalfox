@@ -381,7 +381,7 @@ fn multibyte_text_keeps_char_boundaries() {
     assert_eq!(texts(html), ["日本語", "＞"]);
 }
 
-// ---- property test against html5ever's tree builder -----------------------
+// property test against html5ever's tree builder
 
 /// The differential test below drives html5ever's *tokenizer* and switches its
 /// raw-text states by tag name, so it cannot see the decisions that need the
@@ -584,7 +584,7 @@ mod tree_builder {
     }
 }
 
-// ---- differential test against html5ever's tokenizer ----------------------
+// differential test against html5ever's tokenizer
 
 mod differential {
     use super::super::{SegmentKind, segments};

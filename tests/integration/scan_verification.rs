@@ -39,9 +39,7 @@ static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Ubuntu CI). The lock is shared with the `functional` scans in this binary.
 use crate::common::RUN_SCAN_LOCK as SCAN_LOCK;
 
-// ===========================================================================
 // Vulnerable endpoint handlers
-// ===========================================================================
 
 // --- Reflected: HTML body contexts ---
 
@@ -546,9 +544,7 @@ async fn vuln_b64_json_field(Query(p): Query<HashMap<String, String>>) -> impl I
     ))
 }
 
-// ===========================================================================
 // Test server setup
-// ===========================================================================
 
 async fn start_test_server() -> SocketAddr {
     let app = Router::new()
@@ -634,9 +630,7 @@ async fn start_test_server() -> SocketAddr {
     addr
 }
 
-// ===========================================================================
 // Helpers
-// ===========================================================================
 
 /// Build `ScanArgs` tuned for fast, focused integration testing.
 fn base_scan_args() -> ScanArgs {
@@ -735,9 +729,7 @@ fn assert_has_type(findings: &[serde_json::Value], expected: &str, context: &str
     );
 }
 
-// ===========================================================================
 // Tests — Reflected XSS: HTML body contexts
-// ===========================================================================
 
 #[tokio::test]
 async fn test_reflected_raw_html() {
@@ -777,9 +769,7 @@ async fn test_reflected_html_comment() {
     assert_detected(&run_scan_and_collect(args).await, "HTML comment context");
 }
 
-// ===========================================================================
 // Tests — Reflected XSS: attribute contexts
-// ===========================================================================
 
 #[tokio::test]
 async fn test_reflected_attr_double_quote() {
@@ -855,9 +845,7 @@ async fn test_reflected_form_action() {
     assert_detected(&run_scan_and_collect(args).await, "form action attribute");
 }
 
-// ===========================================================================
 // Tests — Reflected XSS: JavaScript contexts
-// ===========================================================================
 
 #[tokio::test]
 async fn test_reflected_js_double_quote_string() {
@@ -1081,9 +1069,7 @@ async fn test_inert_js_apos_encoded_reflection_is_not_reported() {
     );
 }
 
-// ===========================================================================
 // Tests — Reflected XSS: CSS contexts
-// ===========================================================================
 
 #[tokio::test]
 async fn test_reflected_css_style_tag() {
@@ -1101,9 +1087,7 @@ async fn test_reflected_css_inline_style() {
     assert_detected(&run_scan_and_collect(args).await, "inline style attribute");
 }
 
-// ===========================================================================
 // Tests — Reflected XSS: encoding edge cases
-// ===========================================================================
 
 #[tokio::test]
 async fn test_reflected_partial_encode_angle_only() {
@@ -1117,9 +1101,7 @@ async fn test_reflected_partial_encode_angle_only() {
     );
 }
 
-// ===========================================================================
 // Tests — POST body
-// ===========================================================================
 
 #[tokio::test]
 async fn test_body_reflected_xss() {
@@ -1136,9 +1118,7 @@ async fn test_body_reflected_xss() {
     assert_detected(&run_scan_and_collect(args).await, "POST body param");
 }
 
-// ===========================================================================
 // Tests — DOM XSS (AST analysis)
-// ===========================================================================
 
 #[tokio::test]
 async fn test_dom_xss_innerhtml_sink() {
@@ -1176,9 +1156,7 @@ async fn test_dom_xss_eval_sink() {
     );
 }
 
-// ===========================================================================
 // Tests — Multi-parameter
-// ===========================================================================
 
 #[tokio::test]
 async fn test_multi_param_xss() {
@@ -1191,9 +1169,7 @@ async fn test_multi_param_xss() {
     );
 }
 
-// ===========================================================================
 // Tests — Negative / false-positive guards
-// ===========================================================================
 
 #[tokio::test]
 async fn test_safe_stripped_no_fp() {
@@ -1225,9 +1201,7 @@ async fn test_safe_static_no_fp() {
     );
 }
 
-// ===========================================================================
 // Tests — Nested encoding (base64-of-JSON with leaf field reflection)
-// ===========================================================================
 
 /// Mirrors the unfixed kakaoinvestment auth/authentication.cm shape:
 /// `?qs=BASE64({"move_url":"...", ...})` reflects the `move_url` value into
@@ -1331,9 +1305,7 @@ async fn test_nested_url_encoded_json_xss() {
     assert_has_type(&findings, "V", "URL-encoded JSON: expected DOM-verified");
 }
 
-// ===========================================================================
 // Tests — Partial reflection (prefix-strip / suffix-strip / regex extract)
-// ===========================================================================
 //
 // These servers strip parts of the input before echoing it. Real XSS
 // payloads rarely survive such strips intact, so R/V findings may not

@@ -298,15 +298,9 @@ fn render_curl_poc(result: &crate::scanning::result::Result, attack_url: &str) -
     }
 }
 
-/// curl POC for a multipart finding whose recorded request carries a file part
-/// (an upload). `--form-string` cannot send a file, and `-F` takes a file
-/// part's content only from a file, so the injected part's content is piped
-/// through stdin (`@-`) with its filename and type set explicitly. Sibling
-/// fields are replayed from the recorded request. `None` when there is no
-/// file part, leaving the single-field `--form-string` form.
-///
-/// ponytail: one file part goes through stdin; any other file part is sent
-/// empty (`/dev/null`). Multi-file uploads are rare enough not to need more.
+/// Build a curl command for a recorded multipart upload. The form variant
+/// streams one file part through stdin, sends other files empty, and replays
+/// text fields from the request. Returns `None` when there is no file part.
 fn curl_upload_poc(
     result: &crate::scanning::result::Result,
     method: &str,

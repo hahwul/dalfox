@@ -998,7 +998,7 @@ fn test_extract_script_element_ids_ignores_blank_ids() {
     assert!(ids.contains("ok"));
 }
 
-// ===== End-to-end pipeline coverage for issues #1021 / #1022 / #1024 =====
+// End-to-end pipeline coverage for issues #1021 / #1022 / #1024
 // Each test feeds the actual xssmaze page HTML through the same path the
 // scanner uses (extract JS from HTML -> AST analyze -> POC generation).
 
@@ -1288,9 +1288,7 @@ fn test_build_ast_dom_xss_result_not_verified_stays_medium_ast() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // Source → reported parameter label (issue #1238)
-// ─────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn test_dom_source_param_label_reports_query_key() {
@@ -1368,9 +1366,7 @@ fn test_run_initial_ast_dom_analysis_drops_internal_light_check_wording() {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // Confidence grading (issue #1238 tier model, Phase 1)
-// ─────────────────────────────────────────────────────────────────────────
 
 use crate::scanning::result::Confidence;
 

@@ -68,7 +68,6 @@ fn test_expand_single_payload() {
     assert!(out.contains(&base64_encode("<")));
 }
 
-// ---------------------------------------------------------------------------
 // `encoder_expansion_factor` — the multiplier every request-count estimate
 // (`--dry-run`, the debug preflight estimate, REST `/preflight`, MCP
 // `preflight_dalfox`) uses to size a scan before running it.
@@ -80,7 +79,6 @@ fn test_expand_single_payload() {
 // the estimate. A caller asking for them was quoted a request budget well under
 // what the scan would actually send. These tests pin the helper to the real
 // expansion so the two can't drift again.
-// ---------------------------------------------------------------------------
 
 /// The factor is not an independent guess: it must equal the width the real
 /// expansion produces. Uses a base payload whose variants are all distinct

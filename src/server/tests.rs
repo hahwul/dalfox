@@ -2412,7 +2412,7 @@ async fn test_run_server_reports_an_unwritable_log_file() {
     );
 }
 
-// ---- Tests for new endpoints: cancel, list, preflight ----
+// Tests for new endpoints: cancel, list, preflight
 
 #[tokio::test]
 async fn test_cancel_scan_handler_cancels_queued_job() {
@@ -4689,10 +4689,8 @@ fn test_hydrate_preflight_target_carries_delay_and_workers() {
     assert_eq!(t.workers, 3, "worker must reach the discovery stage");
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // job_runner.rs — analyze_external_js: Some(true) exercises the new
 // fetch_and_analyze_external_js call added in run_scan_job.
-// ─────────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_run_scan_job_analyze_external_js_produces_external_js_findings() {
@@ -4848,10 +4846,8 @@ async fn test_run_scan_job_mines_bundle_names_without_refetch() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
 // handlers.rs — ?analyze_external_js=true is parsed and forwarded to
 // ScanOptions, not rejected with a 400.
-// ─────────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_get_scan_handler_analyze_external_js_param_is_accepted() {
@@ -4936,7 +4932,6 @@ async fn test_get_scan_handler_empty_target_falls_through_to_url_alias() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // Method / encoder normalization at the REST boundary.
 //
 // A JSON request body bypasses clap's value parsers exactly like a config file
@@ -4946,7 +4941,6 @@ async fn test_get_scan_handler_empty_target_falls_through_to_url_alias() {
 // answer with 405/501 — and `"GET junk"` failed `Method::from_str` and silently
 // degraded to GET. Either way the job settled `done` with zero findings and no
 // error, indistinguishable from a genuinely clean target.
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_validate_scan_options_normalizes_method() {
@@ -5329,7 +5323,7 @@ async fn test_suggested_poll_interval_is_monotonic_in_progress() {
     );
 }
 
-// ---- /preflight success path ----
+// /preflight success path
 //
 // Only the rejection paths (bad URL, bad method, missing auth, unreachable
 // target) were covered. Everything after the reachability probe — building the
@@ -5398,7 +5392,7 @@ async fn test_preflight_handler_success_reports_params_and_consistent_estimate()
     assert!(summed > 0, "a scannable param must bill a nonzero estimate");
 }
 
-// ---- /preflight pacing: rate_limit, delay and worker are not cosmetic ----
+// /preflight pacing: rate_limit, delay and worker are not cosmetic
 //
 // Preflight is a *network* operation — discovery and mining probe the target
 // dozens of times — but it used to run flat out: no limiter was bound around
@@ -5624,14 +5618,12 @@ async fn test_preflight_handler_encoder_none_lowers_the_estimate() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // ScanOptions deserialization: unknown fields are refused, MCP spellings map.
 //
 // Before `deny_unknown_fields`, serde dropped anything it did not recognise,
 // so a misspelled or MCP-spelled option was accepted with 200 and silently
 // discarded — including `cookies` / `headers` / `blind_callback_url`, which
 // meant a scan ran unauthenticated and reported a clean result.
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_scan_options_rejects_unknown_field() {
@@ -5694,7 +5686,7 @@ fn test_scan_options_cookie_list_drops_empty_entries() {
     assert_eq!(opts.cookie, None);
 }
 
-// ---- Request-source gate: browser cross-site + Host (DNS rebinding) ----
+// Request-source gate: browser cross-site + Host (DNS rebinding)
 
 /// Query params that make `get_scan_handler` submit a real scan, so a gate
 /// test can assert on the "would have started a scan" path.
@@ -6192,7 +6184,6 @@ async fn test_retention_cap_evicts_oldest_finished_scans_only() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // /preflight estimate: the per-parameter payload cap the scan actually enforces
 //
 // `run_scanning` truncates each parameter's payload set to
@@ -6203,7 +6194,6 @@ async fn test_retention_cap_evicts_oldest_finished_scans_only() {
 // entire purpose of the endpoint, so an estimate that ignores the cap is wrong
 // in the one number callers act on. The CLI's `--dry-run` estimate has always
 // applied the cap; this brings REST (and MCP) in line.
-// ---------------------------------------------------------------------------
 
 async fn preflight_estimate(addr: SocketAddr, options: ScanOptions) -> serde_json::Value {
     let state = make_state(None, None, false, false, "cb");
@@ -6280,9 +6270,7 @@ async fn test_preflight_estimate_respects_the_scan_time_payload_cap() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // validate_scan_options: options that were accepted and then silently dropped
-// ---------------------------------------------------------------------------
 
 /// `Target::build_client` resolves the proxy with `Proxy::all(..).ok()` and
 /// falls back to **no proxy** when that fails. A scan submitted with a typo'd

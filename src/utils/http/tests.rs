@@ -424,7 +424,7 @@ fn user_accept_encoding_header_is_dropped_to_keep_decompression() {
     );
 }
 
-// ---- retry policy (decide_retry / next_backoff_ms) ----
+// retry policy (decide_retry / next_backoff_ms)
 
 #[test]
 fn backoff_is_exponential_and_capped() {
@@ -828,7 +828,7 @@ fn test_content_type_is_never_markup_is_superset() {
     }
 }
 
-// ---- build_body_request_base: captured Content-Type suppression ----
+// build_body_request_base: captured Content-Type suppression
 
 #[test]
 fn build_body_request_base_drops_inherited_content_type() {
@@ -953,7 +953,7 @@ async fn send_counted_counts_a_request_that_never_answers() {
         .await;
 }
 
-// ---- header overrides replace rather than append ----
+// header overrides replace rather than append
 
 #[test]
 fn apply_header_overrides_replaces_a_same_named_target_header() {

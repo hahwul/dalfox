@@ -2003,7 +2003,6 @@ fn test_is_executable_url_attribute_pin_whitelist() {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Payload × transform matrices (issue #1124)
 //
 // The marker-evidence matrix lives with the #1118/#1123 handler-survival fix.
@@ -2013,7 +2012,6 @@ fn test_is_executable_url_attribute_pin_whitelist() {
 // server transform (`reflect(payload, Transform, sink)`) rather than ad-hoc
 // hand-written HTML. Every row documents "what the server did", and the
 // expected verdict is checked against that transform.
-// ---------------------------------------------------------------------------
 use crate::scanning::dom_evidence_fixtures::{Transform, reflect};
 
 #[test]

@@ -152,9 +152,7 @@ pub(super) fn structured_linking_scan(
     result
 }
 
-// ---------------------------------------------------------------------------
 // Shared fragments
-// ---------------------------------------------------------------------------
 
 /// How much of a paginated collection this page covers.
 #[allow(dead_code)] // deserialize-only mirror; see the module doc
@@ -202,9 +200,7 @@ pub(super) struct ProgressOut {
     pub suggested_poll_interval_ms: u64,
 }
 
-// ---------------------------------------------------------------------------
 // scan_with_dalfox / get_results_dalfox
-// ---------------------------------------------------------------------------
 
 /// Status of one scan job, plus its findings once it has them.
 ///
@@ -264,9 +260,7 @@ pub(super) fn scan_status_schema() -> Arc<JsonObject> {
     cached::<ScanStatusOut>(&SLOT)
 }
 
-// ---------------------------------------------------------------------------
 // list_scans_dalfox
-// ---------------------------------------------------------------------------
 
 /// One row of `list_scans_dalfox`.
 #[allow(dead_code)] // deserialize-only mirror; see the module doc
@@ -348,9 +342,7 @@ pub(super) fn list_scans_schema() -> Arc<JsonObject> {
     cached::<ListScansOut>(&SLOT)
 }
 
-// ---------------------------------------------------------------------------
 // preflight_dalfox
-// ---------------------------------------------------------------------------
 
 /// One parameter discovered by preflight.
 #[allow(dead_code)] // deserialize-only mirror; see the module doc
@@ -397,9 +389,7 @@ pub(super) fn preflight_schema() -> Arc<JsonObject> {
     cached::<PreflightOut>(&SLOT)
 }
 
-// ---------------------------------------------------------------------------
 // cancel_scan_dalfox / delete_scan_dalfox
-// ---------------------------------------------------------------------------
 
 /// Outcome of a cancellation request.
 #[allow(dead_code)] // deserialize-only mirror; see the module doc

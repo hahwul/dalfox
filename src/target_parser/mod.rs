@@ -1000,17 +1000,9 @@ pub(crate) fn content_disposition_name(line: &str) -> Option<String> {
     content_disposition_attr(line, "name")
 }
 
-/// One attribute (`name`, `filename`) of a `Content-Disposition` header line,
-/// unquoted. A quoted value is read as a quoted-string — `\"` and `\\` are
-/// escapes and a `;` inside the quotes does not end it — which is how reqwest
-/// and curl frame an upload filename. `filename*=` (RFC 5987) is a different
-/// attribute and never matches `filename`.
-///
-/// ponytail: RFC 6266 quoted-pair, which matches our own producer (reqwest).
-/// A browser that emits a *raw* backslash or CR/LF inside the quotes (rare,
-/// non-conformant, and unusual in a filename) is read with that byte removed;
-/// the two encodings are indistinguishable from the bytes alone. Reach for a
-/// smarter heuristic only if a real capture is seen to break on it.
+/// Read an attribute from `Content-Disposition`, removing quotes and
+/// interpreting backslashes as quoted-pair escapes. Semicolons inside quotes
+/// are part of the value. `filename*` is a separate attribute.
 fn content_disposition_attr(line: &str, attr_name: &str) -> Option<String> {
     let line = line.trim();
     if !line

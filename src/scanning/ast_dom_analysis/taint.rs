@@ -1108,8 +1108,7 @@ impl<'a> DomXssVisitor<'a> {
 /// Text-based, so it does not depend on walk order or on how the method was
 /// attached: `name:` / `.name = ` / class field `name = ` / `name(…) {` /
 /// `['name']`. Per script: a definition in another `<script>` is not seen.
-/// ponytail: a false match only turns the rule off for that name; an AST pass
-/// over definitions if the text scan proves too eager on big bundles.
+/// A false text match can also disable the rule for that name.
 pub(super) fn page_defined_methods(src: &str) -> HashSet<&'static str> {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     INERT_RESULT_METHODS

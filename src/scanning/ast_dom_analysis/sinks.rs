@@ -1287,10 +1287,8 @@ impl<'a> DomXssVisitor<'a> {
         // constant `#`/`.`/tag prefix — see `jquery_arg_forces_selector`.
         if let Expression::Identifier(id) = &call.callee
             && (id.name == "$" || id.name == "jQuery")
-            // A script that defines its own `$` (minified bundles do) is not
-            // calling jQuery's.
-            // ponytail: summaries are keyed by bare name, so one `$` helper
-            // anywhere in a bundle switches the sink off for all of it.
+            // A local helper with the same name disables this rule throughout
+            // the script because function summaries are keyed by name alone.
             && !self.function_summaries.contains_key(id.name.as_str())
             && let Some(arg0) = call.arguments.first()
             && let Some(arg_expr) = arg0.as_expression()

@@ -307,9 +307,7 @@ async fn main() {
         _ => {}
     }
 
-    // Set global debug toggle for downstream modules
     DEBUG.store(cli.debug, std::sync::atomic::Ordering::Relaxed);
-    // Load configuration with optional --config override
     let mut config_load = match &cli.config {
         Some(cfg_path) => config::load_path(cfg_path),
         // Default path behavior: $XDG_CONFIG_HOME/dalfox/config.* or $HOME/.config/dalfox/config.*

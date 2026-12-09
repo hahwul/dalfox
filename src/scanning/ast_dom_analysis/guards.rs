@@ -53,9 +53,9 @@ pub(super) struct BodyFrame {
 /// quantifiers. Alternation is only safe inside a group — `^a|b$` anchors
 /// each side once. A class range must stay inside one run (`a-z`, `0-9`):
 /// `[A-z]` takes in the backtick and `[.-_]` takes in `<`, `>` and `:`.
-// ponytail: `.` is not in the alphabet — it is harmless in HTML but a whole
-// hostname in `script.src = 'https://' + x`, and a guard clears every sink
-// alike. Allow it once guards know which sink they vouch for.
+///
+/// The alphabet excludes `.` because the guard also applies to URL sinks,
+/// where a period can be part of a hostname.
 pub(super) fn regex_is_strict_allowlist(pattern: &str, flags: &str) -> bool {
     if flags.contains('m') {
         return false;
