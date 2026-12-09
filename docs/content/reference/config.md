@@ -264,7 +264,7 @@ These keys control session-loss detection during a scan. See [Session monitoring
 | `sxss_retries` | int | `3` | Retries when fetching the retrieval URL (max `20`) |
 | `max_payloads_per_param` | int | `0` | Cap base payloads tested per parameter (`0` applies a built-in safety cap of 3000 per set unless `deep_scan` is set) |
 | `skip_ast_analysis` | bool | `false` | Skip AST DOM-XSS |
-| `analyze_external_js` | bool | `false` | Fetch same-origin `<script src>` bundles and run AST DOM-XSS analysis on them (preflight, once per target; up to 16 files, 512 KiB each; respects `include_url`/`exclude_url`) |
+| `analyze_external_js` | bool | `false` | Fetch same-origin `<script src>` bundles and `<link rel="modulepreload">` chunks and run AST DOM-XSS analysis on them (preflight, once per target; up to 16 files, `<script src>` first and each URL once, 512 KiB each; respects `include_url`/`exclude_url`) |
 | `detect_outdated_libs` | bool | `false` | Also report outdated / known-vulnerable JS libraries (informational, CWE-1104; 0 extra requests) |
 | `hpp` | bool | `false` | HTTP Parameter Pollution |
 

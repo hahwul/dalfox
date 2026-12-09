@@ -337,8 +337,8 @@ pub(crate) async fn accumulate_findings(
         findings_count.fetch_sub(added.unsigned_abs(), std::sync::atomic::Ordering::Relaxed);
     }
 }
-/// Fetch all same-origin `<script src>` bundles referenced by `html` and run
-/// AST DOM-XSS analysis on each one. Called once per target at the pre-scan
+/// Fetch all same-origin `<script src>` bundles and `<link rel="modulepreload">`
+/// chunks referenced by `html` and run AST DOM-XSS analysis on each one. Called once per target at the pre-scan
 /// (preflight) stage so it fires even for SPAs that have no server-side
 /// parameter reflection (where the per-param probe loop never executes).
 ///
@@ -369,8 +369,10 @@ pub(crate) async fn fetch_and_analyze_external_js(
     let mut param_names: Vec<String> = Vec::new();
     let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
 
+    // `<script src>` first, then `<link rel="modulepreload">` chunks, deduped
+    // before the cap below so a URL listed both ways uses one slot.
     let script_urls =
-        crate::scanning::ast_integration::extract_same_origin_script_srcs(html, &target.url);
+        crate::scanning::ast_integration::extract_same_origin_external_js_urls(html, &target.url);
 
     let script_element_ids =
         Arc::new(crate::scanning::ast_integration::extract_script_element_ids(html));

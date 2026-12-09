@@ -264,7 +264,7 @@ debug = false
 | `sxss_retries` | int | `3` | 조회 URL을 가져올 때의 재시도 횟수 (최대 `20`) |
 | `max_payloads_per_param` | int | `0` | 파라미터당 테스트하는 기본 페이로드 상한 (`0`은 `deep_scan`이 켜져 있지 않으면 세트당 3000개 안전 상한을 적용) |
 | `skip_ast_analysis` | bool | `false` | AST DOM-XSS 건너뜀 |
-| `analyze_external_js` | bool | `false` | 동일 출처의 `<script src>` 번들을 가져와 AST DOM-XSS 분석 수행 (프리플라이트, 대상당 1회; 최대 16개 파일, 각 512 KiB; `include_url`/`exclude_url` 준수) |
+| `analyze_external_js` | bool | `false` | 동일 출처의 `<script src>` 번들과 `<link rel="modulepreload">` 청크를 가져와 AST DOM-XSS 분석 수행 (프리플라이트에서 대상당 1회; 최대 16개 파일, `<script src>` 우선 처리, URL마다 1회, 파일당 512 KiB; `include_url`/`exclude_url` 준수) |
 | `detect_outdated_libs` | bool | `false` | 오래되었거나 알려진 취약점이 있는 JS 라이브러리도 보고 (정보성, CWE-1104; 추가 요청 0회) |
 | `hpp` | bool | `false` | HTTP 파라미터 오염(HPP) |
 

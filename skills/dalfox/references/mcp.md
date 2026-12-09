@@ -97,7 +97,7 @@ Terminal jobs auto-purge after 1 hour.
   "skip_discovery": false,
   "deep_scan": false,
   "skip_ast_analysis": false,
-  "analyze_external_js": false,                    // fetch same-origin <script src> bundles, AST-analyze (16 files / 512 KiB)
+  "analyze_external_js": false,                    // fetch same-origin <script src> bundles and modulepreload chunks, AST-analyze (16 files / 512 KiB)
   "detect_outdated_libs": false,                   // also emit [I] findings for known-vulnerable JS libs (CWE-1104, 0 extra reqs)
   "blind_callback_url": "https://xyz.interact.sh", // you run the listener and watch it yourself
   "blind_oob": true,                               // OR managed interactsh (OAST): true = public mesh, or ["oast.fun"]; poller lives/dies with the job

@@ -1245,6 +1245,119 @@ fn test_extract_same_origin_script_srcs_relative_no_slash() {
     assert_eq!(srcs[0].as_str(), "https://example.com/app/classic.js");
 }
 
+// --- extract_same_origin_external_js_urls tests ---
+
+#[test]
+fn test_external_js_urls_include_modulepreload_chunks() {
+    // The shape of a Vite production build: the entry is a module script and
+    // the chunks it imports are only listed as modulepreload links.
+    let base = url::Url::parse("https://example.com/").unwrap();
+    let html = r#"<html><head>
+        <script type="module" crossorigin src="/assets/index-a1.js"></script>
+        <link rel="modulepreload" crossorigin href="/assets/render-b2.js">
+    </head><body></body></html>"#;
+    let urls = extract_same_origin_external_js_urls(html, &base);
+    let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://example.com/assets/index-a1.js",
+            "https://example.com/assets/render-b2.js"
+        ]
+    );
+}
+
+#[test]
+fn test_external_js_urls_put_script_srcs_before_preloads() {
+    let base = url::Url::parse("https://example.com/").unwrap();
+    let html = r#"<html><head>
+        <link rel="modulepreload" href="/chunk.js">
+    </head><body>
+        <script src="/first.js"></script>
+        <script src="/second.js"></script>
+    </body></html>"#;
+    let urls = extract_same_origin_external_js_urls(html, &base);
+    let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://example.com/first.js",
+            "https://example.com/second.js",
+            "https://example.com/chunk.js"
+        ]
+    );
+}
+
+#[test]
+fn test_external_js_urls_dedup_resolved_urls_across_scripts_and_preloads() {
+    let base = url::Url::parse("https://example.com/app/").unwrap();
+    let html = r#"<html><head>
+        <link rel="modulepreload" href="chunk.js">
+        <link rel="modulepreload" href="https://example.com/app/chunk.js">
+        <link rel="modulepreload" href="/app/main.js">
+    </head><body>
+        <script type="module" src="main.js"></script>
+    </body></html>"#;
+    let urls = extract_same_origin_external_js_urls(html, &base);
+    let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://example.com/app/main.js",
+            "https://example.com/app/chunk.js"
+        ]
+    );
+}
+
+#[test]
+fn test_external_js_urls_match_rel_tokens_case_insensitively() {
+    let base = url::Url::parse("https://example.com/").unwrap();
+    let html = r#"<html><head>
+        <link rel="ModulePreload" href="/upper.js">
+        <link rel=" prefetch  modulepreload " href="/listed.js">
+        <link rel="modulepreload-x" href="/not-a-token.js">
+    </head></html>"#;
+    let urls = extract_same_origin_external_js_urls(html, &base);
+    let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://example.com/upper.js",
+            "https://example.com/listed.js"
+        ]
+    );
+}
+
+#[test]
+fn test_external_js_urls_skip_other_links_and_cross_origin_preloads() {
+    let base = url::Url::parse("https://example.com/").unwrap();
+    let html = r#"<html><head>
+        <link rel="stylesheet" href="/style.css">
+        <link rel="preload" as="script" href="/preload.js">
+        <link rel="modulepreload" href="https://cdn.example.com/remote.js">
+        <link rel="modulepreload" href="">
+        <link rel="modulepreload" href="http://">
+        <link rel="modulepreload" as="worker" href="/worker.js">
+        <link rel="modulepreload" as="Script" href="/chunk.js">
+    </head></html>"#;
+    let urls = extract_same_origin_external_js_urls(html, &base);
+    let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
+    assert_eq!(urls, ["https://example.com/chunk.js"]);
+}
+
+#[test]
+fn test_script_srcs_still_ignore_modulepreload_links() {
+    // The reflected-script probe reads `<script src>` only.
+    let base = url::Url::parse("https://example.com/").unwrap();
+    let html = r#"<html><head>
+        <link rel="modulepreload" href="/chunk.js">
+        <script src="/app.js"></script>
+    </head></html>"#;
+    let srcs = extract_same_origin_script_srcs(html, &base);
+    assert_eq!(srcs.len(), 1);
+    assert_eq!(srcs[0].as_str(), "https://example.com/app.js");
+}
+
 #[test]
 fn test_build_ast_dom_xss_result_self_bootstrap_verified_upgrades_to_high() {
     use crate::scanning::result::FindingType;

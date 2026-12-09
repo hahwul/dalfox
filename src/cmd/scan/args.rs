@@ -858,7 +858,7 @@ pub struct ScanArgs {
     pub skip_ast_analysis: bool,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Also AST-analyze same-origin external <script src> files (extra requests)
+    /// Also AST-analyze same-origin external <script src> and modulepreload files (extra requests)
     #[arg(long)]
     pub analyze_external_js: bool,
 
