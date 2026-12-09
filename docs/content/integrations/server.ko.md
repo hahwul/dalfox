@@ -434,8 +434,9 @@ curl http://127.0.0.1:6664/health
 `callback_url`은 `http://`나 `https://`여야 합니다(비어 있으면 웹훅 없음).
 
 `analyze_external_js`는 옵트인 방식입니다 (기본값 `false`). `true`로 설정하면
-프리플라이트 시점에 동일 출처의 `<script src>` 번들을 가져와 DOM XSS를 위한 AST
-분석을 수행합니다. 싱크(sink) 로직이 전부 외부 번들에 들어 있는 SPA에 유용합니다.
+프리플라이트 시점에 동일 출처의 `<script src>` 번들과
+`<link rel="modulepreload">` 청크를 가져와 DOM XSS를 위한 AST 분석을 수행합니다.
+싱크(sink) 로직이 전부 외부 번들에 들어 있는 SPA에 유용합니다.
 추가 요청 비용이 들기 때문에 기본적으로 꺼져 있습니다.
 
 `rate_limit`은 스캔의 초당 아웃바운드 요청 수를 제한합니다 (`0` = 무제한, 기본값).

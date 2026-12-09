@@ -124,10 +124,11 @@ claude mcp add dalfox -- dalfox mcp
 설정하세요. `--insecure` CLI 플래그와 대응됩니다.
 
 `analyze_external_js`는 옵트인 방식입니다(기본값 `false`). 프리플라이트
-시점에 동일 출처의 `<script src>` 번들을 가져와 AST DOM-XSS 분석을
-실행하려면 `true`로 설정하세요. 모든 싱크(sink) 로직이 외부 번들에 있고
-페이지에 서버 측 반사가 없는 SPA에 유용합니다. 제한: 파일 16개,
-파일당 512 KiB. (`--include-url` / `--exclude-url` 스코프 필터는 CLI
+시점에 동일 출처의 `<script src>` 번들과 `<link rel="modulepreload">` 청크를
+가져와 AST DOM-XSS 분석을 실행하려면 `true`로 설정하세요. 모든 싱크(sink)
+로직이 외부 번들에 있고 페이지에 서버 측 반사가 없는 SPA에 유용합니다.
+제한: 파일 최대 16개 (`<script src>` 우선 처리, URL마다 1회), 파일당 512 KiB.
+(`--include-url` / `--exclude-url` 스코프 필터는 CLI
 전용입니다. MCP 인자가 따로 없으며, 보내면 에러가 납니다.)
 
 `detect_outdated_libs`는 옵트인 방식입니다(기본값 `false`). 오래되었거나
