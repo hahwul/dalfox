@@ -66,7 +66,6 @@ pub(crate) fn spawn_scan_task(
                     &job_id_for_recovery,
                     &url_for_recovery,
                     msg,
-                    // Panic recovery has no scan options at this point.
                     None,
                 )
                 .await;
