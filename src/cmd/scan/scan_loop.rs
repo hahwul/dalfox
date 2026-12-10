@@ -552,16 +552,17 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
                         let enabled =
                             !args_clone.silence && total_targets_copy == 1 && !multi_pb_active;
                         let current = scan_idx_clone.fetch_add(1, Ordering::Relaxed) + 1;
+                        let origin = target.url.origin().ascii_serialization();
                         start_spinner(
                             spinner_allowed,
                             enabled,
                             if total_targets_copy > 1 {
                                 format!(
                                     "[{}/{}] scanning: {}",
-                                    current, total_targets_copy, target.url
+                                    current, total_targets_copy, origin
                                 )
                             } else {
-                                format!("scanning: {}", target.url)
+                                format!("scanning: {origin}")
                             },
                         )
                     };
@@ -631,7 +632,7 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
                     if timed_out && !args_clone.silence {
                         eprintln!(
                             "[scan] {} exceeded --scan-timeout ({}s); cancelling target (stops at next checkpoint)",
-                            target.url, args_clone.scan_timeout,
+                            target.url.origin().ascii_serialization(), args_clone.scan_timeout,
                         );
                     }
                     // A per-parameter worker that panicked is caught inside
@@ -646,7 +647,7 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
                         eprintln!(
                             "[scan] {} worker task(s) panicked while scanning {}; target marked failed",
                             scan_report.worker_panics,
-                            crate::utils::log::sanitize_log_message(target.url.as_str()),
+                            target.url.origin().ascii_serialization(),
                         );
                         skipped_targets_target.lock().await.insert(
                             target.state_key(),

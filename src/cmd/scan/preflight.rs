@@ -180,12 +180,13 @@ fn unreachable_outcome(
     e: &reqwest::Error,
 ) -> PreflightOutcome {
     let reason = describe_reqwest_failure(e);
-    crate::dbg_log!("preflight unreachable: {} ({})", target.url, reason);
+    let origin = target.url.origin().ascii_serialization();
+    crate::dbg_log!("preflight unreachable: {} ({})", origin, reason);
     if !args.silence {
         crate::ceprintln!(
             "{} {} ({})",
             crate::utils::log::log_prefix("31", "UNREACHABLE"),
-            target.url,
+            origin,
             reason
         );
     }
@@ -201,7 +202,7 @@ pub(crate) async fn preflight_content_type(
         Err(e) => {
             crate::dbg_log!(
                 "preflight: failed to build HTTP client for {}: {}",
-                target.url,
+                target.url.origin().ascii_serialization(),
                 e
             );
             return PreflightOutcome::Unreachable(crate::cmd::error_codes::CONNECTION_FAILED);
@@ -245,7 +246,7 @@ pub(crate) async fn preflight_content_type(
                         "preflight transient {} (attempt {}): {} — retrying",
                         describe_reqwest_failure(&e),
                         attempt,
-                        target.url
+                        target.url.origin().ascii_serialization()
                     );
                     tokio::time::sleep(Duration::from_millis(PREFLIGHT_RETRY_BACKOFF_MS)).await;
                     continue;
@@ -254,7 +255,7 @@ pub(crate) async fn preflight_content_type(
                     crate::dbg_log!(
                         "preflight HEAD failed ({}): {} — falling back to GET",
                         describe_reqwest_failure(&e),
-                        target.url
+                        target.url.origin().ascii_serialization()
                     );
                     head_failure = Some(e);
                     break None;

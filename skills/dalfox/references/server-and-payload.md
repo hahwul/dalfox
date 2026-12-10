@@ -50,7 +50,7 @@ Same names and validation as MCP `scan_with_dalfox` (see `mcp.md`), with these d
 | `header` | `headers` | List; on `GET /scan` one `header=` value, split into headers |
 | `worker` | `workers` | |
 | `blind` | `blind_callback_url` | |
-| `callback_url` | — (refused on MCP) | Completion webhook: the result is POSTed here |
+| `callback_url` | — (refused on MCP) | Receives the result by POST. HTTPS always verifies the recipient's certificate. |
 
 No `wait` / `wait_timeout_sec` — poll `GET /scan/{id}`. List values on `GET /scan` are comma-separated (`?param=q,id&encoders=url,html`). `POST /preflight` takes the same `{"target", "options"}` body.
 

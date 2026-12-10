@@ -1201,6 +1201,41 @@ const UNREACHABLE_TARGET: &str = "http://127.0.0.1:1/?q=1";
 const NO_SCAN_FLAGS: [&str; 3] = ["--skip-xss-scanning", "--skip-discovery", "--skip-mining"];
 
 #[test]
+fn test_unreachable_preflight_logs_only_the_target_origin() {
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let target =
+        "http://log-user:log-password@127.0.0.1:0/private-path?token=log-token#log-fragment";
+    let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .arg("--config")
+        .arg(config.path())
+        .args(["--debug", "scan", target, "--format", "json"])
+        .args(NO_SCAN_FLAGS)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("UNREACHABLE http://127.0.0.1:0"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("preflight unreachable: http://127.0.0.1:0"),
+        "{stderr}"
+    );
+    for sensitive in [
+        "log-user",
+        "log-password",
+        "private-path",
+        "log-token",
+        "log-fragment",
+    ] {
+        assert!(!stderr.contains(sensitive), "{stderr}");
+    }
+}
+
+#[test]
 fn test_scan_jsonl_stdout_has_no_empty_records() {
     let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
         .args(["scan", UNREACHABLE_TARGET])
