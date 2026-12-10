@@ -16,6 +16,7 @@ permissions:
   pull-requests: write
 concurrency:
   group: contributor-mural
+  cancel-in-progress: true
 jobs:
   contributors:
     runs-on: ubuntu-latest
@@ -26,6 +27,11 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           config: .github/contributor-mural.yml
           no_commit: "true"
+      - name: Keep the published mural when only subpixel coordinates changed
+        shell: bash
+        run: |
+          git show HEAD:docs/static/images/CONTRIBUTORS.svg |
+            python3 scripts/filter_contributor_mural.py docs/static/images/CONTRIBUTORS.svg
       - uses: peter-evans/create-pull-request@v8.1.3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
