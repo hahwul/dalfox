@@ -4044,13 +4044,15 @@ async fn test_webhook_rejects_an_untrusted_certificate_with_an_insecure_scan() {
         .await
         .expect("webhook client connected")
         .unwrap();
+    // The platform verifier can report a generic certificate rejection
+    // (macOS) or an unknown issuer (for example, Linux).
     assert!(
         matches!(
             error
                 .get_ref()
                 .and_then(|source| source.downcast_ref::<rustls::Error>()),
             Some(rustls::Error::AlertReceived(
-                rustls::AlertDescription::UnknownCA
+                rustls::AlertDescription::UnknownCA | rustls::AlertDescription::CertificateUnknown
             ))
         ),
         "{error:?}"
