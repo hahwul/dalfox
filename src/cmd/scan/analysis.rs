@@ -233,7 +233,10 @@ pub(crate) async fn run_preflight_and_analysis(
                 };
                 // Kept outside the task so a panicking task can still be reported
                 // against its target instead of vanishing (see the collector).
-                let panic_target = (target.url.to_string(), target.state_key());
+                let panic_target = (
+                    target.url.origin().ascii_serialization(),
+                    target.state_key(),
+                );
                 let ctx = ctx_template.clone();
                 handles.push((
                     gi,
@@ -248,7 +251,7 @@ pub(crate) async fn run_preflight_and_analysis(
             // Collect processed targets (skipping those filtered by preflight),
             // in dispatch order — which is each group's original order.
             let mut processed: Vec<Vec<Target>> = vec![Vec::new(); group_count];
-            for (gi, (target_url, target_key), handle) in handles {
+            for (gi, (target_origin, target_key), handle) in handles {
                 match handle.await {
                     Ok(Some(t)) => processed[gi].push(t),
                     // Preflight deliberately dropped this target; it has
@@ -270,7 +273,7 @@ pub(crate) async fn run_preflight_and_analysis(
                         // CR/LF there would let a target forge log lines.
                         eprintln!(
                             "[scan] preflight/analysis task failed for {}: {}",
-                            crate::utils::log::sanitize_log_message(&target_url),
+                            target_origin,
                             crate::utils::log::sanitize_log_message(&e.to_string())
                         );
                         skipped_targets
@@ -365,7 +368,11 @@ pub(crate) async fn preflight_and_analyze_target(
     // so the whole block is gated on `total_targets_copy == 1`.
     if args_clone.format == "plain" && !args_clone.silence && total_targets_copy == 1 {
         let inf = log_prefix("36", "INF");
-        crate::cprintln!("{} start scan to {}", inf, target.url);
+        crate::cprintln!(
+            "{} start scan to {}",
+            inf,
+            target.url.origin().ascii_serialization()
+        );
         if __preflight_csp_present {
             crate::cprintln!("{} CSP: enabled", inf);
             if let Some((hn, hv)) = &__preflight_csp_header {
@@ -453,7 +460,7 @@ pub(crate) async fn preflight_and_analyze_target(
         start_spinner(
             spinner_allowed,
             !args_clone.silence,
-            format!("analyzing: {}", target.url),
+            format!("analyzing: {}", target.url.origin().ascii_serialization()),
         )
     } else {
         None
@@ -692,7 +699,7 @@ async fn run_target_preflight(
             start_spinner(
                 spinner_allowed,
                 !args_clone.silence,
-                format!("preflight: {}", target.url),
+                format!("preflight: {}", target.url.origin().ascii_serialization()),
             )
         } else {
             None

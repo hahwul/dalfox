@@ -3990,6 +3990,127 @@ async fn test_shutdown_tells_a_queued_scans_webhook_why() {
 }
 
 #[tokio::test]
+async fn test_webhook_rejects_an_untrusted_certificate_with_an_insecure_scan() {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+
+    crate::ensure_crypto_provider();
+    // Local test certificate and key. The certificate is valid for the
+    // listener address, but the webhook client has no reason to trust it.
+    let pem = include_bytes!("../../tests/fixtures/webhook-localhost.pem");
+    let tls = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from_pem_slice(pem).unwrap()],
+            PrivateKeyDer::from_pem_slice(pem).unwrap(),
+        )
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let hook = format!("https://{}/webhook", listener.local_addr().unwrap());
+    let handshake = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = socket.into_std().unwrap();
+        tokio::task::spawn_blocking(move || {
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut connection = rustls::ServerConnection::new(Arc::new(tls)).unwrap();
+            connection.complete_io(&mut socket).unwrap_err()
+        })
+        .await
+        .unwrap()
+    });
+
+    let target = "http://example.test/";
+    let state = make_state(None, None, false, false, "cb");
+    let mut job = test_job(JobStatus::Queued, None, target);
+    job.callback_url = Some(hook);
+    state.jobs.lock().await.insert("queued".to_string(), job);
+    assert_eq!(begin_shutdown(&state).await, 1);
+    run_scan_job(
+        state,
+        "queued".to_string(),
+        target.to_string(),
+        ScanOptions {
+            insecure: Some(true),
+            ..ScanOptions::default()
+        },
+    )
+    .await;
+
+    let error = tokio::time::timeout(Duration::from_secs(5), handshake)
+        .await
+        .expect("webhook client connected")
+        .unwrap();
+    // The platform verifier can report a generic certificate rejection
+    // (macOS) or an unknown issuer (for example, Linux).
+    assert!(
+        matches!(
+            error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<rustls::Error>()),
+            Some(rustls::Error::AlertReceived(
+                rustls::AlertDescription::UnknownCA | rustls::AlertDescription::CertificateUnknown
+            ))
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_webhook_uses_configured_proxy_and_redirects_after_target_error() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let requests = received.clone();
+    let proxy = Router::new().fallback(any(
+        move |uri: axum::http::Uri, axum::Json(body): axum::Json<serde_json::Value>| {
+            let requests = requests.clone();
+            async move {
+                requests.lock().await.push((uri.clone(), body));
+                if uri.path() == "/hook" {
+                    (StatusCode::TEMPORARY_REDIRECT, [("location", "/final")]).into_response()
+                } else {
+                    StatusCode::OK.into_response()
+                }
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let proxy_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, proxy).await.unwrap() });
+
+    let state = make_state(None, None, false, false, "cb");
+    let target = "http://[";
+    let callback = "http://127.0.0.1:0/hook";
+    let mut job = test_job(JobStatus::Queued, None, target);
+    job.callback_url = Some(callback.to_string());
+    state.jobs.lock().await.insert("queued".to_string(), job);
+    run_scan_job(
+        state,
+        "queued".to_string(),
+        target.to_string(),
+        ScanOptions {
+            proxy: Some(proxy_url),
+            follow_redirects: Some(true),
+            ..ScanOptions::default()
+        },
+    )
+    .await;
+
+    let requests = received.lock().await;
+    let [(first, first_body), (second, second_body)] = requests.as_slice() else {
+        panic!("expected the webhook and its redirected request: {requests:?}");
+    };
+    assert_eq!(first.to_string(), callback);
+    assert_eq!(second.to_string(), "http://127.0.0.1:0/final");
+    assert_eq!(first_body["status"], "error");
+    assert_eq!(first_body, second_body);
+}
+
+#[tokio::test]
 async fn test_wait_for_workers_gives_up_after_the_grace() {
     let state = make_state(None, None, false, false, "cb");
     let mut job = test_job(JobStatus::Running, None, "");
@@ -6408,12 +6529,8 @@ async fn test_terminal_webhook_failure_log_redacts_path_and_query() {
     let path = temp_log_path("callback-failure-redaction");
     state.log_file = Some(path.to_string_lossy().into_owned());
 
-    // Port zero is never a listening destination. Disable Reqwest's ambient
-    // proxy settings so this always fails against loopback without external I/O.
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("build proxy-free client");
+    // Port zero is never a listening destination. The webhook client connects
+    // directly to loopback without consulting ambient proxy settings.
     let callback = "http://127.0.0.1:0/private/hook?token=secret-value";
 
     send_terminal_webhook(
@@ -6427,14 +6544,36 @@ async fn test_terminal_webhook_failure_log_redacts_path_and_query() {
             error_message: Some("target unavailable"),
             warnings: &[],
         },
-        Some(client),
+        None,
     )
     .await;
+
+    let (capture_url, captured) = spawn_webhook_capture().await;
+    let opts = ScanOptions {
+        proxy: Some("http://[invalid".to_string()),
+        ..ScanOptions::default()
+    };
+    send_terminal_webhook(
+        &state,
+        Some(format!("{capture_url}?token=secret-value")),
+        "redaction-test",
+        "http://example.test/",
+        TerminalOutcome {
+            status_label: "error",
+            results: &[],
+            error_message: Some("target unavailable"),
+            warnings: &[],
+        },
+        Some(&opts),
+    )
+    .await;
+    assert!(captured.lock().await.is_none());
 
     let logged = std::fs::read_to_string(&path).expect("callback failure logged");
     let _ = std::fs::remove_file(path);
     assert!(logged.contains("[CALLBACK]"), "{logged}");
     assert!(logged.contains("failed"), "{logged}");
+    assert!(logged.contains("could not build HTTP client"), "{logged}");
     assert!(logged.contains("http://127.0.0.1:0"), "{logged}");
     assert!(
         !logged.contains("/private/hook"),

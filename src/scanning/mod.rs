@@ -2208,7 +2208,10 @@ pub async fn run_scanning(
                 finish_scan_bar(
                     pb,
                     console::style("⚠").yellow().to_string(),
-                    format!("Cancelled scanning {}", target.url),
+                    format!(
+                        "Cancelled scanning {}",
+                        target.url.origin().ascii_serialization()
+                    ),
                 );
             }
             break;
@@ -2306,7 +2309,10 @@ pub async fn run_scanning(
         finish_scan_bar(
             &pb,
             console::style("✓").green().to_string(),
-            format!("Completed scanning {}", target.url),
+            format!(
+                "Completed scanning {}",
+                target.url.origin().ascii_serialization()
+            ),
         );
     }
 

@@ -66,7 +66,7 @@ pub(crate) fn build_scan_progress_bar(
     // a 5k-payload scan that finished in 0.4s). See req_per_sec_tracker
     // for the displayed semantics and caveats.
     //
-    // The trailing `{wave}` paints "Scanning <url>" with the shared metallic
+    // The trailing `{wave}` paints "Scanning <origin>" with the shared metallic
     // shimmer, re-evaluated on every steady tick from the bar's elapsed time
     // (no extra timer task). `finish_scan_bar` swaps in a `{msg}` style at the
     // end so the completion line replaces the wave instead of duplicating it.
@@ -82,7 +82,7 @@ pub(crate) fn build_scan_progress_bar(
             .with_key(
                 "wave",
                 crate::utils::shimmer::wave_tracker(
-                    format!("Scanning {}", target.url),
+                    format!("Scanning {}", target.url.origin().ascii_serialization()),
                     crate::utils::shimmer::BAR_WAVE_RESERVE,
                 ),
             )
@@ -130,7 +130,7 @@ pub(crate) fn log_waf_block_stats(target: &Target) {
             crate::ceprintln!(
                 "[*] WAF block stats: {} total blocks detected during scan of {}",
                 total_waf_blocks,
-                target.url,
+                target.url.origin().ascii_serialization(),
             );
         }
     }

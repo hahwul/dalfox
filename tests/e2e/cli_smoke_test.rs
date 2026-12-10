@@ -1201,6 +1201,127 @@ const UNREACHABLE_TARGET: &str = "http://127.0.0.1:1/?q=1";
 const NO_SCAN_FLAGS: [&str; 3] = ["--skip-xss-scanning", "--skip-discovery", "--skip-mining"];
 
 #[test]
+fn test_unreachable_preflight_logs_only_the_target_origin() {
+    let config = tempfile::NamedTempFile::new().unwrap();
+    // Leave one listener open without answering so HEAD times out and
+    // preflight takes its GET fallback. Port zero fails at connection time.
+    let stalled = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    for (port, debug_message) in [
+        (0, "preflight transient"),
+        (
+            stalled.local_addr().unwrap().port(),
+            "preflight HEAD failed",
+        ),
+    ] {
+        let target = format!(
+            "http://log-user:log-password@127.0.0.1:{port}/private-path?token=log-token#log-fragment"
+        );
+        let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+            .arg("--config")
+            .arg(config.path())
+            .args([
+                "--debug",
+                "scan",
+                &target,
+                "--format",
+                "json",
+                "--timeout",
+                "1",
+            ])
+            .args(NO_SCAN_FLAGS)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(debug_message), "{stderr}");
+        assert!(
+            stderr.contains(&format!("UNREACHABLE http://127.0.0.1:{port}")),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("preflight unreachable: http://127.0.0.1:{port}")),
+            "{stderr}"
+        );
+        for sensitive in [
+            "log-user",
+            "log-password",
+            "private-path",
+            "log-token",
+            "log-fragment",
+        ] {
+            assert!(!stderr.contains(sensitive), "{stderr}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_scan_timeout_and_probe_error_log_only_the_target_origin() {
+    use axum::{Router, http::Uri, routing::get};
+
+    let app = Router::new().route(
+        "/private-path",
+        get(|uri: Uri| async move {
+            // The baseline is responsive. Requests varying its query remain
+            // pending past the request timeout and the scan's shorter budget.
+            if uri.query() != Some("q=log-token") {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+            ([("content-type", "text/html")], "<p>baseline</p>")
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let mut input = tempfile::NamedTempFile::new().unwrap();
+    writeln!(input, "test-value").unwrap();
+    let target = format!("http://{address}/private-path?q=log-token");
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .arg("--config")
+        .arg(config.path())
+        .args([
+            "--debug",
+            "scan",
+            &target,
+            "--format",
+            "json",
+            "--timeout",
+            "2",
+            "--scan-timeout",
+            "1",
+            "--skip-discovery",
+            "--skip-mining",
+            "--skip-ast-analysis",
+            "--param",
+            "q:query",
+            "--only-custom-payload",
+            "--custom-payload",
+        ])
+        .arg(input.path())
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains(&format!("waf probe network error for http://{address}:")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("http://{address} exceeded --scan-timeout")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("/private-path"), "{stderr}");
+    assert!(!stderr.contains("log-token"), "{stderr}");
+}
+
+#[test]
 fn test_scan_jsonl_stdout_has_no_empty_records() {
     let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
         .args(["scan", UNREACHABLE_TARGET])

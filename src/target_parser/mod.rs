@@ -442,8 +442,8 @@ pub(crate) fn same_host_redirect_policy(max_hops: usize) -> Policy {
             crate::dbg_log!(
                 "not following redirect {} -> {} (leaves the originally requested host; \
                  credentials are not sent off-origin)",
-                origin,
-                next
+                origin.origin().ascii_serialization(),
+                next.origin().ascii_serialization()
             );
             return attempt.stop();
         }

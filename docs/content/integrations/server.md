@@ -551,6 +551,9 @@ to `url,html`.
 
 ### Completion webhook
 
+HTTPS webhooks always verify the recipient's certificate, including when the
+scan uses `insecure=true`.
+
 When `callback_url` is set, the server POSTs one JSON body to it when the scan
 ends, whichever way it ends (including a scan cancelled before it started). For
 a scan cancelled mid-run the POST goes out once the worker has drained, not at

@@ -66,8 +66,6 @@ pub(crate) fn spawn_scan_task(
                     &job_id_for_recovery,
                     &url_for_recovery,
                     msg,
-                    // Panic recovery: no scan target was built, so fall back to
-                    // the default client for the terminal webhook.
                     None,
                 )
                 .await;
@@ -122,19 +120,13 @@ fn fail_job_via_fresh_runtime(state: &AppState, job_id: &str, url: &str, msg: St
 /// don't receive duplicate notifications.
 ///
 /// The webhook is dispatched after the jobs lock is released so a slow
-/// callback URL can't block concurrent job updates. `client` lets a caller
-/// that already built the scan's target hand in a proxy/TLS/redirect-aware
-/// reqwest client so the webhook honors the same network boundary as the scan
-/// (see the unreachable path in `run_scan_job`); the panic / parse-error paths
-/// have no usable target and pass `None`, falling back to a default client.
-/// Either way this mirrors the contract that every terminal state fires the
-/// webhook (see commit aeb8cdb).
+/// callback URL can't block concurrent job updates.
 pub(crate) async fn mark_job_error(
     state: &AppState,
     job_id: &str,
     url: &str,
     msg: String,
-    client: Option<reqwest::Client>,
+    opts: Option<&ScanOptions>,
 ) {
     let reason = msg.clone();
     let (transitioned, progress) = match state.jobs.lock().await.get_mut(job_id) {
@@ -162,7 +154,7 @@ pub(crate) async fn mark_job_error(
                 error_message: Some(&reason),
                 warnings: &[],
             },
-            client,
+            opts,
         )
         .await;
     }
@@ -262,19 +254,6 @@ pub(crate) async fn run_scan_job(state: AppState, job_id: String, url: String, o
                     crate::utils::log::target_log_origin(&url)
                 ),
             );
-            // Honor opts.proxy / follow_redirects / TLS settings on this
-            // path the same way the mid-flight cancel path does — otherwise
-            // a webhook behind a corporate proxy would silently fail only
-            // for "cancel-before-start" scans. Fall back to the default
-            // client when parse_target can't make sense of the URL (the
-            // user-submitted url may be invalid; we still want the
-            // webhook to fire so subscribers see the terminal callback).
-            let timeout_secs = opts
-                .timeout
-                .unwrap_or(crate::cmd::scan::DEFAULT_TIMEOUT_SECS);
-            let cb_client = hydrate_preflight_target(&url, &opts, timeout_secs)
-                .ok()
-                .map(|t| t.build_client_or_default());
             send_terminal_webhook(
                 &state,
                 callback_url,
@@ -286,7 +265,7 @@ pub(crate) async fn run_scan_job(state: AppState, job_id: String, url: String, o
                     error_message: error_message.as_deref(),
                     warnings: &[],
                 },
-                cb_client,
+                Some(&opts),
             )
             .await;
             return;
@@ -302,7 +281,7 @@ pub(crate) async fn run_scan_job(state: AppState, job_id: String, url: String, o
             // fired the webhook, so a malformed URL silently left the
             // subscriber waiting indefinitely. mark_job_error now handles
             // both the status update and the webhook dispatch.
-            mark_job_error(&state, &job_id, &url, msg, None).await;
+            mark_job_error(&state, &job_id, &url, msg, Some(&opts)).await;
             return;
         }
     };
@@ -373,10 +352,6 @@ pub(crate) async fn run_scan_job(state: AppState, job_id: String, url: String, o
         ),
     );
 
-    // Reuse the target's HTTP configuration (proxy, TLS relaxation, redirect
-    // policy) so webhook delivery respects the same network boundary as the
-    // scan itself.
-    let cb_client = target.build_client_or_default();
     send_terminal_webhook(
         &state,
         callback_url,
@@ -388,7 +363,7 @@ pub(crate) async fn run_scan_job(state: AppState, job_id: String, url: String, o
             error_message: error_message.as_deref(),
             warnings: &warnings,
         },
-        Some(cb_client),
+        Some(&opts),
     )
     .await;
 }
@@ -400,6 +375,22 @@ pub(crate) struct TerminalOutcome<'a> {
     pub(crate) error_message: Option<&'a str>,
     /// The job's `warnings`, as `GET /scan/{id}` reports them.
     pub(crate) warnings: &'a [String],
+}
+
+fn build_webhook_client(opts: Option<&ScanOptions>) -> Result<reqwest::Client, reqwest::Error> {
+    crate::ensure_crypto_provider();
+    let redirect = if opts.is_some_and(|opts| opts.follow_redirects == Some(true)) {
+        crate::target_parser::same_host_redirect_policy(10)
+    } else {
+        reqwest::redirect::Policy::none()
+    };
+    // The webhook sends scan results to a separate recipient. A TLS exception
+    // for the scan target must never apply to that connection.
+    let mut builder = reqwest::Client::builder().no_proxy().redirect(redirect);
+    if let Some(proxy) = opts.and_then(|opts| opts.proxy.as_deref()) {
+        builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+    }
+    builder.build()
 }
 
 /// POST the scan-completion payload to the configured webhook, if any.
@@ -426,7 +417,7 @@ pub(crate) async fn send_terminal_webhook(
     job_id: &str,
     url: &str,
     outcome: TerminalOutcome<'_>,
-    client: Option<reqwest::Client>,
+    opts: Option<&ScanOptions>,
 ) {
     let TerminalOutcome {
         status_label,
@@ -471,24 +462,17 @@ pub(crate) async fn send_terminal_webhook(
     if !warnings.is_empty() {
         payload["warnings"] = serde_json::json!(warnings);
     }
-    // When the caller has no parsed target (e.g. pre-start cancellation),
-    // fall back to a default client. Webhook delivery should not silently
-    // drop just because the scan never got far enough to build a target.
     let log_destination = callback_log_origin(&cb_url);
-    let client = client.map_or_else(
-        || {
-            crate::ensure_crypto_provider();
-            reqwest::Client::builder().build()
-        },
-        Ok,
-    );
-    let client = match client {
+    let client = match build_webhook_client(opts) {
         Ok(client) => client,
         Err(err) => {
             log(
                 state,
                 "CALLBACK",
-                &format!("could not build HTTP client for {log_destination}: {err}"),
+                &format!(
+                    "could not build HTTP client for {log_destination}: {}",
+                    err.without_url()
+                ),
             );
             return;
         }

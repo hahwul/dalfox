@@ -305,7 +305,11 @@ pub async fn fingerprint_with_probe(
     let resp = match rb.send().await {
         Ok(r) => r,
         Err(e) => {
-            crate::dbg_log!("waf probe network error for {}: {}", target.url, e);
+            crate::dbg_log!(
+                "waf probe network error for {}: {}",
+                target.url.origin().ascii_serialization(),
+                e.without_url()
+            );
             return WafDetectionResult::default();
         }
     };
