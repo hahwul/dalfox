@@ -35,8 +35,9 @@ When you change behavior in:
 
 ...update the corresponding reference file **and** any workflow examples in the main `SKILL.md` in the same change.
 
-`SKILL.md` is also served by the docs site. After editing it, copy it to
-`docs/static/.well-known/agent-skills/dalfox/SKILL.md` and refresh the
-`digest` in `docs/static/.well-known/agent-skills/index.json`
-(`shasum -a 256` of the copy); `tests/agent_skills_sync_test.rs` fails otherwise.
-If the frontmatter `description` changes, update it in `index.json` too.
+The docs site serves a report-review skill at
+`docs/static/.well-known/agent-skills/dalfox/SKILL.md`, with its own relative
+reference files. After editing the public entry point, refresh its SHA-256
+`digest` in `docs/static/.well-known/agent-skills/index.json`. Update the index
+description if the public frontmatter description changes. The reference and
+digest checks live in `tests/agent_skills_sync_test.rs`.

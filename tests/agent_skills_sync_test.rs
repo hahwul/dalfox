@@ -1,16 +1,5 @@
-//! The agent-facing skill is published in three places that must agree, and
-//! nothing enforced that: a change to one and not the others rots silently,
-//! because none of them is compiled or linked.
-//!
-//!   1. `skills/dalfox/SKILL.md` — the source of truth in the repo
-//!   2. `docs/static/.well-known/agent-skills/dalfox/SKILL.md` — the copy the
-//!      docs site serves, which must be byte-identical
-//!   3. `docs/static/.well-known/agent-skills/index.json` — carries a
-//!      `sha256:` digest of (2), which discovery clients verify
-//!
-//! A stale digest makes the published skill fail verification for every agent
-//! that checks it, and a stale copy serves instructions that no longer match
-//! the tool. Both are invisible until someone reports it.
+//! Check the references in both Dalfox skill entry points and the digest used
+//! by clients that discover the report-review skill on the docs site.
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -47,15 +36,25 @@ fn read_lf(rel: &str) -> Vec<u8> {
 }
 
 #[test]
-fn published_skill_is_byte_identical_to_the_source() {
-    let source = read_lf(SOURCE);
-    let published = read_lf(PUBLISHED);
-    assert_eq!(
-        source, published,
-        "{SOURCE} and {PUBLISHED} have drifted — the docs site would serve \
-         instructions that no longer match the repo. Copy the source over the \
-         published file and refresh the digest in {INDEX}."
-    );
+fn skill_references_exist_next_to_each_entry_point() {
+    let reference = regex::Regex::new(r"\breferences/[a-zA-Z0-9/_-]+\.md\b").unwrap();
+    for entry_point in [SOURCE, PUBLISHED] {
+        let text = std::fs::read_to_string(repo_path(entry_point)).unwrap();
+        let directory = repo_path(entry_point);
+        let directory = directory.parent().unwrap();
+        let references: Vec<_> = reference.find_iter(&text).collect();
+        assert!(
+            !references.is_empty(),
+            "{entry_point} should link to its reference material"
+        );
+        for path in references {
+            assert!(
+                directory.join(path.as_str()).is_file(),
+                "{entry_point} references missing file {}",
+                path.as_str()
+            );
+        }
+    }
 }
 
 #[test]
@@ -76,6 +75,11 @@ fn index_digest_matches_the_published_skill() {
         .iter()
         .find(|s| s["name"] == "dalfox")
         .expect("index.json must list the dalfox skill");
+    assert_eq!(
+        entry["url"].as_str(),
+        PUBLISHED.strip_prefix("docs/static"),
+        "index.json must point to the published Dalfox skill"
+    );
     let recorded = entry["digest"]
         .as_str()
         .expect("the dalfox entry must carry a digest");

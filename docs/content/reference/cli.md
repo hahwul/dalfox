@@ -25,6 +25,8 @@ dalfox [SUBCOMMAND] [TARGET] [FLAGS]
 | Flag | Description |
 |------|-------------|
 | `--config <FILE>` | Path to a config file (TOML or JSON). Overrides default search path. |
+| `--strict-config` | Require the explicit config file to be readable and valid before the command runs. |
+| `--json-diagnostics` | Write argument, configuration, and scan input diagnostics as JSON Lines to stderr. |
 | `--debug` | Enable debug logging. |
 | `--no-color` | Disable ANSI colour (also honours `NO_COLOR`). |
 | `-S`, `--silence` | Silence all logs except PoC output to STDOUT. |
@@ -32,6 +34,10 @@ dalfox [SUBCOMMAND] [TARGET] [FLAGS]
 | `-V`, `--version` | Print version. |
 
 `--config`, `--debug`, `--no-color` and `--silence` are accepted before or after any subcommand (`dalfox --config ./dalfox.toml scan …` and `dalfox scan … --config ./dalfox.toml` are the same).
+
+`--strict-config` requires `--config <FILE>`. Missing or unreadable files, parse failures, unknown keys, and values rejected by config-file validation exit `2` before command execution or file creation. Command-specific input validation applies after CLI overrides are resolved.
+
+Pass `--json-diagnostics` as the first argument to cover parse failures. Each structured diagnostic has `level`, `code`, and `message` fields. Common codes include `CLI_ARGUMENT_ERROR`, `CONFIG_LOAD_FAILED`, `CONFIG_CREATED`, `CONFIG_UNKNOWN_KEY`, and `CONFIG_INVALID_VALUE`. Read these records line by line because other runtime logs can share stderr. The report format controls stdout separately. Treat the exit status and report metadata as part of the result.
 
 Exit codes:
 
