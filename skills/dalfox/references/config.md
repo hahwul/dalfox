@@ -9,6 +9,8 @@
    - If `HOME` is unset or empty, use `USERPROFILE` as the base directory if set and non-empty
 3. If no file exists at the default location, dalfox **creates** a `config.toml` with a heavily commented template containing all keys at their defaults.
 
+Use `--strict-config` with an explicit `--config` to require an existing, readable file. It exits `2` before running the command or creating files when loading fails, keys are unknown, or config validation rejects values. Put `--json-diagnostics` first to read stable diagnostic codes on stderr, one JSON object per diagnostic.
+
 New config files are created with mode `0600` on Unix because configs can contain cookies, headers, proxy credentials, and OAST tokens. Existing file permissions are left unchanged.
 
 There is **no automatic project-local** `.dalfox/config.toml` discovery in the current design (unlike some other tools). Use `--config ./dalfox-scan.toml` or commit a config in the repo and point at it.

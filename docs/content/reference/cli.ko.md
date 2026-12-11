@@ -25,6 +25,8 @@ dalfox [SUBCOMMAND] [TARGET] [FLAGS]
 | 플래그 | 설명 |
 |------|-------------|
 | `--config <FILE>` | 설정 파일 경로(TOML이나 JSON). 기본 검색 경로를 덮어씁니다. |
+| `--strict-config` | 명시한 설정 파일을 읽고 검증한 뒤 명령을 실행합니다. |
+| `--json-diagnostics` | 인자, 설정, 스캔 입력 진단을 JSON Lines로 stderr에 출력합니다. |
 | `--debug` | 디버그 로깅을 활성화합니다. |
 | `--no-color` | ANSI 색상을 비활성화합니다 (`NO_COLOR`도 따릅니다). |
 | `-S`, `--silence` | PoC 출력을 제외한 모든 로그를 STDOUT에서 숨깁니다. |
@@ -32,6 +34,10 @@ dalfox [SUBCOMMAND] [TARGET] [FLAGS]
 | `-V`, `--version` | 버전을 출력합니다. |
 
 `--config`, `--debug`, `--no-color`, `--silence`는 서브커맨드 앞뒤 어디에 써도 됩니다(`dalfox --config ./dalfox.toml scan …`과 `dalfox scan … --config ./dalfox.toml`은 같습니다).
+
+`--strict-config`에는 `--config <FILE>`이 필요합니다. 파일이 없거나 읽을 수 없는 경우, 파싱 실패, 알 수 없는 키, 설정 파일 검증에서 거부된 값은 명령 실행이나 파일 생성 전에 종료 코드 `2`를 반환합니다. 각 명령의 입력 검증은 CLI 옵션을 반영한 뒤 적용됩니다.
+
+인자 파싱 오류에도 적용하려면 `--json-diagnostics`를 첫 번째 인자로 전달하세요. 구조화 진단에는 `level`, `code`, `message` 필드가 있습니다. 주요 코드는 `CLI_ARGUMENT_ERROR`, `CONFIG_LOAD_FAILED`, `CONFIG_CREATED`, `CONFIG_UNKNOWN_KEY`, `CONFIG_INVALID_VALUE`입니다. 다른 실행 로그도 stderr에 기록될 수 있으므로 한 줄씩 읽으세요. stdout은 별도의 보고서 형식으로 제어합니다. 결과를 판정할 때는 종료 코드와 보고서 메타데이터도 함께 확인하세요.
 
 종료 코드:
 

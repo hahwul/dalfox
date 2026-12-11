@@ -183,6 +183,12 @@ pub(crate) struct ScanState {
 fn emit_error(format: &str, code: &str, message: &str) {
     use std::io::Write as _;
 
+    use crate::utils::diagnostics;
+    if diagnostics::json_enabled() {
+        diagnostics::write(diagnostics::Level::Error, code, message);
+        return;
+    }
+
     let mut stderr = std::io::stderr().lock();
     if format == "json" || format == "jsonl" {
         let err = serde_json::json!({

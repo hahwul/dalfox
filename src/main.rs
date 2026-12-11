@@ -5,7 +5,8 @@ Happy hacking :D
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::{Shell, generate};
-use dalfox::cmd::scan::ScanOutcome;
+use dalfox::cmd::{error_codes, scan::ScanOutcome};
+use dalfox::utils::diagnostics::{self, Level};
 use dalfox::{DEBUG, cmd, config, mcp, server, utils};
 use std::path::PathBuf;
 
@@ -33,6 +34,14 @@ struct Cli {
     /// Config file path (TOML or JSON); overrides the default search path
     #[arg(long = "config", global = true, value_name = "FILE")]
     config: Option<PathBuf>,
+
+    /// Require an existing, valid --config file before running the command
+    #[arg(long, global = true)]
+    strict_config: bool,
+
+    /// Emit JSON Lines diagnostics to stderr (put first to cover argument errors)
+    #[arg(long, global = true)]
+    json_diagnostics: bool,
 
     /// Enable debug logging
     #[arg(long = "debug", global = true)]
@@ -131,6 +140,15 @@ fn print_completion_script(shell: Shell) {
     write_to_stdout("completion script", &buf);
 }
 
+fn print_generated_artifact(command: Option<&Commands>) -> bool {
+    match command {
+        Some(Commands::Man) => print_man_page(),
+        Some(Commands::Completion { shell }) => print_completion_script(*shell),
+        _ => return false,
+    }
+    true
+}
+
 /// The command tree the shell-completion scripts are generated from: `Cli`
 /// minus every `hide = true` subcommand.
 ///
@@ -193,8 +211,28 @@ fn exit_daemon(outcome: ScanOutcome) -> ! {
     std::process::exit(outcome.exit_code())
 }
 
-fn print_config_diagnostic(message: std::fmt::Arguments<'_>) {
-    dalfox::ceprintln!("{}", utils::log::sanitize_log_message(&message.to_string()));
+fn exit_on_argument_error(error: clap::Error) -> ! {
+    use clap::error::ErrorKind;
+
+    if diagnostics::json_enabled() && error.use_stderr() {
+        // Clap's rendered error can quote a flag value or positional argument.
+        // Keep credentials and target URLs out of machine diagnostics.
+        let message = match error.kind() {
+            ErrorKind::UnknownArgument | ErrorKind::InvalidSubcommand => {
+                "Unknown argument or subcommand. Check --help for accepted arguments."
+            }
+            ErrorKind::MissingRequiredArgument => {
+                "A required argument is missing. Check --help for required arguments."
+            }
+            ErrorKind::InvalidValue | ErrorKind::ValueValidation => {
+                "An argument value is invalid. Check --help for accepted values."
+            }
+            _ => "Invalid arguments. Check --help for usage.",
+        };
+        diagnostics::write(Level::Error, error_codes::CLI_ARGUMENT_ERROR, message);
+        std::process::exit(error.exit_code());
+    }
+    error.exit()
 }
 
 #[tokio::main]
@@ -244,6 +282,14 @@ async fn main() {
     // Determine the color policy before parsing so the help banner can
     // honor `--no-color` even when clap exits early.
     let raw_args: Vec<_> = std::env::args_os().collect();
+    // Before clap parses the command, only the first argument is unambiguously
+    // the diagnostic flag rather than the value of an option or operand.
+    if raw_args
+        .get(1)
+        .is_some_and(|arg| arg == "--json-diagnostics")
+    {
+        diagnostics::enable_json();
+    }
     let no_color_env = std::env::var_os("NO_COLOR").is_some();
     let no_color_flag = raw_args
         .iter()
@@ -282,33 +328,43 @@ async fn main() {
             if error.kind() == clap::error::ErrorKind::DisplayHelp {
                 utils::print_banner_once(env!("CARGO_PKG_VERSION"), color_enabled);
             }
-            error.exit();
+            exit_on_argument_error(error);
         });
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.format(&mut command).exit());
+    let cli = Cli::from_arg_matches(&matches)
+        .unwrap_or_else(|error| exit_on_argument_error(error.format(&mut command)));
+    if cli.json_diagnostics {
+        diagnostics::enable_json();
+    }
+    // Validate the pairing after clap combines global arguments from both sides
+    // of a subcommand. A clap `requires` check sees only one side.
+    if cli.strict_config && cli.config.is_none() {
+        diagnostics::write(
+            Level::Error,
+            error_codes::CLI_ARGUMENT_ERROR,
+            "--strict-config requires --config <FILE>",
+        );
+        std::process::exit(ScanOutcome::Error.exit_code());
+    }
     // Config diagnostics and the server banner are the daemon's first log
     // writes. Its log reader can already be closed or stalled at startup.
     if matches!(cli.command, Some(Commands::Server(_) | Commands::Mcp)) {
         utils::term::enter_daemon_mode();
     }
 
-    // `man` and `completion` each write one generated artifact to stdout and
-    // nothing else — the roff has to stay pure roff, the completion script has
-    // to stay sourceable — so both are dispatched here, before the
-    // banner/config machinery gets a chance to add to that stream.
-    match &cli.command {
-        Some(Commands::Man) => {
-            print_man_page();
-            return;
-        }
-        Some(Commands::Completion { shell }) => {
-            print_completion_script(*shell);
-            return;
-        }
-        _ => {}
+    // Artifact generators normally skip config loading entirely. Honor an
+    // explicit strict check before generating anything when requested.
+    if !cli.strict_config && print_generated_artifact(cli.command.as_ref()) {
+        return;
     }
 
     DEBUG.store(cli.debug, std::sync::atomic::Ordering::Relaxed);
+    let config_issue_level = if cli.strict_config {
+        Level::Error
+    } else {
+        Level::Warning
+    };
     let mut config_load = match &cli.config {
+        Some(cfg_path) if cli.strict_config => config::load_existing_path(cfg_path),
         Some(cfg_path) => config::load_path(cfg_path),
         // Default path behavior: $XDG_CONFIG_HOME/dalfox/config.* or $HOME/.config/dalfox/config.*
         None => config::load_or_init(),
@@ -321,11 +377,14 @@ async fn main() {
     // `encoders = […]` settings had no effect. Implicit default-path
     // loading is covered separately below, and only for a file that exists.
     if let (Some(cfg_path), Err(e)) = (&cli.config, &config_load) {
-        print_config_diagnostic(format_args!(
-            "Warning: failed to load --config {}: {}",
-            cfg_path.display(),
-            e
-        ));
+        diagnostics::write(
+            config_issue_level,
+            error_codes::CONFIG_LOAD_FAILED,
+            &format!("failed to load --config {}: {e}", cfg_path.display()),
+        );
+        if cli.strict_config {
+            exit_daemon(ScanOutcome::Error);
+        }
     }
     // The implicit default-path file gets the same visibility when it exists
     // and is unreadable or malformed: one wrong-typed value drops the whole
@@ -337,11 +396,15 @@ async fn main() {
         && let Err(e) = &config_load
         && let Some(fe) = e.downcast_ref::<config::ConfigFileError>()
     {
-        print_config_diagnostic(format_args!(
-            "Warning: failed to load config {}: {} — ran with built-in defaults",
-            fe.path.display(),
-            fe.detail
-        ));
+        diagnostics::write(
+            Level::Warning,
+            error_codes::CONFIG_LOAD_FAILED,
+            &format!(
+                "failed to load config {}: {} — ran with built-in defaults",
+                fe.path.display(),
+                fe.detail
+            ),
+        );
     }
 
     // A missing explicit `--config <path>` is scaffolded with a default template
@@ -358,10 +421,14 @@ async fn main() {
     if let (Some(cfg_path), Ok(lr)) = (&cli.config, &config_load)
         && lr.created
     {
-        print_config_diagnostic(format_args!(
-            "Notice: --config {} did not exist — created it with a default template and ran with built-in defaults (check the path if you meant to load an existing config)",
-            cfg_path.display()
-        ));
+        diagnostics::write(
+            Level::Notice,
+            error_codes::CONFIG_CREATED,
+            &format!(
+                "--config {} did not exist — created it with a default template and ran with built-in defaults (check the path if you meant to load an existing config)",
+                cfg_path.display()
+            ),
+        );
     }
 
     // Config values are deserialized straight into `Config` and never pass
@@ -375,15 +442,33 @@ async fn main() {
     // formats). The default `~/.config/dalfox/config.toml` is all-commented, so
     // this is silent unless the operator set a real value.
     if let Ok(lr) = config_load.as_mut() {
+        let invalid_values = lr.config.normalize_and_validate();
         for key in &lr.unknown_keys {
-            print_config_diagnostic(format_args!(
-                "Warning: config {}: unknown key `{key}` ignored",
-                lr.path.display()
-            ));
+            let suffix = if cli.strict_config { "" } else { " ignored" };
+            diagnostics::write(
+                config_issue_level,
+                error_codes::CONFIG_UNKNOWN_KEY,
+                &format!("config {}: unknown key `{key}`{suffix}", lr.path.display()),
+            );
         }
-        for warning in lr.config.normalize_and_validate() {
-            print_config_diagnostic(format_args!("Warning: {warning}"));
+        for warning in &invalid_values {
+            let message = if cli.strict_config {
+                warning.strip_suffix("; ignoring").unwrap_or(warning)
+            } else {
+                warning
+            };
+            diagnostics::write(
+                config_issue_level,
+                error_codes::CONFIG_INVALID_VALUE,
+                message,
+            );
         }
+        if cli.strict_config && (!lr.unknown_keys.is_empty() || !invalid_values.is_empty()) {
+            exit_daemon(ScanOutcome::Error);
+        }
+    }
+    if cli.strict_config && print_generated_artifact(cli.command.as_ref()) {
+        return;
     }
 
     let loaded_config = config_load.as_ref().ok().map(|r| &r.config);

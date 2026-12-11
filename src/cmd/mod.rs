@@ -6,6 +6,13 @@ pub mod scan;
 /// These codes appear in JSON output (`error.code`, `target_summary.error_code`,
 /// `error_message`) and should be used consistently across all interfaces.
 pub mod error_codes {
+    // CLI startup diagnostics, emitted before there is a scan or daemon job.
+    pub const CLI_ARGUMENT_ERROR: &str = "CLI_ARGUMENT_ERROR";
+    pub const CONFIG_LOAD_FAILED: &str = "CONFIG_LOAD_FAILED";
+    pub const CONFIG_CREATED: &str = "CONFIG_CREATED";
+    pub const CONFIG_UNKNOWN_KEY: &str = "CONFIG_UNKNOWN_KEY";
+    pub const CONFIG_INVALID_VALUE: &str = "CONFIG_INVALID_VALUE";
+
     // Input validation
     pub(crate) const NO_TARGETS: &str = "NO_TARGETS";
     pub(crate) const NO_FILE: &str = "NO_FILE";
@@ -77,6 +84,11 @@ mod tests {
     /// rather than a silent break.
     #[test]
     fn error_code_constants_have_stable_string_values() {
+        assert_eq!(error_codes::CLI_ARGUMENT_ERROR, "CLI_ARGUMENT_ERROR");
+        assert_eq!(error_codes::CONFIG_LOAD_FAILED, "CONFIG_LOAD_FAILED");
+        assert_eq!(error_codes::CONFIG_CREATED, "CONFIG_CREATED");
+        assert_eq!(error_codes::CONFIG_UNKNOWN_KEY, "CONFIG_UNKNOWN_KEY");
+        assert_eq!(error_codes::CONFIG_INVALID_VALUE, "CONFIG_INVALID_VALUE");
         assert_eq!(error_codes::NO_TARGETS, "NO_TARGETS");
         assert_eq!(error_codes::NO_FILE, "NO_FILE");
         assert_eq!(error_codes::INVALID_INPUT_TYPE, "INVALID_INPUT_TYPE");

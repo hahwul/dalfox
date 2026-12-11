@@ -868,11 +868,6 @@ pub fn load_or_init() -> Result<LoadResult, Box<dyn std::error::Error>> {
 /// and reported as `created`. An existing file is parsed in the format its
 /// extension names first, then the other one.
 pub fn load_path(p: &Path) -> Result<LoadResult, Box<dyn std::error::Error>> {
-    let is_json = p
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-    let path = p.to_path_buf();
     let creation_error =
         |error: io::Error| io::Error::new(error.kind(), format!("could not be created: {error}"));
     // A dangling symlink is an existing config entry. Read it as such so
@@ -886,6 +881,7 @@ pub fn load_path(p: &Path) -> Result<LoadResult, Box<dyn std::error::Error>> {
         Err(error) => return Err(error.into()),
     };
     if missing {
+        let is_json = has_json_extension(p);
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent).map_err(creation_error)?;
         }
@@ -902,19 +898,30 @@ pub fn load_path(p: &Path) -> Result<LoadResult, Box<dyn std::error::Error>> {
         if write_new_config(p, template.as_bytes()).map_err(creation_error)? {
             return Ok(LoadResult {
                 config,
-                path,
+                path: p.to_path_buf(),
                 created: true,
                 unknown_keys: Vec::new(),
             });
         }
     }
+    load_existing_path(p)
+}
+
+fn has_json_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+}
+
+/// Load an explicit configuration without creating missing files or directories.
+pub fn load_existing_path(p: &Path) -> Result<LoadResult, Box<dyn std::error::Error>> {
     // Bound the read so `--config /dev/zero` (or any other non-regular file
     // that streams forever) can't hang dalfox indefinitely.
     let content = crate::utils::fs::read_bounded(p, MAX_CONFIG_BYTES, "config file")?;
-    let (config, unknown_keys) = parse_config(&content, is_json)?;
+    let (config, unknown_keys) = parse_config(&content, has_json_extension(p))?;
     Ok(LoadResult {
         config,
-        path,
+        path: p.to_path_buf(),
         created: false,
         unknown_keys,
     })

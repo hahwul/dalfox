@@ -1,6 +1,6 @@
 # CLI Reference (dalfox scan)
 
-All flags are defined in `src/cmd/scan/args.rs:ScanArgs`. Defaults are centralized in the same file (`DEFAULT_*` constants).
+Scan-specific flags and their `DEFAULT_*` constants are defined in `src/cmd/scan/args.rs:ScanArgs`. The global `--strict-config` and `--json-diagnostics` flags control config validation and stderr diagnostics. See [`config.md`](config.md) for the startup behavior.
 
 ## Input
 
