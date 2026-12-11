@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+  "skills": [
+    {
+      "name": "dalfox",
+      "type": "skill-md",
+      "description": "Interpret an existing Dalfox v3 security report, check its coverage and baseline status, or diagnose local Dalfox CLI configuration errors.",
+      "url": "/.well-known/agent-skills/dalfox/SKILL.md",
+      "digest": "sha256:f0322ff3746d1d4aa6b6edf00192bcebf8a458d797d716806b02bc79730541bd"
+    }
+  ]
+}
