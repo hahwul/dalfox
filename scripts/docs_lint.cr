@@ -17,8 +17,8 @@
 #                 and ordered — a moved marker silently breaks its generator
 #                 (scripts/xssmaze_score.cr:419-431 aborts or writes nowhere)
 #   skill-digest  the recorded `sha256:` in the agent-skills discovery document
-#                 still matches the SKILL.md it points at, and the published
-#                 copy still matches the repo-root `skills/` original
+#                 still matches the SKILL.md it points at, whose relative
+#                 reference files must also be published
 #   agents-paths  every repo-rooted path cited by an AGENTS.md still exists
 #
 # Site conventions this encodes, from docs/config.toml + docs/AGENTS.md:
@@ -52,8 +52,7 @@ CHECKS = %w[ko-siblings frontmatter links assets inline-script markers skill-dig
 # Agent-facing prose that cites repo paths, read directly rather than through
 # the `Page` model (none of it lives under `docs/content`). The skill bundle is
 # in here because AGENTS.md calls it "a fourth interface alongside CLI / server
-# / MCP" and it rots the same way — `skill-digest` only hashes SKILL.md, so
-# nothing else looks at `references/`.
+# / MCP" and it rots the same way as the public references.
 AGENT_GUIDES = ["AGENTS.md", File.join(DOCS_DIR, "AGENTS.md")] +
                Dir.glob(File.join(SKILLS_DIR, "**", "*.md")).sort
 
@@ -575,18 +574,13 @@ if run?("skill-digest")
           end
         end
 
-        # The published copy under docs/static is a hand-maintained duplicate
-        # of the repo-root bundle. Drift there is the same trap one level up.
-        origin = File.join(SKILLS_DIR, url.lstrip('/').sub(/^\.well-known\/agent-skills\//, ""))
-        if File.exists?(origin)
-          if File.read(origin) == File.read(target)
-            report.pass("#{name}: published copy matches #{origin}")
+        references = File.read(target).scan(/\breferences\/[a-zA-Z0-9\/_-]+\.md\b/).map(&.[0]).uniq
+        references.each do |reference|
+          if File.file?(File.join(File.dirname(target), reference))
+            report.pass("#{name}: published reference #{reference} exists")
           else
-            report.fail("#{name}: published copy matches #{origin}",
-              "#{target} and #{origin} differ")
+            report.fail("#{name}: published reference #{reference} exists", "#{url} points to a missing reference")
           end
-        else
-          report.skip("#{name}: published copy matches its source", "no #{origin}")
         end
       end
     rescue ex

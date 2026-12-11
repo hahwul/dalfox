@@ -9,6 +9,8 @@ Dalfox ships a **SKILL.md** that teaches any skill-aware agent how to drive Dalf
 
 The file lives at [`skills/dalfox/SKILL.md`](https://github.com/hahwul/dalfox/blob/main/skills/dalfox/SKILL.md) in the repository, so once you've cloned Dalfox you already have it locally. It is a bundle, not a single file: `SKILL.md` holds the workflows and points the agent at a `references/` directory for lookup material: `cli.md` (flags and safe combinations), `mcp.md` (the six tool schemas and validation rules), `results.md` (finding axes, output formats, error and exit codes), `config.md`, `server-and-payload.md`, `advanced.md` (WAF, mining, raw-http/HAR recipes), and an `INDEX.md` map.
 
+The website's `/.well-known/agent-skills/index.json` discovers a skill for reviewing existing reports and diagnosing local configuration errors. Its report interpretation reference is available alongside its `SKILL.md`.
+
 ## Install with `npx skills`
 
 The easiest way is the [open agent-skills CLI](https://github.com/vercel-labs/skills):
@@ -63,7 +65,7 @@ Other clients read from their own skills directory; see your agent's docs for th
 ## What the skill covers
 
 - **Trigger conditions:** fires when the user asks to scan a URL for XSS, enumerate reflected parameters, or mentions "dalfox" explicitly. Skips non-XSS vulnerabilities.
-- **Authorization gate:** unless the target is an obvious test lab, the skill refuses to scan until the user confirms they're authorized to send payloads to it.
+- **Authorization gate:** confirm permission and scope before sending any requests to a target. Preflight and `--dry-run` can send requests and change target state.
 - **Mode detection:** prefers MCP tools when available, falls back to the `dalfox` CLI, and tells the user how to install if neither is present.
 - **MCP playbook:** `preflight_dalfox` → `scan_with_dalfox` → poll `get_results_dalfox` (honoring `suggested_poll_interval_ms`) → `delete_scan_dalfox` only when `settled: true`. After cancellation, retry deletion if the worker is still draining. The bundled `references/mcp.md` lists the validated input bounds (timeout 1–299 s, delay 0–9999 ms, workers 1–500) so the agent doesn't send values Dalfox will reject.
 - **CLI scenarios:** POST bodies, authenticated sessions, proxy-through-Burp, blind XSS (your own callback URL, or a Dalfox-managed OAST session with `--blind-oob`), stored XSS, target lists, captured requests (raw-http / HAR), fast smoke tests, and maximum-coverage runs.

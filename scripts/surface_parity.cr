@@ -87,13 +87,13 @@ CONFIG_KEY_TO_FLAG = {
   "blind_callback_url" => "blind",
 }
 
-# Global flags that exist on every subcommand and deliberately have no config
-# key: they either select the config file itself or are clap built-ins.
-CLI_FLAGS_WITHOUT_CONFIG_KEY = %w[config help version]
+# These global flags control CLI startup or are clap built-ins. They are
+# processed before reading the config file and have no config key.
+CLI_FLAGS_WITHOUT_CONFIG_KEY = %w[config strict-config json-diagnostics help version]
 
 # `dalfox server` flags that are the process-global set rather than part of the
 # server's own documented surface, so the server docs do not repeat them.
-SERVER_GLOBAL_FLAGS = %w[config debug help no-color silence version]
+SERVER_GLOBAL_FLAGS = %w[config debug help json-diagnostics no-color silence strict-config version]
 
 # REST `ScanOptions` field -> MCP `ScanWithDalfoxParams` field, for the options
 # the REST API kept under their v2-era names when MCP was added with the
@@ -548,8 +548,6 @@ index_raw = read(WELLKNOWN_INDEX)
 
 report.check("skills/ SKILL.md exists", SKILL_MD) { !skill_body.empty? }
 report.check("published SKILL.md exists", WELLKNOWN_SKILL_MD) { !published_body.empty? }
-report.check_eq("skills/ SKILL.md == published .well-known copy",
-  Digest::SHA256.hexdigest(skill_body), Digest::SHA256.hexdigest(published_body))
 
 index = begin
   JSON.parse(index_raw)
@@ -570,13 +568,13 @@ if index
     # Crystal's `m` turns on BOTH line-anchored `^` and dot-matches-newline, so
     # the repeated line is spelled `[^\n]*` — with a bare `.` the indented-line
     # repetition swallows the whole document past the `---` terminator.
-    fm = skill_body.match(/^description: >\n((?:[ ]{2}[^\n]*\n)+)/m)
+    fm = published_body.match(/^description: >\n((?:[ ]{2}[^\n]*\n)+)/m)
     if fm
       folded = fm[1].lines.map(&.strip).join(" ").strip
       report.check_eq("index.json description == SKILL.md frontmatter description",
         folded, entry["description"]?.try(&.as_s?) || "")
     else
-      report.fail("SKILL.md frontmatter description parsed", "no folded `description: >` block in #{SKILL_MD}")
+      report.fail("SKILL.md frontmatter description parsed", "no folded `description: >` block in #{WELLKNOWN_SKILL_MD}")
     end
   else
     report.fail("index.json lists the dalfox skill", "no entry with name=dalfox in #{WELLKNOWN_INDEX}")
