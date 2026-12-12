@@ -358,6 +358,61 @@ fn test_validate_jsonp_callback_accepts_and_rejects() {
 }
 
 #[test]
+fn test_response_serialization_failure_returns_private_500() {
+    struct Unencodable;
+    impl Serialize for Unencodable {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("private serializer detail"))
+        }
+    }
+
+    let mut state = make_state(
+        None,
+        Some(vec!["https://ui.example"]),
+        false,
+        true,
+        "callback",
+    );
+    let path = temp_log_path("serialization-error");
+    state.log_file = Some(path.to_string_lossy().into_owned());
+    let headers = header_map(&[("Origin", "https://ui.example")]);
+    for callback in [None, Some("invalid()"), Some("ui.error")] {
+        let mut params = Map::new();
+        if let Some(name) = callback {
+            params.insert("callback".to_string(), name.to_string());
+        }
+        let reply = Reply::new(&state, &headers, &params);
+        let (status, headers, body) = reply.ok(Unencodable);
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(headers["Cache-Control"], "no-store");
+        assert_eq!(headers["X-Content-Type-Options"], "nosniff");
+        assert_eq!(headers["Access-Control-Allow-Origin"], "https://ui.example");
+        let json = if callback == Some("ui.error") {
+            assert_eq!(
+                headers["Content-Type"],
+                "application/javascript; charset=utf-8"
+            );
+            body.strip_prefix("ui.error(")
+                .unwrap()
+                .strip_suffix(");")
+                .unwrap()
+        } else {
+            assert_eq!(headers["Content-Type"], "application/json; charset=utf-8");
+            body.as_str()
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(json).unwrap(),
+            serde_json::json!({"code": 500, "msg": "internal server error"})
+        );
+        assert_eq!(reply.ok("ok").0, StatusCode::OK);
+    }
+    let log = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(path);
+    assert!(log.contains("[ERR]"));
+    assert!(!log.contains("private serializer detail"));
+}
+
+#[test]
 fn test_jsonp_body_escapes_line_and_paragraph_separators() {
     // F4: U+2028 (LINE SEPARATOR) / U+2029 (PARAGRAPH SEPARATOR) in an
     // attacker-influenced finding field must be escaped in the JSONP body, or
@@ -368,8 +423,14 @@ fn test_jsonp_body_escapes_line_and_paragraph_separators() {
         msg: "ok".to_string(),
         data: Some(serde_json::json!({ "evidence": "a\u{2028}b\u{2029}c" })),
     };
-    let (ct, body) = build_response_body(&resp, Some("cb"));
-    assert_eq!(ct, Some("application/javascript; charset=utf-8"));
+    let state = make_state(None, None, false, true, "callback");
+    let headers = HeaderMap::new();
+    let params = Map::from([("callback".to_string(), "cb".to_string())]);
+    let (_, js_headers, body) = make_api_response(&state, &headers, &params, StatusCode::OK, &resp);
+    assert_eq!(
+        js_headers["Content-Type"],
+        "application/javascript; charset=utf-8"
+    );
     assert!(body.starts_with("cb(") && body.ends_with(");"));
     assert!(
         !body.contains('\u{2028}') && !body.contains('\u{2029}'),
@@ -379,8 +440,12 @@ fn test_jsonp_body_escapes_line_and_paragraph_separators() {
 
     // The non-JSONP path is unchanged: plain JSON is a superset and modern
     // parsers accept the raw separators, so they pass through untouched.
-    let (ct2, body2) = build_response_body(&resp, None);
-    assert_eq!(ct2, None);
+    let (_, json_headers, body2) =
+        make_api_response(&state, &headers, &Map::new(), StatusCode::OK, &resp);
+    assert_eq!(
+        json_headers["Content-Type"],
+        "application/json; charset=utf-8"
+    );
     assert!(body2.contains('\u{2028}') && body2.contains('\u{2029}'));
 }
 
@@ -5903,6 +5968,39 @@ async fn test_cross_site_gate_applies_to_every_authenticated_route() {
         .await
         .into_response();
     assert_eq!(health.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn test_health_denials_omit_untrusted_header_values() {
+    let mut state = make_state(None, None, false, false, "callback");
+    let path = temp_log_path("source-denials");
+    state.log_file = Some(path.to_string_lossy().into_owned());
+    for (name, value) in [
+        ("Host", "private-marker.example"),
+        ("Origin", "https://private-marker.example"),
+        ("Sec-Fetch-Site", "private-marker"),
+    ] {
+        let response = health_handler(
+            State(state.clone()),
+            header_map(&[(name, value)]),
+            Query(Map::new()),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = response_body_string(response).await;
+        assert!(body.contains(name));
+        assert!(!body.contains("private-marker"));
+    }
+    let log = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(path);
+    assert!(!log.contains("private-marker"));
+    for name in ["Host", "Origin", "Sec-Fetch-Site"] {
+        assert!(
+            log.lines()
+                .any(|line| line.contains("/health") && line.contains(name))
+        );
+    }
 }
 
 #[tokio::test]

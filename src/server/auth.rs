@@ -88,14 +88,14 @@ pub(crate) fn check_api_key(state: &AppState, headers: &HeaderMap) -> bool {
 pub(crate) enum Denied {
     /// API key missing or wrong.
     Unauthorized,
-    /// A browser issued this request from another site. Carries the signal
-    /// that fired (the `Origin` value, or the `Sec-Fetch-Site` token).
-    CrossSite(String),
+    /// Keep only a fixed reason. The same text goes to the client and the
+    /// operator log, so neither should contain untrusted header values.
+    CrossSite(&'static str),
     /// A present `Host` header did not contain one valid authority.
     MalformedHost,
     /// The `Host` header names something that isn't this server, which is what
-    /// a DNS-rebinding attack looks like. Carries the offending host.
-    UntrustedHost(String),
+    /// a DNS-rebinding attack looks like.
+    UntrustedHost,
 }
 
 impl Denied {
@@ -103,7 +103,7 @@ impl Denied {
         match self {
             Denied::Unauthorized => StatusCode::UNAUTHORIZED,
             Denied::MalformedHost => StatusCode::BAD_REQUEST,
-            Denied::CrossSite(_) | Denied::UntrustedHost(_) => StatusCode::FORBIDDEN,
+            Denied::CrossSite(_) | Denied::UntrustedHost => StatusCode::FORBIDDEN,
         }
     }
 
@@ -121,12 +121,10 @@ impl Denied {
                  rejected. Allow a specific web UI with --allowed-origins.",
                 signal
             ),
-            Denied::UntrustedHost(host) => format!(
-                "refused: request Host '{}' is not this server. This blocks DNS rebinding, \
+            Denied::UntrustedHost => "refused: untrusted Host header. This blocks DNS rebinding, \
                  where a hostname the attacker controls resolves to this machine. Add the \
-                 hostname with --allowed-hosts if you front this server with a proxy.",
-                host
-            ),
+                 hostname with --allowed-hosts if you front this server with a proxy."
+                .to_string(),
         }
     }
 
@@ -148,11 +146,8 @@ impl Denied {
                     route, signal
                 )
             }
-            Denied::UntrustedHost(host) => {
-                format!(
-                    "blocked request to {} with untrusted Host '{}'",
-                    route, host
-                )
+            Denied::UntrustedHost => {
+                format!("blocked request to {} with untrusted Host", route)
             }
         }
     }
@@ -179,12 +174,12 @@ fn check_cross_site(state: &AppState, headers: &HeaderMap) -> Result<(), Denied>
     // `Origin` first: a configured web UI is cross-site by definition, and must
     // keep working even though the fetch-metadata check below would reject it.
     if let Some(origin) =
-        request_origin(headers).map_err(|()| Denied::CrossSite("malformed Origin".to_string()))?
+        request_origin(headers).map_err(|()| Denied::CrossSite("malformed Origin"))?
     {
         return if origin_allowed(state, origin) {
             Ok(())
         } else {
-            Err(Denied::CrossSite(format!("Origin: {}", origin)))
+            Err(Denied::CrossSite("untrusted Origin"))
         };
     }
 
@@ -199,10 +194,10 @@ fn check_cross_site(state: &AppState, headers: &HeaderMap) -> Result<(), Denied>
             .to_str()
             .ok()
             .filter(|_| sites.next().is_none())
-            .ok_or_else(|| Denied::CrossSite("malformed Sec-Fetch-Site".to_string()))?
+            .ok_or(Denied::CrossSite("malformed Sec-Fetch-Site"))?
             .trim();
         if !(site.eq_ignore_ascii_case("same-origin") || site.eq_ignore_ascii_case("none")) {
-            return Err(Denied::CrossSite(format!("Sec-Fetch-Site: {}", site)));
+            return Err(Denied::CrossSite("disallowed Sec-Fetch-Site"));
         }
     }
 
@@ -267,7 +262,7 @@ fn check_host(state: &AppState, headers: &HeaderMap) -> Result<(), Denied> {
     {
         return Ok(());
     }
-    Err(Denied::UntrustedHost(authority.to_string()))
+    Err(Denied::UntrustedHost)
 }
 
 /// Source checks that apply to every route, including the ones that need no
