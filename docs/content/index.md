@@ -14,10 +14,12 @@ template = "landing"
       <p>Run it as a <a href="./getting-started/quick-start/">command</a>, a <a href="./integrations/server/">REST server</a>, or an <a href="./integrations/mcp/">MCP tool</a>. One engine underneath, and every finding graded by the evidence behind it.</p>
     </div>
     <p class="hero-links">
-      <a href="./getting-started/">get started</a><span class="sep">/</span>
-      <a href="https://github.com/hahwul/dalfox" target="_blank" rel="noopener">github</a><span class="sep">/</span>
-      <a href="https://github.com/hahwul/dalfox/releases" target="_blank" rel="noopener">releases</a><span class="sep">/</span>
-      <a href="./reference/cli/">cli reference</a>
+      <a class="hero-start" href="./getting-started/">get started<span aria-hidden="true">→</span></a>
+      <span class="hero-more">
+        <a href="https://github.com/hahwul/dalfox" target="_blank" rel="noopener">github</a><span class="sep">/</span>
+        <a href="https://github.com/hahwul/dalfox/releases" target="_blank" rel="noopener">releases</a><span class="sep">/</span>
+        <a href="./reference/cli/">cli reference</a>
+      </span>
     </p>
   </div>
   <p class="field-stat" data-fox-avoid aria-hidden="true"><b id="fox-count">0</b><span>foxes in the field</span><span class="hint">· click the field to drop an XSS</span></p>

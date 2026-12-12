@@ -11,21 +11,21 @@ Dalfox는 여우와 초승달을 결합한 심볼에 짙은 네이비, 달빛을
 
 문서와 발표 자료에는 워드마크를 사용하세요. 정사각형 공간이거나 크기가 작을 때는 단독 심볼을 사용하세요.
 
-<div style="display:flex; flex-wrap:wrap; gap:1rem; margin:1.5rem 0;">
-  <figure style="flex:1 1 13rem; margin:0; padding:1.25rem; border-radius:0.75rem; background:#f4f1ea; text-align:center;">
-    <a href="../../../images/logo.svg"><img src="../../../images/logo.svg" alt="밝은 배경용 Dalfox 워드마크" width="200" style="max-width:100%; height:auto;"></a>
-    <figcaption style="color:#1d2030;">밝은 배경 · <a href="../../../images/logo.svg" style="color:#30365e;">SVG 다운로드</a></figcaption>
+<div class="brand-marks">
+  <figure>
+    <a href="../../../images/logo.svg"><img src="../../../images/logo.svg" alt="밝은 배경용 Dalfox 워드마크" width="200"></a>
+    <figcaption>밝은 배경<span><a href="../../../images/logo.svg">SVG 다운로드</a></span></figcaption>
   </figure>
-  <figure style="flex:1 1 13rem; margin:0; padding:1.25rem; border-radius:0.75rem; background:#0b0d16; text-align:center;">
-    <a href="../../../images/logo-dark.svg"><img src="../../../images/logo-dark.svg" alt="어두운 배경용 Dalfox 워드마크" width="200" style="max-width:100%; height:auto;"></a>
-    <figcaption style="color:#e9ecf4;">어두운 배경 · <a href="../../../images/logo-dark.svg" style="color:#b1b8f5;">SVG 다운로드</a></figcaption>
+  <figure class="brand-dark">
+    <a href="../../../images/logo-dark.svg"><img src="../../../images/logo-dark.svg" alt="어두운 배경용 Dalfox 워드마크" width="200"></a>
+    <figcaption>어두운 배경<span><a href="../../../images/logo-dark.svg">SVG 다운로드</a></span></figcaption>
   </figure>
-  <figure style="flex:0 1 13rem; max-width:13rem; margin:0; padding:1.25rem; border-radius:0.75rem; background:#f4f1ea; text-align:center;">
-    <div style="display:flex; justify-content:center; gap:0.75rem; margin-bottom:0.75rem;">
-      <a href="../../../images/logo_solo.svg" style="display:block; width:4.5rem; padding:0.25rem; border-radius:0.5rem; background:#f4f1ea;"><img src="../../../images/logo_solo.svg" alt="밝은 배경용 Dalfox 단독 심볼" width="72" style="max-width:100%; height:auto;"></a>
-      <a href="../../../images/logo_solo-dark.svg" style="display:block; width:4.5rem; padding:0.25rem; border-radius:0.5rem; background:#0b0d16;"><img src="../../../images/logo_solo-dark.svg" alt="어두운 배경용 Dalfox 단독 심볼" width="72" style="max-width:100%; height:auto;"></a>
+  <figure>
+    <div class="brand-symbols">
+      <a href="../../../images/logo_solo.svg"><img src="../../../images/logo_solo.svg" alt="밝은 배경용 Dalfox 단독 심볼" width="72"></a>
+      <a href="../../../images/logo_solo-dark.svg"><img src="../../../images/logo_solo-dark.svg" alt="어두운 배경용 Dalfox 단독 심볼" width="72"></a>
     </div>
-    <figcaption style="color:#1d2030;">단독 심볼 · <a href="../../../images/logo_solo.svg" style="color:#30365e;">밝은 SVG</a> · <a href="../../../images/logo_solo-dark.svg" style="color:#30365e;">어두운 SVG</a> · <a href="../../../images/logo_solo.png" style="color:#30365e;">PNG</a> · <a href="../../../images/logo_solo.webp" style="color:#30365e;">WebP</a></figcaption>
+    <figcaption>단독 심볼<span><a href="../../../images/logo_solo.svg">밝은 SVG</a> · <a href="../../../images/logo_solo-dark.svg">어두운 SVG</a> · <a href="../../../images/logo_solo.png">PNG</a> · <a href="../../../images/logo_solo.webp">WebP</a></span></figcaption>
   </figure>
 </div>
 

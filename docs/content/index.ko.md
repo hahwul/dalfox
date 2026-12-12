@@ -14,10 +14,12 @@ template = "landing"
       <p><a href="./getting-started/quick-start/">명령줄</a>, <a href="./integrations/server/">REST 서버</a>, <a href="./integrations/mcp/">MCP 도구</a> 어느 쪽으로 실행해도 같은 엔진이 돌고, 모든 결과에는 근거 등급이 붙습니다.</p>
     </div>
     <p class="hero-links">
-      <a href="./getting-started/">시작하기</a><span class="sep">/</span>
-      <a href="https://github.com/hahwul/dalfox" target="_blank" rel="noopener">github</a><span class="sep">/</span>
-      <a href="https://github.com/hahwul/dalfox/releases" target="_blank" rel="noopener">릴리스</a><span class="sep">/</span>
-      <a href="./reference/cli/">cli 레퍼런스</a>
+      <a class="hero-start" href="./getting-started/">시작하기<span aria-hidden="true">→</span></a>
+      <span class="hero-more">
+        <a href="https://github.com/hahwul/dalfox" target="_blank" rel="noopener">github</a><span class="sep">/</span>
+        <a href="https://github.com/hahwul/dalfox/releases" target="_blank" rel="noopener">릴리스</a><span class="sep">/</span>
+        <a href="./reference/cli/">cli 레퍼런스</a>
+      </span>
     </p>
   </div>
   <p class="field-stat" data-fox-avoid aria-hidden="true"><span>여우</span><b id="fox-count">0</b><span>마리가 들판에</span><span class="hint">· 클릭해서 XSS를 떨어뜨려 보세요</span></p>

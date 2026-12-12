@@ -72,16 +72,25 @@
   var field = document.querySelector('.field');
   if (!field) return;
   var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // On short screens, let readers reach the last link before pinning the field.
+  var overflow = 0, ticking = false, lastP = '';
+  function sizeField() {
+    overflow = Math.max(0, field.offsetHeight - window.innerHeight);
+    field.style.top = -overflow + 'px';
+    if (!reduced) update();
+  }
+  new ResizeObserver(sizeField).observe(field);
+  window.addEventListener('resize', sizeField);
+  sizeField();
   if (reduced) return;
   // is-sinking gates the costly blur filter to the transition itself;
   // is-covered hides the field entirely (no paint, no compositing) and tells
   // fox.js to stop its loop. Writes are skipped when nothing changed, since
   // scroll keeps firing long after the field is gone.
-  var ticking = false, lastP = '';
   function update() {
     ticking = false;
-    var h = field.offsetHeight || 1;
-    var p = Math.min(1, Math.max(0, window.scrollY / (h * 0.85)));
+    var h = field.offsetHeight - overflow || 1;
+    var p = Math.min(1, Math.max(0, (window.scrollY - overflow) / (h * 0.85)));
     var ps = p.toFixed(3);
     if (ps === lastP) return;
     lastP = ps;
@@ -92,8 +101,6 @@
   window.addEventListener('scroll', function () {
     if (!ticking) { ticking = true; requestAnimationFrame(update); }
   }, { passive: true });
-  window.addEventListener('resize', update);
-  update();
 
   if (!('IntersectionObserver' in window)) return;
   var strips = document.querySelectorAll('.strip');

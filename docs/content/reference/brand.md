@@ -11,21 +11,21 @@ Dalfox pairs a fox-and-crescent mark with deep navy, moonlit indigo, and warm fo
 
 Use the full wordmark in documents and presentations. Use the standalone mark when space is square or limited.
 
-<div style="display:flex; flex-wrap:wrap; gap:1rem; margin:1.5rem 0;">
-  <figure style="flex:1 1 13rem; margin:0; padding:1.25rem; border-radius:0.75rem; background:#f4f1ea; text-align:center;">
-    <a href="../../images/logo.svg"><img src="../../images/logo.svg" alt="Dalfox wordmark for light backgrounds" width="200" style="max-width:100%; height:auto;"></a>
-    <figcaption style="color:#1d2030;">Light background · <a href="../../images/logo.svg" style="color:#30365e;">Download SVG</a></figcaption>
+<div class="brand-marks">
+  <figure>
+    <a href="../../images/logo.svg"><img src="../../images/logo.svg" alt="Dalfox wordmark for light backgrounds" width="200"></a>
+    <figcaption>Light background<span><a href="../../images/logo.svg">Download SVG</a></span></figcaption>
   </figure>
-  <figure style="flex:1 1 13rem; margin:0; padding:1.25rem; border-radius:0.75rem; background:#0b0d16; text-align:center;">
-    <a href="../../images/logo-dark.svg"><img src="../../images/logo-dark.svg" alt="Dalfox wordmark for dark backgrounds" width="200" style="max-width:100%; height:auto;"></a>
-    <figcaption style="color:#e9ecf4;">Dark background · <a href="../../images/logo-dark.svg" style="color:#b1b8f5;">Download SVG</a></figcaption>
+  <figure class="brand-dark">
+    <a href="../../images/logo-dark.svg"><img src="../../images/logo-dark.svg" alt="Dalfox wordmark for dark backgrounds" width="200"></a>
+    <figcaption>Dark background<span><a href="../../images/logo-dark.svg">Download SVG</a></span></figcaption>
   </figure>
-  <figure style="flex:0 1 13rem; max-width:13rem; margin:0; padding:1.25rem; border-radius:0.75rem; background:#f4f1ea; text-align:center;">
-    <div style="display:flex; justify-content:center; gap:0.75rem; margin-bottom:0.75rem;">
-      <a href="../../images/logo_solo.svg" style="display:block; width:4.5rem; padding:0.25rem; border-radius:0.5rem; background:#f4f1ea;"><img src="../../images/logo_solo.svg" alt="Standalone Dalfox mark for light backgrounds" width="72" style="max-width:100%; height:auto;"></a>
-      <a href="../../images/logo_solo-dark.svg" style="display:block; width:4.5rem; padding:0.25rem; border-radius:0.5rem; background:#0b0d16;"><img src="../../images/logo_solo-dark.svg" alt="Standalone Dalfox mark for dark backgrounds" width="72" style="max-width:100%; height:auto;"></a>
+  <figure>
+    <div class="brand-symbols">
+      <a href="../../images/logo_solo.svg"><img src="../../images/logo_solo.svg" alt="Standalone Dalfox mark for light backgrounds" width="72"></a>
+      <a href="../../images/logo_solo-dark.svg"><img src="../../images/logo_solo-dark.svg" alt="Standalone Dalfox mark for dark backgrounds" width="72"></a>
     </div>
-    <figcaption style="color:#1d2030;">Standalone mark · <a href="../../images/logo_solo.svg" style="color:#30365e;">Light SVG</a> · <a href="../../images/logo_solo-dark.svg" style="color:#30365e;">Dark SVG</a> · <a href="../../images/logo_solo.png" style="color:#30365e;">PNG</a> · <a href="../../images/logo_solo.webp" style="color:#30365e;">WebP</a></figcaption>
+    <figcaption>Standalone mark<span><a href="../../images/logo_solo.svg">Light SVG</a> · <a href="../../images/logo_solo-dark.svg">Dark SVG</a> · <a href="../../images/logo_solo.png">PNG</a> · <a href="../../images/logo_solo.webp">WebP</a></span></figcaption>
   </figure>
 </div>
 
