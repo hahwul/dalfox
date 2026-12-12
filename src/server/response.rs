@@ -28,11 +28,7 @@ pub(crate) fn validate_jsonp_callback(cb: &str) -> Option<String> {
 /// Build the final HTTP response body, applying JSONP wrapping when a valid callback is present.
 /// Returns `(content_type_override, body_string)`.  When `jsonp_cb` is `Some`, the body is
 /// wrapped as `callback(json);` and the content-type is set to `application/javascript`.
-pub(crate) fn build_response_body<T: Serialize>(
-    resp: &T,
-    jsonp_cb: Option<&str>,
-) -> (Option<&'static str>, String) {
-    let json = serde_json::to_string(resp).expect("serializable response");
+fn build_response_body(json: String, jsonp_cb: Option<&str>) -> (Option<&'static str>, String) {
     match jsonp_cb {
         Some(cb) => {
             // serde_json leaves U+2028 (LINE SEPARATOR) and U+2029 (PARAGRAPH
@@ -69,7 +65,19 @@ pub(crate) fn make_api_response<T: Serialize>(
         .then(|| params.get(&state.callback_param_name))
         .flatten()
         .and_then(|s| validate_jsonp_callback(s));
-    let (ct, body) = build_response_body(resp, cb.as_deref());
+    let (status, json) = match serde_json::to_string(resp) {
+        Ok(json) => (status, json),
+        Err(_) => {
+            // Serializer errors can contain private data. Keep the fallback
+            // independent of serialization and use the usual header/JSONP path.
+            log(state, "ERR", "failed to serialize HTTP response");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"code":500,"msg":"internal server error"}"#.to_owned(),
+            )
+        }
+    };
+    let (ct, body) = build_response_body(json, cb.as_deref());
     // Always set an explicit Content-Type so the body is never served as
     // axum's `String` default of `text/plain; charset=utf-8`:
     // `application/json` for the normal path, `application/javascript` for
