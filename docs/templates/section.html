@@ -11,6 +11,7 @@
           <h1>{{ page.title | e }}</h1>
         </header>
         {{ content }}
+        {% if not page.extra.inline_navigation %}
         <h2 class="section-children-heading">{% if page_language == "ko" %}이 섹션의 문서{% else %}In This Section{% endif %}</h2>
         <ul class="section-list">
         {% for p in section.pages | sort(attribute="weight") %}
@@ -23,6 +24,7 @@
           </li>
         {% endfor %}
         </ul>
+        {% endif %}
         {{ pagination }}
       </article>
       </div>

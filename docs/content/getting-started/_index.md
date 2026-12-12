@@ -2,6 +2,9 @@
 title = "Getting Started"
 description = "Install Dalfox, run your first XSS scan, and learn the core workflow from URL to verified finding."
 weight = 1
+
+[extra]
+inline_navigation = true
 +++
 
 This section takes you from zero to a verified XSS finding in about five minutes.

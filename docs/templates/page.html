@@ -10,6 +10,11 @@
             <p class="article-eyebrow"><a href="{{ base_url }}{% if ko %}/ko{% endif %}/">dalfox</a>{% for a in page.ancestors %} <span class="sep">/</span> <a href="{{ base_url }}{{ a.url }}">{{ a.title | e | lower }}</a>{% endfor %}</p>
             <h1>{{ page.title | e }}</h1>
           </header>
+          {% if page.toc and toc %}
+          <details class="mobile-toc">
+            <summary>{% if ko %}이 페이지의 목차{% else %}On this page{% endif %}</summary>
+          </details>
+          {% endif %}
           {{ content }}
         </article>
         {% if page.toc and toc %}

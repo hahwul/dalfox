@@ -7,13 +7,3 @@ weight = 2
 The guide explains how Dalfox works: how it discovers parameters, which payloads run where, how Stored XSS detection works, how to handle WAFs, and what each finding proves.
 
 Each page is self-contained. Read them in order the first time, then come back as reference.
-
-## Topics
-
-- **[Scanning Modes](./scanning-modes/):** Single URL, file batch, pipe, raw HTTP, HAR, OpenAPI / Postman, stored and blind XSS, server, and MCP.
-- **[Parameters &amp; Discovery](./parameters/):** How Dalfox finds inputs, prunes false positives, and mines wordlists.
-- **[Payloads &amp; Encoding](./payloads/):** Built-in payload families, encoders, and custom wordlists.
-- **[WAF Bypass](./waf-bypass/):** Fingerprinting WAFs and applying evasive mutations.
-- **[Stored XSS](./stored-xss/):** Inject on one URL, verify on another.
-- **[Output &amp; Reports](./output/):** Plain, JSON, JSONL, Markdown, SARIF, TOML.
-- **[Detection Model](./detection-model/):** What `V` / `R` / `A` / `I` mean, how each finding was produced, and what the evidence proves.

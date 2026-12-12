@@ -2,6 +2,9 @@
 title = "시작하기"
 description = "Dalfox를 설치하고 첫 XSS 스캔을 실행해 URL부터 검증된 탐지 결과까지 기본 흐름을 익힙니다."
 weight = 1
+
+[extra]
+inline_navigation = true
 +++
 
 이 장은 아무것도 없는 상태에서 검증된 XSS 취약점을 찾기까지, 5분 남짓한 과정을 안내합니다.

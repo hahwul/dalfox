@@ -48,48 +48,71 @@
     });
   }
 
-  // --- Search overlay wiring (handlers live in search.js) ---
-  var overlay = document.getElementById('searchOverlay');
-  var trigger = document.querySelector('.search-trigger');
-  if (trigger && overlay) {
-    trigger.addEventListener('click', function () {
-      if (window.openSearch) window.openSearch();
-    });
-  }
-  if (overlay) {
-    overlay.addEventListener('click', function (e) {
-      if (e.target === overlay && window.closeSearch) window.closeSearch();
-    });
-    var escKbd = overlay.querySelector('.search-input-wrap kbd');
-    if (escKbd) {
-      escKbd.addEventListener('click', function () {
-        if (window.closeSearch) window.closeSearch();
-      });
-    }
-  }
-
-  // --- Sidebar collapse / expand (desktop docs layout) ---
-  // The initial state is applied pre-paint by js/boot.js; here we just
-  // wire the toggle buttons and persist the choice.
+  // Only desktop uses the saved collapse preference. A closed drawer must
+  // also leave the tab order, even though it remains mounted off screen.
+  var sidebar = document.querySelector('.docs-sidebar');
+  var hamburger = document.querySelector('.hamburger');
+  var siteOverlay = document.querySelector('.site-overlay');
   var collapseBtn = document.getElementById('sidebar-collapse');
   var expandBtn = document.getElementById('sidebar-expand');
-  function setSidebarCollapsed(collapsed) {
-    document.documentElement.classList.toggle('sidebar-collapsed', collapsed);
-    try {
-      localStorage.setItem('dalfox-sidebar-collapsed', collapsed ? '1' : '0');
-    } catch (e) {}
-    if (collapseBtn) collapseBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-    if (expandBtn) expandBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-  }
-  if (collapseBtn) {
-    collapseBtn.addEventListener('click', function () {
-      setSidebarCollapsed(true);
+  if (sidebar && hamburger && siteOverlay) {
+    var mobile = window.matchMedia('(max-width: 900px)');
+    var root = document.documentElement;
+
+    var current = sidebar.querySelector('[aria-current="page"]');
+    function revealCurrent() {
+      if (current && !sidebar.inert) current.scrollIntoView({ block: 'nearest' });
+    }
+
+    function syncSidebar(open) {
+      var drawer = mobile.matches && open;
+      var visible = mobile.matches ? drawer : !root.classList.contains('sidebar-collapsed');
+      sidebar.inert = !visible;
+      sidebar.classList.toggle('open', drawer);
+      siteOverlay.classList.toggle('active', drawer);
+      hamburger.setAttribute('aria-expanded', String(drawer));
+      collapseBtn.setAttribute('aria-expanded', String(visible));
+      expandBtn.setAttribute('aria-expanded', String(visible));
+      document.querySelectorAll('.docs-main, .site-footer, .header-right, .header-logo, .skip-link').forEach(function (el) {
+        el.inert = drawer;
+      });
+
+      revealCurrent();
+      if (drawer) (current || sidebar.querySelector('a')).focus({ preventScroll: true });
+    }
+
+    function setCollapsed(collapsed) {
+      root.classList.toggle('sidebar-collapsed', collapsed);
+      try {
+        localStorage.setItem('dalfox-sidebar-collapsed', collapsed ? '1' : '0');
+      } catch (e) {}
+      syncSidebar(false);
+      (collapsed ? expandBtn : collapseBtn).focus({ preventScroll: true });
+    }
+
+    function closeDrawer() {
+      syncSidebar(false);
+      hamburger.focus({ preventScroll: true });
+    }
+
+    collapseBtn.addEventListener('click', function () { setCollapsed(true); });
+    expandBtn.addEventListener('click', function () { setCollapsed(false); });
+    hamburger.addEventListener('click', function () {
+      if (sidebar.classList.contains('open')) closeDrawer();
+      else syncSidebar(true);
     });
-  }
-  if (expandBtn) {
-    expandBtn.addEventListener('click', function () {
-      setSidebarCollapsed(false);
+    siteOverlay.addEventListener('click', closeDrawer);
+    sidebar.addEventListener('click', function (e) {
+      if (mobile.matches && e.target.closest('a')) closeDrawer();
     });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && sidebar.classList.contains('open') && !document.querySelector('dialog[open]')) {
+        closeDrawer();
+      }
+    });
+    mobile.addEventListener('change', function () { syncSidebar(false); });
+    syncSidebar(false);
+    new ResizeObserver(revealCurrent).observe(sidebar.querySelector('.sidebar-nav'));
   }
 
   // --- Code blocks: language bar + copy (docs articles only) ---
@@ -97,7 +120,13 @@
   document.querySelectorAll('.docs-article pre > code').forEach(function (code) {
     var pre = code.parentNode;
     var m = /language-([\w+-]+)/.exec(code.className);
-    pre.setAttribute('data-lang', m ? m[1] : 'text');
+    var block = document.createElement('div');
+    block.className = 'code-block';
+    var bar = document.createElement('div');
+    bar.className = 'code-toolbar';
+    bar.textContent = m ? m[1] : 'text';
+    pre.parentNode.insertBefore(block, pre);
+    block.append(bar, pre);
     if (!navigator.clipboard) return;
     var btn = document.createElement('button');
     btn.type = 'button';
@@ -113,7 +142,7 @@
         }, 1500);
       });
     });
-    pre.appendChild(btn);
+    bar.appendChild(btn);
   });
 
   // --- Tables scroll inside a wrapper instead of shrinking the table box ---
@@ -131,46 +160,16 @@
   if (pager && cur !== -1) {
     function cell(a, cls, label) {
       if (!a) return '<span class="docs-pager-empty"></span>';
+      var title = a.textContent.trim();
+      if (a.parentElement === a.closest('ul').firstElementChild) {
+        title = a.closest('.sidebar-section').querySelector('.sidebar-title').textContent.trim() + ' ' + title;
+      }
       return '<a class="' + cls + '" href="' + a.getAttribute('href') + '">' +
         '<span class="docs-pager-label">' + label + '</span>' +
-        '<span class="docs-pager-title">' + a.textContent.trim() + '</span></a>';
+        '<span class="docs-pager-title">' + title + '</span></a>';
     }
     pager.innerHTML = cell(sideLinks[cur - 1], 'is-prev', pager.getAttribute('data-prev')) +
       cell(sideLinks[cur + 1], 'is-next', pager.getAttribute('data-next'));
     pager.hidden = false;
-  }
-
-  // --- Mobile hamburger menu (docs layout only) ---
-  var hamburger = document.querySelector('.hamburger');
-  var sidebar = document.querySelector('.docs-sidebar');
-  var siteOverlay = document.querySelector('.site-overlay');
-
-  if (hamburger && sidebar && siteOverlay) {
-    function setExpanded(expanded) {
-      hamburger.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-      sidebar.classList.toggle('open', expanded);
-      siteOverlay.classList.toggle('active', expanded);
-    }
-
-    hamburger.addEventListener('click', function (e) {
-      e.preventDefault();
-      setExpanded(!sidebar.classList.contains('open'));
-    });
-
-    siteOverlay.addEventListener('click', function () {
-      setExpanded(false);
-    });
-
-    sidebar.querySelectorAll('a').forEach(function (link) {
-      link.addEventListener('click', function () {
-        setExpanded(false);
-      });
-    });
-
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && sidebar.classList.contains('open')) {
-        setExpanded(false);
-      }
-    });
   }
 })();

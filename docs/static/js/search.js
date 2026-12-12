@@ -27,31 +27,28 @@
       .catch(function () { searchData = []; cb([]); });
   }
 
-  window.openSearch = function () {
-    overlay.classList.add('active');
+  function openSearch() {
     input.value = '';
     resultsEl.innerHTML = '';
     activeIndex = -1;
-    input.focus();
+    overlay.showModal();
     loadSearchData(function () {});
-  };
+  }
 
-  window.closeSearch = function () {
-    overlay.classList.remove('active');
-    activeIndex = -1;
-  };
+  var trigger = document.querySelector('.search-trigger');
+  if (trigger) trigger.addEventListener('click', openSearch);
+  overlay.querySelector('.search-close').addEventListener('click', function () {
+    overlay.close();
+  });
+  overlay.addEventListener('click', function (e) {
+    if (e.target === overlay) overlay.close();
+  });
 
   document.addEventListener('keydown', function (e) {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      if (overlay.classList.contains('active')) {
-        closeSearch();
-      } else {
-        openSearch();
-      }
-    }
-    if (e.key === 'Escape' && overlay.classList.contains('active')) {
-      closeSearch();
+      if (overlay.open) overlay.close();
+      else openSearch();
     }
   });
 
@@ -140,13 +137,14 @@
     input.addEventListener('keydown', function (e) {
       var items = resultsEl.querySelectorAll('.search-result-item');
       var count = items.length;
+      if (!count || e.isComposing) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         activeIndex = (activeIndex + 1) % count;
         updateActive();
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        activeIndex = (activeIndex - 1 + count) % count;
+        activeIndex = activeIndex <= 0 ? count - 1 : activeIndex - 1;
         updateActive();
       } else if (e.key === 'Enter') {
         e.preventDefault();

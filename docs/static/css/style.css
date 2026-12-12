@@ -17,7 +17,7 @@
     --bg-code: #0a0c14;
     --fg: #e9ecf4;
     --fg-2: #a7afc6;
-    --fg-3: #6e7791;
+    --fg-3: #8b94ad;
     --line: rgba(233, 236, 244, 0.09);
     --line-2: rgba(233, 236, 244, 0.16);
     --accent: #8f99ef;        /* brand navy #30365e lifted to moonlight */
@@ -77,7 +77,7 @@ html[data-theme="light"] {
     --bg-code: #14172a;
     --fg: #1d2030;
     --fg-2: #4e546b;
-    --fg-3: #80869c;
+    --fg-3: #62697f;
     --line: rgba(29, 32, 48, 0.1);
     --line-2: rgba(29, 32, 48, 0.18);
     --accent: #30365e;
@@ -501,6 +501,10 @@ a.lang-switch-item:hover {
     line-height: 1.08;
     letter-spacing: -0.028em;
     text-wrap: balance;
+}
+html:lang(ko) :is(.hero-title, .hero-prose, .docs-article p, .docs-article h1, .section-list-desc) {
+    word-break: keep-all;
+    overflow-wrap: anywhere;
 }
 .hero-title .ember {
     color: var(--fox2-body);
@@ -1410,16 +1414,22 @@ body:has(.docs-sidebar) .site-footer {
     font-size: var(--mono-s);
 }
 
+.mobile-toc {
+    display: none;
+}
+
 /* Collapsed sidebar */
-html.sidebar-collapsed .docs-sidebar {
-    transform: translateX(-100%);
-}
-html.sidebar-collapsed .docs-main,
-html.sidebar-collapsed body:has(.docs-sidebar) .site-footer {
-    margin-left: 0;
-}
-html.sidebar-collapsed .sidebar-expand-btn {
-    display: inline-flex;
+@media (width > 900px) {
+    html.sidebar-collapsed .docs-sidebar {
+        transform: translateX(-100%);
+    }
+    html.sidebar-collapsed .docs-main,
+    html.sidebar-collapsed body:has(.docs-sidebar) .site-footer {
+        margin-left: 0;
+    }
+    html.sidebar-collapsed .sidebar-expand-btn {
+        display: inline-flex;
+    }
 }
 
 
@@ -1482,7 +1492,8 @@ html.sidebar-collapsed .sidebar-expand-btn {
     line-height: 1.1;
     text-wrap: balance;
 }
-.docs-article .article-head + p {
+.docs-article .article-head + p,
+.docs-article .mobile-toc + p {
     font-size: 1.08rem;
     line-height: 1.7;
     color: var(--fg-2);
@@ -1611,28 +1622,32 @@ html.sidebar-collapsed .sidebar-expand-btn {
     line-height: 1.6;
     font-size: 0.82rem;
 }
-/* ui.js sets data-lang and adds the copy button: one quiet mono row in the
-   top-right corner. Without JS the block is a plain pre. */
-.docs-article pre[data-lang]::before {
-    content: attr(data-lang);
-    position: absolute;
-    top: 0.55rem;
-    right: 3.4rem;
+/* Keep controls outside the horizontal scroll area. */
+.code-block {
+    margin: 1.25rem 0;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--bg-code);
+}
+.code-block pre {
+    margin: 0;
+    padding-top: 0.35rem;
+    border: 0;
+}
+.code-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 2.25rem;
+    padding: 0.25rem 0.55rem 0 1.1rem;
     font-family: var(--font-mono);
     font-size: var(--mono-xs);
-    letter-spacing: 0.04em;
-    color: #4f5873;
-    pointer-events: none;
+    color: #a7afc6;
 }
 .code-copy {
-    position: absolute;
-    top: 0.3rem;
-    right: 0.45rem;
-    padding: 0.2rem 0.5rem;
+    padding: 0.3rem 0.55rem;
     border-radius: 4px;
-    font-family: var(--font-mono);
-    font-size: var(--mono-xs);
-    color: #6e7791;
+    color: #cfd5e6;
     transition: color 0.15s, background-color 0.15s;
 }
 .code-copy:hover {
@@ -1640,7 +1655,7 @@ html.sidebar-collapsed .sidebar-expand-btn {
     background: rgba(143, 153, 239, 0.14);
 }
 .code-copy.copied {
-    color: var(--ok);
+    color: #67c9a2;
 }
 .docs-article pre code {
     font-size: inherit;
@@ -1657,6 +1672,13 @@ html.sidebar-collapsed .sidebar-expand-btn {
 .table-wrap {
     margin: 1.25rem 0;
     overflow-x: auto;
+    /* Scrolling covers hide each edge shadow when that edge is reached. */
+    background:
+        linear-gradient(to right, var(--bg) 45%, transparent) left / 36px 100% local,
+        linear-gradient(to left, var(--bg) 45%, transparent) right / 36px 100% local,
+        linear-gradient(to right, var(--line-2), transparent) left / 14px 100% scroll,
+        linear-gradient(to left, var(--line-2), transparent) right / 14px 100% scroll;
+    background-repeat: no-repeat;
 }
 .docs-article table {
     width: 100%;
@@ -1876,16 +1898,26 @@ html[data-theme="light"] .docs-pager a:hover .docs-pager-title {
 .search-overlay {
     position: fixed;
     inset: 0;
-    z-index: 100;
-    display: none;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    background: transparent;
+    color: var(--fg);
+    border: 0;
     align-items: flex-start;
     justify-content: center;
-    padding: 12vh var(--gutter) 2rem;
+    padding: 12dvh var(--gutter) 2rem;
+}
+.search-overlay::backdrop {
     background: color-mix(in srgb, var(--bg) 70%, transparent);
     -webkit-backdrop-filter: blur(6px);
     backdrop-filter: blur(6px);
 }
-.search-overlay.active {
+html:has(.search-overlay[open], .docs-sidebar.open) {
+    overflow: hidden;
+}
+.search-overlay[open] {
     display: flex;
 }
 .search-modal {
@@ -1906,6 +1938,7 @@ html[data-theme="light"] .docs-pager a:hover .docs-pager-title {
     color: var(--fg-3);
 }
 .search-input-wrap input {
+    min-width: 0;
     flex: 1;
     font: inherit;
     font-size: 1rem;
@@ -1914,11 +1947,20 @@ html[data-theme="light"] .docs-pager a:hover .docs-pager-title {
     border: 0;
     outline: 0;
 }
-.search-input-wrap kbd {
-    cursor: pointer;
+.search-close {
+    flex: none;
+    padding: 0.25rem 0.55rem;
+    font-size: 0.85rem;
+    color: var(--fg-2);
+    border: 1px solid var(--line-2);
+    border-radius: 6px;
+}
+.search-close:hover {
+    color: var(--fg);
+    background: var(--accent-soft);
 }
 .search-results {
-    max-height: 55vh;
+    max-height: 55dvh;
     overflow-y: auto;
 }
 .search-result-item {
@@ -2017,13 +2059,52 @@ html[data-theme="light"] .search-results mark {
     .docs-toc {
         display: none;
     }
+    .mobile-toc:has(.toc-content) {
+        display: block;
+        position: sticky;
+        top: var(--header-h);
+        z-index: 2;
+        margin-bottom: 1.25rem;
+        background: var(--bg);
+        border-block: 1px solid var(--line-2);
+    }
+    .mobile-toc summary {
+        cursor: pointer;
+        padding: 0.65rem 0.25rem;
+        font-size: 0.9rem;
+        font-weight: 600;
+    }
+    .mobile-toc .toc-content {
+        position: absolute;
+        inset: 100% 0 auto;
+        background: var(--bg-elev);
+        max-height: min(55dvh, 26rem);
+        border: 1px solid var(--line-2);
+        border-radius: 0 0 8px 8px;
+        box-shadow: var(--shadow);
+        overscroll-behavior: contain;
+    }
+    .mobile-toc :is(ul, li, li > ul) {
+        margin: 0;
+        padding: 0;
+    }
+    .mobile-toc a:not(.btn) {
+        padding-block: 0.65rem;
+        font-size: 0.9rem;
+        color: var(--fg-2);
+        text-decoration: none;
+    }
+    .mobile-toc a.active {
+        color: var(--fg);
+        background: var(--accent-soft);
+    }
+    .docs-article:has(.mobile-toc) :is(h2, h3, h4) {
+        scroll-margin-top: calc(var(--header-h) + 3.75rem);
+    }
 }
 @media (max-width: 900px) {
-    .hamburger {
+    body:has(.docs-sidebar) .hamburger {
         display: flex;
-    }
-    body.is-landing .hamburger {
-        display: none;
     }
     .site-nav {
         display: none;
@@ -2051,7 +2132,6 @@ html[data-theme="light"] .search-results mark {
     .docs-sidebar.open {
         transform: none;
     }
-    html.sidebar-collapsed .sidebar-expand-btn,
     .sidebar-collapse-btn {
         display: none;
     }
@@ -2091,6 +2171,9 @@ html[data-theme="light"] .search-results mark {
     }
     .header-logo {
         margin-right: 0.4rem;
+    }
+    .search-hint {
+        display: none;
     }
     .hero {
         padding-top: calc(var(--header-h) + 2.5rem);
@@ -2149,6 +2232,7 @@ html[data-theme="light"] .search-results mark {
     .site-header,
     .docs-sidebar,
     .docs-toc,
+    .mobile-toc,
     .site-footer,
     .docs-footer,
     .sidebar-expand-btn {
