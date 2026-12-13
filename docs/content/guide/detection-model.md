@@ -101,7 +101,11 @@ The evidence has to hold in the parser a browser would use for that response, so
 
 The AST pass parses the JavaScript in the response and traces data from a dangerous source (`location.hash`, `location.search`, `document.referrer`, `postMessage`, …) into a dangerous sink (`innerHTML`, `document.write`, `eval`, …) with no sanitizer on the path. It reads each `<script>` block once and reports every flow it finds, so it can name inputs you never passed on the command line, including a URL fragment, which is never sent to the server. `-p` does not narrow the pass over the landing page: `-p` scopes which parameters get *requested*, and that pass reads a response Dalfox already has.
 
-This also explains a result that looks like a gap but isn't. In a pure client-side DOM-XSS, JavaScript writes the payload into the page at runtime, so it never appears in the server's response and the response-parsing methods have nothing to find. On a static page whose only sink is `location.hash → innerHTML`, `--only-poc v` correctly returns nothing. To confirm, open the POC URL in a browser with devtools. Dalfox prints a complete POC URL on every AST finding. On landing-page findings it adds a `[manual POC: …]` setup hint for sources it can't put in a URL (`window.name`, `document.referrer`, cookies, `postMessage`, …).
+Client-side JavaScript can change the DOM after the HTTP response arrives. An AST finding can therefore describe a data flow even if the server never echoed the input. Under the confidence model, a high-confidence AST finding appears as `V` and a low-confidence one as `R`. Neither label establishes what the browser rendered.
+
+To review a finding, read the source and sink in the evidence alongside `confidence_reason`. Check whether the application needs text, HTML or a URL at that point. For a plain text label, set the element's `textContent`. A regression test can pass the literal string `<b>sample</b>` and assert that the label displays it unchanged and has no child elements. If rich HTML is required, use a maintained HTML sanitizer. For a link, validate the parsed URL against the application's allowed schemes and destinations.
+
+Dalfox prints a complete POC URL on every AST finding. On landing-page findings it adds a `[manual POC: …]` setup hint for sources it can't put in a URL (`window.name`, `document.referrer`, cookies, `postMessage`, …).
 
 | Flag | Effect |
 |------|--------|

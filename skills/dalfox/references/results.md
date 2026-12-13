@@ -107,7 +107,13 @@ What reads `confidence`:
   reports `{level, matched}`.
 - **Dedup** ranks duplicate AST findings by type, then severity, then
   confidence (`high` before `low`).
-- **SARIF** carries the grade in `properties`; `level` still follows severity.
+- **SARIF** carries the grade in `properties`. The `level` follows severity.
+  For `detection_method: ast`, read the static analysis summary in `message.text`
+  and the original evidence in `properties.evidence` when present. Optional
+  `properties.dom_xss` groups `source`, `sink`, script-relative `line` and
+  `column`, and `script_url` for external scripts when available. Read the
+  payload from `properties.payload` for every method. A URL alone has no
+  file range, so Dalfox omits `physicalLocation.region`.
 - **Plain** output shows a `Confidence:` line (grade only; the reason is in the
   machine formats).
 
@@ -378,14 +384,13 @@ A `done` scan can still carry `warnings` (a string list, absent when empty; dedu
 1. Lead with count and highest-confidence findings.
 2. For each interesting finding: `type` + `type_description`, `param`, `inject_type`, short evidence, and a POC (ideally `--poc-type curl`).
 3. If many R-only findings on a JSON API, explain that this is expected (no HTML DOM to verify execution).
-4. `A` findings need manual confirmation — open the POC URL in a browser with
-   devtools. A pure client-side DOM-XSS never reaches `V`: the payload is
-   written by JavaScript at runtime, so it is not in the server's response for
-   the response-parsing methods to find. `--only-poc v` returning nothing on
-   such a target is correct behavior, not a miss.
-5. Describe `V` as "dalfox asserts this is exploitable", never as "dalfox saw it
-   execute" — except for `detection_method: "oob"`, where a real browser did
-   fetch the payload.
+4. Report `detection_method: ast` as static evidence across `A`, `V` and `R`.
+   Include the confidence and reason. A legacy `V` can have low confidence,
+   and an AST `R` does not establish that the response echoed input.
+   Markdown's **Static DOM XSS findings** counts are a subset of the total.
+   Flag partial coverage for each target with **Skipped scripts**, even if clean.
+5. A `V` label alone cannot establish browser execution. An `oob` callback
+   records a fetch, while AST evidence describes a JavaScript data flow.
 6. Offer to re-run with `--deep-scan`, specific `--poc-type`, or WAF bypass options if the first pass was noisy or blocked.
 
 CSP grading keeps existing-script JS-context evidence high. CSP meta policies (whose position relative to execution is not established) and unsupported `script-src-attr` / `script-src-elem` overrides conservatively retain high.

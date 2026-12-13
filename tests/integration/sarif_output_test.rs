@@ -1,5 +1,99 @@
 /// Integration test for SARIF output format
 use dalfox::scanning::result::Result as ScanResult;
+use dalfox::scanning::result::{Confidence, FindingType};
+
+#[test]
+fn sarif_dom_xss_evidence_follows_the_ast_method_across_tiers() {
+    let evidence = "https://example.invalid/:3:9 - flow (Source: title, Sink: label)";
+    let mut ast = ScanResult::builder(FindingType::AstDetected)
+        .inject_type("DOM-XSS")
+        .data("https://example.invalid/")
+        .cwe("CWE-79")
+        .severity("Medium")
+        .message_str("Example flow")
+        .evidence(evidence)
+        .build();
+    ast.request = Some("private request".into());
+    ast.response = Some("private response".into());
+    let mut rows = vec![ast.clone()];
+    for (tier, grade, severity) in [
+        (FindingType::Verified, Confidence::High, "High"),
+        (FindingType::Reflected, Confidence::Low, "Info"),
+    ] {
+        let mut row = ast.clone();
+        row.result_type = tier;
+        row.severity = severity.into();
+        row.confidence = Some(grade);
+        row.confidence_reason = "example reason".into();
+        rows.push(row);
+    }
+    let sarif = ScanResult::results_to_sarif(&rows, false, false);
+    assert!(!sarif.contains("private"));
+    let doc: serde_json::Value = serde_json::from_str(&sarif).unwrap();
+    let results = &doc["runs"][0]["results"];
+    for (idx, level) in ["warning", "error", "note"].iter().enumerate() {
+        let row = &results[idx];
+        let text = row["message"]["text"].as_str().unwrap();
+        assert!(text.starts_with("Static DOM XSS analysis (AST)"));
+        assert!(text.contains("did not observe browser execution"));
+        assert!(text.contains("Example flow"));
+        assert!(text.contains(evidence));
+        assert_eq!(row["properties"]["evidence"], evidence);
+        assert_eq!(
+            row["properties"]["dom_xss"],
+            serde_json::json!({
+                "source": "title", "sink": "label", "line": 3, "column": 9,
+            })
+        );
+        assert_eq!(row["level"], *level);
+        assert_eq!(
+            row["partialFingerprints"],
+            results[0]["partialFingerprints"]
+        );
+        assert_eq!(row["ruleId"], "dalfox/cwe-79");
+        assert!(
+            row["locations"][0]["physicalLocation"]
+                .get("region")
+                .is_none()
+        );
+    }
+    for (idx, label) in ["high", "low"].iter().enumerate() {
+        let text = results[idx + 1]["message"]["text"].as_str().unwrap();
+        assert!(text.contains(&format!("{label} confidence (example reason)")));
+    }
+    assert!(
+        !results[0]["message"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("confidence")
+    );
+}
+
+#[test]
+fn sarif_keeps_free_text_and_ignores_ast_like_evidence_from_other_methods() {
+    let ast = ScanResult::builder(FindingType::AstDetected)
+        .evidence("legacy evidence")
+        .build();
+    let other = ScanResult::builder(FindingType::Verified)
+        .inject_type("DOM-XSS")
+        .message_str("Other method")
+        .evidence("page:1:2 - flow (Source: title, Sink: label)")
+        .build();
+    let empty = ScanResult::builder(FindingType::AstDetected).build();
+    let sarif = ScanResult::results_to_sarif(&[ast, other, empty], false, false);
+    let doc: serde_json::Value = serde_json::from_str(&sarif).unwrap();
+    let rows = &doc["runs"][0]["results"];
+    assert_eq!(rows[0]["properties"]["evidence"], "legacy evidence");
+    assert_eq!(
+        rows[1]["message"]["text"],
+        "Other method. Evidence: page:1:2 - flow (Source: title, Sink: label)"
+    );
+    assert!(rows[1]["properties"].get("evidence").is_none());
+    assert!(rows[2]["properties"].get("evidence").is_none());
+    for row in rows.as_array().unwrap() {
+        assert!(row["properties"].get("dom_xss").is_none());
+    }
+}
 
 #[test]
 fn test_sarif_output_basic_structure() {
@@ -213,11 +307,9 @@ fn test_sarif_output_locations() {
         "https://example.com/path?param=value"
     );
 
-    // Verify snippet contains the payload
-    assert_eq!(
-        location["region"]["snippet"]["text"],
-        "<script>alert(1)</script>"
-    );
+    // A snippet without a start line or offset fails the SARIF 2.1.0 schema.
+    assert!(location.get("region").is_none());
+    assert_eq!(result["properties"]["payload"], "<script>alert(1)</script>");
 }
 
 #[test]
