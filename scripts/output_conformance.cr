@@ -33,7 +33,7 @@
 # There is no SARIF JSON schema vendored in this repo (only the hand-written
 # assertions in `tests/integration/sarif_validation_test.rs`), so the SARIF
 # checks below are structural: `version`, `$schema`, `runs[].tool.driver.name`,
-# and per-result `ruleId` + non-empty `locations`.
+# and per-result `ruleId`, payload, non-empty locations and region offsets.
 #
 # Environment:
 #   OUTPUT_CONFORMANCE_PORT     listen port                (default 4806)
@@ -173,8 +173,7 @@ def findings_sarif(text : String) : Array(String)
   JSON.parse(text)["runs"].as_a.flat_map do |run|
     (run["results"]?.try(&.as_a) || [] of JSON::Any).map do |r|
       props = r["properties"]
-      snippet = r["locations"].as_a.first["physicalLocation"]["region"]["snippet"]["text"].as_s
-      sig(props["type"].as_s, props["param"].as_s, snippet)
+      sig(props["type"].as_s, props["param"].as_s, props["payload"].as_s)
     end
   end
 end
@@ -277,8 +276,16 @@ def validate_sarif(text : String) : String
     results = run["results"]?.try(&.as_a?) || return "runs[#{i}].results missing/!array"
     results.each_with_index do |r, j|
       return "runs[#{i}].results[#{j}].ruleId missing" unless r["ruleId"]?.try(&.as_s?)
+      return "runs[#{i}].results[#{j}].properties.payload missing" unless r.dig?("properties", "payload").try(&.as_s?)
       locs = r["locations"]?.try(&.as_a?) || return "runs[#{i}].results[#{j}].locations missing"
       return "runs[#{i}].results[#{j}].locations is empty" if locs.empty?
+      locs.each_with_index do |loc, k|
+        region = loc.dig?("physicalLocation", "region")
+        next unless region
+        unless %w[startLine charOffset byteOffset].any? { |key| region[key]?.try(&.as_i?) }
+          return "runs[#{i}].results[#{j}].locations[#{k}].physicalLocation.region lacks a start line or offset"
+        end
+      end
     end
   end
   ""

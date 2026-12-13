@@ -4,6 +4,7 @@
 //! isolated; the shared model and helpers live in the parent module.
 
 use super::*;
+use std::fmt::Write;
 
 /// Neutralize Markdown syntax in ordinary text that came off the target — a
 /// parameter name (page forms / parameter mining apply no filter), a URL, or
@@ -78,6 +79,79 @@ fn longest_backtick_run(body: &str) -> usize {
     longest
 }
 
+/// A clean target can still have unread scripts. Keep the scan status intact
+/// and show only the reasons recorded for this particular request.
+fn md_ast_skips(skips: &serde_json::Value) -> String {
+    let count = skips["scripts"].as_u64().unwrap_or(0);
+    if count == 0 {
+        return "-".to_string();
+    }
+    let mut note = format!("Partial DOM XSS coverage ({count} skipped");
+    for (key, label) in [
+        ("size", "size"),
+        ("nesting", "nesting"),
+        ("limit", "external script limit"),
+    ] {
+        if let Some(n) = skips["reasons"][key].as_u64().filter(|n| *n > 0) {
+            let _ = write!(note, ", {label} {n}");
+        }
+    }
+    note.push(')');
+    note
+}
+
+/// Count the findings actually displayed, after filtering and deduplication.
+/// The A tier alone misses legacy promotions and both confidence-model tiers.
+fn write_summary(out: &mut String, results: &[Result]) {
+    let (mut verified, mut reflected, mut ast, mut info) = (0usize, 0usize, 0usize, 0usize);
+    let (mut high, mut low, mut ungraded) = (0usize, 0usize, 0usize);
+    let mut v_label = "Vulnerabilities (V)";
+    let mut r_label = "Reflections (R)";
+    for r in results {
+        match r.result_type {
+            FindingType::Verified => verified += 1,
+            FindingType::Reflected => reflected += 1,
+            FindingType::AstDetected => ast += 1,
+            FindingType::Informational => info += 1,
+        }
+        if r.detection_method != FindingMethod::Ast {
+            continue;
+        }
+        // Only use the traditional labels when they describe the whole tier.
+        match r.result_type {
+            FindingType::Verified => v_label = "V tier",
+            FindingType::Reflected => r_label = "R tier",
+            _ => {}
+        }
+        match r.confidence {
+            Some(Confidence::High) => high += 1,
+            Some(Confidence::Low) => low += 1,
+            None => ungraded += 1,
+        }
+    }
+    out.push_str("## Summary\n\n");
+    let _ = writeln!(out, "- **Total Findings**: {}", results.len());
+    let _ = writeln!(out, "- **{v_label}**: {verified}");
+    let _ = writeln!(out, "- **{r_label}**: {reflected}");
+    if ast > 0 {
+        let _ = writeln!(out, "- **AST-detected (A)**: {ast}");
+    }
+    if info > 0 {
+        let _ = writeln!(out, "- **Informational (I)**: {info}");
+    }
+    out.push('\n');
+
+    let total = high + low + ungraded;
+    if total == 0 {
+        return;
+    }
+    out.push_str("### Static DOM XSS findings\n\n");
+    let _ = writeln!(out, "**Included in total**: {total} of {}\n", results.len());
+    out.push_str("Confidence reflects static JavaScript analysis. Dalfox did not observe browser execution.\n\n");
+    out.push_str("| High confidence | Low confidence | Ungraded |\n|---|---|---|\n");
+    let _ = writeln!(out, "| {high} | {low} | {ungraded} |\n");
+}
+
 impl Result {
     /// Serialize a slice of Result into Markdown string.
     ///
@@ -99,7 +173,6 @@ impl Result {
         include_response: bool,
         meta: Option<&ScanMetadata>,
     ) -> String {
-        use std::fmt::Write;
         let mut out = String::with_capacity(results.len() * 512 + 256);
 
         // Add header
@@ -207,8 +280,17 @@ impl Result {
             // Per-target summary table (includes status, findings_count, WAF when present)
             if !m.target_summary.is_empty() {
                 out.push_str("### Target Summary\n\n");
-                out.push_str("| Target | Status | Findings | WAF |\n");
-                out.push_str("|--------|--------|----------|-----|\n");
+                let show_skips = m
+                    .target_summary
+                    .iter()
+                    .any(|t| t.get("ast_skipped").is_some());
+                if show_skips {
+                    out.push_str("| Target | Status | Findings | WAF | Skipped scripts |\n");
+                    out.push_str("|--------|--------|----------|-----|-----------------|\n");
+                } else {
+                    out.push_str("| Target | Status | Findings | WAF |\n");
+                    out.push_str("|--------|--------|----------|-----|\n");
+                }
                 for t in &m.target_summary {
                     let url = t.get("target").and_then(|v| v.as_str()).unwrap_or("?");
                     // Method first: one URL can carry several targets (#1527).
@@ -251,7 +333,7 @@ impl Result {
                     } else {
                         "none".to_string()
                     };
-                    let _ = writeln!(
+                    let _ = write!(
                         out,
                         "| {} | {} | {} | {} |",
                         md_cell(&tgt),
@@ -259,47 +341,29 @@ impl Result {
                         fc,
                         md_cell(&waf_str)
                     );
+                    if show_skips {
+                        let _ = write!(out, " {} |", md_ast_skips(&t["ast_skipped"]));
+                    }
+                    out.push('\n');
                 }
                 out.push('\n');
             }
         }
 
-        // Add summary
-        let v_count = results
-            .iter()
-            .filter(|r| r.result_type == FindingType::Verified)
-            .count();
-        let r_count = results
-            .iter()
-            .filter(|r| r.result_type == FindingType::Reflected)
-            .count();
-        out.push_str("## Summary\n\n");
-        let _ = writeln!(out, "- **Total Findings**: {}", results.len());
-        let _ = writeln!(out, "- **Vulnerabilities (V)**: {}", v_count);
-        let _ = writeln!(out, "- **Reflections (R)**: {}", r_count);
-        // A and I only when present, so Total is the sum of the listed counts
-        // without adding two always-zero lines to a typical report.
-        for (tier, label) in [
-            (FindingType::AstDetected, "AST-detected (A)"),
-            (FindingType::Informational, "Informational (I)"),
-        ] {
-            let n = results.iter().filter(|r| r.result_type == tier).count();
-            if n > 0 {
-                let _ = writeln!(out, "- **{label}**: {n}");
-            }
-        }
-        out.push('\n');
+        write_summary(&mut out, results);
 
         // Add findings table
         if !results.is_empty() {
             out.push_str("## Findings\n\n");
 
             for (idx, result) in results.iter().enumerate() {
+                let is_ast = result.detection_method == FindingMethod::Ast;
                 let _ = write!(
                     out,
                     "### {}. {} - {} ({})\n\n", // double newline intentional
                     idx + 1,
                     match result.result_type {
+                        _ if is_ast => "AST-detected",
                         FindingType::Verified => "Vulnerability",
                         FindingType::AstDetected => "AST-detected",
                         FindingType::Reflected => "Reflection",
@@ -312,11 +376,14 @@ impl Result {
                 out.push_str("| Field | Value |\n");
                 out.push_str("|-------|-------|\n");
                 let _ = writeln!(out, "| **Type** | {} |", result.result_type);
-                let _ = writeln!(
-                    out,
-                    "| **Type Description** | {} |",
-                    md_cell(result.result_type.long_description())
-                );
+                // A mapped R does not imply reflection, and a legacy V can
+                // have low confidence. Describe the actual evidence here.
+                let description = if is_ast {
+                    "Static JavaScript data flow from a source to a sink"
+                } else {
+                    result.result_type.long_description()
+                };
+                let _ = writeln!(out, "| **Type Description** | {} |", md_cell(description));
                 let _ = writeln!(out, "| **Parameter** | {} |", md_code_cell(&result.param));
                 let _ = writeln!(out, "| **Method** | {} |", md_cell(&result.method));
                 let _ = writeln!(

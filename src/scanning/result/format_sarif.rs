@@ -7,6 +7,58 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 
+/// Script offsets belong to the analyzed JavaScript, not to the URL in
+/// physicalLocation. Keep them in properties and preserve the original evidence
+/// even if an older or ambiguous record cannot be split into fields.
+fn dom_xss_evidence(evidence: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+
+    let (position, detail) = evidence.split_once(" - ")?;
+    let (prefix, column) = position.rsplit_once(':')?;
+    let (_, line) = prefix.rsplit_once(':')?;
+    let (detail, script) = match detail.split_once(" [script: ") {
+        Some((detail, suffix)) => {
+            let url = suffix.strip_suffix(']')?;
+            if url.is_empty() || url.contains(char::is_whitespace) {
+                return None;
+            }
+            (detail, Some(url))
+        }
+        None => (detail, None),
+    };
+    let (_, pair) = detail.strip_suffix(')')?.split_once(" (Source: ")?;
+    let (source, sink) = pair.split_once(", Sink: ")?;
+    if source.trim().is_empty()
+        || sink.trim().is_empty()
+        || pair.contains(" (Source: ")
+        || sink.contains(", Sink: ")
+    {
+        return None;
+    }
+    let mut fields = json!({
+        "source": source,
+        "sink": sink,
+        "line": line.parse::<u32>().ok()?,
+        "column": column.parse::<u32>().ok()?,
+    });
+    if let Some(url) = script {
+        fields["script_url"] = json!(url);
+    }
+    Some(fields)
+}
+
+fn ast_summary(result: &Result) -> String {
+    let mut summary = String::from("Static DOM XSS analysis (AST)");
+    if let Some(grade) = result.confidence {
+        summary.push_str(&format!(", {grade} confidence"));
+        if !result.confidence_reason.is_empty() {
+            summary.push_str(&format!(" ({})", result.confidence_reason));
+        }
+    }
+    summary.push_str(". Dalfox did not observe browser execution.");
+    summary
+}
+
 impl Result {
     /// Serialize a slice of Result into SARIF v2.1.0 format string.
     /// SARIF (Static Analysis Results Interchange Format) is a standard format for static analysis tools.
@@ -69,7 +121,14 @@ impl Result {
             .iter()
             .map(|r| {
                 // Build message with additional context
-                let mut message_parts = vec![r.message_str.clone()];
+                let is_ast = r.detection_method == FindingMethod::Ast;
+                let mut message_parts = Vec::new();
+                if is_ast {
+                    message_parts.push(ast_summary(r));
+                }
+                if !is_ast || !r.message_str.is_empty() {
+                    message_parts.push(r.message_str.clone());
+                }
                 if !r.evidence.is_empty() {
                     message_parts.push(format!("Evidence: {}", r.evidence));
                 }
@@ -79,7 +138,7 @@ impl Result {
                 if include_response && r.response.is_some() {
                     message_parts.push("HTTP response included in properties".to_string());
                 }
-                let full_message = message_parts.join(". ");
+                let full_message = message_parts.join(if is_ast { "\n" } else { ". " });
 
                 // Build properties bag
                 let mut properties = json!({
@@ -95,6 +154,12 @@ impl Result {
                 });
                 if !r.location.is_empty() {
                     properties["location"] = json!(r.location);
+                }
+                if is_ast && !r.evidence.is_empty() {
+                    properties["evidence"] = json!(r.evidence);
+                    if let Some(fields) = dom_xss_evidence(&r.evidence) {
+                        properties["dom_xss"] = fields;
+                    }
                 }
                 if let Some(grade) = r.confidence {
                     properties["confidence"] = json!(grade.as_str());
@@ -128,15 +193,12 @@ impl Result {
                     "message": {
                         "text": full_message
                     },
+                    // A SARIF region requires a start line or offset in this
+                    // artifact. We have a URL and a payload, not a file range.
                     "locations": [{
                         "physicalLocation": {
                             "artifactLocation": {
                                 "uri": r.data.clone()
-                            },
-                            "region": {
-                                "snippet": {
-                                    "text": r.payload.clone()
-                                }
                             }
                         }
                     }],
@@ -302,7 +364,33 @@ fn sarif_rule_for_id(id: &str) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::sarif_rule_id;
+    use super::{dom_xss_evidence, sarif_rule_id};
+
+    #[test]
+    fn sarif_ast_evidence_preserves_parentheses_and_script_url() {
+        let evidence = "https://example.invalid:8443/:7:0 - flow (Source: read(title), Sink: render()) [script: https://example.invalid/a.js?v=2]";
+        assert_eq!(
+            dom_xss_evidence(evidence),
+            Some(serde_json::json!({
+                "source": "read(title)", "sink": "render()", "line": 7, "column": 0,
+                "script_url": "https://example.invalid/a.js?v=2",
+            }))
+        );
+    }
+
+    #[test]
+    fn sarif_ast_evidence_rejects_incomplete_or_ambiguous_fields() {
+        for evidence in [
+            "older free text",
+            "page:1:x - flow (Source: name, Sink: render)",
+            "page:1:2 - flow (Source: name, Sink: )",
+            "page:1:2 - flow (Source: name, Sink: x, Sink: y)",
+            "page:1:2 - flow (Source: name, Sink: render) [script: missing-end",
+            "page:1:2 - flow (Source: name, Sink: render) [script: ]",
+        ] {
+            assert_eq!(dom_xss_evidence(evidence), None, "{evidence}");
+        }
+    }
 
     #[test]
     fn sarif_rule_id_empty_falls_back_to_xss() {

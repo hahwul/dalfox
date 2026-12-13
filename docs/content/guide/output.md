@@ -162,6 +162,12 @@ A target whose session died is reported as `"status": "incomplete"` (or `"skippe
 
 In SARIF the envelope is duplicated under `runs[0].properties` and `runs[0].tool.driver.properties` so GitHub code scanning and other consumers keep the context. Each result's `ruleId` is `dalfox/cwe-<n>` (`dalfox/cwe-79` for XSS, `dalfox/cwe-1104` for outdated libraries). Its `level` follows `severity` (High → `error`, Medium → `warning`, Low / Info → `note`), the PoC URL is the location `uri`, and `partialFingerprints["vulnIdentity/v2"]` helps code scanning match a finding across runs using the endpoint, HTTP method, parameter location, and finding fields. The finding fields (`type`, `inject_type`, `param`, `payload`, `severity`, `detection_method`, `confidence`, …) sit under the result's `properties`, and `message.text` carries `message_str` plus the evidence.
 
+For DOM XSS findings with `properties.detection_method` set to `ast`, the first line of `message.text` identifies static analysis and includes the confidence grade and reason when available. This applies across `A`, `V` and `R`. Static analysis alone cannot establish browser execution.
+
+When present, `properties.evidence` preserves the original AST evidence. For recognized records, `properties.dom_xss` contains `source`, `sink`, `line` and `column`, plus `script_url` when the evidence identifies an external script. The coordinates refer to the analyzed JavaScript. They may differ from positions in the target page. Fall back to the original evidence when the structured fields are absent.
+
+Read the payload from `properties.payload` for all SARIF findings. Dalfox omits the former `physicalLocation.region.snippet.text` because SARIF 2.1.0 requires a start line or offset for a region. The target URL remains in `physicalLocation.artifactLocation.uri`.
+
 When upgrading from `vulnIdentity/v1`, SARIF consumers that rely on this fingerprint may treat existing findings as new on the first import.
 
 The catalog message ID is available as `properties.dalfoxMessageId`.
@@ -169,6 +175,10 @@ The catalog message ID is available as `properties.dalfoxMessageId`.
 In TOML it appears as a top-level `[meta]` table (findings under `[[results]]`).
 
 In Markdown it is rendered as tables (`## Scan Metadata` + `### Target Summary`) above the findings summary. Rows that only matter when something happened (failed requests, incomplete, deduplicated targets, baseline, resume, `--min-confidence`) appear only then.
+
+When a target has `ast_skipped`, the **Skipped scripts** column shows its count and reasons. A `clean` row with two skipped scripts means Dalfox found nothing in the material it checked. Those two scripts remain unassessed. A dash means the target has no recorded skips.
+
+**Static DOM XSS findings** breaks down the reported `ast` findings by confidence after filtering and deduplication. The total already includes them. For example, two AST findings can appear as one `V` and one `R` under the confidence model. Both headings say **AST-detected**. Read the confidence reason alongside the evidence. Static analysis alone cannot establish that a browser executed the code.
 
 Plain text output stays findings-only.
 

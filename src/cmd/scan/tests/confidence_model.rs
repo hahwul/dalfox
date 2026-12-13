@@ -107,6 +107,53 @@ fn limit_selection_uses_mapped_tiers_and_ast_method() {
     );
 }
 
+#[tokio::test]
+async fn markdown_ast_summary_uses_reported_findings_after_tier_mapping() {
+    let path = temp_out_path("markdown_ast_summary");
+    let args = ScanArgs {
+        tier_model: Some("confidence".into()),
+        only_poc: vec!["a".into()],
+        format: "markdown".into(),
+        output: Some(path.clone()),
+        ..default_scan_args()
+    };
+    let state = make_scan_state(findings());
+    state.ast_skipped.lock().await.insert(
+        "https://example.com".into(),
+        crate::scanning::ast_integration::AstSkips {
+            nesting: 1,
+            ..Default::default()
+        },
+    );
+    let urls = vec!["https://example.com".to_string()];
+    let (_, delivery) = render_results(
+        &args,
+        &state,
+        &refs(&urls),
+        std::time::Duration::from_millis(7),
+        super::super::output::RequestTally { sent: 5, failed: 0 },
+        false,
+        None,
+    )
+    .await;
+    assert!(!delivery.failed());
+    let md = std::fs::read_to_string(&path).expect("Markdown report");
+    let _ = std::fs::remove_file(path);
+    assert!(
+        md.contains("Partial DOM XSS coverage (1 skipped, nesting 1)"),
+        "{md}"
+    );
+    assert!(md.contains("**Included in total**: 2 of 2"), "{md}");
+    assert!(md.contains("| 1 | 1 | 0 |"), "{md}");
+    assert!(md.contains("**R tier**: 1"), "{md}");
+    assert!(
+        md.contains("| **Type** | V |") && md.contains("| **Type** | R |"),
+        "{md}"
+    );
+    assert_eq!(md.matches(". AST-detected -").count(), 2, "{md}");
+    assert!(!md.contains("payload appears in the response"), "{md}");
+}
+
 #[test]
 fn severity_drives_sarif_and_preserves_info() {
     let mut rows = findings();
