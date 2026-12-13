@@ -115,6 +115,10 @@ pub(crate) static REQUEST_COUNTER_TEST_LOCK: tokio::sync::Mutex<()> =
 pub fn ensure_crypto_provider() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
+        // rustls 0.23.48 deprecates the ring provider because it has no
+        // post-quantum key exchange. aws-lc-rs still fails to link on AUR
+        // and musl (#1061), so ring stays.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
