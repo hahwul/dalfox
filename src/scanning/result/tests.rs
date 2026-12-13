@@ -885,6 +885,59 @@ fn test_results_to_markdown_with_meta_shows_ast_skipped() {
 }
 
 #[test]
+fn markdown_partial_dom_coverage_stays_with_the_affected_target() {
+    let skips = serde_json::json!({
+        "scripts": 6, "reasons": {"size": 2, "nesting": 1, "limit": 3}
+    });
+    let meta = ScanMetadata {
+        ast_skipped: Some(skips.clone()),
+        target_summary: vec![
+            serde_json::json!({"method": "GET", "target": "https://example.com",
+                "status": "clean", "findings_count": 0, "ast_skipped": skips}),
+            serde_json::json!({"method": "POST", "target": "https://example.com",
+                "status": "clean", "findings_count": 0}),
+        ],
+        ..Default::default()
+    };
+    let md = Result::results_to_markdown_with_meta(&[], false, false, Some(&meta));
+    assert!(md.contains("| GET https://example.com | clean | 0 | none | Partial DOM XSS coverage (6 skipped, size 2, nesting 1, external script limit 3) |"), "{md}");
+    assert!(
+        md.contains("| POST https://example.com | clean | 0 | none | - |"),
+        "{md}"
+    );
+    assert!(!md.contains("### Static DOM XSS findings"));
+}
+
+#[test]
+fn markdown_ast_summary_counts_methods_across_tiers_and_keeps_ungraded_separate() {
+    let rows = [
+        Result::builder(FindingType::Verified)
+            .detection_method(FindingMethod::Ast)
+            .confidence(Confidence::Low, "legacy | grade")
+            .build(),
+        Result::builder(FindingType::AstDetected)
+            .confidence(Confidence::High, "test grade")
+            .build(),
+        Result::builder(FindingType::AstDetected).build(),
+        Result::builder(FindingType::Verified)
+            .confidence(Confidence::High, "other method")
+            .build(),
+    ];
+    let md = Result::results_to_markdown(&rows, false, false);
+    assert!(md.contains("**Total Findings**: 4"), "{md}");
+    assert!(md.contains("**AST-detected (A)**: 2"), "{md}");
+    assert!(md.contains("**V tier**: 2"), "{md}");
+    assert!(md.contains("**Included in total**: 3 of 4"), "{md}");
+    assert!(md.contains("| 1 | 1 | 1 |"), "{md}");
+    assert!(md.contains("### 1. AST-detected"), "{md}");
+    assert!(md.contains(r"low (legacy \| grade)"), "{md}");
+    assert!(md.contains("### 4. Vulnerability"), "{md}");
+    assert_eq!(md.matches("dalfox asserts").count(), 1, "{md}");
+    let other = Result::results_to_markdown(&rows[3..], false, false);
+    assert!(!other.contains("### Static DOM XSS findings"));
+}
+
+#[test]
 fn test_results_to_toml_with_meta() {
     let result = Result::builder(FindingType::Verified)
         .inject_type("inHTML")

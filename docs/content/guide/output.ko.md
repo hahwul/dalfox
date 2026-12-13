@@ -159,6 +159,12 @@ JSON, JSONL, SARIF, TOML, Markdown 출력은 모두 같은 스캔 수준 메타�
 
 SARIF에서는 엔벨로프가 `runs[0].properties`와 `runs[0].tool.driver.properties` 두 곳에 실려, GitHub 코드 스캐닝 같은 소비 도구도 컨텍스트를 그대로 받습니다. 각 결과의 `ruleId`는 `dalfox/cwe-<n>`(XSS는 `dalfox/cwe-79`, 오래된 라이브러리는 `dalfox/cwe-1104`)입니다. `level`은 `severity`를 따르고(High → `error`, Medium → `warning`, Low / Info → `note`), PoC URL은 location의 `uri`에 들어갑니다. `partialFingerprints["vulnIdentity/v2"]`는 엔드포인트, HTTP 메서드, 파라미터 위치와 탐지 결과 필드를 사용해 코드 스캐닝이 실행 간에 같은 항목을 식별하도록 돕습니다. 탐지 결과 필드(`type`, `inject_type`, `param`, `payload`, `severity`, `detection_method`, `confidence` 등)는 결과의 `properties` 아래에 있고, `message.text`에는 `message_str`과 근거가 함께 담깁니다.
 
+DOM XSS 정적 분석 결과는 `properties.detection_method`가 `ast`입니다. `A`, `V`, `R` 중 어떤 등급이든 `message.text` 첫 줄에서 정적 분석임을 밝히고, 신뢰도와 판단 이유가 있으면 함께 표시합니다. 이 결과만으로 브라우저에서 코드가 실행됐는지는 알 수 없습니다.
+
+근거가 있으면 `properties.evidence`에 원문을 보존합니다. 형식을 식별할 수 있으면 `properties.dom_xss`에 입력 출처(`source`), 사용 지점(`sink`), 분석한 JavaScript 안의 행과 열(`line`, `column`)을 기록합니다. 외부 스크립트 URL이 근거에 있으면 `script_url`도 포함합니다. 이 좌표를 대상 페이지의 행과 열로 해석하면 안 됩니다. 구조화할 수 없는 근거는 원문으로 확인하세요.
+
+모든 SARIF 결과에서 페이로드는 `properties.payload`로 읽으세요. 이전의 `physicalLocation.region.snippet.text`는 위치 정보가 없어 SARIF 2.1.0 스키마를 충족하지 못하므로 출력에서 제외했습니다. 대상 URL은 계속 `physicalLocation.artifactLocation.uri`에 있습니다.
+
 `vulnIdentity/v1`에서 업그레이드하면 이 지문을 사용하는 SARIF 도구가 첫 가져오기에서 기존 항목을 신규로 표시할 수 있습니다.
 
 카탈로그 메시지 ID는 `properties.dalfoxMessageId`에 들어갑니다.
@@ -166,6 +172,10 @@ SARIF에서는 엔벨로프가 `runs[0].properties`와 `runs[0].tool.driver.prop
 TOML에서는 최상위 `[meta]` 테이블로 나타납니다(탐지 결과는 `[[results]]` 아래).
 
 Markdown에서는 탐지 결과 요약 위에 테이블(`## Scan Metadata` + `### Target Summary`)로 렌더링됩니다. 실패한 요청, incomplete, 중복 제거된 대상, 베이스라인, 재개, `--min-confidence`처럼 무슨 일이 있었을 때만 의미 있는 행은 그때만 나타납니다.
+
+`ast_skipped`가 있는 대상이 있으면 **Skipped scripts** 열에 대상별로 건너뛴 스크립트 수와 이유를 표시합니다. 예를 들어 `clean`인 행에 스크립트 2개를 건너뛰었다고 나오면 검사한 범위에서는 문제가 발견되지 않았고, 그 2개는 아직 평가하지 못했다는 뜻입니다. 대시(`-`)는 해당 대상에 건너뛴 기록이 없다는 뜻입니다.
+
+**Static DOM XSS findings**는 필터링과 중복 제거 후 보고서에 남은 `ast` 결과를 신뢰도별로 보여 줍니다. 전체 건수에 이미 포함된 결과입니다. 예를 들어 신뢰도 모델에서 AST 결과 2건이 `V`와 `R`로 한 건씩 분류되더라도 두 항목의 제목에는 모두 **AST-detected**가 표시됩니다. 정적 분석만으로는 브라우저에서 코드가 실행됐는지 알 수 없으므로 신뢰도 판단 이유와 근거를 함께 확인하세요.
 
 Plain 텍스트 출력은 탐지 결과만 담습니다.
 
