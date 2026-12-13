@@ -54,7 +54,7 @@ toml = "1"
 # panic-free, and enforces a parse budget (alias/anchor expansion, depth, node
 # and scalar-byte caps), so a hostile billion-laughs spec fails fast instead
 # of exhausting memory. Only the deserializer is needed.
-serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "3.0", default-features = false, features = ["deserialize"] }
 axum = "0.8"
 # Already in the tree through axum/reqwest; named here for the server's own
 # accept loop (`server::serve`).
