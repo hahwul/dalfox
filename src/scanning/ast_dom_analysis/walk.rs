@@ -617,19 +617,34 @@ impl<'a> DomXssVisitor<'a> {
                 }
             }
 
-            // Handle array destructuring: const [a, b] = tainted → a, b all tainted
-            if let BindingPattern::ArrayPattern(arr_pat) = &decl.id
-                && self.is_tainted(init)
-            {
-                let source = self.find_source_in_expr(init);
-                for elem in arr_pat.elements.iter().flatten() {
-                    if let BindingPattern::BindingIdentifier(id) = &elem {
+            // A plain array literal has fixed positions. Keep whole-array
+            // taint when the value or binding shape is dynamic.
+            if let BindingPattern::ArrayPattern(arr_pat) = &decl.id {
+                let whole = self.is_tainted(init).then(|| {
+                    self.find_source_in_expr(init)
+                        .unwrap_or_else(|| "unknown source".to_string())
+                });
+                let literal = arr_pat
+                    .elements
+                    .iter()
+                    .all(|elem| {
+                        elem.as_ref()
+                            .is_none_or(|elem| matches!(elem, BindingPattern::BindingIdentifier(_)))
+                    })
+                    .then(|| Self::literal_array_elements(init))
+                    .flatten();
+                for (index, elem) in arr_pat.elements.iter().enumerate() {
+                    if let Some(BindingPattern::BindingIdentifier(id)) = elem {
+                        let source = literal
+                            .and_then(|array| self.literal_array_element_source(array, index))
+                            .unwrap_or_else(|| whole.clone());
+                        let Some(source) = source else {
+                            continue;
+                        };
                         let name = id.name.to_string();
                         self.forget_url_lead(&name);
                         self.taint_var(name.clone());
-                        if let Some(ref src) = source {
-                            self.var_aliases.insert(name, src.clone());
-                        }
+                        self.var_aliases.insert(name, source);
                     }
                 }
             }
@@ -1575,6 +1590,35 @@ impl<'a> DomXssVisitor<'a> {
             fields.insert(key.into_owned(), &property.value);
         }
         Some(fields)
+    }
+
+    /// The positions of an array literal are stable only without spreads or
+    /// holes. A hole may read an inherited numeric property at runtime.
+    pub(super) fn literal_array_elements<'b>(
+        array: &'b Expression<'a>,
+    ) -> Option<&'b ArrayExpression<'a>> {
+        let Expression::ArrayExpression(array) = array.without_parentheses() else {
+            return None;
+        };
+        array
+            .elements
+            .iter()
+            .all(|element| element.as_expression().is_some())
+            .then_some(array)
+    }
+
+    /// `None` means the position cannot be resolved; `Some(None)` is a known
+    /// clean element and `Some(Some(source))` a tainted one.
+    pub(super) fn literal_array_element_source(
+        &self,
+        array: &ArrayExpression<'a>,
+        index: usize,
+    ) -> Option<Option<String>> {
+        let value = array.elements.get(index)?.as_expression()?;
+        Some(self.is_tainted(value).then(|| {
+            self.find_source_in_expr(value)
+                .unwrap_or_else(|| "unknown source".to_string())
+        }))
     }
 
     /// `None` means the property is unresolved. `Some(None)` proves a clean
