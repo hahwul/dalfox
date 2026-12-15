@@ -397,7 +397,20 @@ impl<'a> DomXssVisitor<'a> {
                             .clone()
                             .unwrap_or_else(|| "unknown source".to_string())
                     });
-                let object_path = self.get_expr_string(&assign.right);
+                let literal_fields = object
+                    .properties
+                    .iter()
+                    .all(|property| match property {
+                        AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
+                            p.init.is_none()
+                        }
+                        AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => matches!(
+                            &p.binding,
+                            AssignmentTargetMaybeDefault::AssignmentTargetIdentifier(_)
+                        ),
+                    })
+                    .then(|| Self::literal_object_fields(&assign.right))
+                    .flatten();
                 for property in &object.properties {
                     let (name, key) = match property {
                         AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => (
@@ -423,13 +436,13 @@ impl<'a> DomXssVisitor<'a> {
                         let source = key
                             .as_deref()
                             .and_then(|key| {
-                                self.object_property_source(&assign.right, key).or_else(|| {
-                                    object_path.as_ref().and_then(|path| {
-                                        self.field_taints.get(&format!("{path}.{key}")).cloned()
-                                    })
-                                })
+                                self.destructured_property_source(
+                                    &assign.right,
+                                    key,
+                                    literal_fields.as_ref(),
+                                )
                             })
-                            .or_else(|| whole.clone());
+                            .unwrap_or_else(|| whole.clone());
                         self.rebind_destructured_name(name, source);
                     }
                 }

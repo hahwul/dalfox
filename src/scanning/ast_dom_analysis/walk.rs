@@ -594,11 +594,19 @@ impl<'a> DomXssVisitor<'a> {
                         self.find_source_in_expr(init)
                             .unwrap_or_else(|| "unknown source".to_string())
                     });
+                // Defaults or nested patterns need their own value semantics;
+                // retain the conservative whole-object path for those shapes.
+                let literal_fields = obj_pat
+                    .properties
+                    .iter()
+                    .all(|prop| matches!(&prop.value, BindingPattern::BindingIdentifier(_)))
+                    .then(|| Self::literal_object_fields(init))
+                    .flatten();
                 for prop in &obj_pat.properties {
-                    let own = self
-                        .get_property_key_name(&prop.key)
-                        .and_then(|key| self.object_property_source(init, &key));
-                    if let Some(source) = own.or_else(|| whole.clone()) {
+                    let own = self.get_property_key_name(&prop.key).and_then(|key| {
+                        self.destructured_property_source(init, &key, literal_fields.as_ref())
+                    });
+                    if let Some(source) = own.unwrap_or_else(|| whole.clone()) {
                         self.taint_binding_pattern(&prop.value, &source);
                     }
                 }
@@ -1540,6 +1548,58 @@ impl<'a> DomXssVisitor<'a> {
         };
         let path = format!("{base}.{key}");
         self.is_source(path.as_str()).then_some(path)
+    }
+
+    /// A literal with only ordinary, statically named data properties has a
+    /// known final value for each key. Spreads, accessors, dynamic keys, and
+    /// `__proto__` can change a read at runtime, so keep whole-object taint.
+    pub(super) fn literal_object_fields<'b>(
+        object: &'b Expression<'a>,
+    ) -> Option<HashMap<String, &'b Expression<'a>>> {
+        let Expression::ObjectExpression(object) = object.without_parentheses() else {
+            return None;
+        };
+        let mut fields = HashMap::with_capacity(object.properties.len());
+        for property in &object.properties {
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                return None;
+            };
+            if property.kind != PropertyKind::Init || property.method {
+                return None;
+            }
+            let key = property.key.static_name()?;
+            if key == "__proto__" {
+                return None;
+            }
+            // The last property with a name wins in an object literal.
+            fields.insert(key.into_owned(), &property.value);
+        }
+        Some(fields)
+    }
+
+    /// `None` means the property is unresolved. `Some(None)` proves a clean
+    /// read from a fully known literal; `Some(Some(source))` is a tainted read.
+    pub(super) fn destructured_property_source(
+        &self,
+        object: &Expression<'a>,
+        key: &str,
+        literal_fields: Option<&HashMap<String, &Expression<'a>>>,
+    ) -> Option<Option<String>> {
+        if let Some(source) = self.object_property_source(object, key) {
+            return Some(Some(source));
+        }
+        if let Some(path) = self.get_expr_string(object)
+            && let Some(source) = self.field_taints.get(&format!("{path}.{key}"))
+        {
+            return Some(Some(source.clone()));
+        }
+        let fields = literal_fields?;
+        Some(fields.get(key).and_then(|value| {
+            self.is_tainted(value).then(|| {
+                self.find_source_in_expr(value)
+                    .unwrap_or_else(|| "unknown source".to_string())
+            })
+        }))
     }
 
     pub(super) fn collect_binding_pattern_names(
