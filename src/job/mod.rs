@@ -1437,14 +1437,15 @@ pub(crate) fn scan_list_json(
         if let Some(max_page_bytes) = max_page_bytes {
             // Count the borrowed row before materializing any large strings.
             let mut bytes = JsonByteCount(usize::from(!scans.is_empty()));
-            if serde_json::to_writer(&mut bytes, &row).is_err() {
-                break;
-            }
+            let measured = serde_json::to_writer(&mut bytes, &row).is_ok();
             // A tool/API page must make progress even when one row alone is
             // larger than its budget. The index resource has no offset and
             // keeps its strict byte cap, so only its paged counterparts opt in.
-            if used.saturating_add(bytes.0) > max_page_bytes
-                && (!allow_oversized_first || !scans.is_empty())
+            // Serialization failure also stops the page instead of counting
+            // an unmeasurable row as free.
+            if !measured
+                || (used.saturating_add(bytes.0) > max_page_bytes
+                    && (!allow_oversized_first || !scans.is_empty()))
             {
                 break;
             }
