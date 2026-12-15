@@ -4,6 +4,64 @@ fn found(js: &str) -> Vec<DomXssVulnerability> {
     AstDomAnalyzer::new().analyze(js).expect("parses")
 }
 
+#[test]
+fn destructuring_assignment_tracks_only_tainted_location_properties() {
+    for (js, source) in [
+        (
+            "let hash; ({hash} = location); out.innerHTML = hash;",
+            "location.hash",
+        ),
+        (
+            "let query; ({search: query} = window.location); out.innerHTML = query;",
+            "location.search",
+        ),
+        (
+            "let cookie; ({cookie} = document); out.innerHTML = cookie;",
+            "document.cookie",
+        ),
+        (
+            "document.payload = location.hash; let value; ({payload: value} = document); out.innerHTML = value;",
+            "location.hash",
+        ),
+    ] {
+        assert!(
+            found(js)
+                .iter()
+                .any(|v| v.sink == "innerHTML" && v.source == source),
+            "{js}"
+        );
+    }
+    assert!(found("let origin; ({origin} = location); out.innerHTML = origin;").is_empty());
+}
+
+#[test]
+fn clean_destructuring_assignment_clears_previous_taint() {
+    for js in [
+        "let q = location.hash; ({q} = {q: 'safe'}); out.innerHTML = q;",
+        "let q = location.hash; [q] = ['safe']; out.innerHTML = q;",
+    ] {
+        assert!(found(js).is_empty(), "{js}");
+    }
+    // A conditional clean write does not remove the tainted path.
+    assert!(
+        !found("let q = location.hash; if (ok) ({q} = {q: 'safe'}); out.innerHTML = q;").is_empty()
+    );
+}
+
+#[test]
+fn destructuring_rhs_sink_runs_before_the_binding_is_cleared() {
+    let js = "let q = location.hash; ({q} = (out.innerHTML = q, {q: 'safe'}));";
+    assert!(found(js).iter().any(|v| v.sink == "innerHTML"), "{js}");
+    let js = "let q; ({q} = (q = location.hash, {q})); out.innerHTML = q;";
+    assert!(found(js).iter().any(|v| v.sink == "innerHTML"), "{js}");
+}
+
+#[test]
+fn unknown_destructuring_key_keeps_a_possible_tainted_path() {
+    let js = "let q = location.hash; ({[key]: q} = location); out.innerHTML = q;";
+    assert!(found(js).iter().any(|v| v.sink == "innerHTML"), "{js}");
+}
+
 /// The page-wide id set / markup are shared, not deep-cloned, per analyzer —
 /// a page with N `<script id>` blocks otherwise did O(N²) string clones.
 #[test]

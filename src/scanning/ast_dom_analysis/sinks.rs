@@ -28,6 +28,17 @@ impl<'a> DomXssVisitor<'a> {
             }
             _ => String::new(),
         };
+        // JavaScript evaluates the right-hand side before assigning a
+        // destructured binding. Walk it while the previous bindings are still
+        // available, including sinks in comma expressions and call arguments.
+        let destructuring = matches!(
+            &assign.left,
+            AssignmentTarget::ObjectAssignmentTarget(_)
+                | AssignmentTarget::ArrayAssignmentTarget(_)
+        );
+        if destructuring {
+            self.walk_expression(&assign.right);
+        }
         let (right_tainted, right_source) = self.for_sink(&sink, |v| {
             let tainted = v.is_tainted(&assign.right);
             (
@@ -376,23 +387,82 @@ impl<'a> DomXssVisitor<'a> {
                 // element. The taint is recorded above, so a later real sink
                 // (`a.href = href`) still reports.
             }
-            // `[a, b] = value` / `({ a, b } = value)` rebind each name.
-            target => {
-                let taints = right_tainted && !self.expr_is_location_object(&assign.right);
-                for name in Self::destructured_target_names(target) {
-                    self.forget_url_lead(&name);
-                    if taints {
-                        self.taint_var(name.clone());
-                        if let Some(source) = right_source.clone() {
-                            self.var_aliases.insert(name, source);
+            // Object destructuring reads individual properties. In particular,
+            // `location` itself is not a useful source label: `hash` and
+            // `search` need distinct labels so their PoCs use the right URL part.
+            AssignmentTarget::ObjectAssignmentTarget(object) => {
+                let whole =
+                    (right_tainted && !self.expr_is_location_object(&assign.right)).then(|| {
+                        right_source
+                            .clone()
+                            .unwrap_or_else(|| "unknown source".to_string())
+                    });
+                let object_path = self.get_expr_string(&assign.right);
+                for property in &object.properties {
+                    let (name, key) = match property {
+                        AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => (
+                            Some(p.binding.name.to_string()),
+                            Some(p.binding.name.to_string()),
+                        ),
+                        AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
+                            let name = match &p.binding {
+                                AssignmentTargetMaybeDefault::AssignmentTargetIdentifier(id) => {
+                                    Some(id.name.to_string())
+                                }
+                                _ => None,
+                            };
+                            (name, self.get_property_key_name(&p.name))
                         }
+                    };
+                    if let Some(name) = name {
+                        // A dynamic key might select a source property. Keep
+                        // the old binding when the receiver gives no answer.
+                        if key.is_none() && whole.is_none() {
+                            continue;
+                        }
+                        let source = key
+                            .as_deref()
+                            .and_then(|key| {
+                                self.object_property_source(&assign.right, key).or_else(|| {
+                                    object_path.as_ref().and_then(|path| {
+                                        self.field_taints.get(&format!("{path}.{key}")).cloned()
+                                    })
+                                })
+                            })
+                            .or_else(|| whole.clone());
+                        self.rebind_destructured_name(name, source);
                     }
+                }
+            }
+            // An array read inherits the value's taint, or clears a previous
+            // unconditional binding when the replacement is clean.
+            target => {
+                let source =
+                    (right_tainted && !self.expr_is_location_object(&assign.right)).then(|| {
+                        right_source
+                            .clone()
+                            .unwrap_or_else(|| "unknown source".to_string())
+                    });
+                for name in Self::destructured_target_names(target) {
+                    self.rebind_destructured_name(name, source.clone());
                 }
             }
         }
         // Walk the right side
-        if !self.walk_prototype_assignment(assign) {
+        if !destructuring && !self.walk_prototype_assignment(assign) {
             self.walk_expression(&assign.right);
+        }
+    }
+    fn rebind_destructured_name(&mut self, name: String, source: Option<String>) {
+        self.forget_url_lead(&name);
+        if let Some(source) = source {
+            self.taint_var(name.clone());
+            self.var_aliases.insert(name, source);
+        } else if self.branch_depth == 0 {
+            self.tainted_vars.remove(&name);
+            if !self.global_taints.contains(&name) {
+                self.var_aliases.remove(&name);
+            }
         }
     }
     /// The plain names a destructuring assignment target binds, one level deep.
