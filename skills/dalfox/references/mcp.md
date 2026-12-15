@@ -50,6 +50,9 @@ Terminal jobs auto-purge after 1 hour.
   tracked scan is also listed individually by `resources/list`, which pages with a
   cursor. A read of `dalfox://scans` caps the `scans` array at 200 rows and 2 MiB
   of JSON. Continue via `list_scans_dalfox` with `offset` set to `pagination.returned`.
+  The tool's scan list also has a 2 MiB row budget; continue with
+  `offset + pagination.returned` when `pagination.truncated_by_size` is true.
+  It emits an oversized single row alone so paging always advances.
   `scan_with_dalfox` and `get_results_dalfox` results include a
   `resource_link` content block pointing at that scan, so a host can attach the findings
   instead of re-fetching them (omitted for clients that negotiated a revision older than

@@ -23,6 +23,25 @@ fn page_results_counts_the_complete_json_array() {
 }
 
 #[test]
+fn scan_list_byte_budget_pages_forward_even_when_one_row_is_oversized() {
+    let mut jobs = std::collections::HashMap::new();
+    for i in 0..3 {
+        let mut job = Job::new_queued(format!("https://example.test/?q={}", "x".repeat(1024)));
+        job.queued_at_ms = i;
+        jobs.insert(format!("scan{i}"), job);
+    }
+    let first = scan_list_json(&jobs, None, 0, 0, true, Some(600), true);
+    assert_eq!(first["scans"][0]["scan_id"], "scan2");
+    assert_eq!(first["pagination"]["returned"], 1);
+    assert_eq!(first["pagination"]["truncated_by_size"], true);
+    let second = scan_list_json(&jobs, None, 1, 0, true, Some(600), true);
+    assert_eq!(second["scans"][0]["scan_id"], "scan1");
+    // A resource index has no offset and keeps its strict byte budget.
+    let index = scan_list_json(&jobs, None, 0, 0, true, Some(600), false);
+    assert_eq!(index["pagination"]["returned"], 0);
+}
+
+#[test]
 fn test_normalize_proxy_empty_is_absent_unroutable_is_error() {
     // REST/MCP treat empty as "no proxy" (templated `?proxy=`). The CLI's
     // `validate_proxy_url` rejects empty instead — that split is deliberate.
@@ -2169,6 +2188,7 @@ fn settle_keeps_session_lost_on_a_cancelled_job() {
         10,
         false,
         None,
+        false,
     )["scans"][0];
     assert_eq!(row["status"], "cancelled");
     assert_eq!(row["result_count"], 0);

@@ -280,7 +280,10 @@ curl -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" 'http://127.0.0.1:6664/sca
 
 `status` is one of `queued`, `running`, `done`, `error`, `cancelled`, in any
 case (anything else is a `400`). `offset` and `limit` page through the list (`limit=0`, the
-default, returns everything from `offset` on). Scans come back newest first:
+default, requests everything from `offset` on). A response carries up to 16 MiB
+of serialized scan rows. When the budget cuts a page short,
+`pagination.truncated_by_size` is true; continue with `offset + pagination.returned`.
+An oversized single row is returned alone so paging can advance. Scans come back newest first:
 
 ```json
 {

@@ -846,7 +846,8 @@ finished_at_ms, duration_ms and settled — plus error_message on a scan that \
 failed and warnings when any were raised (e.g. SESSION_LOST on a cancelled scan), \
 so a failed or weakened scan is distinguishable from one that finished with no findings. \
 `settled` is the worker-drain signal: only a terminal scan with settled=true \
-is safe to delete."
+is safe to delete. A list page carries up to 2 MiB of scan rows; when \
+pagination.truncated_by_size is true, continue at offset + pagination.returned."
     )]
     async fn list_scans_dalfox(
         &self,
@@ -861,7 +862,8 @@ is safe to delete."
             filter_status,
             params.offset,
             params.limit,
-            None,
+            Some(resources::MAX_INDEX_PAGE_BYTES),
+            true,
         )))
     }
 
@@ -873,6 +875,7 @@ is safe to delete."
         offset: usize,
         limit: usize,
         max_page_bytes: Option<usize>,
+        allow_oversized_first: bool,
     ) -> serde_json::Value {
         let mut out = crate::job::scan_list_json(
             &self.lock_jobs(),
@@ -881,6 +884,7 @@ is safe to delete."
             limit,
             true,
             max_page_bytes,
+            allow_oversized_first,
         );
         // Same rule as a findings page: a row's `error_message` or `warnings` can quote the
         // origin (a session-loss reason carries the `Location` it landed on),
@@ -906,6 +910,7 @@ is safe to delete."
             0,
             resources::INDEX_PAGE_SCANS,
             Some(resources::MAX_INDEX_PAGE_BYTES),
+            false,
         )
     }
 

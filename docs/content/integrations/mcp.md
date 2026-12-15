@@ -431,8 +431,11 @@ List every tracked scan, newest first. All arguments are optional:
 ```
 
 `status` is one of `queued`, `running`, `done`, `error`, `cancelled`; `offset` and
-`limit` page through the list (`limit: 0`, the default, returns everything from
-`offset` on).
+`limit` page through the list (`limit: 0`, the default, requests everything from
+`offset` on). A response carries up to 2 MiB of serialized scan rows. When
+that budget cuts a page short, `pagination.truncated_by_size` is true; continue
+with `offset + pagination.returned`. An oversized single row is returned alone
+so paging can advance.
 
 Returns `total`, `scans: [{scan_id, target, status, settled, result_count, queued_at_ms,
 started_at_ms, finished_at_ms, duration_ms}]` and `pagination: {offset, limit,

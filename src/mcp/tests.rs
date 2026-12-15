@@ -5168,6 +5168,34 @@ async fn the_scan_index_resource_bounds_large_rows_on_the_wire() {
     }
 }
 
+#[tokio::test]
+async fn list_scans_tool_pages_large_rows_instead_of_serializing_every_job() {
+    let mcp = DalfoxMcp::new();
+    {
+        let mut jobs = mcp.lock_jobs();
+        for i in 0..3 {
+            let mut job = test_job(JobStatus::Done, None);
+            job.queued_at_ms = i;
+            job.target_url = format!("https://example.test/?q={}", "a".repeat(1024 * 1024));
+            jobs.insert(format!("scan{i}"), job);
+        }
+    }
+    for (offset, scan_id) in [(0, "scan2"), (1, "scan1"), (2, "scan0")] {
+        let result = mcp
+            .list_scans_dalfox(Parameters(ListScansDalfoxParams {
+                status: None,
+                offset,
+                limit: 0,
+            }))
+            .await
+            .expect("list_scans_dalfox");
+        let body = parse_result_json(&result);
+        assert_eq!(body["scans"].as_array().unwrap().len(), 1);
+        assert_eq!(body["scans"][0]["scan_id"], scan_id);
+        assert_eq!(body["pagination"]["has_more"], offset < 2);
+    }
+}
+
 /// `results` is stored only when a scan settles, so a running scan's row must
 /// carry the live tally — not "0 findings so far", which reads as clean.
 #[test]

@@ -212,6 +212,10 @@ pub(crate) async fn get_result_handler(
 /// 2 MiB because nothing here encodes the page twice.
 pub(crate) const MAX_RESULT_PAGE_BYTES: usize = 16 * 1024 * 1024;
 
+/// Bound the list body as well as finding pages: targets and error messages
+/// are caller/target controlled, and `limit=0` otherwise serializes every job.
+pub(crate) const MAX_SCAN_LIST_PAGE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Whether `?partial=1` has anything to add: a scan that started, whose worker
 /// is still running, and whose settled results are not stored yet. A queued
 /// job, and one that failed before scanning, never had findings to show.
@@ -669,7 +673,8 @@ pub(crate) async fn list_scans_handler(
         offset,
         limit,
         false,
-        None,
+        Some(MAX_SCAN_LIST_PAGE_BYTES),
+        true,
     );
     r.ok(body)
 }
