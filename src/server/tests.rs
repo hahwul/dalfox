@@ -3620,6 +3620,39 @@ async fn test_list_scans_handler_zero_limit_returns_all() {
 }
 
 #[tokio::test]
+async fn test_list_scans_handler_pages_large_rows() {
+    let state = make_state(None, None, false, false, "cb");
+    {
+        let mut jobs = state.jobs.lock().await;
+        for i in 0..3 {
+            let mut job = test_job(JobStatus::Done, None, "https://example.test/");
+            job.queued_at_ms = i;
+            job.target_url = format!("https://example.test/?q={}", "a".repeat(6 * 1024 * 1024));
+            jobs.insert(format!("scan{i}"), job);
+        }
+    }
+    let resp = list_scans_handler(State(state.clone()), HeaderMap::new(), Query(Map::new()))
+        .await
+        .into_response();
+    let body: serde_json::Value = serde_json::from_str(&response_body_string(resp).await).unwrap();
+    assert_eq!(body["data"]["scans"].as_array().unwrap().len(), 2);
+    assert_eq!(body["data"]["pagination"]["truncated_by_size"], true);
+    assert_eq!(
+        body["data"]["pagination"]["max_page_bytes"],
+        MAX_SCAN_LIST_PAGE_BYTES
+    );
+
+    let mut params = Map::new();
+    params.insert("offset".to_string(), "2".to_string());
+    let resp = list_scans_handler(State(state), HeaderMap::new(), Query(params))
+        .await
+        .into_response();
+    let body: serde_json::Value = serde_json::from_str(&response_body_string(resp).await).unwrap();
+    assert_eq!(body["data"]["scans"][0]["scan_id"], "scan0");
+    assert_eq!(body["data"]["pagination"]["has_more"], false);
+}
+
+#[tokio::test]
 async fn test_run_scan_job_webhook_fires_on_pre_start_cancellation() {
     // Regression: previously run_scan_job returned silently when it
     // observed the job was already cancelled / cancel_flag set before

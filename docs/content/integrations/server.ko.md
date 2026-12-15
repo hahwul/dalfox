@@ -269,7 +269,10 @@ curl -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" 'http://127.0.0.1:6664/sca
 
 `status`는 `queued`, `running`, `done`, `error`, `cancelled` 중 하나이며 대소문자는
 가리지 않습니다(그 밖의 값은 `400`). `offset`과 `limit`으로 목록을 페이지 단위로 넘깁니다(`limit=0`이 기본값이며
-`offset`부터 전부 반환). 스캔은 최신순으로 옵니다:
+`offset`부터 전부 요청). 응답 하나의 직렬화된 스캔 행은 16 MiB까지 담습니다.
+크기 제한으로 잘리면 `pagination.truncated_by_size`가 `true`이며,
+`offset + pagination.returned`부터 계속 읽을 수 있습니다. 행 하나만 제한을 넘으면
+해당 행만 반환해 페이지가 진행됩니다. 스캔은 최신순으로 옵니다:
 
 ```json
 {

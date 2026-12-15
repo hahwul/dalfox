@@ -1377,7 +1377,9 @@ pub(crate) fn jobs_newest_first<'a>(
 /// failed scan and `warnings` when there are any — otherwise `status: "error",
 /// result_count: 0`, or a cancelled scan whose session died, reads exactly like
 /// a clean scan. `with_settled` adds MCP's per-row worker-drain flag.
-/// `max_page_bytes` bounds the serialized `scans` array for resource readers.
+/// `max_page_bytes` bounds the serialized `scans` array. Paged callers may
+/// allow one oversized first row so `offset + returned` always advances;
+/// the unpaged resource index keeps the strict bound.
 pub(crate) fn scan_list_json(
     jobs: &HashMap<String, Job>,
     filter: Option<&JobStatus>,
@@ -1385,6 +1387,7 @@ pub(crate) fn scan_list_json(
     limit: usize,
     with_settled: bool,
     max_page_bytes: Option<usize>,
+    allow_oversized_first: bool,
 ) -> serde_json::Value {
     #[derive(Serialize)]
     struct ScanRow<'a> {
@@ -1434,8 +1437,14 @@ pub(crate) fn scan_list_json(
         if let Some(max_page_bytes) = max_page_bytes {
             // Count the borrowed row before materializing any large strings.
             let mut bytes = JsonByteCount(usize::from(!scans.is_empty()));
-            if serde_json::to_writer(&mut bytes, &row).is_err()
-                || used.saturating_add(bytes.0) > max_page_bytes
+            if serde_json::to_writer(&mut bytes, &row).is_err() {
+                break;
+            }
+            // A tool/API page must make progress even when one row alone is
+            // larger than its budget. The index resource has no offset and
+            // keeps its strict byte cap, so only its paged counterparts opt in.
+            if used.saturating_add(bytes.0) > max_page_bytes
+                && (!allow_oversized_first || !scans.is_empty())
             {
                 break;
             }

@@ -423,7 +423,10 @@ WAF 관련 다섯 개 필드는 CLI의 WAF 플래그와 대응됩니다. `waf_by
 ```
 
 `status`는 `queued`, `running`, `done`, `error`, `cancelled` 중 하나이고, `offset`과
-`limit`으로 목록을 페이지 단위로 넘깁니다(`limit: 0`이 기본값이며 `offset`부터 전부 반환).
+`limit`으로 목록을 페이지 단위로 넘깁니다(`limit: 0`이 기본값이며 `offset`부터 전부 요청).
+응답 하나의 직렬화된 스캔 행은 2 MiB까지 담습니다. 크기 제한으로 잘리면
+`pagination.truncated_by_size`가 `true`이며, `offset + pagination.returned`부터
+계속 읽을 수 있습니다. 행 하나만 제한을 넘으면 해당 행만 반환해 페이지가 진행됩니다.
 
 `total`, `scans: [{scan_id, target, status, settled, result_count, queued_at_ms, started_at_ms,
 finished_at_ms, duration_ms}]`, `pagination: {offset, limit, returned, has_more}`를 반환하며, 실패한 스캔에는 `error_message`가, 경고가 있는
