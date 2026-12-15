@@ -447,19 +447,37 @@ impl<'a> DomXssVisitor<'a> {
                     }
                 }
             }
-            // An array read inherits the value's taint, or clears a previous
-            // unconditional binding when the replacement is clean.
-            target => {
-                let source =
+            AssignmentTarget::ArrayAssignmentTarget(array) => {
+                let whole =
                     (right_tainted && !self.expr_is_location_object(&assign.right)).then(|| {
                         right_source
                             .clone()
                             .unwrap_or_else(|| "unknown source".to_string())
                     });
-                for name in Self::destructured_target_names(target) {
-                    self.rebind_destructured_name(name, source.clone());
+                let literal = array
+                    .elements
+                    .iter()
+                    .all(|elem| {
+                        elem.as_ref().is_none_or(|elem| {
+                            matches!(
+                                elem,
+                                AssignmentTargetMaybeDefault::AssignmentTargetIdentifier(_)
+                            )
+                        })
+                    })
+                    .then(|| Self::literal_array_elements(&assign.right))
+                    .flatten();
+                for (index, elem) in array.elements.iter().enumerate() {
+                    if let Some(AssignmentTargetMaybeDefault::AssignmentTargetIdentifier(id)) = elem
+                    {
+                        let source = literal
+                            .and_then(|array| self.literal_array_element_source(array, index))
+                            .unwrap_or_else(|| whole.clone());
+                        self.rebind_destructured_name(id.name.to_string(), source);
+                    }
                 }
             }
+            _ => {}
         }
         // Walk the right side
         if !destructuring && !self.walk_prototype_assignment(assign) {
@@ -476,33 +494,6 @@ impl<'a> DomXssVisitor<'a> {
             if !self.global_taints.contains(&name) {
                 self.var_aliases.remove(&name);
             }
-        }
-    }
-    /// The plain names a destructuring assignment target binds, one level deep.
-    fn destructured_target_names(target: &AssignmentTarget<'a>) -> Vec<String> {
-        let name = |target: &AssignmentTargetMaybeDefault<'a>| match target {
-            AssignmentTargetMaybeDefault::AssignmentTargetIdentifier(id) => {
-                Some(id.name.to_string())
-            }
-            _ => None,
-        };
-        match target {
-            AssignmentTarget::ArrayAssignmentTarget(array) => {
-                array.elements.iter().flatten().filter_map(name).collect()
-            }
-            AssignmentTarget::ObjectAssignmentTarget(object) => object
-                .properties
-                .iter()
-                .filter_map(|property| match property {
-                    AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
-                        Some(p.binding.name.to_string())
-                    }
-                    AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
-                        name(&p.binding)
-                    }
-                })
-                .collect(),
-            _ => Vec::new(),
         }
     }
     /// `x += …` appends to what `x` held, and `x ||= …` / `x &&= …` / `x ??= …`

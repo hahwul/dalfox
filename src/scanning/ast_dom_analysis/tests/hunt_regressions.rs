@@ -96,6 +96,38 @@ fn object_literal_destructuring_keeps_selected_source() {
     assert!(found(js).iter().any(|v| v.sink == "innerHTML"), "{js}");
 }
 
+#[test]
+fn array_literal_destructuring_uses_selected_element() {
+    for js in [
+        "const [safe] = ['ok', location.hash]; out.innerHTML = safe;",
+        "let safe; [safe] = ['ok', location.hash]; out.innerHTML = safe;",
+    ] {
+        assert!(found(js).is_empty(), "{js}");
+    }
+    for js in [
+        "const [, value] = [location.search, location.hash]; out.innerHTML = value;",
+        "let value; [, value] = [location.search, location.hash]; out.innerHTML = value;",
+    ] {
+        assert!(
+            found(js)
+                .iter()
+                .any(|v| v.sink == "innerHTML" && v.source == "location.hash"),
+            "{js}"
+        );
+    }
+}
+
+#[test]
+fn array_literal_destructuring_keeps_unknown_spread_conservative() {
+    for js in [
+        "const [value] = [...[location.hash], 'ok']; out.innerHTML = value;",
+        "let value; [value] = [...[location.hash], 'ok']; out.innerHTML = value;",
+        "const [value] = [, location.hash]; out.innerHTML = value;",
+    ] {
+        assert!(found(js).iter().any(|v| v.sink == "innerHTML"), "{js}");
+    }
+}
+
 /// The page-wide id set / markup are shared, not deep-cloned, per analyzer —
 /// a page with N `<script id>` blocks otherwise did O(N²) string clones.
 #[test]
