@@ -62,6 +62,40 @@ fn unknown_destructuring_key_keeps_a_possible_tainted_path() {
     assert!(found(js).iter().any(|v| v.sink == "innerHTML"), "{js}");
 }
 
+#[test]
+fn object_literal_destructuring_does_not_taint_unrelated_properties() {
+    for js in [
+        "const {safe} = {safe: 'ok', unsafe: location.hash}; out.innerHTML = safe;",
+        "let safe; ({safe} = {safe: 'ok', unsafe: location.hash}); out.innerHTML = safe;",
+        "const {safe} = {safe: location.hash, safe: 'ok'}; out.innerHTML = safe;",
+    ] {
+        assert!(found(js).is_empty(), "{js}");
+    }
+}
+
+#[test]
+fn object_literal_destructuring_keeps_selected_source() {
+    for js in [
+        "const {unsafe} = {other: location.search, unsafe: location.hash}; out.innerHTML = unsafe;",
+        "let unsafe; ({unsafe} = {other: location.search, unsafe: location.hash}); out.innerHTML = unsafe;",
+    ] {
+        assert!(
+            found(js)
+                .iter()
+                .any(|v| v.sink == "innerHTML" && v.source == "location.hash"),
+            "{js}"
+        );
+    }
+    // A spread can replace the selected property at runtime; keep the
+    // conservative whole-object result when its shape is unknown.
+    let js = "const {safe} = {safe: 'ok', ...{safe: location.hash}}; out.innerHTML = safe;";
+    assert!(found(js).iter().any(|v| v.sink == "innerHTML"), "{js}");
+    let js = "const {safe} = {safe: 'ok', [name]: location.hash}; out.innerHTML = safe;";
+    assert!(found(js).iter().any(|v| v.sink == "innerHTML"), "{js}");
+    let js = "const {safe = location.hash} = {unsafe: location.search}; out.innerHTML = safe;";
+    assert!(found(js).iter().any(|v| v.sink == "innerHTML"), "{js}");
+}
+
 /// The page-wide id set / markup are shared, not deep-cloned, per analyzer —
 /// a page with N `<script id>` blocks otherwise did O(N²) string clones.
 #[test]
