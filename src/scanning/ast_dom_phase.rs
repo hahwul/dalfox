@@ -371,8 +371,11 @@ pub(crate) async fn fetch_and_analyze_external_js(
 
     // `<script src>` first, then `<link rel="modulepreload">` chunks, deduped
     // before the cap below so a URL listed both ways uses one slot.
-    let mut script_urls =
-        crate::scanning::ast_integration::extract_same_origin_external_js_urls(html, &target.url);
+    let (mut script_urls, mut module_urls) =
+        crate::scanning::ast_integration::extract_same_origin_external_js_urls_with_module_info(
+            html,
+            &target.url,
+        );
     let mut seen_script_urls: std::collections::HashSet<String> = script_urls
         .iter()
         .map(|url| url.as_str().to_string())
@@ -415,17 +418,20 @@ pub(crate) async fn fetch_and_analyze_external_js(
             None => continue,
         };
         skips.record(&body);
-        let mut imported_urls = Vec::new();
-        let import_slots = MAX_EXTERNAL_JS_FILES.saturating_sub(script_urls.len());
-        skips.limit += crate::scanning::ast_integration::push_same_origin_static_module_imports(
-            &body,
-            &script_url,
-            &mut seen_script_urls,
-            &mut imported_urls,
-            import_slots,
-            |url| scan_args.url_in_scope(url),
-        );
-        script_urls.extend(imported_urls);
+        if module_urls.contains(&url_str) {
+            let mut imported_urls = Vec::new();
+            let import_slots = MAX_EXTERNAL_JS_FILES.saturating_sub(script_urls.len());
+            skips.limit += crate::scanning::ast_integration::push_same_origin_static_module_imports(
+                &body,
+                &script_url,
+                &mut seen_script_urls,
+                &mut imported_urls,
+                import_slots,
+                |url| scan_args.url_in_scope(url),
+            );
+            module_urls.extend(imported_urls.iter().map(|url| url.as_str().to_string()));
+            script_urls.extend(imported_urls);
+        }
 
         if want_names {
             for name in crate::parameter_analysis::mining::js_param_candidates(&body) {
