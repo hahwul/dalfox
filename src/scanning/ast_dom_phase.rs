@@ -371,7 +371,7 @@ pub(crate) async fn fetch_and_analyze_external_js(
 
     // `<script src>` first, then `<link rel="modulepreload">` chunks, deduped
     // before the cap below so a URL listed both ways uses one slot.
-    let (mut script_urls, mut module_urls) =
+    let (mut script_urls, mut module_urls, import_map) =
         crate::scanning::ast_integration::extract_same_origin_external_js_urls_with_module_info(
             html,
             &target.url,
@@ -424,6 +424,7 @@ pub(crate) async fn fetch_and_analyze_external_js(
             skips.limit += crate::scanning::ast_integration::push_same_origin_static_module_imports(
                 &body,
                 &script_url,
+                &import_map,
                 &mut seen_script_urls,
                 &mut imported_urls,
                 import_slots,

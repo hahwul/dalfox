@@ -1284,8 +1284,15 @@ fn test_static_module_imports_resolve_only_url_like_same_origin_edges() {
     "#;
     let mut seen = HashSet::new();
     let mut urls = Vec::new();
-    let skipped =
-        push_same_origin_static_module_imports(js, &base, &mut seen, &mut urls, 16, |_| true);
+    let skipped = push_same_origin_static_module_imports(
+        js,
+        &base,
+        &HashMap::new(),
+        &mut seen,
+        &mut urls,
+        16,
+        |_| true,
+    );
     let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
     assert_eq!(
         urls,
@@ -1313,10 +1320,15 @@ fn test_static_module_imports_respect_the_remaining_file_budget() {
     "#;
     let mut seen = HashSet::new();
     let mut urls = Vec::new();
-    let skipped =
-        push_same_origin_static_module_imports(js, &base, &mut seen, &mut urls, 2, |url| {
-            url.ends_with("/three.js")
-        });
+    let skipped = push_same_origin_static_module_imports(
+        js,
+        &base,
+        &HashMap::new(),
+        &mut seen,
+        &mut urls,
+        2,
+        |url| url.ends_with("/three.js"),
+    );
     let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
     assert_eq!(
         urls,
@@ -1339,6 +1351,7 @@ fn test_static_module_imports_count_over_budget_urls_once_across_scripts() {
     let first = push_same_origin_static_module_imports(
         "import './over.js';",
         &base,
+        &HashMap::new(),
         &mut seen,
         &mut urls,
         0,
@@ -1347,6 +1360,7 @@ fn test_static_module_imports_count_over_budget_urls_once_across_scripts() {
     let second = push_same_origin_static_module_imports(
         "import './over.js';",
         &base,
+        &HashMap::new(),
         &mut seen,
         &mut urls,
         0,
@@ -1412,7 +1426,7 @@ fn test_external_js_module_info_excludes_classic_scripts() {
         <script type="module" src="/module.js"></script>
         <link rel="modulepreload" href="/preloaded.js">
     "#;
-    let (urls, modules) = extract_same_origin_external_js_urls_with_module_info(html, &base);
+    let (urls, modules, _) = extract_same_origin_external_js_urls_with_module_info(html, &base);
     let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
     assert_eq!(
         urls,
@@ -1428,6 +1442,70 @@ fn test_external_js_module_info_excludes_classic_scripts() {
             "https://example.com/module.js".to_string(),
             "https://example.com/preloaded.js".to_string()
         ])
+    );
+}
+
+#[test]
+fn test_inline_module_imports_resolve_import_map_aliases_and_prefixes() {
+    let base = url::Url::parse("https://example.com/app/page.html").unwrap();
+    let html = r#"
+        <script type="importmap">{"imports":{"widget":"./vendor/widget.js","app/util.js":"./specific.js","app/":"./src/","remote":"https://cdn.example.net/remote.js"}}</script>
+        <script type="module">import widget from "widget"; import "app/util.js"; import "app/other.js"; import "remote";</script>
+    "#;
+    let (urls, modules, import_map) =
+        extract_same_origin_external_js_urls_with_module_info(html, &base);
+    let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://example.com/app/vendor/widget.js",
+            "https://example.com/app/specific.js",
+            "https://example.com/app/src/other.js"
+        ]
+    );
+    assert_eq!(modules.len(), 3, "cross-origin mappings are excluded");
+    assert_eq!(
+        import_map.get("app/"),
+        Some(&"https://example.com/app/src/".to_string())
+    );
+}
+
+#[test]
+fn test_url_like_import_map_keys_are_normalized_per_referrer() {
+    let document_url = url::Url::parse("https://example.com/app/page.html").unwrap();
+    let html = r#"<script type="importmap">{"imports":{"./module.js":"./mapped.js"}}</script>"#;
+    let document = crate::utils::html::parse_document_bounded(html);
+    let import_map = parse_module_import_map(&document, &document_url);
+
+    let mut seen = HashSet::new();
+    let mut mapped = Vec::new();
+    push_same_origin_static_module_imports(
+        "import './module.js';",
+        &document_url,
+        &import_map,
+        &mut seen,
+        &mut mapped,
+        4,
+        |_| true,
+    );
+    assert_eq!(mapped[0].as_str(), "https://example.com/app/mapped.js");
+
+    let referrer = url::Url::parse("https://example.com/app/nested/entry.js").unwrap();
+    let mut seen = HashSet::new();
+    let mut local = Vec::new();
+    push_same_origin_static_module_imports(
+        "import './module.js';",
+        &referrer,
+        &import_map,
+        &mut seen,
+        &mut local,
+        4,
+        |_| true,
+    );
+    assert_eq!(
+        local[0].as_str(),
+        "https://example.com/app/nested/module.js",
+        "a URL-like import map key is tied to the map URL"
     );
 }
 

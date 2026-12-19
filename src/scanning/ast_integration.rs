@@ -1,5 +1,5 @@
 use scraper::Html;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::selectors;
@@ -531,9 +531,10 @@ pub(crate) fn extract_same_origin_external_js_urls(html: &str, base: &url::Url) 
 pub(crate) fn extract_same_origin_external_js_urls_with_module_info(
     html: &str,
     base: &url::Url,
-) -> (Vec<url::Url>, HashSet<String>) {
+) -> (Vec<url::Url>, HashSet<String>, HashMap<String, String>) {
     let document = crate::utils::html::parse_document_bounded(html);
     let document_base = document_base_url(&document, base);
+    let import_map = parse_module_import_map(&document, &document_base);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     let mut module_urls = HashSet::new();
@@ -576,6 +577,7 @@ pub(crate) fn extract_same_origin_external_js_urls_with_module_info(
         push_same_origin_static_module_imports(
             &source,
             &document_base,
+            &import_map,
             &mut seen,
             &mut imports,
             usize::MAX,
@@ -584,7 +586,7 @@ pub(crate) fn extract_same_origin_external_js_urls_with_module_info(
         module_urls.extend(imports.iter().map(|url| url.as_str().to_string()));
         out.extend(imports);
     }
-    (out, module_urls)
+    (out, module_urls, import_map)
 }
 
 fn document_base_url(document: &Html, response_url: &url::Url) -> url::Url {
@@ -596,12 +598,90 @@ fn document_base_url(document: &Html, response_url: &url::Url) -> url::Url {
         .unwrap_or_else(|| response_url.clone())
 }
 
+fn parse_module_import_map(document: &Html, document_base: &url::Url) -> HashMap<String, String> {
+    let mut imports = HashMap::new();
+    for element in document.select(selectors::script()) {
+        if !element
+            .value()
+            .attr("type")
+            .is_some_and(|kind| kind.trim_ascii().eq_ignore_ascii_case("importmap"))
+        {
+            continue;
+        }
+        let source: String = element.text().collect();
+        let Ok(import_map) = serde_json::from_str::<serde_json::Value>(&source) else {
+            continue;
+        };
+        let Some(entries) = import_map
+            .get("imports")
+            .and_then(serde_json::Value::as_object)
+        else {
+            continue;
+        };
+        for (specifier, target) in entries {
+            let Some(target) = target.as_str() else {
+                continue;
+            };
+            if specifier.ends_with('/') && !target.ends_with('/') {
+                continue;
+            }
+            let normalized_specifier = if is_url_like_module_specifier(specifier) {
+                let Ok(normalized) = document_base.join(specifier) else {
+                    continue;
+                };
+                normalized.to_string()
+            } else {
+                specifier.clone()
+            };
+            let Ok(target_url) = document_base.join(target) else {
+                continue;
+            };
+            imports
+                .entry(normalized_specifier)
+                .or_insert_with(|| target_url.to_string());
+        }
+    }
+    imports
+}
+
+fn resolve_module_specifier(
+    specifier: &str,
+    base: &url::Url,
+    import_map: &HashMap<String, String>,
+) -> Option<url::Url> {
+    let normalized_specifier = if is_url_like_module_specifier(specifier) {
+        base.join(specifier).ok()?.to_string()
+    } else {
+        specifier.to_string()
+    };
+    if let Some(target) = import_map.get(&normalized_specifier) {
+        return url::Url::parse(target).ok();
+    }
+    if let Some((prefix, target)) = import_map
+        .iter()
+        .filter(|(prefix, _)| {
+            prefix.ends_with('/') && normalized_specifier.starts_with(prefix.as_str())
+        })
+        .max_by_key(|(prefix, _)| prefix.len())
+    {
+        return url::Url::parse(&format!(
+            "{target}{}",
+            &normalized_specifier[prefix.len()..]
+        ))
+        .ok();
+    }
+    is_url_like_module_specifier(specifier)
+        .then(|| base.join(specifier).ok())
+        .flatten()
+}
+
 /// Append same-origin URLs referenced by static JavaScript module imports and
-/// re-exports. Bare specifiers need import-map resolution, which this static
-/// fetch pass does not model, so only URL-like specifiers are followed.
+/// re-exports. URL-like specifiers resolve against the referring module;
+/// bare specifiers use exact or prefix entries from the document import map.
 pub(crate) fn push_same_origin_static_module_imports(
     source_code: &str,
     base: &url::Url,
+    import_map: &HashMap<String, String>,
     seen: &mut HashSet<String>,
     out: &mut Vec<url::Url>,
     max_new: usize,
@@ -610,10 +690,7 @@ pub(crate) fn push_same_origin_static_module_imports(
     let mut seen_in_source = HashSet::new();
     let mut skipped_in_scope = 0;
     for specifier in crate::scanning::ast_dom_analysis::static_module_specifiers(source_code) {
-        if !is_url_like_module_specifier(&specifier) {
-            continue;
-        }
-        let Ok(resolved) = base.join(&specifier) else {
+        let Some(resolved) = resolve_module_specifier(&specifier, base, import_map) else {
             continue;
         };
         if !crate::utils::http::is_same_origin(&resolved, base) {
