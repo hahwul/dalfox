@@ -1467,8 +1467,8 @@ fn test_inline_module_imports_resolve_import_map_aliases_and_prefixes() {
     );
     assert_eq!(modules.len(), 3, "cross-origin mappings are excluded");
     assert_eq!(
-        import_map.imports.get("app/"),
-        Some(&"https://example.com/app/src/".to_string())
+        import_map.imports.get("app/").and_then(Option::as_deref),
+        Some("https://example.com/app/src/")
     );
 }
 
@@ -1546,6 +1546,45 @@ fn test_import_map_scopes_override_global_aliases_by_specificity() {
         );
         assert_eq!(urls[0].as_str(), expected, "referrer: {referrer}");
     }
+}
+
+#[test]
+fn test_import_map_null_entries_block_global_fallback() {
+    let document_url = url::Url::parse("https://example.com/index.html").unwrap();
+    let html = r#"<script type="importmap">{"imports":{"pkg/":"/global/"},"scopes":{"/app/":{"pkg/":null}}}</script>"#;
+    let document = crate::utils::html::parse_document_bounded(html);
+    let import_map = parse_module_import_map(&document, &document_url);
+
+    let scoped_referrer = url::Url::parse("https://example.com/app/entry.js").unwrap();
+    let mut seen = HashSet::new();
+    let mut blocked = Vec::new();
+    push_same_origin_module_dependencies(
+        "import 'pkg/widget.js';",
+        &scoped_referrer,
+        &import_map,
+        &mut seen,
+        &mut blocked,
+        4,
+        |_| true,
+    );
+    assert!(
+        blocked.is_empty(),
+        "a null scope entry blocks global fallback"
+    );
+
+    let other_referrer = url::Url::parse("https://example.com/other/entry.js").unwrap();
+    let mut seen = HashSet::new();
+    let mut global = Vec::new();
+    push_same_origin_module_dependencies(
+        "import 'pkg/widget.js';",
+        &other_referrer,
+        &import_map,
+        &mut seen,
+        &mut global,
+        4,
+        |_| true,
+    );
+    assert_eq!(global[0].as_str(), "https://example.com/global/widget.js");
 }
 
 #[test]
