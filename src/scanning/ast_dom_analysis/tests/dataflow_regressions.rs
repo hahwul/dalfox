@@ -307,6 +307,20 @@ fn qualified_storage_getitem_calls_remain_sources() {
     }
 }
 
+#[test]
+fn global_url_search_params_constructors_keep_query_taint() {
+    for code in [
+        "const params = new window.URLSearchParams(location.search); el.innerHTML = params.get('q');",
+        "const params = new globalThis.URLSearchParams(location.hash); el.innerHTML = params.get('q');",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "global URLSearchParams constructor lost query taint: {code} -> {found:?}"
+        );
+    }
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]

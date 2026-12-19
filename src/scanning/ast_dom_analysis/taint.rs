@@ -1150,7 +1150,7 @@ impl<'a> DomXssVisitor<'a> {
             .map(str::to_string)
     }
 
-    fn builtin_class_name_is_shadowed(&self, name: &str) -> bool {
+    pub(super) fn builtin_class_name_is_shadowed(&self, name: &str) -> bool {
         self.shadowed_builtin_class_names.contains(name)
             || self.local_names.contains(name)
             || self.shadow_params.contains(name)

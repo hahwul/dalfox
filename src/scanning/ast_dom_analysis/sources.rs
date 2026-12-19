@@ -193,10 +193,7 @@ impl<'a> DomXssVisitor<'a> {
                 .get(id.name.as_str())
                 .cloned(),
             Expression::NewExpression(new_expr) => {
-                let Expression::Identifier(id) = &new_expr.callee else {
-                    return None;
-                };
-                if id.name.as_str() != "URLSearchParams" {
+                if !self.expression_is_url_search_params_constructor(&new_expr.callee) {
                     return None;
                 }
                 new_expr
@@ -211,6 +208,25 @@ impl<'a> DomXssVisitor<'a> {
                 self.url_search_params_source_for_expr(&paren.expression)
             }
             _ => None,
+        }
+    }
+    fn expression_is_url_search_params_constructor(&self, expr: &Expression<'a>) -> bool {
+        match expr.without_parentheses() {
+            Expression::Identifier(id) => {
+                self.builtin_constructor_class_name(id.name.as_str()).as_deref()
+                    == Some("URLSearchParams")
+            }
+            Expression::StaticMemberExpression(member) => {
+                member.property.name == "URLSearchParams"
+                    && self.global_alias_of(&member.object) == Some("window")
+                    && !self.builtin_class_name_is_shadowed("URLSearchParams")
+            }
+            Expression::ComputedMemberExpression(member) => {
+                self.get_computed_property_string(member).as_deref() == Some("URLSearchParams")
+                    && self.global_alias_of(&member.object) == Some("window")
+                    && !self.builtin_class_name_is_shadowed("URLSearchParams")
+            }
+            _ => false,
         }
     }
     pub(super) fn url_search_params_get_source(
