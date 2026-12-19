@@ -51,6 +51,22 @@ fn static_module_specifiers_cover_imports_and_reexports_only() {
     );
 }
 
+#[test]
+fn literal_dynamic_module_specifiers_skip_computed_targets() {
+    let source = r#"
+        async function load() {
+            await import('./routes/home.js');
+            return import('./routes/settings.js');
+        }
+        import(route + '.js');
+        const text = "import('./fake.js')";
+    "#;
+    assert_eq!(
+        crate::scanning::ast_dom_analysis::literal_dynamic_module_specifiers(source),
+        ["./routes/home.js", "./routes/settings.js"]
+    );
+}
+
 /// A navigation sink runs script only when the attacker writes the *start*
 /// of the URL. The page's own URL, `?…` / `#…`, and anything behind a fixed
 /// prefix cannot — inline or through a variable.

@@ -421,7 +421,7 @@ pub(crate) async fn fetch_and_analyze_external_js(
         if module_urls.contains(&url_str) {
             let mut imported_urls = Vec::new();
             let import_slots = MAX_EXTERNAL_JS_FILES.saturating_sub(script_urls.len());
-            skips.limit += crate::scanning::ast_integration::push_same_origin_static_module_imports(
+            skips.limit += crate::scanning::ast_integration::push_same_origin_module_dependencies(
                 &body,
                 &script_url,
                 &import_map,
