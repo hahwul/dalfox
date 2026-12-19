@@ -77,6 +77,22 @@ fn dom_collection_properties_have_inert_lengths() {
 }
 
 #[test]
+fn computed_collection_counts_keep_numeric_semantics() {
+    for js in [
+        "document.body.innerHTML = new Set(location.hash)['size'];",
+        "document.body.innerHTML = document.querySelectorAll(location.hash)['length'];",
+    ] {
+        assert!(found(js).is_empty(), "{js}: {:?}", found(js));
+    }
+
+    let json = "document.body.innerHTML = JSON.parse(location.hash.slice(1))['length'];";
+    assert!(
+        !found(json).is_empty(),
+        "a computed JSON property remains attacker-controlled"
+    );
+}
+
+#[test]
 fn custom_class_named_like_a_collection_keeps_its_size_taint() {
     for js in [
         "class Map { constructor(value) { this._value = value; } get size() { return this._value; } } const map = new Map(location.hash); document.body.innerHTML = map.size;",

@@ -787,6 +787,17 @@ impl<'a> DomXssVisitor<'a> {
         self.is_tainted(&member.object)
     }
     pub(super) fn computed_member_is_tainted(&self, member: &ComputedMemberExpression<'a>) -> bool {
+        if let Some(property) = self.get_computed_property_string(member) {
+            if property == "length" && self.expression_returns_dom_collection(&member.object) {
+                return false;
+            }
+            if property == "size"
+                && self
+                    .expression_is_builtin_class(&member.object, &["URLSearchParams", "Map", "Set"])
+            {
+                return false;
+            }
+        }
         if let Some(path) = self.get_computed_member_string(member)
             && (self.is_source(path.as_str()) || self.field_taints.contains_key(&path))
         {
