@@ -756,6 +756,13 @@ impl<'a> DomXssVisitor<'a> {
         {
             return false;
         }
+        // DOM selector APIs return NodeList/HTMLCollection objects. Their
+        // length is a count, even when the selector came from a URL source.
+        if member.property.name == "length"
+            && self.expression_returns_dom_collection(&member.object)
+        {
+            return false;
+        }
         // `.length` of what a built-in string/array method returns is a number
         // whatever the receiver was — JSON data cannot carry methods, so these
         // calls always reach the built-ins.
@@ -1075,6 +1082,23 @@ impl<'a> DomXssVisitor<'a> {
                 .is_some_and(|class| classes.contains(&class.as_str())),
             _ => false,
         }
+    }
+
+    fn expression_returns_dom_collection(&self, expr: &Expression<'a>) -> bool {
+        let Expression::CallExpression(call) = expr.without_parentheses() else {
+            return false;
+        };
+        self.get_callee_property_name(&call.callee)
+            .is_some_and(|method| {
+                matches!(
+                    method.as_str(),
+                    "querySelectorAll"
+                        | "getElementsByClassName"
+                        | "getElementsByName"
+                        | "getElementsByTagName"
+                        | "getElementsByTagNameNS"
+                )
+            })
     }
 
     /// `expr` is a string: a URL/cookie string source, or what a built-in

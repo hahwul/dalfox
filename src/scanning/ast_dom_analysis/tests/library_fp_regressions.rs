@@ -25,6 +25,22 @@ fn collection_sizes_are_numeric_not_tainted_markup() {
     );
 }
 
+#[test]
+fn selector_result_counts_are_not_tainted_by_selector_text() {
+    for js in [
+        "document.body.innerHTML = document.querySelectorAll(location.hash).length;",
+        "document.body.innerHTML = document.getElementsByClassName(location.search).length;",
+        "document.body.innerHTML = document.getElementsByTagName(location.hash).length;",
+    ] {
+        assert!(found(js).is_empty(), "{js}: {:?}", found(js));
+    }
+
+    assert!(
+        !found("document.body.innerHTML = location.hash;").is_empty(),
+        "the source string itself must remain tainted"
+    );
+}
+
 /// A function summary walks the body once per parameter *assuming* it is
 /// tainted. What that hypothetical walk writes to a field or a global must not
 /// survive into the real walk — jQuery's `jQuery.ready` (written by a helper
