@@ -2635,7 +2635,7 @@ async fn start_ext_js_graph_server() -> std::net::SocketAddr {
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "application/javascript")],
-                    r#"import("./a.js");"#,
+                    r#"import(`./a.js`);"#,
                 )
             }),
         )
