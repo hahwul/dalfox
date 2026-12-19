@@ -279,6 +279,20 @@ fn hashchange_and_popstate_property_handlers_taint_payload_fields() {
     }
 }
 
+#[test]
+fn composition_handlers_taint_live_user_input() {
+    for code in [
+        "el.addEventListener('compositionend', e => { el.innerHTML = e.target.value; });",
+        "el.oncompositionupdate = e => { el.innerHTML = e.target.value; };",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "composition handler lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]
