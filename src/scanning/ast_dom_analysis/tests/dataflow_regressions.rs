@@ -238,6 +238,12 @@ fn destructured_for_of_assignment_targets_keep_iterable_taint() {
             "destructured for-of target lost source taint: {code} -> {found:?}"
         );
     }
+
+    let after_loop = findings("for (const value of [location.hash]) {} document.write(value);");
+    assert!(
+        after_loop.is_empty(),
+        "a block-scoped for-of binding leaked taint past its loop: {after_loop:?}"
+    );
 }
 
 #[test]

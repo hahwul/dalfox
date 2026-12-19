@@ -100,6 +100,22 @@ impl<'a> DomXssVisitor<'a> {
             // common (especially minified) loop form.
             Statement::ForOfStatement(for_of) => {
                 self.walk_expression(&for_of.right);
+                let lexical_names = match &for_of.left {
+                    ForStatementLeft::VariableDeclaration(decl)
+                        if decl.kind != VariableDeclarationKind::Var =>
+                    {
+                        let mut names = HashSet::new();
+                        for declarator in &decl.declarations {
+                            Self::collect_binding_pattern_strs(&declarator.id, &mut names);
+                        }
+                        names
+                    }
+                    _ => HashSet::new(),
+                };
+                let outer_bindings = lexical_names
+                    .iter()
+                    .map(|name| (name.clone(), self.take_binding_state(name)))
+                    .collect::<Vec<_>>();
                 // `for (const [k, v] of params)` binds through a pattern.
                 if self.is_tainted(&for_of.right) {
                     let source = self
@@ -131,6 +147,9 @@ impl<'a> DomXssVisitor<'a> {
                 self.branch_depth += 1;
                 self.with_block_bindings(&bound, |v| v.walk_statement(&for_of.body));
                 self.branch_depth -= 1;
+                for (name, state) in outer_bindings {
+                    self.restore_binding_state(name, state);
+                }
             }
             // `for (k in obj)` binds property keys, not values. A parsed
             // attacker-controlled JSON object can have attacker-controlled keys;
