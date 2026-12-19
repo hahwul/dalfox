@@ -771,10 +771,7 @@ impl<'a> DomXssVisitor<'a> {
         // collection may contain attacker-controlled values, but its count
         // cannot carry them into an HTML sink.
         if member.property.name == "size"
-            && self.expression_is_builtin_class(
-                &member.object,
-                &["URLSearchParams", "Map", "Set"],
-            )
+            && self.expression_is_builtin_class(&member.object, &["URLSearchParams", "Map", "Set"])
         {
             return false;
         }

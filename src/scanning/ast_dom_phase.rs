@@ -371,8 +371,12 @@ pub(crate) async fn fetch_and_analyze_external_js(
 
     // `<script src>` first, then `<link rel="modulepreload">` chunks, deduped
     // before the cap below so a URL listed both ways uses one slot.
-    let script_urls =
+    let mut script_urls =
         crate::scanning::ast_integration::extract_same_origin_external_js_urls(html, &target.url);
+    let mut seen_script_urls: std::collections::HashSet<String> = script_urls
+        .iter()
+        .map(|url| url.as_str().to_string())
+        .collect();
 
     let script_element_ids =
         Arc::new(crate::scanning::ast_integration::extract_script_element_ids(html));
@@ -382,20 +386,27 @@ pub(crate) async fn fetch_and_analyze_external_js(
     let trusted_types_enforced = posture.trusted_types_enforced;
     let mut results: Vec<crate::scanning::result::Result> = Vec::new();
 
-    // The fetch cap applies to the original document order. Only scripts in
-    // scope would have been fetched if they were within that cap.
-    for (index, script_url) in script_urls.into_iter().enumerate() {
+    // The fetch cap applies to document scripts/preloads first, then to
+    // dependencies in module-discovery order. Keeping roots ahead of imports
+    // prevents a deep import graph from pushing a directly referenced script
+    // out of the bounded fetch set.
+    let mut index = 0;
+    while index < script_urls.len() {
+        let file_index = index;
+        let script_url = script_urls[index].clone();
+        index += 1;
+
         // Apply --include-url / --exclude-url scope to external script URLs.
         if !scan_args.url_in_scope(script_url.as_str()) {
             continue;
         }
-        if index >= MAX_EXTERNAL_JS_FILES {
+        if file_index >= MAX_EXTERNAL_JS_FILES {
             skips.limit += 1;
             continue;
         }
 
         let url_str = script_url.as_str().to_owned();
-        let body = match fetch_external_js(client, target, script_url, scan_args).await {
+        let body = match fetch_external_js(client, target, script_url.clone(), scan_args).await {
             Some(ExternalJs::Body(body)) => body,
             Some(ExternalJs::Oversized) => {
                 skips.size += 1;
@@ -404,6 +415,18 @@ pub(crate) async fn fetch_and_analyze_external_js(
             None => continue,
         };
         skips.record(&body);
+        let mut imported_urls = Vec::new();
+        let import_slots = MAX_EXTERNAL_JS_FILES.saturating_sub(script_urls.len());
+        skips.limit += crate::scanning::ast_integration::push_same_origin_static_module_imports(
+            &body,
+            &script_url,
+            &mut seen_script_urls,
+            &mut imported_urls,
+            import_slots,
+            |url| scan_args.url_in_scope(url),
+        );
+        script_urls.extend(imported_urls);
+
         if want_names {
             for name in crate::parameter_analysis::mining::js_param_candidates(&body) {
                 if param_names.len() >= crate::parameter_analysis::mining::MAX_STORED_BUNDLE_NAMES {
