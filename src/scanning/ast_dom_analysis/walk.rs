@@ -101,14 +101,23 @@ impl<'a> DomXssVisitor<'a> {
             Statement::ForOfStatement(for_of) => {
                 self.walk_expression(&for_of.right);
                 // `for (const [k, v] of params)` binds through a pattern.
-                if self.is_tainted(&for_of.right)
-                    && let ForStatementLeft::VariableDeclaration(var_decl) = &for_of.left
-                {
+                if self.is_tainted(&for_of.right) {
                     let source = self
                         .find_source_in_expr(&for_of.right)
                         .unwrap_or_else(|| "unknown source".to_string());
-                    for decl in &var_decl.declarations {
-                        self.taint_binding_pattern(&decl.id, &source);
+                    match &for_of.left {
+                        ForStatementLeft::VariableDeclaration(var_decl) => {
+                            for decl in &var_decl.declarations {
+                                self.taint_binding_pattern(&decl.id, &source);
+                            }
+                        }
+                        ForStatementLeft::AssignmentTargetIdentifier(id) => {
+                            self.page_url_objects.remove(id.name.as_str());
+                            self.forget_url_lead(id.name.as_str());
+                            self.taint_var(id.name.to_string());
+                            self.var_aliases.insert(id.name.to_string(), source);
+                        }
+                        _ => {}
                     }
                 }
                 let mut bound = HashSet::new();

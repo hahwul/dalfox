@@ -4654,6 +4654,16 @@ fn for_of_taints_loop_binding_from_tainted_iterable() {
 }
 
 #[test]
+fn for_of_taints_existing_assignment_target_from_tainted_iterable() {
+    let code = r#"let value = 'safe'; for (value of location.hash) { document.write(value); }"#;
+    let vulns = AstDomAnalyzer::new().analyze(code).unwrap();
+    assert!(
+        vulns.iter().any(|v| v.sink.contains("document.write")),
+        "for-of assignment target should inherit iterable taint, got {vulns:?}"
+    );
+}
+
+#[test]
 fn for_in_do_while_and_labeled_bodies_are_walked() {
     // do-while body must be walked.
     let do_while = r#"let h = location.hash; do { document.write(h); } while (false);"#;
