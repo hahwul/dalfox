@@ -251,6 +251,20 @@ fn beforeinput_handler_value_is_a_user_input_source() {
     );
 }
 
+#[test]
+fn input_event_property_handlers_taint_target_value() {
+    for code in [
+        "el.oninput = event => { el.innerHTML = event.target.value; };",
+        "el.onpaste = function (e) { el.innerHTML = e.target.value; };",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "input event property handler lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]
