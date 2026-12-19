@@ -139,8 +139,10 @@ impl<'a> DomXssVisitor<'a> {
                 // as the generic `innerHTML`. The script-element form is
                 // the correct one for PoC payload selection.
                 let receiver_tag = self.expr_element_tag(&member.object);
+                let plain_object_receiver = self.expr_is_plain_object(&member.object);
                 let is_sink = !script_text_sink
                     && self.is_assignment_sink_property(prop_name)
+                    && !plain_object_receiver
                     && !Self::attr_is_inert_on(prop_name, receiver_tag.as_deref());
 
                 // Also check if the full member path is a sink (e.g., location.href)
@@ -311,6 +313,13 @@ impl<'a> DomXssVisitor<'a> {
                     None => {
                         self.element_tag_vars.remove(target_name);
                     }
+                }
+                if matches!(&assign.right, Expression::ObjectExpression(_))
+                    || matches!(&assign.right, Expression::Identifier(id) if self.plain_object_vars.contains(id.name.as_str()))
+                {
+                    self.plain_object_vars.insert(target_name.to_string());
+                } else {
+                    self.plain_object_vars.remove(target_name);
                 }
                 let mut assigned_instance_class = false;
                 self.clear_instance_field_taints(target_name);

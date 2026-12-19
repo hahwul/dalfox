@@ -36,6 +36,13 @@ impl<'a> DomXssVisitor<'a> {
         // read back, or a stale `m.body` would stay tainted after
         // `m = new Message('static')`.
         self.clear_instance_field_taints(var_name);
+        if matches!(init, Expression::ObjectExpression(_))
+            || matches!(init, Expression::Identifier(id) if self.plain_object_vars.contains(id.name.as_str()))
+        {
+            self.plain_object_vars.insert(var_name.to_string());
+        } else {
+            self.plain_object_vars.remove(var_name);
+        }
 
         // Register summaries for function expressions assigned to variables.
         if let Expression::FunctionExpression(func_expr) = init
@@ -588,6 +595,17 @@ impl<'a> DomXssVisitor<'a> {
             self.field_taints.remove(&format!("{var_name}.{property}"));
         }
     }
+    /// A plain object literal cannot turn writes to DOM-shaped property names
+    /// into browser sinks. Track this narrowly so `model.href = input` does
+    /// not report, while unknown receivers remain conservative.
+    pub(super) fn expr_is_plain_object(&self, expr: &Expression<'a>) -> bool {
+        match expr.without_parentheses() {
+            Expression::ObjectExpression(_) => true,
+            Expression::Identifier(id) => self.plain_object_vars.contains(id.name.as_str()),
+            _ => false,
+        }
+    }
+
     pub(super) fn static_member_source(
         &self,
         member: &StaticMemberExpression<'a>,

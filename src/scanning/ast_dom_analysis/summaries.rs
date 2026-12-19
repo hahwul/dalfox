@@ -679,6 +679,7 @@ impl<'a> DomXssVisitor<'a> {
         let saved_field_only = std::mem::take(&mut self.field_only_taint);
         let saved_aliases = std::mem::take(&mut self.var_aliases);
         let instance_classes_checkpoint = self.instance_classes.checkpoint();
+        let plain_objects_checkpoint = self.plain_object_vars.checkpoint();
         let bound_aliases_checkpoint = self.bound_function_aliases.checkpoint();
         let response_vars_checkpoint = self.response_object_vars.checkpoint();
         // The summary walk is *hypothetical* — it assumes each parameter in
@@ -1076,6 +1077,7 @@ impl<'a> DomXssVisitor<'a> {
         }
         self.named_this.extend(shadowed_this);
         self.instance_classes.rollback(instance_classes_checkpoint);
+        self.plain_object_vars.rollback(plain_objects_checkpoint);
         self.bound_function_aliases
             .rollback(bound_aliases_checkpoint);
         self.response_object_vars.rollback(response_vars_checkpoint);
@@ -1123,6 +1125,7 @@ impl<'a> DomXssVisitor<'a> {
         let globals = self.global_taints.checkpoint();
         let pages = std::mem::take(&mut self.page_url_objects);
         let classes = self.instance_classes.checkpoint();
+        let plain_objects = self.plain_object_vars.checkpoint();
         let bound = self.bound_function_aliases.checkpoint();
         let responses = self.response_object_vars.checkpoint();
         let css = self.css_custom_property_sources.checkpoint();
@@ -1170,6 +1173,7 @@ impl<'a> DomXssVisitor<'a> {
         self.response_object_vars.rollback(responses);
         self.bound_function_aliases.rollback(bound);
         self.instance_classes.rollback(classes);
+        self.plain_object_vars.rollback(plain_objects);
         self.page_url_objects = pages;
         self.global_taints.rollback(globals);
         self.field_taints.rollback(fields);

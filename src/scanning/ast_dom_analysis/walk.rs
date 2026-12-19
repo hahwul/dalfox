@@ -261,15 +261,20 @@ impl<'a> DomXssVisitor<'a> {
     fn with_block_bindings(&mut self, names: &HashSet<String>, walk: impl FnOnce(&mut Self)) {
         let outer_require = self.webpack_require.clone();
         let outer_map = self.webpack_map_var.clone();
+        let hidden_plain_objects: Vec<String> = names
+            .iter()
+            .filter(|name| self.plain_object_vars.remove(name.as_str()))
+            .cloned()
+            .collect();
         let mut hidden_builtin_constructor_aliases = Vec::new();
         for name in names {
             self.forget_webpack_binding(name);
             if let Some(class) = self
                 .instance_classes
                 .get(name)
-                .and_then(|class| class.strip_prefix(BUILTIN_CONSTRUCTOR_ALIAS_PREFIX))
+                .filter(|class| class.starts_with(BUILTIN_CONSTRUCTOR_ALIAS_PREFIX))
             {
-                hidden_builtin_constructor_aliases.push((name.clone(), class.to_string()));
+                hidden_builtin_constructor_aliases.push((name.clone(), class.clone()));
                 self.instance_classes.remove(name.as_str());
             }
         }
@@ -312,8 +317,13 @@ impl<'a> DomXssVisitor<'a> {
             self.global_aliases.insert(name, global);
         }
         for (name, class) in hidden_builtin_constructor_aliases {
-            self.instance_classes
-                .insert(name, format!("{BUILTIN_CONSTRUCTOR_ALIAS_PREFIX}{class}"));
+            self.instance_classes.insert(name, class);
+        }
+        for name in names {
+            self.plain_object_vars.remove(name.as_str());
+        }
+        for name in hidden_plain_objects {
+            self.plain_object_vars.insert(name);
         }
     }
     /// Parameter *flows* belong to the summary registered for this
@@ -999,6 +1009,11 @@ impl<'a> DomXssVisitor<'a> {
                 _ => {}
             }
         }
+        let shadowed_plain_objects: Vec<String> = own_names
+            .iter()
+            .filter(|name| self.plain_object_vars.remove(name.as_str()))
+            .cloned()
+            .collect();
         // Inside a webpack factory its third parameter is `require`; a
         // nested function that binds the same name hides it.
         let outer_require = self.webpack_require.clone();
@@ -1140,7 +1155,11 @@ impl<'a> DomXssVisitor<'a> {
         self.global_aliases.rollback(global_aliases_checkpoint);
         for name in &own_names {
             self.instance_classes.remove(name.as_str());
+            self.plain_object_vars.remove(name.as_str());
             self.named_this.remove(name);
+        }
+        for name in shadowed_plain_objects {
+            self.plain_object_vars.insert(name);
         }
         self.named_this.extend(shadowed_this);
         for (name, class) in shadowed_instances {

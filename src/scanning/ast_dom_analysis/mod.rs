@@ -570,6 +570,9 @@ struct DomXssVisitor<'a> {
     overridden_coercions: HashSet<String>,
     /// Track `instanceVar -> ClassName` for class instance method summary resolution.
     instance_classes: ScopedMap<String, String>,
+    /// Bindings initialized from object literals; DOM-shaped property writes
+    /// on these are ordinary JavaScript fields, not browser sinks.
+    plain_object_vars: ScopedSet<String>,
     /// Webpack module factories found so far (see [`webpack`]), by the span
     /// of their parameter list: the name of each one's `require` parameter.
     webpack_factories: HashMap<oxc_span::Span, String>,
@@ -1133,6 +1136,7 @@ impl<'a> DomXssVisitor<'a> {
             arity_known: HashSet::new(),
             overridden_coercions: HashSet::new(),
             instance_classes: Default::default(),
+            plain_object_vars: Default::default(),
             webpack_factories: HashMap::new(),
             webpack_require: None,
             webpack_scope: None,
