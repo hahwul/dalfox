@@ -49,6 +49,13 @@ impl<'a> DomXssVisitor<'a> {
     /// Returns a name only when it resolves to an already-known sink — this
     /// never invents one.
     pub(super) fn indirect_call_sink_name(&self, call: &CallExpression<'a>) -> Option<String> {
+        let mut callee = &call.callee;
+        while let Expression::ParenthesizedExpression(paren) = callee {
+            callee = &paren.expression;
+        }
+        if !matches!(callee, Expression::SequenceExpression(_)) {
+            return None;
+        }
         let current = super::resolve::unwrap_comma_callee(&call.callee)?;
         let name = self.get_expr_string(current)?;
         self.sinks.contains(name.as_str()).then_some(name)

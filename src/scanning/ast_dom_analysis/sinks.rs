@@ -909,9 +909,14 @@ impl<'a> DomXssVisitor<'a> {
         }
 
         // Check if calling a sink function (full name like document.write)
+        let user_defined_sink_name = match &call.callee {
+            Expression::Identifier(id) => self.function_summaries.contains_key(id.name.as_str()),
+            _ => false,
+        };
         let direct_sink_name = self
             .get_expr_string(&call.callee)
-            .filter(|name| self.sinks.contains(name.as_str()));
+            .filter(|name| self.sinks.contains(name.as_str()))
+            .filter(|_| !user_defined_sink_name);
         let bound_sink_name = if direct_sink_name.is_none() {
             if let Expression::Identifier(id) = &call.callee {
                 self.bound_function_aliases

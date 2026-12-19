@@ -394,6 +394,21 @@ fn for_in_json_keys_keep_attacker_controlled_names() {
     );
 }
 
+#[test]
+fn local_html_helpers_override_generic_sink_names() {
+    let safe = findings("function html(value) { console.log(value); } html(location.hash);");
+    assert!(
+        safe.is_empty(),
+        "a user-defined non-sink named html must not be reported: {safe:?}"
+    );
+
+    let dangerous = findings("function html(value) { el.innerHTML = value; } html(location.hash);");
+    assert!(
+        dangerous.iter().any(|v| v.sink == "innerHTML"),
+        "the function summary must keep a real sink under the html name: {dangerous:?}"
+    );
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]
