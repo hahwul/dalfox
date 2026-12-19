@@ -1275,6 +1275,7 @@ fn test_static_module_imports_resolve_only_url_like_same_origin_edges() {
         import '../shared.js';
         import '/root.js';
         import 'https://example.com/absolute.js';
+        import 'HTTPS://example.com/upper-scheme.js';
         import 'https://cdn.example.com/remote.js';
         import 'react';
         export * from './local.js';
@@ -1292,7 +1293,8 @@ fn test_static_module_imports_resolve_only_url_like_same_origin_edges() {
             "https://example.com/app/local.js",
             "https://example.com/shared.js",
             "https://example.com/root.js",
-            "https://example.com/absolute.js"
+            "https://example.com/absolute.js",
+            "https://example.com/upper-scheme.js"
         ]
     );
     assert_eq!(skipped, 0);
