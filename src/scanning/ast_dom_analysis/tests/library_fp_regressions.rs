@@ -42,6 +42,15 @@ fn selector_result_counts_are_not_tainted_by_selector_text() {
 }
 
 #[test]
+fn custom_selector_method_results_keep_attacker_controlled_fields() {
+    let js = "const custom = { querySelectorAll() { return JSON.parse(location.hash.slice(1)); } }; document.body.innerHTML = custom.querySelectorAll().length;";
+    assert!(
+        !found(js).is_empty(),
+        "a page-defined method can return an attacker-controlled object"
+    );
+}
+
+#[test]
 fn custom_class_named_like_a_collection_keeps_its_size_taint() {
     for js in [
         "class Map { constructor(value) { this._value = value; } get size() { return this._value; } } const map = new Map(location.hash); document.body.innerHTML = map.size;",

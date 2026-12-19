@@ -1103,14 +1103,15 @@ impl<'a> DomXssVisitor<'a> {
         };
         self.get_callee_property_name(&call.callee)
             .is_some_and(|method| {
-                matches!(
-                    method.as_str(),
-                    "querySelectorAll"
-                        | "getElementsByClassName"
-                        | "getElementsByName"
-                        | "getElementsByTagName"
-                        | "getElementsByTagNameNS"
-                )
+                !self.page_defined_methods.contains(method.as_str())
+                    && matches!(
+                        method.as_str(),
+                        "querySelectorAll"
+                            | "getElementsByClassName"
+                            | "getElementsByName"
+                            | "getElementsByTagName"
+                            | "getElementsByTagNameNS"
+                    )
             })
     }
 
@@ -1150,8 +1151,9 @@ impl<'a> DomXssVisitor<'a> {
     }
 }
 
-/// Names of [`INERT_RESULT_METHODS`] (plus `test`/`has`/`search`/`get`) that
-/// the script itself defines, so a call to one is not assumed built-in.
+/// Names of [`INERT_RESULT_METHODS`], built-in collection queries, and
+/// `test`/`has`/`search`/`get` that the script itself defines, so a call to
+/// one is not assumed built-in.
 /// Text-based, so it does not depend on walk order or on how the method was
 /// attached: `name:` / `.name = ` / class field `name = ` / `name(…) {` /
 /// `['name']`. Per script: a definition in another `<script>` is not seen.
@@ -1160,7 +1162,17 @@ pub(super) fn page_defined_methods(src: &str) -> HashSet<&'static str> {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     INERT_RESULT_METHODS
         .iter()
-        .chain(&["test", "has", "search", "get"])
+        .chain(&[
+            "test",
+            "has",
+            "search",
+            "get",
+            "querySelectorAll",
+            "getElementsByClassName",
+            "getElementsByName",
+            "getElementsByTagName",
+            "getElementsByTagNameNS",
+        ])
         .copied()
         .filter(|name| {
             src.match_indices(name).any(|(i, _)| {
