@@ -379,9 +379,8 @@ fn computed_storage_properties_are_tainted_values() {
 
 #[test]
 fn for_in_json_keys_keep_attacker_controlled_names() {
-    let found = findings(
-        "for (const key in JSON.parse(location.hash.slice(1))) { el.innerHTML = key; }",
-    );
+    let found =
+        findings("for (const key in JSON.parse(location.hash.slice(1))) { el.innerHTML = key; }");
     assert!(
         found.iter().any(|v| v.sink == "innerHTML"),
         "attacker-controlled JSON key lost source taint: {found:?}"
@@ -423,6 +422,15 @@ fn with_statement_walks_body_without_leaking_function_locals() {
     assert!(
         safe.is_empty(),
         "var declared in a with body leaked past its function: {safe:?}"
+    );
+}
+
+#[test]
+fn thrown_expressions_still_walk_executable_sinks() {
+    let found = findings("throw eval(location.hash);");
+    assert!(
+        found.iter().any(|v| v.sink == "eval"),
+        "eval inside a thrown expression was skipped: {found:?}"
     );
 }
 

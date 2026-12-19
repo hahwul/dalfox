@@ -262,7 +262,17 @@ impl<'a> DomXssVisitor<'a> {
     fn user_input_event_source(event_name: &str) -> Option<&'static str> {
         matches!(
             event_name.to_ascii_lowercase().as_str(),
-            "beforeinput" | "input" | "change" | "compositionstart" | "compositionupdate" | "compositionend" | "keyup" | "keydown" | "keypress" | "paste" | "cut"
+            "beforeinput"
+                | "input"
+                | "change"
+                | "compositionstart"
+                | "compositionupdate"
+                | "compositionend"
+                | "keyup"
+                | "keydown"
+                | "keypress"
+                | "paste"
+                | "cut"
         )
         .then_some("e.target.value")
     }

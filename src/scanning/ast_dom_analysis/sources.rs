@@ -127,7 +127,9 @@ impl<'a> DomXssVisitor<'a> {
     fn expression_is_url_constructor(&self, expr: &Expression<'a>) -> bool {
         match expr.without_parentheses() {
             Expression::Identifier(id) => {
-                self.builtin_constructor_class_name(id.name.as_str()).as_deref() == Some("URL")
+                self.builtin_constructor_class_name(id.name.as_str())
+                    .as_deref()
+                    == Some("URL")
             }
             Expression::StaticMemberExpression(member) => {
                 member.property.name == "URL"
@@ -244,7 +246,8 @@ impl<'a> DomXssVisitor<'a> {
     fn expression_is_url_search_params_constructor(&self, expr: &Expression<'a>) -> bool {
         match expr.without_parentheses() {
             Expression::Identifier(id) => {
-                self.builtin_constructor_class_name(id.name.as_str()).as_deref()
+                self.builtin_constructor_class_name(id.name.as_str())
+                    .as_deref()
                     == Some("URLSearchParams")
             }
             Expression::StaticMemberExpression(member) => {

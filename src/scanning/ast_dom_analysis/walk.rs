@@ -215,6 +215,9 @@ impl<'a> DomXssVisitor<'a> {
                     self.collect_return_url_lead(return_stmt.argument.as_ref());
                 }
             }
+            Statement::ThrowStatement(throw_stmt) => {
+                self.walk_expression(&throw_stmt.argument);
+            }
             Statement::SwitchStatement(switch_stmt) => {
                 self.walk_expression(&switch_stmt.discriminant);
                 // `switch (x) { case 'a': … }` — in a literal case `x` is that

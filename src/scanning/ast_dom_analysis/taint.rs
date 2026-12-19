@@ -1138,19 +1138,14 @@ impl<'a> DomXssVisitor<'a> {
 
     /// Class name for a browser constructor reached through a global object,
     /// such as `window.XMLHttpRequest` or `globalThis.FileReader`.
-    pub(super) fn global_builtin_constructor_name(
-        &self,
-        expr: &Expression<'a>,
-    ) -> Option<String> {
+    pub(super) fn global_builtin_constructor_name(&self, expr: &Expression<'a>) -> Option<String> {
         let (object, name) = match expr.without_parentheses() {
-            Expression::StaticMemberExpression(member) => (
-                &member.object,
-                member.property.name.as_str().to_string(),
-            ),
-            Expression::ComputedMemberExpression(member) => (
-                &member.object,
-                self.get_computed_property_string(member)?,
-            ),
+            Expression::StaticMemberExpression(member) => {
+                (&member.object, member.property.name.as_str().to_string())
+            }
+            Expression::ComputedMemberExpression(member) => {
+                (&member.object, self.get_computed_property_string(member)?)
+            }
             _ => return None,
         };
         if self.global_alias_of(object) != Some("window")
@@ -1192,8 +1187,7 @@ impl<'a> DomXssVisitor<'a> {
                     | "SharedWorker"
                     | "WebSocket"
                     | "Worker"
-            )
-                && !self.builtin_class_name_is_shadowed(class)
+            ) && !self.builtin_class_name_is_shadowed(class)
         };
         if is_supported_builtin(name) {
             return Some(name.to_string());
