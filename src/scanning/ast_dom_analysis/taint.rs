@@ -767,6 +767,17 @@ impl<'a> DomXssVisitor<'a> {
         {
             return false;
         }
+        // `URLSearchParams`, `Map`, and `Set` expose a numeric `size`; the
+        // collection may contain attacker-controlled values, but its count
+        // cannot carry them into an HTML sink.
+        if member.property.name == "size"
+            && self.expression_is_builtin_class(
+                &member.object,
+                &["URLSearchParams", "Map", "Set"],
+            )
+        {
+            return false;
+        }
         // Also check if the base object is a tainted variable
         // e.g., if 'data' is tainted, then 'data.field' is also tainted
         self.is_tainted(&member.object)
@@ -1049,22 +1060,24 @@ impl<'a> DomXssVisitor<'a> {
     /// The call's receiver is one of the built-in `classes`: a `new C(…)`
     /// expression, a variable bound to one, or (for `RegExp`) a regex literal.
     fn builtin_receiver_class(&self, call: &CallExpression<'a>, classes: &[&str]) -> bool {
-        let class = match self
-            .get_callee_object_expr(&call.callee)
-            .map(Expression::without_parentheses)
-        {
-            Some(Expression::RegExpLiteral(_)) => Some("RegExp"),
-            Some(Expression::NewExpression(new_expr)) => match &new_expr.callee {
-                Expression::Identifier(id) => Some(id.name.as_str()),
-                _ => None,
-            },
-            Some(Expression::Identifier(id)) => self
+        self.get_callee_object_expr(&call.callee)
+            .is_some_and(|receiver| self.expression_is_builtin_class(receiver, classes))
+    }
+
+    /// Whether `expr` denotes a built-in instance, either directly at its
+    /// constructor or through a variable whose class was recorded at binding.
+    fn expression_is_builtin_class(&self, expr: &Expression<'a>, classes: &[&str]) -> bool {
+        match expr.without_parentheses() {
+            Expression::RegExpLiteral(_) => classes.contains(&"RegExp"),
+            Expression::NewExpression(new_expr) => {
+                matches!(&new_expr.callee, Expression::Identifier(id) if classes.contains(&id.name.as_str()))
+            }
+            Expression::Identifier(id) => self
                 .instance_classes
                 .get(id.name.as_str())
-                .map(String::as_str),
-            _ => None,
-        };
-        class.is_some_and(|c| classes.contains(&c))
+                .is_some_and(|class| classes.contains(&class.as_str())),
+            _ => false,
+        }
     }
 
     /// `expr` is a string: a URL/cookie string source, or what a built-in
