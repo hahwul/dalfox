@@ -46,6 +46,7 @@ fn custom_class_named_like_a_collection_keeps_its_size_taint() {
     for js in [
         "class Map { constructor(value) { this._value = value; } get size() { return this._value; } } const map = new Map(location.hash); document.body.innerHTML = map.size;",
         "function render(Map) { const map = new Map(location.hash); document.body.innerHTML = map.size; }",
+        "import { Map } from './custom.js'; const map = new Map(location.hash); document.body.innerHTML = map.size;",
     ] {
         assert!(
             !found(js).is_empty(),
