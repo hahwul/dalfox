@@ -47,10 +47,15 @@ impl<'a> DomXssVisitor<'a> {
         call: &CallExpression<'a>,
         callee_str: &str,
     ) -> Option<String> {
-        if callee_str != "localStorage.getItem" && callee_str != "sessionStorage.getItem" {
+        let normalized = ["window.", "self.", "globalThis."]
+            .iter()
+            .find_map(|prefix| callee_str.strip_prefix(prefix))
+            .unwrap_or(callee_str);
+        if normalized != "localStorage.getItem" && normalized != "sessionStorage.getItem" {
             return None;
         }
 
+        let callee_str = normalized;
         if let Some(key) = Self::extract_static_string_argument(call, 0) {
             Some(format!("{callee_str}({key})"))
         } else {

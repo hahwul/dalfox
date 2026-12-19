@@ -293,6 +293,20 @@ fn composition_handlers_taint_live_user_input() {
     }
 }
 
+#[test]
+fn qualified_storage_getitem_calls_remain_sources() {
+    for code in [
+        "el.innerHTML = window.localStorage.getItem('token');",
+        "el.innerHTML = globalThis.sessionStorage.getItem('token');",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "qualified storage read lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]
