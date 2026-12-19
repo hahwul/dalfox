@@ -117,8 +117,8 @@ jobs:
     # building it here turns that into a red check.
     #
     # Like the sibling jobs, this is an uncached full source build, hence the
-    # timeout. The first two steps are the same gates as `just nix-check` /
-    # `just nix-build` — keep the three in sync when you change one.
+    # timeout. The first two steps are the same gates as `just nix check` /
+    # `just nix build` — keep the three in sync when you change one.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7

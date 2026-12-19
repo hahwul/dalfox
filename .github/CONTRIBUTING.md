@@ -14,12 +14,28 @@ Thanks for helping make Dalfox better! Here's the short version.
 
 Dalfox v3 is written in Rust. The Go (v2.x) sources live on the [`v2` branch](https://github.com/hahwul/dalfox/tree/v2) and only receive critical security backports.
 
+Use [just](https://just.systems/) 1.45 or newer and Bash. Run `just` to list the tasks.
+The shortcuts `b`, `t` and `f` stand for `build`, `test` and `fix` and accept the same arguments.
+
 ```bash
-just build    # cargo build --release
-just dev      # cargo build (debug)
-just test     # unit + integration tests
-just lint     # cargo fmt --check + clippy -D warnings (read-only, matches CI)
+just build         # cargo build --release
+just build debug   # cargo build (debug)
+just test          # unit + integration tests
+just test all      # include ignored tests
+just lint          # check formatting and lints without changing files
 ```
+
+| Task | Actions |
+| --- | --- |
+| `just docs` | `serve` to preview locally, `deps` to install hwaro on macOS |
+| `just nix` | `check`, `build`, `update` |
+| `just version` | `check` for consistency, `update` to bump the version |
+| `just harness` | Run every gate or pass a gate name such as `docs-lint` |
+
+When chaining tasks, supply optional arguments explicitly so the next task name is unambiguous.
+For example, `just build release test` builds the release binary and runs the default tests.
+
+See [scripts/README.md](../scripts/README.md) for the full list of gates, benchmarks and labs.
 
 The hidden `dalfox man` subcommand renders a roff man page directly from the Clap command definition. To preview it locally:
 

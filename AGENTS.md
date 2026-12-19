@@ -247,16 +247,18 @@ Targeted suites:
 - e2e smoke: `tests/e2e/cli_smoke_test.rs`, `tests/e2e/config_path_smoke_test.rs`
 - standalone harnesses: `tests/remote_payload_builder_test.rs`, `tests/remote_wordlist_builder_test.rs`, `tests/request_count_probe.rs`, `tests/scan_run_paths_test.rs`
 
-Handy task aliases (from `justfile`):
+Common tasks (just 1.45+ and Bash)
 - `just test` (alias `just t`) — `cargo test`
-- `just test_all` — `cargo test -- --include-ignored`
-- `just dev` (alias `just d`) — debug build
+- `just test all` — `cargo test -- --include-ignored`
+- `just build debug` — debug build
 - `just build` (alias `just b`) — release build
-- `just version-check` (alias `just vc`) / `just version-update` (alias `just vu`) — keep version in lockstep across `Cargo.toml`, `Cargo.lock`, snap, AUR and the docs (`flake.nix` reads it from `Cargo.toml`, so it is not in the list)
-- `just docs-serve` (alias `just ds`) — serve the docs site locally via hwaro
-- `just docs-dependencies` — install docs tooling (hwaro) on macOS
-- `just nix-update` — update the Nix flake lockfile (the flake pins its own Rust toolchain, so a stale lock breaks `nix build`)
-- `just nix-check` / `just nix-build` — evaluate every flake output, or build the package the way `nix build github:hahwul/dalfox` does
+- `just fix` (alias `just f`) — format and apply Clippy suggestions
+- `just harness [gate]` — run all gates or one gate (see `scripts/README.md`)
+- `just version check` / `just version update` — keep version in lockstep across `Cargo.toml`, `Cargo.lock`, snap, AUR and the docs (`flake.nix` reads it from `Cargo.toml`, so it is not in the list)
+- `just docs serve` — serve the docs site locally via hwaro
+- `just docs deps` — install docs tooling (hwaro) on macOS
+- `just nix update` — update the Nix flake lockfile (the flake pins its own Rust toolchain, so a stale lock breaks `nix build`)
+- `just nix check` / `just nix build` — evaluate every flake output, or build the package the way `nix build github:hahwul/dalfox` does
 
 When behavior changes, add or update tests near the touched module plus one higher-level test when the change crosses module boundaries.
 

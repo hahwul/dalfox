@@ -1,29 +1,19 @@
+set positional-arguments
+
 alias b := build
-alias d := dev
-alias ds := docs-serve
 alias f := fix
 alias t := test
-alias vc := version-check
-alias vu := version-update
-alias xs := xssmaze-score
 
 # List available tasks.
 default:
     @just --list
 
-# Build release binary.
+# Build the release or debug binary.
+[arg('profile', pattern='release|debug')]
 [group('build')]
-build:
-    cargo build --release
+build profile="release":
+    cargo build {{ if profile == "release" { "--release" } else { "" } }}
 
-# Build debug binary.
-[group('build')]
-dev:
-    cargo build
-
-# Never committed — packaging generates it from the freshly built binary at
-# release time. (`just --list` shows only the last comment line, so the
-# one-line summary goes last.)
 # Render the roff man page into target/ for local preview.
 [group('build')]
 man:
@@ -31,33 +21,24 @@ man:
     cargo run --quiet -- man > target/man/dalfox.1
     @echo "wrote target/man/dalfox.1 — preview with: man target/man/dalfox.1"
 
-# The flake pins its own Rust toolchain through rust-overlay, so a stale lock
-# silently falls behind Cargo.toml's `rust-version` and breaks `nix build`.
-# Update Nix flake lock.
+# Check all flake outputs, build the package, or update the lockfile.
+[arg('action', pattern='check|build|update')]
 [group('build')]
-nix-update:
-    nix flake update
+nix action:
+    #!/usr/bin/env bash
+    set -eu
+    case "$1" in
+        check)  nix flake check --no-build --all-systems ;;
+        build)  nix build .#default --print-build-logs
+                ./result/bin/dalfox --version ;;
+        update) nix flake update ;;
+    esac
 
-# Build the Nix package the way `nix build github:hahwul/dalfox` does.
-[group('build')]
-nix-build:
-    nix build .#default --print-build-logs
-    ./result/bin/dalfox --version
-
-# Evaluate every flake output for every supported system (fast, no build).
-[group('build')]
-nix-check:
-    nix flake check --no-build --all-systems
-
-# Serve docs site locally.
+# Serve the docs locally (serve) or install hwaro on macOS (deps).
+[arg('action', pattern='serve|deps')]
 [group('documents')]
-docs-serve:
-    hwaro serve -i docs --base-url="http://localhost:3000"
-
-# Install docs dependencies (macOS).
-[group('documents')]
-docs-dependencies:
-    brew install hahwul/hwaro/hwaro
+docs action:
+    {{ if action == "serve" { 'hwaro serve -i docs --base-url="http://localhost:3000"' } else { "brew install hahwul/hwaro/hwaro" } }}
 
 # Format code and apply clippy suggestions.
 [group('build')]
@@ -71,75 +52,42 @@ lint:
     cargo fmt --all -- --check
     cargo clippy --all-targets --all-features -- -D warnings
 
-# Report dalfox version across all version-bearing files.
+# Check or update the version across all version-bearing files.
+[arg('action', pattern='check|update')]
 [group('release')]
-version-check:
-    crystal run scripts/version_check.cr
+version action:
+    crystal run scripts/version_{{ action }}.cr
 
-# Bump dalfox version in lockstep across all version-bearing files.
-[group('release')]
-version-update:
-    crystal run scripts/version_update.cr
-
-# Run unit tests.
+# Run tests. Use 'all' to include ignored tests.
+[arg('scope', pattern='default|all')]
 [group('test')]
-test:
-    cargo test
+test scope="default":
+    cargo test {{ if scope == "all" { "-- --include-ignored" } else { "" } }}
 
-# Run all tests including ignored ones.
-[group('test')]
-test_all:
-    cargo test -- --include-ignored
-
-# Benchmark detection against XSSMaze (main) and record the score in docs.
+# Score XSSMaze or render the committed snapshot.
+[arg('mode', pattern='score|render')]
 [group('benchmark')]
-xssmaze-score: build
+xssmaze mode="score":
+    #!/usr/bin/env bash
+    set -eu
+    case "$1" in
+        score)  just build ;;
+        render) export XSSMAZE_RENDER_ONLY=1 ;;
+    esac
     crystal run scripts/xssmaze_score.cr
 
-# Re-render the XSSMaze score page from the committed snapshot (no scanning).
-[group('benchmark')]
-xssmaze-render:
-    XSSMAZE_RENDER_ONLY=1 crystal run scripts/xssmaze_score.cr
-
-# ---------------------------------------------------------------------------
-# Crystal harnesses (scripts/). Shared helpers live in scripts/lib; the
-# disposable labs each harness scans live in scripts/labs. See scripts/README.md.
-# ---------------------------------------------------------------------------
-
-# Assert the five scanning surfaces (CLI, config, REST, MCP, skills+docs) agree.
+# Run all gates or one named gate (see scripts/README.md).
+[arg('gate', pattern='all|docs-lint|surface-parity|output-conformance|replay-corpus|server-mcp-smoke|hostile-scan')]
 [group('harness')]
-surface-parity: build
-    crystal run scripts/surface_parity.cr
-
-# Assert the output contract: every --format parses and nothing else reaches stdout.
-[group('harness')]
-output-conformance: build
-    crystal run scripts/output_conformance.cr
-
-# Read-only docs lint: EN/KO pairing, front matter, links, CSP, generated markers.
-[group('harness')]
-docs-lint:
-    crystal run scripts/docs_lint.cr
-
-# End-to-end smoke test of the REST and MCP servers, including their parity.
-[group('harness')]
-server-mcp-smoke: build
-    crystal run scripts/server_mcp_smoke.cr
-
-# Assert dalfox survives hostile responses (crash / hang / memory gate).
-[group('harness')]
-hostile-scan: build
-    crystal run scripts/hostile_scan.cr
-
-# Replay the benign corpus; any finding on these pages is a false positive.
-[group('harness')]
-replay-corpus: build
-    crystal run scripts/replay_corpus.cr
-
-# Run every gate above, continuing past failures (exit non-zero if any failed).
-[group('harness')]
-harness: build
+harness gate="all":
     #!/usr/bin/env bash
+    set -eu
+    if [[ $1 != docs-lint ]]; then
+        just build
+    fi
+    if [[ $1 != all ]]; then
+        exec crystal run "scripts/${1//-/_}.cr"
+    fi
     rc=0
     for h in docs_lint surface_parity output_conformance replay_corpus server_mcp_smoke hostile_scan; do
         echo "::: $h"
@@ -147,52 +95,35 @@ harness: build
     done
     exit $rc
 
-# Measure precision/recall against the labelled mock-case corpus (~10s).
+# Measure effectiveness, accept a new baseline, or report the saved snapshot.
+[arg('mode', pattern='measure|accept|report')]
 [group('benchmark')]
-effectiveness: build
+effectiveness mode="measure":
+    #!/usr/bin/env bash
+    set -eu
+    if [[ $1 == report ]]; then
+        export EFFECTIVENESS_RENDER_ONLY=1
+    else
+        just build
+        if [[ $1 == accept ]]; then
+            export EFFECTIVENESS_ACCEPT=1
+        fi
+    fi
     crystal run scripts/effectiveness_snapshot.cr
 
-# Record this run as the effectiveness baseline even where the gate rejects it; commit the result.
+# Check request volume and wall-clock time or update the baseline.
+[arg('mode', pattern='check|update')]
 [group('benchmark')]
-effectiveness-accept: build
-    EFFECTIVENESS_ACCEPT=1 crystal run scripts/effectiveness_snapshot.cr
-
-# Re-report the committed effectiveness snapshot without scanning.
-[group('benchmark')]
-effectiveness-report:
-    EFFECTIVENESS_RENDER_ONLY=1 crystal run scripts/effectiveness_snapshot.cr
-
-# Measure request volume and wall-clock per scenario, gated against the snapshot.
-[group('benchmark')]
-perf-budget: build
-    crystal run scripts/perf_budget.cr
-
-# Accept the current cost numbers as the new baseline.
-[group('benchmark')]
-perf-budget-update: build
-    PERF_UPDATE_BASELINE=1 crystal run scripts/perf_budget.cr
+perf-budget mode="check": build
+    {{ if mode == "update" { "PERF_UPDATE_BASELINE=1 " } else { "" } }}crystal run scripts/perf_budget.cr
 
 # Diff findings between a baseline binary and the working build.
 [group('benchmark')]
 ab-diff old: build
-    AB_OLD_BIN={{old}} crystal run scripts/ab_diff.cr
+    AB_OLD_BIN={{ quote(old) }} crystal run scripts/ab_diff.cr
 
-# Serve the labelled mock-case corpus (Ctrl-C to stop).
+# Serve a local lab (corpus, counting, hostile, replay).
+[arg('name', pattern='corpus|counting|hostile|replay')]
 [group('lab')]
-lab-corpus:
-    crystal run scripts/labs/corpus_server.cr
-
-# Serve the request-counting lab.
-[group('lab')]
-lab-counting:
-    crystal run scripts/labs/counting_server.cr
-
-# Serve the adversarial-response lab.
-[group('lab')]
-lab-hostile:
-    crystal run scripts/labs/hostile_server.cr
-
-# Serve the benign false-positive corpus.
-[group('lab')]
-lab-replay:
-    crystal run scripts/labs/replay_server.cr
+lab name:
+    crystal run scripts/labs/{{ name }}_server.cr
