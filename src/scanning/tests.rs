@@ -2890,6 +2890,27 @@ async fn test_fetch_ext_js_resolves_import_map_aliases_recursively() {
 }
 
 #[tokio::test]
+async fn test_fetch_ext_js_resolves_import_maps_from_inline_modules() {
+    let addr = start_ext_js_graph_server().await;
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let client = target.build_client_or_default();
+    let html = r#"
+        <script type="importmap">{"imports":{"pkg/":"/pkg/"}}</script>
+        <script type="module">import "pkg/a.js";</script>
+    "#;
+    let (findings, _, skips) =
+        fetch_and_analyze_external_js(&client, &target, html, &ext_js_scan_args(true)).await;
+
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.evidence.contains("/pkg/b.js")),
+        "expected inline imports to use the page's import map: {findings:#?}"
+    );
+    assert_eq!(skips.limit, 0);
+}
+
+#[tokio::test]
 async fn test_fetch_ext_js_follows_literal_dynamic_imports() {
     let addr = start_ext_js_graph_server().await;
     let target = parse_target(&format!("http://{addr}/")).unwrap();
