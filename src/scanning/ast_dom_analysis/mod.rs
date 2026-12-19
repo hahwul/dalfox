@@ -1337,6 +1337,64 @@ pub(crate) fn literal_dynamic_module_specifiers(source_code: &str) -> Vec<String
     .unwrap_or_default()
 }
 
+/// All resolvable module dependencies in source order. Used by external-JS
+/// discovery so one guarded parse finds static imports, re-exports, and
+/// literal dynamic imports together.
+pub(crate) fn module_dependencies(source_code: &str) -> Vec<String> {
+    struct Collector {
+        specifiers: Vec<String>,
+    }
+    impl<'a> Visit<'a> for Collector {
+        fn visit_import_declaration(&mut self, declaration: &ImportDeclaration<'a>) {
+            self.specifiers.push(declaration.source.value.to_string());
+            ast_visit_walk::walk_import_declaration(self, declaration);
+        }
+
+        fn visit_export_named_declaration(&mut self, declaration: &ExportNamedDeclaration<'a>) {
+            if let Some(source) = &declaration.source {
+                self.specifiers.push(source.value.to_string());
+            }
+            ast_visit_walk::walk_export_named_declaration(self, declaration);
+        }
+
+        fn visit_export_all_declaration(&mut self, declaration: &ExportAllDeclaration<'a>) {
+            self.specifiers.push(declaration.source.value.to_string());
+            ast_visit_walk::walk_export_all_declaration(self, declaration);
+        }
+
+        fn visit_import_expression(&mut self, expr: &ImportExpression<'a>) {
+            match &expr.source {
+                Expression::StringLiteral(source) => {
+                    self.specifiers.push(source.value.to_string());
+                }
+                Expression::TemplateLiteral(source)
+                    if source.expressions.is_empty() && source.quasis.len() == 1 =>
+                {
+                    if let Some(value) = &source.quasis[0].value.cooked {
+                        self.specifiers.push(value.to_string());
+                    }
+                }
+                _ => {}
+            }
+            ast_visit_walk::walk_import_expression(self, expr);
+        }
+    }
+
+    guarded_parse(source_code, || {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, source_code, SourceType::default()).parse();
+        if !parsed.errors.is_empty() {
+            return Vec::new();
+        }
+        let mut collector = Collector {
+            specifiers: Vec::new(),
+        };
+        collector.visit_program(&parsed.program);
+        collector.specifiers
+    })
+    .unwrap_or_default()
+}
+
 impl AstDomAnalyzer {
     /// Create a new AST DOM analyzer
     pub fn new() -> Self {
