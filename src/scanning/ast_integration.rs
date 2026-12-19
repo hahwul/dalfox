@@ -485,9 +485,11 @@ pub(crate) fn script_type_is_javascript(element: &scraper::node::Element) -> boo
 }
 
 fn script_type_is_module(element: &scraper::node::Element) -> bool {
-    element
-        .attr("type")
-        .is_some_and(|value| value.trim_ascii().eq_ignore_ascii_case("module"))
+    element.attr("type").is_some_and(|value| {
+        value
+            .trim_matches(|c| matches!(c, '\t' | '\n' | '\u{000C}' | '\r' | ' '))
+            .eq_ignore_ascii_case("module")
+    })
 }
 
 /// Whether a lowercased, trimmed script `type` is a JavaScript MIME essence
@@ -536,6 +538,7 @@ pub(crate) fn extract_same_origin_script_srcs(html: &str, base: &url::Url) -> Ve
 /// read. Preloads go last so that a page with many of them cannot push a
 /// `<script src>` past the fetch cap, and a URL listed both ways is kept once,
 /// at its `<script src>` position.
+#[cfg(test)]
 pub(crate) fn extract_same_origin_external_js_urls(html: &str, base: &url::Url) -> Vec<url::Url> {
     extract_same_origin_external_js_urls_with_module_info(html, base).0
 }
