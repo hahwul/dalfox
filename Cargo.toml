@@ -71,6 +71,7 @@ rmcp = { version = "3.12", default-features = false, features = ["base64", "serv
 schemars = { version = "1", features = ["derive"] }
 oxc_parser = "0.133.0"
 oxc_ast = "0.133.0"
+oxc_ast_visit = "0.133.0"
 oxc_allocator = "0.133.0"
 oxc_span = "0.133.0"
 

@@ -580,7 +580,7 @@ pub(crate) fn extract_same_origin_external_js_urls_with_module_info(
         }
         let source: String = element.text().collect();
         let mut imports = Vec::new();
-        push_same_origin_static_module_imports(
+        push_same_origin_module_dependencies(
             &source,
             &document_base,
             &import_map,
@@ -723,10 +723,10 @@ fn resolve_import_map_entry(
     url::Url::parse(&format!("{target}{}", &specifier[prefix.len()..])).ok()
 }
 
-/// Append same-origin URLs referenced by static JavaScript module imports and
-/// re-exports. URL-like specifiers resolve against the referring module;
-/// bare specifiers use exact or prefix entries from the document import map.
-pub(crate) fn push_same_origin_static_module_imports(
+/// Append same-origin URLs referenced by module imports and re-exports.
+/// Literal dynamic imports are followed too. URL-like specifiers resolve
+/// against the referring module; bare specifiers use the document import map.
+pub(crate) fn push_same_origin_module_dependencies(
     source_code: &str,
     base: &url::Url,
     import_map: &ModuleImportMap,
@@ -737,7 +737,10 @@ pub(crate) fn push_same_origin_static_module_imports(
 ) -> usize {
     let mut seen_in_source = HashSet::new();
     let mut skipped_in_scope = 0;
-    for specifier in crate::scanning::ast_dom_analysis::static_module_specifiers(source_code) {
+    let specifiers = crate::scanning::ast_dom_analysis::static_module_specifiers(source_code)
+        .into_iter()
+        .chain(crate::scanning::ast_dom_analysis::literal_dynamic_module_specifiers(source_code));
+    for specifier in specifiers {
         let Some(resolved) = resolve_module_specifier(&specifier, base, import_map) else {
             continue;
         };

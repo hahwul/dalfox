@@ -28,6 +28,7 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk as ast_visit_walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
 use std::cell::{Cell, RefCell};
@@ -1291,6 +1292,37 @@ pub(crate) fn static_module_specifiers(source_code: &str) -> Vec<String> {
                 _ => None,
             })
             .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Literal `import("path")` dependencies found anywhere in a module. Dynamic
+/// specifiers are deliberately omitted because their target cannot be resolved
+/// safely without executing the page.
+pub(crate) fn literal_dynamic_module_specifiers(source_code: &str) -> Vec<String> {
+    struct Collector {
+        specifiers: Vec<String>,
+    }
+    impl<'a> Visit<'a> for Collector {
+        fn visit_import_expression(&mut self, expr: &ImportExpression<'a>) {
+            if let Expression::StringLiteral(source) = &expr.source {
+                self.specifiers.push(source.value.to_string());
+            }
+            ast_visit_walk::walk_import_expression(self, expr);
+        }
+    }
+
+    guarded_parse(source_code, || {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, source_code, SourceType::default()).parse();
+        if !parsed.errors.is_empty() {
+            return Vec::new();
+        }
+        let mut collector = Collector {
+            specifiers: Vec::new(),
+        };
+        collector.visit_program(&parsed.program);
+        collector.specifiers
     })
     .unwrap_or_default()
 }

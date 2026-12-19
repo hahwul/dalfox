@@ -1280,11 +1280,12 @@ fn test_static_module_imports_resolve_only_url_like_same_origin_edges() {
         import 'react';
         export * from './local.js';
         import('./dynamic.js');
+        import(route + '.js');
         const text = "import './string.js'";
     "#;
     let mut seen = HashSet::new();
     let mut urls = Vec::new();
-    let skipped = push_same_origin_static_module_imports(
+    let skipped = push_same_origin_module_dependencies(
         js,
         &base,
         &ModuleImportMap::default(),
@@ -1301,7 +1302,8 @@ fn test_static_module_imports_resolve_only_url_like_same_origin_edges() {
             "https://example.com/shared.js",
             "https://example.com/root.js",
             "https://example.com/absolute.js",
-            "https://example.com/upper-scheme.js"
+            "https://example.com/upper-scheme.js",
+            "https://example.com/app/dynamic.js"
         ]
     );
     assert_eq!(skipped, 0);
@@ -1320,7 +1322,7 @@ fn test_static_module_imports_respect_the_remaining_file_budget() {
     "#;
     let mut seen = HashSet::new();
     let mut urls = Vec::new();
-    let skipped = push_same_origin_static_module_imports(
+    let skipped = push_same_origin_module_dependencies(
         js,
         &base,
         &ModuleImportMap::default(),
@@ -1348,7 +1350,7 @@ fn test_static_module_imports_count_over_budget_urls_once_across_scripts() {
     let base = url::Url::parse("https://example.com/app/entry.js").unwrap();
     let mut seen = HashSet::new();
     let mut urls = Vec::new();
-    let first = push_same_origin_static_module_imports(
+    let first = push_same_origin_module_dependencies(
         "import './over.js';",
         &base,
         &ModuleImportMap::default(),
@@ -1357,7 +1359,7 @@ fn test_static_module_imports_count_over_budget_urls_once_across_scripts() {
         0,
         |_| true,
     );
-    let second = push_same_origin_static_module_imports(
+    let second = push_same_origin_module_dependencies(
         "import './over.js';",
         &base,
         &ModuleImportMap::default(),
@@ -1479,7 +1481,7 @@ fn test_url_like_import_map_keys_are_normalized_per_referrer() {
 
     let mut seen = HashSet::new();
     let mut mapped = Vec::new();
-    push_same_origin_static_module_imports(
+    push_same_origin_module_dependencies(
         "import './module.js';",
         &document_url,
         &import_map,
@@ -1493,7 +1495,7 @@ fn test_url_like_import_map_keys_are_normalized_per_referrer() {
     let referrer = url::Url::parse("https://example.com/app/nested/entry.js").unwrap();
     let mut seen = HashSet::new();
     let mut local = Vec::new();
-    push_same_origin_static_module_imports(
+    push_same_origin_module_dependencies(
         "import './module.js';",
         &referrer,
         &import_map,
@@ -1533,7 +1535,7 @@ fn test_import_map_scopes_override_global_aliases_by_specificity() {
         let base = url::Url::parse(referrer).unwrap();
         let mut seen = HashSet::new();
         let mut urls = Vec::new();
-        push_same_origin_static_module_imports(
+        push_same_origin_module_dependencies(
             "import 'pkg/widget.js';",
             &base,
             &import_map,
