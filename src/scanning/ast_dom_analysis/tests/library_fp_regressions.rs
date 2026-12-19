@@ -8,6 +8,21 @@ fn found(js: &str) -> Vec<DomXssVulnerability> {
     AstDomAnalyzer::new().analyze(js).expect("parses")
 }
 
+#[test]
+fn collection_sizes_are_numeric_not_tainted_markup() {
+    for js in [
+        "const params = new URLSearchParams(location.search); document.body.innerHTML = params.size;",
+        "const map = new Map(); document.body.innerHTML = map.size;",
+        "const set = new Set(); document.body.innerHTML = set.size;",
+    ] {
+        assert!(found(js).is_empty(), "{js}: {:?}", found(js));
+    }
+
+    let source =
+        "const params = new URLSearchParams(location.search); document.body.innerHTML = params.get('q');";
+    assert!(!found(source).is_empty(), "real parameter values must stay tainted");
+}
+
 /// A function summary walks the body once per parameter *assuming* it is
 /// tainted. What that hypothetical walk writes to a field or a global must not
 /// survive into the real walk — jQuery's `jQuery.ready` (written by a helper
