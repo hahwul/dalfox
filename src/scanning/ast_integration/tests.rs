@@ -1458,6 +1458,16 @@ fn test_invalid_script_type_whitespace_does_not_enable_module_imports() {
 }
 
 #[test]
+fn test_invalid_script_type_whitespace_does_not_enable_import_maps() {
+    let base = url::Url::parse("https://example.com/entry.html").unwrap();
+    let html = format!(
+        "<script type=\"{}importmap{}\">{{\"imports\":{{\"alias\":\"/mapped.js\"}}}}</script><script type=module>import 'alias';</script>",
+        '\u{000B}', '\u{000B}'
+    );
+    assert!(extract_same_origin_external_js_urls(&html, &base).is_empty());
+}
+
+#[test]
 fn test_inline_module_imports_resolve_import_map_aliases_and_prefixes() {
     let base = url::Url::parse("https://example.com/app/page.html").unwrap();
     let html = r#"
