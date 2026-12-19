@@ -349,6 +349,20 @@ fn qualified_xhr_constructors_keep_response_sources() {
     }
 }
 
+#[test]
+fn aliases_of_global_url_and_xhr_constructors_keep_class_flows() {
+    for code in [
+        "const URLParams = window.URLSearchParams; const params = new URLParams(location.search); el.innerHTML = params.get('q');",
+        "const XHR = globalThis.XMLHttpRequest; const xhr = new XHR(); el.innerHTML = xhr.responseText;",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "aliased global constructor lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]

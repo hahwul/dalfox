@@ -1153,7 +1153,9 @@ impl<'a> DomXssVisitor<'a> {
         if self.global_alias_of(object) != Some("window")
             || !matches!(
                 name.as_str(),
-                "XMLHttpRequest"
+                "URL"
+                    | "URLSearchParams"
+                    | "XMLHttpRequest"
                     | "FileReader"
                     | "BroadcastChannel"
                     | "EventSource"
@@ -1172,7 +1174,22 @@ impl<'a> DomXssVisitor<'a> {
     /// a stable alias such as `const M = Map`.
     pub(super) fn builtin_constructor_class_name(&self, name: &str) -> Option<String> {
         let is_supported_builtin = |class: &str| {
-            matches!(class, "URL" | "URLSearchParams" | "Map" | "Set" | "DOMParser")
+            matches!(
+                class,
+                "URL"
+                    | "URLSearchParams"
+                    | "Map"
+                    | "Set"
+                    | "DOMParser"
+                    | "XMLHttpRequest"
+                    | "FileReader"
+                    | "BroadcastChannel"
+                    | "EventSource"
+                    | "MessageChannel"
+                    | "SharedWorker"
+                    | "WebSocket"
+                    | "Worker"
+            )
                 && !self.builtin_class_name_is_shadowed(class)
         };
         if is_supported_builtin(name) {

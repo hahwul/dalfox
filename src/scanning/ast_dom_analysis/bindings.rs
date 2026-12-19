@@ -97,6 +97,12 @@ impl<'a> DomXssVisitor<'a> {
                 format!("{BUILTIN_CONSTRUCTOR_ALIAS_PREFIX}{class}"),
             );
             assigned_instance_class = true;
+        } else if let Some(class) = self.global_builtin_constructor_name(init) {
+            self.instance_classes.insert(
+                var_name.to_string(),
+                format!("{BUILTIN_CONSTRUCTOR_ALIAS_PREFIX}{class}"),
+            );
+            assigned_instance_class = true;
         } else if self.expression_is_dom_parser_constructor(init) {
             self.instance_classes.insert(
                 var_name.to_string(),
