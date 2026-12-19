@@ -617,6 +617,9 @@ struct DomXssVisitor<'a> {
     /// Built-in method names the script defines itself (see
     /// [`taint::page_defined_methods`]), which #1663's inert-result rule skips.
     page_defined_methods: HashSet<&'static str>,
+    /// Built-in collection constructors shadowed by top-level bindings.
+    /// These names must not make custom `.size` values look numeric.
+    shadowed_builtin_class_names: HashSet<String>,
     /// Precomputed byte offsets of line starts for O(log n) span → line/column lookup
     line_starts: Vec<usize>,
     /// Field-level taint tracking: "obj.field" -> source
@@ -1148,6 +1151,7 @@ impl<'a> DomXssVisitor<'a> {
             url_lead_write_epoch: 0,
             return_url_lead: None,
             page_defined_methods: taint::page_defined_methods(source_code),
+            shadowed_builtin_class_names: HashSet::new(),
             source_code,
             line_starts,
             field_taints: Default::default(),
@@ -1377,6 +1381,13 @@ impl AstDomAnalyzer {
         };
         DomXssVisitor::collect_declared_names(
             &ret.program.body,
+            &mut visitor.shadowed_builtin_class_names,
+        );
+        visitor
+            .shadowed_builtin_class_names
+            .retain(|name| matches!(name.as_str(), "URLSearchParams" | "Map" | "Set"));
+        DomXssVisitor::collect_declared_names(
+            &ret.program.body,
             &mut visitor.return_shadowed_globals,
         );
         for stmt in &ret.program.body {
@@ -1390,6 +1401,11 @@ impl AstDomAnalyzer {
                     visitor
                         .return_shadowed_globals
                         .insert(local.name.to_string());
+                    if matches!(local.name.as_str(), "URLSearchParams" | "Map" | "Set") {
+                        visitor
+                            .shadowed_builtin_class_names
+                            .insert(local.name.to_string());
+                    }
                 }
             }
         }
