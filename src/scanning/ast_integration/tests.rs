@@ -1588,6 +1588,28 @@ fn test_import_map_null_entries_block_global_fallback() {
 }
 
 #[test]
+fn test_import_map_aliases_share_fetch_cap_slots() {
+    let base = url::Url::parse("https://example.com/app/entry.js").unwrap();
+    let html = r#"<script type="importmap">{"imports":{"first":"./shared.js","second":"./shared.js"}}</script>"#;
+    let document = crate::utils::html::parse_document_bounded(html);
+    let import_map = parse_module_import_map(&document, &base);
+    let mut seen = HashSet::new();
+    let mut urls = Vec::new();
+    let skipped = push_same_origin_module_dependencies(
+        "import 'first'; import 'second';",
+        &base,
+        &import_map,
+        &mut seen,
+        &mut urls,
+        0,
+        |_| true,
+    );
+
+    assert!(urls.is_empty());
+    assert_eq!(skipped, 1, "aliases to one target share a single cap slot");
+}
+
+#[test]
 fn test_external_js_urls_dedup_resolved_urls_across_scripts_and_preloads() {
     let base = url::Url::parse("https://example.com/app/").unwrap();
     let html = r#"<html><head>
