@@ -1405,6 +1405,33 @@ fn test_external_js_urls_keep_the_page_origin_with_a_cross_origin_base() {
 }
 
 #[test]
+fn test_external_js_module_info_excludes_classic_scripts() {
+    let base = url::Url::parse("https://example.com/entry.html").unwrap();
+    let html = r#"
+        <script src="/classic.js"></script>
+        <script type="module" src="/module.js"></script>
+        <link rel="modulepreload" href="/preloaded.js">
+    "#;
+    let (urls, modules) = extract_same_origin_external_js_urls_with_module_info(html, &base);
+    let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://example.com/classic.js",
+            "https://example.com/module.js",
+            "https://example.com/preloaded.js"
+        ]
+    );
+    assert_eq!(
+        modules,
+        HashSet::from([
+            "https://example.com/module.js".to_string(),
+            "https://example.com/preloaded.js".to_string()
+        ])
+    );
+}
+
+#[test]
 fn test_external_js_urls_dedup_resolved_urls_across_scripts_and_preloads() {
     let base = url::Url::parse("https://example.com/app/").unwrap();
     let html = r#"<html><head>

@@ -472,6 +472,12 @@ pub(crate) fn script_type_is_javascript(element: &scraper::node::Element) -> boo
     is_js_mime_essence(&script_type)
 }
 
+fn script_type_is_module(element: &scraper::node::Element) -> bool {
+    element
+        .attr("type")
+        .is_some_and(|value| value.trim_ascii().eq_ignore_ascii_case("module"))
+}
+
 /// Whether a lowercased, trimmed script `type` is a JavaScript MIME essence
 /// (or `module`) per HTML's script preparation rules.
 pub(crate) fn is_js_mime_essence(script_type: &str) -> bool {
@@ -519,21 +525,45 @@ pub(crate) fn extract_same_origin_script_srcs(html: &str, base: &url::Url) -> Ve
 /// `<script src>` past the fetch cap, and a URL listed both ways is kept once,
 /// at its `<script src>` position.
 pub(crate) fn extract_same_origin_external_js_urls(html: &str, base: &url::Url) -> Vec<url::Url> {
+    extract_same_origin_external_js_urls_with_module_info(html, base).0
+}
+
+pub(crate) fn extract_same_origin_external_js_urls_with_module_info(
+    html: &str,
+    base: &url::Url,
+) -> (Vec<url::Url>, HashSet<String>) {
     let document = crate::utils::html::parse_document_bounded(html);
     let document_base = document_base_url(&document, base);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    push_same_origin_script_srcs(&document, &document_base, base, &mut seen, &mut out);
+    let mut module_urls = HashSet::new();
+    for element in document.select(selectors::script()) {
+        let element = element.value();
+        if !script_type_is_javascript(element) {
+            continue;
+        }
+        if let Some(src) = element.attr("src") {
+            if script_type_is_module(element)
+                && let Some(resolved) = resolve_same_origin_url(src, &document_base, base)
+            {
+                module_urls.insert(resolved.as_str().to_string());
+            }
+            push_same_origin_url(src, &document_base, base, &mut seen, &mut out);
+        }
+    }
     for element in document.select(selectors::link_with_rel_and_href()) {
         let element = element.value();
         if !link_is_script_modulepreload(element) {
             continue;
         }
         if let Some(href) = element.attr("href") {
+            if let Some(resolved) = resolve_same_origin_url(href, &document_base, base) {
+                module_urls.insert(resolved.as_str().to_string());
+            }
             push_same_origin_url(href, &document_base, base, &mut seen, &mut out);
         }
     }
-    out
+    (out, module_urls)
 }
 
 fn document_base_url(document: &Html, response_url: &url::Url) -> url::Url {
@@ -638,19 +668,24 @@ fn push_same_origin_url(
     seen: &mut HashSet<String>,
     out: &mut Vec<url::Url>,
 ) {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return;
-    }
-    let Ok(resolved) = base.join(raw) else {
+    let Some(resolved) = resolve_same_origin_url(raw, base, page_url) else {
         return;
     };
-    if !crate::utils::http::is_same_origin(&resolved, page_url) {
-        return;
-    }
     if seen.insert(resolved.as_str().to_string()) {
         out.push(resolved);
     }
+}
+
+fn resolve_same_origin_url(raw: &str, base: &url::Url, page_url: &url::Url) -> Option<url::Url> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let resolved = base.join(raw).ok()?;
+    if !crate::utils::http::is_same_origin(&resolved, page_url) {
+        return None;
+    }
+    Some(resolved)
 }
 
 /// Generate an executable POC payload based on the source and sink
