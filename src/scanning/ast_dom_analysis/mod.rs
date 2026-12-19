@@ -618,7 +618,7 @@ struct DomXssVisitor<'a> {
     /// Built-in method names the script defines itself (see
     /// [`taint::page_defined_methods`]), which #1663's inert-result rule skips.
     page_defined_methods: HashSet<&'static str>,
-    /// Built-in collection constructors shadowed by top-level bindings.
+    /// Built-in collection constructors shadowed by script-level bindings.
     /// These names must not make custom `.size` values look numeric.
     shadowed_builtin_class_names: HashSet<String>,
     /// Precomputed byte offsets of line starts for O(log n) span → line/column lookup
@@ -1263,78 +1263,6 @@ pub struct AstDomAnalyzer {
     /// Off by default — preserving pre-Trusted-Types behaviour for callers
     /// without CSP context.
     trusted_types_enforced: bool,
-}
-
-/// Literal module dependencies declared by JavaScript module syntax.
-///
-/// External-module discovery uses this after fetching a script so imports can
-/// be followed without treating dynamic imports or arbitrary strings as URLs.
-/// Parsing uses the same hostile-input guard as DOM-XSS analysis.
-pub(crate) fn static_module_specifiers(source_code: &str) -> Vec<String> {
-    guarded_parse(source_code, || {
-        let allocator = Allocator::default();
-        let parsed = Parser::new(&allocator, source_code, SourceType::default()).parse();
-        if !parsed.errors.is_empty() {
-            return Vec::new();
-        }
-
-        parsed
-            .program
-            .body
-            .iter()
-            .filter_map(|stmt| match stmt {
-                Statement::ImportDeclaration(import) => Some(import.source.value.to_string()),
-                Statement::ExportNamedDeclaration(export) => export
-                    .source
-                    .as_ref()
-                    .map(|source| source.value.to_string()),
-                Statement::ExportAllDeclaration(export) => Some(export.source.value.to_string()),
-                _ => None,
-            })
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
-/// Literal `import("path")` dependencies found anywhere in a module. Dynamic
-/// specifiers are deliberately omitted because their target cannot be resolved
-/// safely without executing the page.
-pub(crate) fn literal_dynamic_module_specifiers(source_code: &str) -> Vec<String> {
-    struct Collector {
-        specifiers: Vec<String>,
-    }
-    impl<'a> Visit<'a> for Collector {
-        fn visit_import_expression(&mut self, expr: &ImportExpression<'a>) {
-            match &expr.source {
-                Expression::StringLiteral(source) => {
-                    self.specifiers.push(source.value.to_string());
-                }
-                Expression::TemplateLiteral(source)
-                    if source.expressions.is_empty() && source.quasis.len() == 1 =>
-                {
-                    if let Some(value) = &source.quasis[0].value.cooked {
-                        self.specifiers.push(value.to_string());
-                    }
-                }
-                _ => {}
-            }
-            ast_visit_walk::walk_import_expression(self, expr);
-        }
-    }
-
-    guarded_parse(source_code, || {
-        let allocator = Allocator::default();
-        let parsed = Parser::new(&allocator, source_code, SourceType::default()).parse();
-        if !parsed.errors.is_empty() {
-            return Vec::new();
-        }
-        let mut collector = Collector {
-            specifiers: Vec::new(),
-        };
-        collector.visit_program(&parsed.program);
-        collector.specifiers
-    })
-    .unwrap_or_default()
 }
 
 /// All resolvable module dependencies in source order. Used by external-JS

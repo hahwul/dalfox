@@ -31,58 +31,30 @@ fn assert_reported(cases: &[&str]) {
 }
 
 #[test]
-fn static_module_specifiers_cover_imports_and_reexports_only() {
-    let js = r#"
-        import './side-effect.js';
-        import value from '../shared/value.js';
-        export { default as forwarded } from './forwarded.js';
-        export * from './all.js';
-        import('./dynamic.js');
-        const note = "import './string.js'";
-    "#;
-    assert_eq!(
-        crate::scanning::ast_dom_analysis::static_module_specifiers(js),
-        vec![
-            "./side-effect.js".to_string(),
-            "../shared/value.js".to_string(),
-            "./forwarded.js".to_string(),
-            "./all.js".to_string(),
-        ]
-    );
-}
-
-#[test]
-fn literal_dynamic_module_specifiers_skip_computed_targets() {
-    let source = r#"
-        async function load() {
-            await import('./routes/home.js');
-            return import('./routes/settings.js');
-            await import(`./routes/profile.js`);
-        }
-        import(route + '.js');
-        import(`./routes/${route}.js`);
-        const text = "import('./fake.js')";
-    "#;
-    assert_eq!(
-        crate::scanning::ast_dom_analysis::literal_dynamic_module_specifiers(source),
-        [
-            "./routes/home.js",
-            "./routes/settings.js",
-            "./routes/profile.js"
-        ]
-    );
-}
-
-#[test]
 fn module_dependencies_parse_once_and_keep_source_order() {
     let source = r#"
         import './static.js';
-        async function load() { return import(`./dynamic.js`); }
+        import value from '../shared/value.js';
+        export { default as forwarded } from './forwarded.js';
         export * from './reexport.js';
+        async function load() {
+            await import('./dynamic.js');
+            return import(`./constant-template.js`);
+        }
+        import(route + '.js');
+        import(`./routes/${route}.js`);
+        const note = "import('./string.js')";
     "#;
     assert_eq!(
         crate::scanning::ast_dom_analysis::module_dependencies(source),
-        ["./static.js", "./dynamic.js", "./reexport.js"]
+        [
+            "./static.js",
+            "../shared/value.js",
+            "./forwarded.js",
+            "./reexport.js",
+            "./dynamic.js",
+            "./constant-template.js"
+        ]
     );
 }
 

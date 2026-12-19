@@ -1448,6 +1448,16 @@ fn test_external_js_module_info_excludes_classic_scripts() {
 }
 
 #[test]
+fn test_invalid_script_type_whitespace_does_not_enable_module_imports() {
+    let base = url::Url::parse("https://example.com/entry.html").unwrap();
+    let html = format!(
+        "<script type=\"{}module{}\">import '/must-not-follow.js';</script>",
+        '\u{000B}', '\u{000B}'
+    );
+    assert!(extract_same_origin_external_js_urls(&html, &base).is_empty());
+}
+
+#[test]
 fn test_inline_module_imports_resolve_import_map_aliases_and_prefixes() {
     let base = url::Url::parse("https://example.com/app/page.html").unwrap();
     let html = r#"
