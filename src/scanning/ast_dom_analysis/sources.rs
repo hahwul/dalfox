@@ -69,19 +69,35 @@ impl<'a> DomXssVisitor<'a> {
         &self,
         member: &StaticMemberExpression<'a>,
     ) -> Option<String> {
-        let object = self.get_expr_string(&member.object)?;
-        let storage = object.strip_prefix("window.").unwrap_or(&object);
+        self.storage_property_source_for(&member.object, member.property.name.as_str())
+    }
+    pub(super) fn computed_storage_property_source(
+        &self,
+        member: &ComputedMemberExpression<'a>,
+    ) -> Option<String> {
+        let property = self.get_computed_property_string(member)?;
+        self.storage_property_source_for(&member.object, &property)
+    }
+    fn storage_property_source_for(
+        &self,
+        object: &Expression<'a>,
+        property: &str,
+    ) -> Option<String> {
+        let object = self.get_expr_string(object)?;
+        let storage = ["window.", "self.", "globalThis."]
+            .iter()
+            .find_map(|prefix| object.strip_prefix(prefix))
+            .unwrap_or(&object);
         if !matches!(storage, "localStorage" | "sessionStorage") {
             return None;
         }
-        let key = member.property.name.as_str();
         if matches!(
-            key,
+            property,
             "length" | "key" | "getItem" | "setItem" | "removeItem" | "clear"
         ) {
             return None;
         }
-        Some(format!("{storage}.getItem({key})"))
+        Some(format!("{storage}.getItem({property})"))
     }
     pub(super) fn url_source_from_argument(&self, arg: &Argument<'a>) -> Option<String> {
         let expr = match arg {

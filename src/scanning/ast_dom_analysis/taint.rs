@@ -787,6 +787,9 @@ impl<'a> DomXssVisitor<'a> {
         self.is_tainted(&member.object)
     }
     pub(super) fn computed_member_is_tainted(&self, member: &ComputedMemberExpression<'a>) -> bool {
+        if self.computed_storage_property_source(member).is_some() {
+            return true;
+        }
         if let Some(property) = self.get_computed_property_string(member) {
             if property == "length" && self.expression_returns_dom_collection(&member.object) {
                 return false;

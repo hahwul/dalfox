@@ -363,6 +363,20 @@ fn aliases_of_global_url_and_xhr_constructors_keep_class_flows() {
     }
 }
 
+#[test]
+fn computed_storage_properties_are_tainted_values() {
+    for code in [
+        "el.innerHTML = localStorage['token'];",
+        "el.innerHTML = window.sessionStorage[`payload`];",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "computed storage read lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]

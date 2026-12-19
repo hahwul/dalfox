@@ -683,6 +683,9 @@ impl<'a> DomXssVisitor<'a> {
         &self,
         member: &ComputedMemberExpression<'a>,
     ) -> Option<String> {
+        if let Some(source) = self.computed_storage_property_source(member) {
+            return Some(source);
+        }
         if let Some(path) = self.get_computed_member_string(member) {
             if let Some(source) = self.field_taints.get(&path) {
                 return Some(source.clone());
