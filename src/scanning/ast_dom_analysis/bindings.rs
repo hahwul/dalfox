@@ -608,9 +608,8 @@ impl<'a> DomXssVisitor<'a> {
             self.field_taints.remove(&format!("{var_name}.{property}"));
         }
     }
-    /// A plain object literal cannot turn writes to DOM-shaped property names
-    /// into browser sinks. Track this narrowly so `model.href = input` does
-    /// not report, while unknown receivers remain conservative.
+    /// A plain object literal cannot turn an HTML sink property write into a
+    /// browser sink. Unknown receivers remain conservative.
     pub(super) fn expr_is_plain_object(&self, expr: &Expression<'a>) -> bool {
         match expr.without_parentheses() {
             Expression::ObjectExpression(_) => true,

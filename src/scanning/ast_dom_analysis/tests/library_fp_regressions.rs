@@ -155,9 +155,9 @@ fn custom_parse_from_string_methods_are_not_dom_sinks() {
 fn plain_object_property_writes_are_not_dom_sinks() {
     for js in [
         "const model = {}; model.innerHTML = location.hash;",
-        "const model = { href: '/home' }; model.href = location.hash;",
-        "const model = { src: '/image.png' }; const alias = model; alias.src = location.hash;",
-        "({}).src = location.hash;",
+        "const model = {}; model.outerHTML = location.hash;",
+        "const model = {}; const alias = model; alias.innerHTML = location.hash;",
+        "({}).innerHTML = location.hash;",
     ] {
         assert!(
             found(js).is_empty(),
@@ -173,6 +173,11 @@ fn plain_object_property_writes_are_not_dom_sinks() {
         !found("const model = document.createElement('div'); { const model = {}; } model.innerHTML = location.hash;")
             .is_empty(),
         "a block-local object must not hide the outer element"
+    );
+    assert!(
+        !found("const model = {}; model.href = location.hash.slice(1);").is_empty(),
+        "URL-shaped fields retain their conservative sink context: {:?}",
+        found("const model = {}; model.href = location.hash.slice(1);")
     );
 }
 
