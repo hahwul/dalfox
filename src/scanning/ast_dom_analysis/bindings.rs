@@ -112,6 +112,9 @@ impl<'a> DomXssVisitor<'a> {
                 callee if self.expression_is_dom_parser_constructor(callee) => {
                     Some("DOMParser".to_string())
                 }
+                callee if let Some(class) = self.global_builtin_constructor_name(callee) => {
+                    Some(class)
+                }
                 _ => None,
             };
             if let Some(class) = class {

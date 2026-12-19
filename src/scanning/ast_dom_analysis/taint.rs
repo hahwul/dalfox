@@ -1133,6 +1133,41 @@ impl<'a> DomXssVisitor<'a> {
         }
     }
 
+    /// Class name for a browser constructor reached through a global object,
+    /// such as `window.XMLHttpRequest` or `globalThis.FileReader`.
+    pub(super) fn global_builtin_constructor_name(
+        &self,
+        expr: &Expression<'a>,
+    ) -> Option<String> {
+        let (object, name) = match expr.without_parentheses() {
+            Expression::StaticMemberExpression(member) => (
+                &member.object,
+                member.property.name.as_str().to_string(),
+            ),
+            Expression::ComputedMemberExpression(member) => (
+                &member.object,
+                self.get_computed_property_string(member)?,
+            ),
+            _ => return None,
+        };
+        if self.global_alias_of(object) != Some("window")
+            || !matches!(
+                name.as_str(),
+                "XMLHttpRequest"
+                    | "FileReader"
+                    | "BroadcastChannel"
+                    | "EventSource"
+                    | "MessageChannel"
+                    | "SharedWorker"
+                    | "WebSocket"
+                    | "Worker"
+            )
+        {
+            return None;
+        }
+        Some(name)
+    }
+
     /// Built-in collection constructor represented by a direct global name or
     /// a stable alias such as `const M = Map`.
     pub(super) fn builtin_constructor_class_name(&self, name: &str) -> Option<String> {

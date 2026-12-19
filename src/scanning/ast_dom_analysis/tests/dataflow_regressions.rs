@@ -335,6 +335,20 @@ fn global_url_constructors_keep_component_taint() {
     }
 }
 
+#[test]
+fn qualified_xhr_constructors_keep_response_sources() {
+    for code in [
+        "const xhr = new window.XMLHttpRequest(); el.innerHTML = xhr.responseText;",
+        "const xhr = new globalThis['XMLHttpRequest'](); el.innerHTML = xhr.response;",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "qualified XHR constructor lost response taint: {code} -> {found:?}"
+        );
+    }
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]
