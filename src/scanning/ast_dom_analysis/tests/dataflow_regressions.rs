@@ -265,6 +265,20 @@ fn input_event_property_handlers_taint_target_value() {
     }
 }
 
+#[test]
+fn hashchange_and_popstate_property_handlers_taint_payload_fields() {
+    for code in [
+        "window.onhashchange = event => { el.innerHTML = event.newURL; };",
+        "window.onpopstate = ({state}) => { el.innerHTML = state; };",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "history event property handler lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]

@@ -50,6 +50,14 @@ impl<'a> DomXssVisitor<'a> {
             );
             self.field_taints
                 .insert(format!("{param_name}.target"), "e.target.value".to_string());
+        } else if event_source == "location.hash" {
+            self.field_taints
+                .insert(format!("{param_name}.newURL"), "location.hash".to_string());
+            self.field_taints
+                .insert(format!("{param_name}.oldURL"), "location.hash".to_string());
+        } else if event_source == "history.state" {
+            self.field_taints
+                .insert(format!("{param_name}.state"), "history.state".to_string());
         }
 
         let body_frame = self.enter_body();
@@ -271,6 +279,8 @@ impl<'a> DomXssVisitor<'a> {
             ("onmessage", Some(receiver)) => self.message_event_source_for_receiver(receiver),
             ("onmessage", None) => "event.data".to_string(),
             ("onstorage", _) => "event.newValue".to_string(),
+            ("onhashchange", _) => "location.hash".to_string(),
+            ("onpopstate", _) => "history.state".to_string(),
             _ => property_name
                 .strip_prefix("on")
                 .and_then(Self::user_input_event_source)
