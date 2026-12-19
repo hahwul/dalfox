@@ -145,7 +145,7 @@
             (lib.versionAtLeast pkgs.rust-bin.stable.latest.minimal.version cargoToml.package.rust-version)
             ''
               flake.lock pins Rust ${pkgs.rust-bin.stable.latest.minimal.version}, but Cargo.toml
-              requires rust-version ${cargoToml.package.rust-version}. Run `just nix-update`.
+              requires rust-version ${cargoToml.package.rust-version}. Run `just nix update`.
             '';
           pkgs.rust-bin.stable.latest.minimal;
 
@@ -177,7 +177,7 @@
         };
 
         # A plain `nix flake check` builds this. Note that both CI and
-        # `just nix-check` pass `--no-build` (evaluation only, all systems) and
+        # `just nix check` pass `--no-build` (evaluation only, all systems) and
         # get their build coverage from the separate `nix build` step, which
         # covers the CI runner's system alone.
         checks.default = dalfox;
@@ -196,8 +196,8 @@
             pkgs.just
             pkgs.cargo-watch
             pkgs.cargo-edit
-            # The gates under scripts/ (`just harness`, `just version-check`,
-            # `just docs-lint`, …) are Crystal programs.
+            # The gates under scripts/ (`just harness`, `just version check`,
+            # `just harness docs-lint`, …) are Crystal programs.
             pkgs.crystal
           ];
 

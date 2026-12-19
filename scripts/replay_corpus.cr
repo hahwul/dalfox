@@ -18,7 +18,7 @@
 #      moves the line. A crashed or timed-out scan is its own failure.
 #   5. Print a per-fixture table, write the JSON snapshot, `exit report.finish`.
 #
-# Invoked by `just replay-corpus`. Tunable via environment variables:
+# Invoked by `just harness replay-corpus`. Tunable via environment variables:
 #   REPLAY_URL          scan an already-running server instead of booting one
 #   REPLAY_PORT         port for the server this script boots  (default 4804)
 #   REPLAY_STRICT       `va` = fail on V/A, warn on R/I (default)

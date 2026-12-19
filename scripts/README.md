@@ -48,7 +48,7 @@ Two traps are documented in the source and worth repeating here:
 
 Standalone servers, each on its own port, each printing
 `listening on http://127.0.0.1:<port>` and shutting down cleanly on SIGINT and
-SIGTERM. Run one on its own with `just lab-<name>` to drive dalfox by hand.
+SIGTERM. Use `just lab <name>` with `corpus`, `counting`, `hostile` or `replay`.
 
 | lab | port | serves |
 | --- | --- | --- |
@@ -63,12 +63,12 @@ Gates exit non-zero on failure and print a `Report` checklist.
 
 | harness | `just` | asserts |
 | --- | --- | --- |
-| `surface_parity.cr` | `surface-parity` | CLI ↔ config ↔ REST ↔ MCP ↔ skills/docs describe the same options |
-| `output_conformance.cr` | `output-conformance` | every `--format` parses; only the document reaches stdout; exit codes hold |
-| `docs_lint.cr` | `docs-lint` | EN/KO pairing, front matter, links and anchors, CSP, generated markers (read-only) |
-| `server_mcp_smoke.cr` | `server-mcp-smoke` | REST lifecycle, MCP JSON-RPC, and parity between the two |
-| `hostile_scan.cr` | `hostile-scan` | dalfox terminates within budget, without crashing or exceeding a memory ceiling |
-| `replay_corpus.cr` | `replay-corpus` | benign pages yield no findings (every finding is a false positive) |
+| `surface_parity.cr` | `harness surface-parity` | CLI ↔ config ↔ REST ↔ MCP ↔ skills/docs describe the same options |
+| `output_conformance.cr` | `harness output-conformance` | every `--format` parses; only the document reaches stdout; exit codes hold |
+| `docs_lint.cr` | `harness docs-lint` | EN/KO pairing, front matter, links and anchors, CSP, generated markers (read-only) |
+| `server_mcp_smoke.cr` | `harness server-mcp-smoke` | REST lifecycle, MCP JSON-RPC, and parity between the two |
+| `hostile_scan.cr` | `harness hostile-scan` | dalfox terminates within budget, without crashing or exceeding a memory ceiling |
+| `replay_corpus.cr` | `harness replay-corpus` | benign pages yield no findings (every finding is a false positive) |
 
 Measurements write a JSON snapshot under `docs/data/` and fail when the new run
 regresses against the committed one.
@@ -81,7 +81,7 @@ A miss or a false positive passes only if the snapshot already lists it. A run
 that passes rewrites the snapshot (recording new cases and gained detections);
 a run that fails, or one filtered to part of the corpus, leaves it alone. To
 accept a change the gate rejects — a relabelled case, a detection knowingly
-traded away — re-run with `EFFECTIVENESS_ACCEPT=1` and commit the file; its
+traded away — run `just effectiveness accept` and commit the file; its
 diff shows which cases moved.
 
 | harness | `just` | measures |
@@ -89,9 +89,15 @@ diff shows which cases moved.
 | `effectiveness_snapshot.cr` | `effectiveness` | precision / recall / FP / FN against the labelled corpus, gated case by case |
 | `perf_budget.cr` | `perf-budget` | requests and wall-clock per scenario |
 | `ab_diff.cr` | `ab-diff <old-bin>` | findings gained and lost between two binaries |
-| `xssmaze_score.cr` | `xssmaze-score` | detection rate against the XSSMaze lab (needs Docker) |
+| `xssmaze_score.cr` | `xssmaze score` | detection rate against the XSSMaze lab (needs Docker) |
 
-`just harness` runs every gate, continuing past failures.
+Run `just harness` for all six gates. It continues after failures and exits
+non-zero if any gate failed. A single gate builds the release binary first
+unless it is `just harness docs-lint`.
+
+Use `just effectiveness report` or `just xssmaze render` to read the committed
+snapshots without building or scanning. `just xssmaze` defaults to `score`.
+Run `just perf-budget update` to accept a new performance baseline.
 
 ## Adding one
 
