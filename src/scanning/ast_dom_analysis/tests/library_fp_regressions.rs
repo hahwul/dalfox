@@ -51,6 +51,15 @@ fn custom_selector_method_results_keep_attacker_controlled_fields() {
 }
 
 #[test]
+fn unrelated_custom_selector_methods_do_not_taint_dom_collection_counts() {
+    let js = "const helper = { querySelectorAll() { return JSON.parse(location.hash.slice(1)); } }; document.body.innerHTML = document.querySelectorAll(location.hash).length;";
+    assert!(
+        found(js).is_empty(),
+        "a custom method elsewhere must not disable the DOM API's numeric result"
+    );
+}
+
+#[test]
 fn custom_class_named_like_a_collection_keeps_its_size_taint() {
     for js in [
         "class Map { constructor(value) { this._value = value; } get size() { return this._value; } } const map = new Map(location.hash); document.body.innerHTML = map.size;",
