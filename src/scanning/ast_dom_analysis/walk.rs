@@ -132,15 +132,20 @@ impl<'a> DomXssVisitor<'a> {
                 self.with_block_bindings(&bound, |v| v.walk_statement(&for_of.body));
                 self.branch_depth -= 1;
             }
-            // `for (k in obj)` binds property *keys* (strings), not the iterated
-            // values, so don't taint the binding; still walk the iterated
-            // expression and the body so sources/sinks inside them are seen.
+            // `for (k in obj)` binds property keys, not values. A parsed
+            // attacker-controlled JSON object can have attacker-controlled keys;
+            // strings and arrays still yield only numeric indices.
             Statement::ForInStatement(for_in) => {
                 self.walk_expression(&for_in.right);
                 let mut bound = HashSet::new();
                 Self::collect_for_loop_left(&for_in.left, &mut bound);
-                if let ForStatementLeft::AssignmentTargetIdentifier(id) = &for_in.left {
-                    bound.insert(id.name.to_string());
+                if let Some(source) = self.tainted_json_parse_source(&for_in.right) {
+                    for name in &bound {
+                        self.page_url_objects.remove(name.as_str());
+                        self.forget_url_lead(name);
+                        self.taint_var(name.clone());
+                        self.var_aliases.insert(name.clone(), source.clone());
+                    }
                 }
                 self.branch_depth += 1;
                 self.with_block_bindings(&bound, |v| v.walk_statement(&for_in.body));
@@ -1408,6 +1413,25 @@ impl<'a> DomXssVisitor<'a> {
             }
             _ => {}
         }
+    }
+
+    fn tainted_json_parse_source(&self, expr: &Expression<'a>) -> Option<String> {
+        let Expression::CallExpression(call) = expr.without_parentheses() else {
+            return None;
+        };
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return None;
+        };
+        if self.get_member_string(member).as_deref() != Some("JSON.parse") {
+            return None;
+        }
+        let source = call
+            .arguments
+            .first()
+            .and_then(Argument::as_expression)
+            .filter(|argument| self.is_tainted(argument))
+            .and_then(|argument| self.find_source_in_expr(argument))?;
+        Some(source)
     }
 
     fn collect_assignment_target_names(target: &AssignmentTarget<'a>, out: &mut HashSet<String>) {

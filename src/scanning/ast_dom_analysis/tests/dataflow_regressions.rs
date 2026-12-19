@@ -377,6 +377,23 @@ fn computed_storage_properties_are_tainted_values() {
     }
 }
 
+#[test]
+fn for_in_json_keys_keep_attacker_controlled_names() {
+    let found = findings(
+        "for (const key in JSON.parse(location.hash.slice(1))) { el.innerHTML = key; }",
+    );
+    assert!(
+        found.iter().any(|v| v.sink == "innerHTML"),
+        "attacker-controlled JSON key lost source taint: {found:?}"
+    );
+
+    let found = findings("for (const index in location.hash) { el.innerHTML = index; }");
+    assert!(
+        found.is_empty(),
+        "string iteration yields numeric indices, not source text: {found:?}"
+    );
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]
