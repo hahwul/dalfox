@@ -76,6 +76,10 @@ mod webpack;
 /// `call_taint_and_source`) that would reset a per-call depth parameter.
 const MAX_AST_VISIT_DEPTH: u32 = 256;
 
+/// `instance_classes` also holds aliases to built-in collection constructors.
+/// The NUL prefix cannot collide with a JavaScript class name or webpack tags.
+const BUILTIN_CONSTRUCTOR_ALIAS_PREFIX: &str = "\0builtin-constructor:";
+
 /// Total analysis steps (entries into [`DomXssVisitor::enter_recursion`]) one
 /// [`AstDomAnalyzer::analyze`] call may take before the walk stops and returns
 /// the findings gathered so far. The depth cap bounds the stack, not the time:

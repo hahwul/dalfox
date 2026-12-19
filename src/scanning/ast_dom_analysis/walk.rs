@@ -252,8 +252,17 @@ impl<'a> DomXssVisitor<'a> {
     fn with_block_bindings(&mut self, names: &HashSet<String>, walk: impl FnOnce(&mut Self)) {
         let outer_require = self.webpack_require.clone();
         let outer_map = self.webpack_map_var.clone();
+        let mut hidden_builtin_constructor_aliases = Vec::new();
         for name in names {
             self.forget_webpack_binding(name);
+            if let Some(class) = self
+                .instance_classes
+                .get(name)
+                .and_then(|class| class.strip_prefix(BUILTIN_CONSTRUCTOR_ALIAS_PREFIX))
+            {
+                hidden_builtin_constructor_aliases.push((name.clone(), class.to_string()));
+                self.instance_classes.remove(name.as_str());
+            }
         }
         let hidden: Vec<(String, &'static str)> = names
             .iter()
@@ -282,9 +291,20 @@ impl<'a> DomXssVisitor<'a> {
         // What the block's own binding stood for ends with the block.
         for name in names {
             self.global_aliases.remove(name.as_str());
+            if self
+                .instance_classes
+                .get(name)
+                .is_some_and(|class| class.starts_with(BUILTIN_CONSTRUCTOR_ALIAS_PREFIX))
+            {
+                self.instance_classes.remove(name.as_str());
+            }
         }
         for (name, global) in hidden {
             self.global_aliases.insert(name, global);
+        }
+        for (name, class) in hidden_builtin_constructor_aliases {
+            self.instance_classes
+                .insert(name, format!("{BUILTIN_CONSTRUCTOR_ALIAS_PREFIX}{class}"));
         }
     }
     /// Parameter *flows* belong to the summary registered for this
