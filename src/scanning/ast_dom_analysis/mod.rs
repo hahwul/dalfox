@@ -1305,8 +1305,18 @@ pub(crate) fn literal_dynamic_module_specifiers(source_code: &str) -> Vec<String
     }
     impl<'a> Visit<'a> for Collector {
         fn visit_import_expression(&mut self, expr: &ImportExpression<'a>) {
-            if let Expression::StringLiteral(source) = &expr.source {
-                self.specifiers.push(source.value.to_string());
+            match &expr.source {
+                Expression::StringLiteral(source) => {
+                    self.specifiers.push(source.value.to_string());
+                }
+                Expression::TemplateLiteral(source)
+                    if source.expressions.is_empty() && source.quasis.len() == 1 =>
+                {
+                    if let Some(value) = &source.quasis[0].value.cooked {
+                        self.specifiers.push(value.to_string());
+                    }
+                }
+                _ => {}
             }
             ast_visit_walk::walk_import_expression(self, expr);
         }

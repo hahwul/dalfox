@@ -57,13 +57,19 @@ fn literal_dynamic_module_specifiers_skip_computed_targets() {
         async function load() {
             await import('./routes/home.js');
             return import('./routes/settings.js');
+            await import(`./routes/profile.js`);
         }
         import(route + '.js');
+        import(`./routes/${route}.js`);
         const text = "import('./fake.js')";
     "#;
     assert_eq!(
         crate::scanning::ast_dom_analysis::literal_dynamic_module_specifiers(source),
-        ["./routes/home.js", "./routes/settings.js"]
+        [
+            "./routes/home.js",
+            "./routes/settings.js",
+            "./routes/profile.js"
+        ]
     );
 }
 
