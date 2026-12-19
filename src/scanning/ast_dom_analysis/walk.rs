@@ -162,6 +162,10 @@ impl<'a> DomXssVisitor<'a> {
             Statement::LabeledStatement(labeled) => {
                 self.walk_statement(&labeled.body);
             }
+            Statement::WithStatement(with_stmt) => {
+                self.walk_expression(&with_stmt.object);
+                self.walk_statement(&with_stmt.body);
+            }
             Statement::FunctionDeclaration(func_decl) => self.walk_function_declaration(func_decl),
             Statement::ClassDeclaration(class_decl) => self.walk_class_declaration(class_decl),
             // `export function f(){…}` / `export const q = …` / `export class
@@ -1372,6 +1376,9 @@ impl<'a> DomXssVisitor<'a> {
                 }
                 Statement::LabeledStatement(labeled) => {
                     Self::collect_declared_names(std::slice::from_ref(&labeled.body), out);
+                }
+                Statement::WithStatement(with_stmt) => {
+                    Self::collect_declared_names(std::slice::from_ref(&with_stmt.body), out);
                 }
                 Statement::SwitchStatement(switch_stmt) => {
                     for case in &switch_stmt.cases {

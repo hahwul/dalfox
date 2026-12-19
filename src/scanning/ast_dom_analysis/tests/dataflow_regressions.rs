@@ -409,6 +409,23 @@ fn local_html_helpers_override_generic_sink_names() {
     );
 }
 
+#[test]
+fn with_statement_walks_body_without_leaking_function_locals() {
+    let found = findings("with (document) { document.write(location.hash); }");
+    assert!(
+        found.iter().any(|v| v.sink == "document.write"),
+        "sink in a with body was skipped: {found:?}"
+    );
+
+    let safe = findings(
+        "function render() { with (document) { var q = location.hash; } } render(); document.write(q);",
+    );
+    assert!(
+        safe.is_empty(),
+        "var declared in a with body leaked past its function: {safe:?}"
+    );
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]
