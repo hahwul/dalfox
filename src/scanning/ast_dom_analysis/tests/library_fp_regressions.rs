@@ -129,6 +129,7 @@ fn local_bindings_do_not_inherit_outer_builtin_constructor_aliases() {
     for js in [
         "const M = Map; function render(M) { const map = new M(); map.set('key', location.hash); document.body.innerHTML = map.size; }",
         "const M = Map; { class M { constructor(value) { this._size = value; } get size() { return this._size; } } const custom = new M(location.hash); window.document.body.innerHTML = custom.size; }",
+        "class M { constructor(value) { this._size = value; } get size() { return this._size; } } { const M = Map; } const custom = new M(location.hash); document.body.innerHTML = custom.size;",
     ] {
         assert!(
             !found(js).is_empty(),
