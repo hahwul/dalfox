@@ -453,6 +453,20 @@ parser.parseFromString(location.search, 'text/html');
 }
 
 #[test]
+fn global_object_dom_parser_spellings_remain_sinks() {
+    for code in [
+        "const parser = new window.DOMParser(); parser.parseFromString(location.hash, 'text/html');",
+        "const Parser = globalThis.DOMParser; const parser = new Parser(); parser.parseFromString(location.hash, 'text/html');",
+    ] {
+        let r = AstDomAnalyzer::new().analyze(code).unwrap();
+        assert!(
+            r.iter().any(|v| v.sink == "parseFromString"),
+            "global DOMParser spelling should remain a sink: {code}"
+        );
+    }
+}
+
+#[test]
 fn dom_parser_parse_from_string_xml_no_finding() {
     // A text/xml parse cannot produce script-bearing nodes, so it is not an
     // XSS sink even with tainted input.

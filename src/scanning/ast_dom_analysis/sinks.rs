@@ -327,20 +327,23 @@ impl<'a> DomXssVisitor<'a> {
                     self.instance_classes
                         .insert(target_name.to_string(), "RegExp".to_string());
                     assigned_instance_class = true;
-                } else if let Expression::NewExpression(new_expr) = &assign.right
-                    && let Expression::Identifier(class_id) = &new_expr.callee
-                {
-                    self.instance_classes
-                        .insert(target_name.to_string(), class_id.name.to_string());
-                    // Same accessor bookkeeping the declarator form does, so
-                    // `m = new Message(tainted); el.innerHTML = m.body` is not
-                    // a blind spot the `const` spelling avoids.
-                    self.seed_instance_field_taints(
-                        target_name,
-                        class_id.name.as_str(),
-                        &new_expr.arguments,
-                    );
-                    assigned_instance_class = true;
+                } else if let Expression::NewExpression(new_expr) = &assign.right {
+                    let class = match &new_expr.callee {
+                        Expression::Identifier(class_id) => Some(class_id.name.to_string()),
+                        callee if self.expression_is_dom_parser_constructor(callee) => {
+                            Some("DOMParser".to_string())
+                        }
+                        _ => None,
+                    };
+                    if let Some(class) = class {
+                        self.instance_classes
+                            .insert(target_name.to_string(), class.clone());
+                        // Same accessor bookkeeping the declarator form does, so
+                        // `m = new Message(tainted); el.innerHTML = m.body` is not
+                        // a blind spot the `const` spelling avoids.
+                        self.seed_instance_field_taints(target_name, &class, &new_expr.arguments);
+                        assigned_instance_class = true;
+                    }
                 }
                 if !assigned_instance_class {
                     self.instance_classes.remove(target_name);

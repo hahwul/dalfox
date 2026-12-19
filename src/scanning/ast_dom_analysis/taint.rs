@@ -1089,6 +1089,11 @@ impl<'a> DomXssVisitor<'a> {
         match expr.without_parentheses() {
             Expression::RegExpLiteral(_) => classes.contains(&"RegExp"),
             Expression::NewExpression(new_expr) => {
+                if classes.contains(&"DOMParser")
+                    && self.expression_is_dom_parser_constructor(&new_expr.callee)
+                {
+                    return true;
+                }
                 let Expression::Identifier(id) = &new_expr.callee else {
                     return false;
                 };
@@ -1104,6 +1109,25 @@ impl<'a> DomXssVisitor<'a> {
                         classes.contains(&class.as_str())
                             && !self.builtin_class_name_is_shadowed(class.as_str())
                     })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an expression names the page's built-in `DOMParser`
+    /// constructor, including its explicit global-object spellings.
+    pub(super) fn expression_is_dom_parser_constructor(&self, expr: &Expression<'a>) -> bool {
+        match expr.without_parentheses() {
+            Expression::Identifier(id) => {
+                id.name == "DOMParser" && !self.builtin_class_name_is_shadowed("DOMParser")
+            }
+            Expression::StaticMemberExpression(member) => {
+                member.property.name == "DOMParser"
+                    && self.global_alias_of(&member.object) == Some("window")
+            }
+            Expression::ComputedMemberExpression(member) => {
+                self.get_computed_property_string(member).as_deref() == Some("DOMParser")
+                    && self.global_alias_of(&member.object) == Some("window")
             }
             _ => false,
         }
