@@ -21,6 +21,11 @@ pub(crate) fn link_with_rel_and_href() -> &'static Selector {
     SEL.get_or_init(|| Selector::parse("link[rel][href]").expect("valid CSS link selector"))
 }
 
+pub(crate) fn base_with_href() -> &'static Selector {
+    static SEL: OnceLock<Selector> = OnceLock::new();
+    SEL.get_or_init(|| Selector::parse("base[href]").expect("valid base href selector"))
+}
+
 pub(crate) fn style() -> &'static Selector {
     static SEL: OnceLock<Selector> = OnceLock::new();
     SEL.get_or_init(|| Selector::parse("style").expect("valid CSS style selector"))
