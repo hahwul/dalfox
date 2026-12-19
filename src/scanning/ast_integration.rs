@@ -563,6 +563,27 @@ pub(crate) fn extract_same_origin_external_js_urls_with_module_info(
             push_same_origin_url(href, &document_base, base, &mut seen, &mut out);
         }
     }
+    // An inline module is a graph entry point too. Resolve its dependencies
+    // against the document base, after direct scripts and preloads so roots
+    // keep priority under the shared fetch cap.
+    for element in document.select(selectors::script()) {
+        let value = element.value();
+        if !script_type_is_module(value) || value.attr("src").is_some() {
+            continue;
+        }
+        let source: String = element.text().collect();
+        let mut imports = Vec::new();
+        push_same_origin_static_module_imports(
+            &source,
+            &document_base,
+            &mut seen,
+            &mut imports,
+            usize::MAX,
+            |_| true,
+        );
+        module_urls.extend(imports.iter().map(|url| url.as_str().to_string()));
+        out.extend(imports);
+    }
     (out, module_urls)
 }
 

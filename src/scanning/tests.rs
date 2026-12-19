@@ -2815,6 +2815,24 @@ async fn test_fetch_ext_js_does_not_follow_imports_from_classic_scripts() {
 }
 
 #[tokio::test]
+async fn test_fetch_ext_js_follows_imports_from_inline_modules() {
+    let addr = start_ext_js_graph_server().await;
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let client = target.build_client_or_default();
+    let html = r#"<script type="module">import "/entry.js";</script>"#;
+    let (findings, _, skips) =
+        fetch_and_analyze_external_js(&client, &target, html, &ext_js_scan_args(true)).await;
+
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.evidence.contains("/b.js")),
+        "expected the inline module dependency graph to be analyzed: {findings:#?}"
+    );
+    assert_eq!(skips.limit, 0);
+}
+
+#[tokio::test]
 async fn test_fetch_ext_js_keeps_document_scripts_ahead_of_imports_at_the_cap() {
     let addr = start_ext_js_graph_server().await;
     let target = parse_target(&format!("http://{addr}/")).unwrap();
