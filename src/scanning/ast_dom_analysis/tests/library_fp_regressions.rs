@@ -51,6 +51,15 @@ fn custom_selector_method_results_keep_attacker_controlled_fields() {
 }
 
 #[test]
+fn shadowed_document_selector_methods_keep_attacker_controlled_fields() {
+    let js = "const document = { querySelectorAll() { return JSON.parse(location.hash.slice(1)); } }; window.document.body.innerHTML = document.querySelectorAll(location.hash).length;";
+    assert!(
+        !found(js).is_empty(),
+        "a shadowed document binding can return attacker-controlled values"
+    );
+}
+
+#[test]
 fn unrelated_custom_selector_methods_do_not_taint_dom_collection_counts() {
     let js = "const helper = { querySelectorAll() { return JSON.parse(location.hash.slice(1)); } }; document.body.innerHTML = document.querySelectorAll(location.hash).length;";
     assert!(
