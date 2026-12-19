@@ -2640,6 +2640,15 @@ async fn start_ext_js_graph_server() -> std::net::SocketAddr {
             }),
         )
         .route(
+            "/dynamic-mapped-entry.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/javascript")],
+                    r#"import(`pkg/a.js`);"#,
+                )
+            }),
+        )
+        .route(
             "/pkg/a.js",
             get(|| async {
                 (
@@ -2924,6 +2933,27 @@ async fn test_fetch_ext_js_follows_literal_dynamic_imports() {
             .iter()
             .any(|finding| finding.evidence.contains("/b.js")),
         "expected literal dynamic dependencies to be analyzed: {findings:#?}"
+    );
+    assert_eq!(skips.limit, 0);
+}
+
+#[tokio::test]
+async fn test_fetch_ext_js_resolves_import_maps_for_literal_dynamic_imports() {
+    let addr = start_ext_js_graph_server().await;
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let client = target.build_client_or_default();
+    let html = r#"
+        <script type="importmap">{"imports":{"pkg/":"/pkg/"}}</script>
+        <script type="module" src="/dynamic-mapped-entry.js"></script>
+    "#;
+    let (findings, _, skips) =
+        fetch_and_analyze_external_js(&client, &target, html, &ext_js_scan_args(true)).await;
+
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.evidence.contains("/pkg/b.js")),
+        "expected mapped dynamic imports to be analyzed: {findings:#?}"
     );
     assert_eq!(skips.limit, 0);
 }
