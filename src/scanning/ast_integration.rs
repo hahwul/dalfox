@@ -586,8 +586,12 @@ fn is_url_like_module_specifier(specifier: &str) -> bool {
     specifier.starts_with('/')
         || specifier.starts_with("./")
         || specifier.starts_with("../")
-        || specifier.starts_with("http://")
-        || specifier.starts_with("https://")
+        || specifier
+            .get(..7)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+        || specifier
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
 }
 
 /// A `<link>` whose `rel` token list holds `modulepreload` (ASCII
