@@ -1378,6 +1378,31 @@ fn test_external_js_urls_put_script_srcs_before_preloads() {
 }
 
 #[test]
+fn test_external_js_urls_resolve_against_the_document_base() {
+    let response_url = url::Url::parse("https://example.com/docs/page.html").unwrap();
+    let html = r#"<base href="../assets/">
+        <script type="module" src="entry.js"></script>
+        <link rel="modulepreload" href="chunk.js">"#;
+    let urls = extract_same_origin_external_js_urls(html, &response_url);
+    let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://example.com/assets/entry.js",
+            "https://example.com/assets/chunk.js"
+        ]
+    );
+}
+
+#[test]
+fn test_external_js_urls_keep_the_page_origin_with_a_cross_origin_base() {
+    let response_url = url::Url::parse("https://example.com/docs/page.html").unwrap();
+    let html = r#"<base href="https://cdn.example.net/assets/">
+        <script type="module" src="entry.js"></script>"#;
+    assert!(extract_same_origin_external_js_urls(html, &response_url).is_empty());
+}
+
+#[test]
 fn test_external_js_urls_dedup_resolved_urls_across_scripts_and_preloads() {
     let base = url::Url::parse("https://example.com/app/").unwrap();
     let html = r#"<html><head>

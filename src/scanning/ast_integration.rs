@@ -498,12 +498,14 @@ pub(crate) fn is_js_mime_essence(script_type: &str) -> bool {
 }
 
 /// Collect resolved, deduped, same-origin `<script src>` URLs from `html`,
-/// resolved relative to `base` (the response URL). Cross-origin srcs are dropped.
+/// resolved relative to the document's first `<base href>` or response URL.
+/// Cross-origin srcs are dropped.
 pub(crate) fn extract_same_origin_script_srcs(html: &str, base: &url::Url) -> Vec<url::Url> {
     let document = crate::utils::html::parse_document_bounded(html);
+    let document_base = document_base_url(&document, base);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    push_same_origin_script_srcs(&document, base, &mut seen, &mut out);
+    push_same_origin_script_srcs(&document, &document_base, base, &mut seen, &mut out);
     out
 }
 
@@ -518,19 +520,29 @@ pub(crate) fn extract_same_origin_script_srcs(html: &str, base: &url::Url) -> Ve
 /// at its `<script src>` position.
 pub(crate) fn extract_same_origin_external_js_urls(html: &str, base: &url::Url) -> Vec<url::Url> {
     let document = crate::utils::html::parse_document_bounded(html);
+    let document_base = document_base_url(&document, base);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    push_same_origin_script_srcs(&document, base, &mut seen, &mut out);
+    push_same_origin_script_srcs(&document, &document_base, base, &mut seen, &mut out);
     for element in document.select(selectors::link_with_rel_and_href()) {
         let element = element.value();
         if !link_is_script_modulepreload(element) {
             continue;
         }
         if let Some(href) = element.attr("href") {
-            push_same_origin_url(href, base, &mut seen, &mut out);
+            push_same_origin_url(href, &document_base, base, &mut seen, &mut out);
         }
     }
     out
+}
+
+fn document_base_url(document: &Html, response_url: &url::Url) -> url::Url {
+    document
+        .select(selectors::base_with_href())
+        .next()
+        .and_then(|element| element.value().attr("href"))
+        .and_then(|href| response_url.join(href).ok())
+        .unwrap_or_else(|| response_url.clone())
 }
 
 /// Append same-origin URLs referenced by static JavaScript module imports and
@@ -599,6 +611,7 @@ fn link_is_script_modulepreload(element: &scraper::node::Element) -> bool {
 fn push_same_origin_script_srcs(
     document: &Html,
     base: &url::Url,
+    page_url: &url::Url,
     seen: &mut HashSet<String>,
     out: &mut Vec<url::Url>,
 ) {
@@ -607,7 +620,7 @@ fn push_same_origin_script_srcs(
             continue;
         }
         if let Some(src) = element.value().attr("src") {
-            push_same_origin_url(src, base, seen, out);
+            push_same_origin_url(src, base, page_url, seen, out);
         }
     }
 }
@@ -617,6 +630,7 @@ fn push_same_origin_script_srcs(
 fn push_same_origin_url(
     raw: &str,
     base: &url::Url,
+    page_url: &url::Url,
     seen: &mut HashSet<String>,
     out: &mut Vec<url::Url>,
 ) {
@@ -627,7 +641,7 @@ fn push_same_origin_url(
     let Ok(resolved) = base.join(raw) else {
         return;
     };
-    if !crate::utils::http::is_same_origin(&resolved, base) {
+    if !crate::utils::http::is_same_origin(&resolved, page_url) {
         return;
     }
     if seen.insert(resolved.as_str().to_string()) {
