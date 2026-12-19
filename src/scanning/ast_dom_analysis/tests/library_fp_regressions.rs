@@ -14,6 +14,15 @@ fn collection_sizes_are_numeric_not_tainted_markup() {
         "const params = new URLSearchParams(location.search); document.body.innerHTML = params.size;",
         "const map = new Map(); document.body.innerHTML = map.size;",
         "const set = new Set(); document.body.innerHTML = set.size;",
+        "const M = Map; const Alias = M; const map = new Alias(); map.set('key', location.hash); document.body.innerHTML = map.size;",
+        "const M = Map; { class M {} } const map = new M(); map.set('key', location.hash); document.body.innerHTML = map.size;",
+        "const map = new Map(); map.set('key', location.hash); document.body.innerHTML = map.size;",
+        "const set = new Set(); set.add(location.hash); document.body.innerHTML = set.size;",
+        "const params = new URLSearchParams(); params.set('key', location.hash); document.body.innerHTML = params.size;",
+        "const M = Map; const map = new M(); map.set('key', location.hash); document.body.innerHTML = map.size;",
+        "const S = Set; const set = new S(); set.add(location.hash); document.body.innerHTML = set.size;",
+        "const Params = URLSearchParams; const params = new Params(); params.set('key', location.hash); document.body.innerHTML = params.size;",
+        "function render() { const M = Map; const map = new M(); map.set('key', location.hash); document.body.innerHTML = map.size; }",
     ] {
         assert!(found(js).is_empty(), "{js}: {:?}", found(js));
     }
@@ -111,6 +120,19 @@ fn custom_class_named_like_a_collection_keeps_its_size_taint() {
         assert!(
             !found(js).is_empty(),
             "a shadowed Map.size can return attacker-controlled markup: {js}"
+        );
+    }
+}
+
+#[test]
+fn local_bindings_do_not_inherit_outer_builtin_constructor_aliases() {
+    for js in [
+        "const M = Map; function render(M) { const map = new M(); map.set('key', location.hash); document.body.innerHTML = map.size; }",
+        "const M = Map; { class M { constructor(value) { this._size = value; } get size() { return this._size; } } const custom = new M(location.hash); window.document.body.innerHTML = custom.size; }",
+    ] {
+        assert!(
+            !found(js).is_empty(),
+            "a local custom constructor must retain its taint: {js}"
         );
     }
 }

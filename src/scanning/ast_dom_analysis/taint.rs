@@ -1085,8 +1085,12 @@ impl<'a> DomXssVisitor<'a> {
         match expr.without_parentheses() {
             Expression::RegExpLiteral(_) => classes.contains(&"RegExp"),
             Expression::NewExpression(new_expr) => {
-                matches!(&new_expr.callee, Expression::Identifier(id)
-                    if classes.contains(&id.name.as_str())
+                let Expression::Identifier(id) = &new_expr.callee else {
+                    return false;
+                };
+                self.builtin_constructor_class_name(id.name.as_str())
+                    .is_some_and(|class| classes.contains(&class.as_str()))
+                    || (classes.contains(&id.name.as_str())
                         && !self.builtin_class_name_is_shadowed(id.name.as_str()))
             }
             Expression::Identifier(id) => {
@@ -1099,6 +1103,23 @@ impl<'a> DomXssVisitor<'a> {
             }
             _ => false,
         }
+    }
+
+    /// Built-in collection constructor represented by a direct global name or
+    /// a stable alias such as `const M = Map`.
+    pub(super) fn builtin_constructor_class_name(&self, name: &str) -> Option<String> {
+        let is_supported_builtin = |class: &str| {
+            matches!(class, "URLSearchParams" | "Map" | "Set")
+                && !self.builtin_class_name_is_shadowed(class)
+        };
+        if is_supported_builtin(name) {
+            return Some(name.to_string());
+        }
+        self.instance_classes
+            .get(name)
+            .and_then(|class| class.strip_prefix(BUILTIN_CONSTRUCTOR_ALIAS_PREFIX))
+            .filter(|class| is_supported_builtin(class))
+            .map(str::to_string)
     }
 
     fn builtin_class_name_is_shadowed(&self, name: &str) -> bool {

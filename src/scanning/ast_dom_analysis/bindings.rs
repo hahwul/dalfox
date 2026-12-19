@@ -82,15 +82,26 @@ impl<'a> DomXssVisitor<'a> {
             self.instance_classes
                 .insert(var_name.to_string(), class.clone());
             assigned_instance_class = true;
+        } else if let Expression::Identifier(class_id) = init
+            && let Some(class) = self.builtin_constructor_class_name(class_id.name.as_str())
+        {
+            self.instance_classes.insert(
+                var_name.to_string(),
+                format!("{BUILTIN_CONSTRUCTOR_ALIAS_PREFIX}{class}"),
+            );
+            assigned_instance_class = true;
         } else if let Expression::NewExpression(new_expr) = init
             && let Expression::Identifier(class_id) = &new_expr.callee
         {
+            let class = self
+                .builtin_constructor_class_name(class_id.name.as_str())
+                .unwrap_or_else(|| class_id.name.to_string());
             self.instance_classes
-                .insert(var_name.to_string(), class_id.name.to_string());
+                .insert(var_name.to_string(), class.clone());
             // `const m = new Message(tainted)` — record the accessor reads that
             // now hand the tainted constructor argument back out, so a later
             // `m.body` resolves without re-deriving the construction.
-            self.seed_instance_field_taints(var_name, class_id.name.as_str(), &new_expr.arguments);
+            self.seed_instance_field_taints(var_name, &class, &new_expr.arguments);
             assigned_instance_class = true;
         } else if let Some(module) = self.webpack_import(init) {
             // `var r = n(456)` in a webpack factory: `r.Z(x)` is module 456's
