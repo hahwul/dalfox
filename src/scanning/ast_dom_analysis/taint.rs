@@ -1098,23 +1098,40 @@ impl<'a> DomXssVisitor<'a> {
     }
 
     fn expression_returns_dom_collection(&self, expr: &Expression<'a>) -> bool {
-        let Expression::CallExpression(call) = expr.without_parentheses() else {
-            return false;
-        };
-        let Some(method) = self.get_callee_property_name(&call.callee) else {
-            return false;
-        };
-        let Some(receiver) = self.get_callee_object_expr(&call.callee) else {
-            return false;
-        };
-        matches!(
-            method.as_str(),
-            "querySelectorAll"
-                | "getElementsByClassName"
-                | "getElementsByName"
-                | "getElementsByTagName"
-                | "getElementsByTagNameNS"
-        ) && self.expression_is_dom_query_owner(receiver)
+        match expr.without_parentheses() {
+            Expression::CallExpression(call) => {
+                let Some(method) = self.get_callee_property_name(&call.callee) else {
+                    return false;
+                };
+                let Some(receiver) = self.get_callee_object_expr(&call.callee) else {
+                    return false;
+                };
+                matches!(
+                    method.as_str(),
+                    "querySelectorAll"
+                        | "getElementsByClassName"
+                        | "getElementsByName"
+                        | "getElementsByTagName"
+                        | "getElementsByTagNameNS"
+                ) && self.expression_is_dom_query_owner(receiver)
+            }
+            Expression::StaticMemberExpression(member) => {
+                matches!(
+                    member.property.name.as_str(),
+                    "children"
+                        | "childNodes"
+                        | "forms"
+                        | "images"
+                        | "links"
+                        | "scripts"
+                        | "options"
+                        | "rows"
+                        | "cells"
+                        | "selectedOptions"
+                ) && self.expression_is_dom_query_owner(&member.object)
+            }
+            _ => false,
+        }
     }
 
     fn expression_is_dom_query_owner(&self, expr: &Expression<'a>) -> bool {
