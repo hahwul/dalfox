@@ -4,6 +4,12 @@ use std::sync::Arc;
 
 use super::selectors;
 
+#[derive(Default)]
+pub(crate) struct ModuleImportMap {
+    imports: HashMap<String, String>,
+    scopes: Vec<(String, HashMap<String, String>)>,
+}
+
 /// Collect the `id` attribute of every `<script>` element in `html`.
 ///
 /// Used to teach the AST DOM analyzer that an inline call like
@@ -531,7 +537,7 @@ pub(crate) fn extract_same_origin_external_js_urls(html: &str, base: &url::Url) 
 pub(crate) fn extract_same_origin_external_js_urls_with_module_info(
     html: &str,
     base: &url::Url,
-) -> (Vec<url::Url>, HashSet<String>, HashMap<String, String>) {
+) -> (Vec<url::Url>, HashSet<String>, ModuleImportMap) {
     let document = crate::utils::html::parse_document_bounded(html);
     let document_base = document_base_url(&document, base);
     let import_map = parse_module_import_map(&document, &document_base);
@@ -598,8 +604,8 @@ fn document_base_url(document: &Html, response_url: &url::Url) -> url::Url {
         .unwrap_or_else(|| response_url.clone())
 }
 
-fn parse_module_import_map(document: &Html, document_base: &url::Url) -> HashMap<String, String> {
-    let mut imports = HashMap::new();
+fn parse_module_import_map(document: &Html, document_base: &url::Url) -> ModuleImportMap {
+    let mut parsed = ModuleImportMap::default();
     for element in document.select(selectors::script()) {
         if !element
             .value()
@@ -612,67 +618,109 @@ fn parse_module_import_map(document: &Html, document_base: &url::Url) -> HashMap
         let Ok(import_map) = serde_json::from_str::<serde_json::Value>(&source) else {
             continue;
         };
-        let Some(entries) = import_map
+        if let Some(entries) = import_map
             .get("imports")
             .and_then(serde_json::Value::as_object)
-        else {
-            continue;
-        };
-        for (specifier, target) in entries {
-            let Some(target) = target.as_str() else {
-                continue;
-            };
-            if specifier.ends_with('/') && !target.ends_with('/') {
-                continue;
-            }
-            let normalized_specifier = if is_url_like_module_specifier(specifier) {
-                let Ok(normalized) = document_base.join(specifier) else {
+        {
+            merge_import_map_entries(&mut parsed.imports, entries, document_base);
+        }
+        if let Some(scopes) = import_map
+            .get("scopes")
+            .and_then(serde_json::Value::as_object)
+        {
+            for (scope, entries) in scopes {
+                let Some(entries) = entries.as_object() else {
                     continue;
                 };
-                normalized.to_string()
-            } else {
-                specifier.clone()
-            };
-            let Ok(target_url) = document_base.join(target) else {
-                continue;
-            };
-            imports
-                .entry(normalized_specifier)
-                .or_insert_with(|| target_url.to_string());
+                let Ok(scope_url) = document_base.join(scope) else {
+                    continue;
+                };
+                let scope_url = scope_url.to_string();
+                let index = parsed
+                    .scopes
+                    .iter()
+                    .position(|(existing, _)| existing == &scope_url)
+                    .unwrap_or_else(|| {
+                        parsed.scopes.push((scope_url.clone(), HashMap::new()));
+                        parsed.scopes.len() - 1
+                    });
+                merge_import_map_entries(&mut parsed.scopes[index].1, entries, document_base);
+            }
         }
     }
-    imports
+    parsed
+}
+
+fn merge_import_map_entries(
+    imports: &mut HashMap<String, String>,
+    entries: &serde_json::Map<String, serde_json::Value>,
+    document_base: &url::Url,
+) {
+    for (specifier, target) in entries {
+        let Some(target) = target.as_str() else {
+            continue;
+        };
+        if specifier.ends_with('/') && !target.ends_with('/') {
+            continue;
+        }
+        let normalized_specifier = if is_url_like_module_specifier(specifier) {
+            let Ok(normalized) = document_base.join(specifier) else {
+                continue;
+            };
+            normalized.to_string()
+        } else {
+            specifier.clone()
+        };
+        let Ok(target_url) = document_base.join(target) else {
+            continue;
+        };
+        imports
+            .entry(normalized_specifier)
+            .or_insert_with(|| target_url.to_string());
+    }
 }
 
 fn resolve_module_specifier(
     specifier: &str,
     base: &url::Url,
-    import_map: &HashMap<String, String>,
+    import_map: &ModuleImportMap,
 ) -> Option<url::Url> {
     let normalized_specifier = if is_url_like_module_specifier(specifier) {
         base.join(specifier).ok()?.to_string()
     } else {
         specifier.to_string()
     };
-    if let Some(target) = import_map.get(&normalized_specifier) {
-        return url::Url::parse(target).ok();
-    }
-    if let Some((prefix, target)) = import_map
+    let mut scopes: Vec<_> = import_map
+        .scopes
         .iter()
-        .filter(|(prefix, _)| {
-            prefix.ends_with('/') && normalized_specifier.starts_with(prefix.as_str())
-        })
-        .max_by_key(|(prefix, _)| prefix.len())
-    {
-        return url::Url::parse(&format!(
-            "{target}{}",
-            &normalized_specifier[prefix.len()..]
-        ))
-        .ok();
+        .filter(|(scope, _)| base.as_str().starts_with(scope))
+        .collect();
+    scopes.sort_unstable_by_key(|(scope, _)| std::cmp::Reverse(scope.len()));
+    for (_, mappings) in scopes {
+        if let Some(resolved) = resolve_import_map_entry(&normalized_specifier, mappings) {
+            return Some(resolved);
+        }
+    }
+    if let Some(resolved) = resolve_import_map_entry(&normalized_specifier, &import_map.imports) {
+        return Some(resolved);
     }
     is_url_like_module_specifier(specifier)
         .then(|| base.join(specifier).ok())
         .flatten()
+}
+
+fn resolve_import_map_entry(
+    specifier: &str,
+    mappings: &HashMap<String, String>,
+) -> Option<url::Url> {
+    if let Some(target) = mappings.get(specifier) {
+        return url::Url::parse(target).ok();
+    }
+    let (prefix, target) = mappings
+        .iter()
+        .filter(|(prefix, _)| prefix.ends_with('/') && specifier.starts_with(prefix.as_str()))
+        .max_by_key(|(prefix, _)| prefix.len())?;
+    url::Url::parse(&format!("{target}{}", &specifier[prefix.len()..])).ok()
 }
 
 /// Append same-origin URLs referenced by static JavaScript module imports and
@@ -681,7 +729,7 @@ fn resolve_module_specifier(
 pub(crate) fn push_same_origin_static_module_imports(
     source_code: &str,
     base: &url::Url,
-    import_map: &HashMap<String, String>,
+    import_map: &ModuleImportMap,
     seen: &mut HashSet<String>,
     out: &mut Vec<url::Url>,
     max_new: usize,
