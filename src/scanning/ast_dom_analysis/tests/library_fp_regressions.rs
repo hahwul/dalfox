@@ -60,6 +60,23 @@ fn unrelated_custom_selector_methods_do_not_taint_dom_collection_counts() {
 }
 
 #[test]
+fn dom_collection_properties_have_inert_lengths() {
+    for js in [
+        "document.body.innerHTML = document.body.children.length;",
+        "document.body.innerHTML = document.getElementById('out').childNodes.length;",
+        "document.body.innerHTML = document.forms.length;",
+    ] {
+        assert!(found(js).is_empty(), "{js}: {:?}", found(js));
+    }
+
+    let json = "document.body.innerHTML = JSON.parse(location.hash.slice(1)).children.length;";
+    assert!(
+        !found(json).is_empty(),
+        "attacker-controlled JSON objects are not DOM collections"
+    );
+}
+
+#[test]
 fn custom_class_named_like_a_collection_keeps_its_size_taint() {
     for js in [
         "class Map { constructor(value) { this._value = value; } get size() { return this._value; } } const map = new Map(location.hash); document.body.innerHTML = map.size;",
