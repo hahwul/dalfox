@@ -1287,7 +1287,7 @@ fn test_static_module_imports_resolve_only_url_like_same_origin_edges() {
     let skipped = push_same_origin_static_module_imports(
         js,
         &base,
-        &HashMap::new(),
+        &ModuleImportMap::default(),
         &mut seen,
         &mut urls,
         16,
@@ -1323,7 +1323,7 @@ fn test_static_module_imports_respect_the_remaining_file_budget() {
     let skipped = push_same_origin_static_module_imports(
         js,
         &base,
-        &HashMap::new(),
+        &ModuleImportMap::default(),
         &mut seen,
         &mut urls,
         2,
@@ -1351,7 +1351,7 @@ fn test_static_module_imports_count_over_budget_urls_once_across_scripts() {
     let first = push_same_origin_static_module_imports(
         "import './over.js';",
         &base,
-        &HashMap::new(),
+        &ModuleImportMap::default(),
         &mut seen,
         &mut urls,
         0,
@@ -1360,7 +1360,7 @@ fn test_static_module_imports_count_over_budget_urls_once_across_scripts() {
     let second = push_same_origin_static_module_imports(
         "import './over.js';",
         &base,
-        &HashMap::new(),
+        &ModuleImportMap::default(),
         &mut seen,
         &mut urls,
         0,
@@ -1465,7 +1465,7 @@ fn test_inline_module_imports_resolve_import_map_aliases_and_prefixes() {
     );
     assert_eq!(modules.len(), 3, "cross-origin mappings are excluded");
     assert_eq!(
-        import_map.get("app/"),
+        import_map.imports.get("app/"),
         Some(&"https://example.com/app/src/".to_string())
     );
 }
@@ -1507,6 +1507,43 @@ fn test_url_like_import_map_keys_are_normalized_per_referrer() {
         "https://example.com/app/nested/module.js",
         "a URL-like import map key is tied to the map URL"
     );
+}
+
+#[test]
+fn test_import_map_scopes_override_global_aliases_by_specificity() {
+    let document_url = url::Url::parse("https://example.com/index.html").unwrap();
+    let html = r#"<script type="importmap">{"imports":{"pkg/":"/global/"},"scopes":{"/app/":{"pkg/":"/scope/"},"/app/deep/":{"pkg/":"/deep/"}}}</script>"#;
+    let document = crate::utils::html::parse_document_bounded(html);
+    let import_map = parse_module_import_map(&document, &document_url);
+
+    for (referrer, expected) in [
+        (
+            "https://example.com/app/deep/entry.js",
+            "https://example.com/deep/widget.js",
+        ),
+        (
+            "https://example.com/app/entry.js",
+            "https://example.com/scope/widget.js",
+        ),
+        (
+            "https://example.com/other/entry.js",
+            "https://example.com/global/widget.js",
+        ),
+    ] {
+        let base = url::Url::parse(referrer).unwrap();
+        let mut seen = HashSet::new();
+        let mut urls = Vec::new();
+        push_same_origin_static_module_imports(
+            "import 'pkg/widget.js';",
+            &base,
+            &import_map,
+            &mut seen,
+            &mut urls,
+            4,
+            |_| true,
+        );
+        assert_eq!(urls[0].as_str(), expected, "referrer: {referrer}");
+    }
 }
 
 #[test]
