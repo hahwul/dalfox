@@ -1268,6 +1268,95 @@ fn test_external_js_urls_include_modulepreload_chunks() {
 }
 
 #[test]
+fn test_static_module_imports_resolve_only_url_like_same_origin_edges() {
+    let base = url::Url::parse("https://example.com/app/entry.js").unwrap();
+    let js = r#"
+        import './local.js';
+        import '../shared.js';
+        import '/root.js';
+        import 'https://example.com/absolute.js';
+        import 'https://cdn.example.com/remote.js';
+        import 'react';
+        export * from './local.js';
+        import('./dynamic.js');
+        const text = "import './string.js'";
+    "#;
+    let mut seen = HashSet::new();
+    let mut urls = Vec::new();
+    let skipped =
+        push_same_origin_static_module_imports(js, &base, &mut seen, &mut urls, 16, |_| true);
+    let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://example.com/app/local.js",
+            "https://example.com/shared.js",
+            "https://example.com/root.js",
+            "https://example.com/absolute.js"
+        ]
+    );
+    assert_eq!(skipped, 0);
+}
+
+#[test]
+fn test_static_module_imports_respect_the_remaining_file_budget() {
+    let base = url::Url::parse("https://example.com/app/entry.js").unwrap();
+    let js = r#"
+        import './one.js';
+        import './two.js';
+        import './three.js';
+        import './two.js';
+        import 'https://cdn.example.com/remote.js';
+        import 'react';
+    "#;
+    let mut seen = HashSet::new();
+    let mut urls = Vec::new();
+    let skipped =
+        push_same_origin_static_module_imports(js, &base, &mut seen, &mut urls, 2, |url| {
+            url.ends_with("/three.js")
+        });
+    let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://example.com/app/one.js",
+            "https://example.com/app/two.js"
+        ]
+    );
+    assert_eq!(
+        skipped, 1,
+        "duplicate and cross-origin imports do not count"
+    );
+}
+
+#[test]
+fn test_static_module_imports_count_over_budget_urls_once_across_scripts() {
+    let base = url::Url::parse("https://example.com/app/entry.js").unwrap();
+    let mut seen = HashSet::new();
+    let mut urls = Vec::new();
+    let first = push_same_origin_static_module_imports(
+        "import './over.js';",
+        &base,
+        &mut seen,
+        &mut urls,
+        0,
+        |_| true,
+    );
+    let second = push_same_origin_static_module_imports(
+        "import './over.js';",
+        &base,
+        &mut seen,
+        &mut urls,
+        0,
+        |_| true,
+    );
+
+    assert_eq!(first, 1);
+    assert_eq!(second, 0, "the same skipped module should count once");
+    assert!(urls.is_empty());
+}
+
+#[test]
 fn test_external_js_urls_put_script_srcs_before_preloads() {
     let base = url::Url::parse("https://example.com/").unwrap();
     let html = r#"<html><head>

@@ -533,6 +533,51 @@ pub(crate) fn extract_same_origin_external_js_urls(html: &str, base: &url::Url) 
     out
 }
 
+/// Append same-origin URLs referenced by static JavaScript module imports and
+/// re-exports. Bare specifiers need import-map resolution, which this static
+/// fetch pass does not model, so only URL-like specifiers are followed.
+pub(crate) fn push_same_origin_static_module_imports(
+    source_code: &str,
+    base: &url::Url,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<url::Url>,
+    max_new: usize,
+    mut in_scope: impl FnMut(&str) -> bool,
+) -> usize {
+    let mut seen_in_source = HashSet::new();
+    let mut skipped_in_scope = 0;
+    for specifier in crate::scanning::ast_dom_analysis::static_module_specifiers(source_code) {
+        if !is_url_like_module_specifier(&specifier) {
+            continue;
+        }
+        let Ok(resolved) = base.join(&specifier) else {
+            continue;
+        };
+        if !crate::utils::http::is_same_origin(&resolved, base) {
+            continue;
+        }
+        let url = resolved.as_str();
+        if seen.contains(url) || !seen_in_source.insert(url.to_string()) {
+            continue;
+        }
+        if out.len() < max_new {
+            seen.insert(url.to_string());
+            out.push(resolved);
+        } else if in_scope(url) && seen.insert(url.to_string()) {
+            skipped_in_scope += 1;
+        }
+    }
+    skipped_in_scope
+}
+
+fn is_url_like_module_specifier(specifier: &str) -> bool {
+    specifier.starts_with('/')
+        || specifier.starts_with("./")
+        || specifier.starts_with("../")
+        || specifier.starts_with("http://")
+        || specifier.starts_with("https://")
+}
+
 /// A `<link>` whose `rel` token list holds `modulepreload` (ASCII
 /// case-insensitive) and whose `as`, if given, is `script`. Another `as`
 /// (`worker`, say) preloads a module that cannot touch the page's DOM.

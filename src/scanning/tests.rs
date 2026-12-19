@@ -2590,6 +2590,47 @@ async fn start_ext_js_server(js_body: &'static str) -> std::net::SocketAddr {
     addr
 }
 
+async fn start_ext_js_graph_server() -> std::net::SocketAddr {
+    use axum::{Router, http::header, routing::get};
+
+    let app = Router::new()
+        .route(
+            "/entry.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/javascript")],
+                    r#"import "./a.js";"#,
+                )
+            }),
+        )
+        .route(
+            "/a.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/javascript")],
+                    r#"import "./b.js"; import "./entry.js";"#,
+                )
+            }),
+        )
+        .route(
+            "/b.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/javascript")],
+                    r#"document.getElementById("r").innerHTML = location.hash.substring(1);"#,
+                )
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind ext-js graph test server");
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    addr
+}
+
 fn ext_js_scan_args(analyze: bool) -> crate::engine_options::EngineOptions {
     crate::engine_options::EngineOptions {
         skip_mining: true,
@@ -2736,6 +2777,61 @@ async fn test_fetch_ext_js_detects_dom_xss_in_modulepreload_chunk() {
     assert!(
         findings.iter().any(|f| f.evidence.contains("/app.js")),
         "expected a finding citing the preloaded chunk; got {findings:#?}"
+    );
+}
+
+#[tokio::test]
+async fn test_fetch_ext_js_follows_static_imports_and_deduplicates_cycles() {
+    let addr = start_ext_js_graph_server().await;
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let client = target.build_client_or_default();
+    let html = format!(r#"<script type="module" src="http://{addr}/entry.js"></script>"#);
+    let (findings, _, skips) =
+        fetch_and_analyze_external_js(&client, &target, &html, &ext_js_scan_args(true)).await;
+
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.evidence.contains("/b.js")),
+        "expected a finding from the transitively imported module; got {findings:#?}"
+    );
+    assert_eq!(skips.limit, 0, "the import cycle must be deduplicated");
+}
+
+#[tokio::test]
+async fn test_fetch_ext_js_keeps_document_scripts_ahead_of_imports_at_the_cap() {
+    let addr = start_ext_js_graph_server().await;
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let client = target.build_client_or_default();
+    let scripts: String = (0..crate::scanning::ast_dom_phase::MAX_EXTERNAL_JS_FILES)
+        .map(|index| format!(r#"<script type="module" src="/entry.js?n={index}"></script>"#))
+        .collect();
+    let (findings, _, skips) =
+        fetch_and_analyze_external_js(&client, &target, &scripts, &ext_js_scan_args(true)).await;
+
+    assert!(
+        findings.is_empty(),
+        "the imported sink is past the shared file cap: {findings:#?}"
+    );
+    assert!(
+        skips.limit > 0,
+        "the unvisited import must be reported as skipped"
+    );
+}
+
+#[tokio::test]
+async fn test_fetch_ext_js_applies_url_scope_to_imported_modules() {
+    let addr = start_ext_js_graph_server().await;
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let client = target.build_client_or_default();
+    let html = format!(r#"<script type="module" src="http://{addr}/entry.js"></script>"#);
+    let mut args = ext_js_scan_args(true);
+    args.exclude_url = vec!["/a\\.js$".to_string()];
+    let (findings, _, _) = fetch_and_analyze_external_js(&client, &target, &html, &args).await;
+
+    assert!(
+        findings.is_empty(),
+        "excluded module dependencies must not be analyzed: {findings:#?}"
     );
 }
 

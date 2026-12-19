@@ -1260,6 +1260,37 @@ pub struct AstDomAnalyzer {
     trusted_types_enforced: bool,
 }
 
+/// Literal module dependencies declared by JavaScript module syntax.
+///
+/// External-module discovery uses this after fetching a script so imports can
+/// be followed without treating dynamic imports or arbitrary strings as URLs.
+/// Parsing uses the same hostile-input guard as DOM-XSS analysis.
+pub(crate) fn static_module_specifiers(source_code: &str) -> Vec<String> {
+    guarded_parse(source_code, || {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, source_code, SourceType::default()).parse();
+        if !parsed.errors.is_empty() {
+            return Vec::new();
+        }
+
+        parsed
+            .program
+            .body
+            .iter()
+            .filter_map(|stmt| match stmt {
+                Statement::ImportDeclaration(import) => Some(import.source.value.to_string()),
+                Statement::ExportNamedDeclaration(export) => export
+                    .source
+                    .as_ref()
+                    .map(|source| source.value.to_string()),
+                Statement::ExportAllDeclaration(export) => Some(export.source.value.to_string()),
+                _ => None,
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 impl AstDomAnalyzer {
     /// Create a new AST DOM analyzer
     pub fn new() -> Self {

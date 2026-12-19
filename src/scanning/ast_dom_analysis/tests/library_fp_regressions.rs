@@ -18,9 +18,11 @@ fn collection_sizes_are_numeric_not_tainted_markup() {
         assert!(found(js).is_empty(), "{js}: {:?}", found(js));
     }
 
-    let source =
-        "const params = new URLSearchParams(location.search); document.body.innerHTML = params.get('q');";
-    assert!(!found(source).is_empty(), "real parameter values must stay tainted");
+    let source = "const params = new URLSearchParams(location.search); document.body.innerHTML = params.get('q');";
+    assert!(
+        !found(source).is_empty(),
+        "real parameter values must stay tainted"
+    );
 }
 
 /// A function summary walks the body once per parameter *assuming* it is

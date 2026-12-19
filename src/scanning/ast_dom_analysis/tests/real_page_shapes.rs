@@ -30,6 +30,27 @@ fn assert_reported(cases: &[&str]) {
     }
 }
 
+#[test]
+fn static_module_specifiers_cover_imports_and_reexports_only() {
+    let js = r#"
+        import './side-effect.js';
+        import value from '../shared/value.js';
+        export { default as forwarded } from './forwarded.js';
+        export * from './all.js';
+        import('./dynamic.js');
+        const note = "import './string.js'";
+    "#;
+    assert_eq!(
+        crate::scanning::ast_dom_analysis::static_module_specifiers(js),
+        vec![
+            "./side-effect.js".to_string(),
+            "../shared/value.js".to_string(),
+            "./forwarded.js".to_string(),
+            "./all.js".to_string(),
+        ]
+    );
+}
+
 /// A navigation sink runs script only when the attacker writes the *start*
 /// of the URL. The page's own URL, `?…` / `#…`, and anything behind a fixed
 /// prefix cannot — inline or through a variable.
