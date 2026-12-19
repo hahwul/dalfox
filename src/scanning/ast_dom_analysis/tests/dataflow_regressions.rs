@@ -319,6 +319,14 @@ fn global_url_search_params_constructors_keep_query_taint() {
             "global URLSearchParams constructor lost query taint: {code} -> {found:?}"
         );
     }
+
+    let found = findings(
+        "function render(URLSearchParams) { const params = new window.URLSearchParams(location.search); el.innerHTML = params.get('q'); } render(function () {});",
+    );
+    assert!(
+        found.iter().any(|v| v.sink == "innerHTML"),
+        "a local constructor parameter must not shadow window.URLSearchParams: {found:?}"
+    );
 }
 
 #[test]
@@ -390,6 +398,13 @@ fn for_in_json_keys_keep_attacker_controlled_names() {
     assert!(
         found.is_empty(),
         "string iteration yields numeric indices, not source text: {found:?}"
+    );
+
+    let after_loop =
+        findings("for (const key in JSON.parse(location.hash.slice(1))) {} document.write(key);");
+    assert!(
+        after_loop.is_empty(),
+        "a block-scoped for-in key leaked taint past its loop: {after_loop:?}"
     );
 }
 

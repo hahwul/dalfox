@@ -134,12 +134,10 @@ impl<'a> DomXssVisitor<'a> {
             Expression::StaticMemberExpression(member) => {
                 member.property.name == "URL"
                     && self.global_alias_of(&member.object) == Some("window")
-                    && !self.builtin_class_name_is_shadowed("URL")
             }
             Expression::ComputedMemberExpression(member) => {
                 self.get_computed_property_string(member).as_deref() == Some("URL")
                     && self.global_alias_of(&member.object) == Some("window")
-                    && !self.builtin_class_name_is_shadowed("URL")
             }
             _ => false,
         }
@@ -253,12 +251,10 @@ impl<'a> DomXssVisitor<'a> {
             Expression::StaticMemberExpression(member) => {
                 member.property.name == "URLSearchParams"
                     && self.global_alias_of(&member.object) == Some("window")
-                    && !self.builtin_class_name_is_shadowed("URLSearchParams")
             }
             Expression::ComputedMemberExpression(member) => {
                 self.get_computed_property_string(member).as_deref() == Some("URLSearchParams")
                     && self.global_alias_of(&member.object) == Some("window")
-                    && !self.builtin_class_name_is_shadowed("URLSearchParams")
             }
             _ => false,
         }

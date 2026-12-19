@@ -139,6 +139,22 @@ impl<'a> DomXssVisitor<'a> {
                 self.walk_expression(&for_in.right);
                 let mut bound = HashSet::new();
                 Self::collect_for_loop_left(&for_in.left, &mut bound);
+                let lexical_names = match &for_in.left {
+                    ForStatementLeft::VariableDeclaration(decl)
+                        if decl.kind != VariableDeclarationKind::Var =>
+                    {
+                        let mut names = HashSet::new();
+                        for declarator in &decl.declarations {
+                            Self::collect_binding_pattern_strs(&declarator.id, &mut names);
+                        }
+                        names
+                    }
+                    _ => HashSet::new(),
+                };
+                let outer_bindings = lexical_names
+                    .iter()
+                    .map(|name| (name.clone(), self.take_binding_state(name)))
+                    .collect::<Vec<_>>();
                 if let Some(source) = self.tainted_json_parse_source(&for_in.right) {
                     for name in &bound {
                         self.page_url_objects.remove(name.as_str());
@@ -150,6 +166,9 @@ impl<'a> DomXssVisitor<'a> {
                 self.branch_depth += 1;
                 self.with_block_bindings(&bound, |v| v.walk_statement(&for_in.body));
                 self.branch_depth -= 1;
+                for (name, state) in outer_bindings {
+                    self.restore_binding_state(name, state);
+                }
             }
             Statement::DoWhileStatement(do_while) => {
                 self.branch_depth += 1;
@@ -1261,6 +1280,28 @@ impl<'a> DomXssVisitor<'a> {
             field_only: self.field_only_taint.remove(name),
             url_lead: self.url_leads.remove(name),
             page_url: self.page_url_objects.remove(name),
+        }
+    }
+
+    fn restore_binding_state(&mut self, name: String, state: BindingState) {
+        self.take_binding_state(&name);
+        if state.tainted {
+            self.tainted_vars.insert(name.clone());
+        }
+        if let Some(alias) = state.alias {
+            self.var_aliases.insert(name.clone(), alias);
+        }
+        if state.global {
+            self.global_taints.insert(name.clone());
+        }
+        if state.field_only {
+            self.field_only_taint.insert(name.clone());
+        }
+        if let Some(lead) = state.url_lead {
+            self.url_leads.insert(name.clone(), lead);
+        }
+        if state.page_url {
+            self.page_url_objects.insert(name);
         }
     }
 
