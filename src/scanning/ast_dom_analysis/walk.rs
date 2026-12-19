@@ -1492,7 +1492,9 @@ impl<'a> DomXssVisitor<'a> {
         let Expression::StaticMemberExpression(member) = &call.callee else {
             return None;
         };
-        if self.get_member_string(member).as_deref() != Some("JSON.parse") {
+        if self.get_member_string(member).as_deref() != Some("JSON.parse")
+            || self.builtin_class_name_is_shadowed("JSON")
+        {
             return None;
         }
         let source = call

@@ -412,6 +412,14 @@ fn for_in_json_keys_keep_attacker_controlled_names() {
         after_loop.is_empty(),
         "a block-scoped for-in key leaked taint past its loop: {after_loop:?}"
     );
+
+    let shadowed_json = findings(
+        "const JSON = {parse: input => ({safe: true})}; for (const key in JSON.parse(location.hash)) { document.write(key); }",
+    );
+    assert!(
+        shadowed_json.is_empty(),
+        "a local JSON.parse implementation must not taint generated keys: {shadowed_json:?}"
+    );
 }
 
 #[test]

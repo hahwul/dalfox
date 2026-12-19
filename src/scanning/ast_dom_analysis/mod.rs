@@ -1422,7 +1422,7 @@ impl AstDomAnalyzer {
         visitor.shadowed_builtin_class_names.retain(|name| {
             matches!(
                 name.as_str(),
-                "URLSearchParams" | "Map" | "Set" | "DOMParser"
+                "URLSearchParams" | "Map" | "Set" | "DOMParser" | "JSON"
             )
         });
         DomXssVisitor::collect_declared_names(
@@ -1442,7 +1442,7 @@ impl AstDomAnalyzer {
                         .insert(local.name.to_string());
                     if matches!(
                         local.name.as_str(),
-                        "URLSearchParams" | "Map" | "Set" | "DOMParser"
+                        "URLSearchParams" | "Map" | "Set" | "DOMParser" | "JSON"
                     ) {
                         visitor
                             .shadowed_builtin_class_names
