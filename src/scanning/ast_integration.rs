@@ -473,9 +473,7 @@ pub(crate) fn js_blocks_with_scope(document: &Html) -> Vec<JsBlock> {
 pub(crate) fn script_type_is_javascript(element: &scraper::node::Element) -> bool {
     let script_type = match element.attr("type") {
         Some("") => return true,
-        Some(value) => value
-            .trim_matches(|c| matches!(c, '\t' | '\n' | '\u{000C}' | '\r' | ' '))
-            .to_ascii_lowercase(),
+        Some(value) => trim_html_ascii_whitespace(value).to_ascii_lowercase(),
         None => match element.attr("language") {
             None | Some("") => return true,
             Some(language) => format!("text/{}", language.to_ascii_lowercase()),
@@ -485,11 +483,13 @@ pub(crate) fn script_type_is_javascript(element: &scraper::node::Element) -> boo
 }
 
 fn script_type_is_module(element: &scraper::node::Element) -> bool {
-    element.attr("type").is_some_and(|value| {
-        value
-            .trim_matches(|c| matches!(c, '\t' | '\n' | '\u{000C}' | '\r' | ' '))
-            .eq_ignore_ascii_case("module")
-    })
+    element
+        .attr("type")
+        .is_some_and(|value| trim_html_ascii_whitespace(value).eq_ignore_ascii_case("module"))
+}
+
+fn trim_html_ascii_whitespace(value: &str) -> &str {
+    value.trim_matches(|c| matches!(c, '\t' | '\n' | '\u{000C}' | '\r' | ' '))
 }
 
 /// Whether a lowercased, trimmed script `type` is a JavaScript MIME essence
@@ -619,7 +619,7 @@ fn parse_module_import_map(document: &Html, document_base: &url::Url) -> ModuleI
         if !element
             .value()
             .attr("type")
-            .is_some_and(|kind| kind.trim_ascii().eq_ignore_ascii_case("importmap"))
+            .is_some_and(|kind| trim_html_ascii_whitespace(kind).eq_ignore_ascii_case("importmap"))
         {
             continue;
         }
