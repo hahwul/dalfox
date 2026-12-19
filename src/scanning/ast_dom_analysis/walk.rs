@@ -111,13 +111,16 @@ impl<'a> DomXssVisitor<'a> {
                                 self.taint_binding_pattern(&decl.id, &source);
                             }
                         }
-                        ForStatementLeft::AssignmentTargetIdentifier(id) => {
-                            self.page_url_objects.remove(id.name.as_str());
-                            self.forget_url_lead(id.name.as_str());
-                            self.taint_var(id.name.to_string());
-                            self.var_aliases.insert(id.name.to_string(), source);
+                        target => {
+                            let mut names = HashSet::new();
+                            Self::collect_for_loop_left(target, &mut names);
+                            for name in names {
+                                self.page_url_objects.remove(name.as_str());
+                                self.forget_url_lead(&name);
+                                self.taint_var(name.clone());
+                                self.var_aliases.insert(name, source.clone());
+                            }
                         }
-                        _ => {}
                     }
                 }
                 let mut bound = HashSet::new();
@@ -1388,10 +1391,89 @@ impl<'a> DomXssVisitor<'a> {
     }
 
     fn collect_for_loop_left(left: &ForStatementLeft<'a>, out: &mut HashSet<String>) {
-        if let ForStatementLeft::VariableDeclaration(decl) = left {
-            for declarator in &decl.declarations {
-                Self::collect_binding_pattern_strs(&declarator.id, out);
+        match left {
+            ForStatementLeft::VariableDeclaration(decl) => {
+                for declarator in &decl.declarations {
+                    Self::collect_binding_pattern_strs(&declarator.id, out);
+                }
             }
+            ForStatementLeft::AssignmentTargetIdentifier(id) => {
+                out.insert(id.name.to_string());
+            }
+            ForStatementLeft::ArrayAssignmentTarget(array) => {
+                Self::collect_assignment_target_array_names(array, out);
+            }
+            ForStatementLeft::ObjectAssignmentTarget(object) => {
+                Self::collect_assignment_target_object_names(object, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_assignment_target_names(target: &AssignmentTarget<'a>, out: &mut HashSet<String>) {
+        match target {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                out.insert(id.name.to_string());
+            }
+            AssignmentTarget::ArrayAssignmentTarget(array) => {
+                Self::collect_assignment_target_array_names(array, out);
+            }
+            AssignmentTarget::ObjectAssignmentTarget(object) => {
+                Self::collect_assignment_target_object_names(object, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_assignment_target_default_names(
+        target: &AssignmentTargetMaybeDefault<'a>,
+        out: &mut HashSet<String>,
+    ) {
+        match target {
+            AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(default) => {
+                Self::collect_assignment_target_names(&default.binding, out);
+            }
+            AssignmentTargetMaybeDefault::AssignmentTargetIdentifier(id) => {
+                out.insert(id.name.to_string());
+            }
+            AssignmentTargetMaybeDefault::ArrayAssignmentTarget(array) => {
+                Self::collect_assignment_target_array_names(array, out);
+            }
+            AssignmentTargetMaybeDefault::ObjectAssignmentTarget(object) => {
+                Self::collect_assignment_target_object_names(object, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_assignment_target_array_names(
+        array: &ArrayAssignmentTarget<'a>,
+        out: &mut HashSet<String>,
+    ) {
+        for element in array.elements.iter().flatten() {
+            Self::collect_assignment_target_default_names(element, out);
+        }
+        if let Some(rest) = &array.rest {
+            Self::collect_assignment_target_names(&rest.target, out);
+        }
+    }
+
+    fn collect_assignment_target_object_names(
+        object: &ObjectAssignmentTarget<'a>,
+        out: &mut HashSet<String>,
+    ) {
+        for property in &object.properties {
+            match property {
+                AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(property) => {
+                    out.insert(property.binding.name.to_string());
+                }
+                AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) => {
+                    Self::collect_assignment_target_default_names(&property.binding, out);
+                }
+            }
+        }
+        if let Some(rest) = &object.rest {
+            Self::collect_assignment_target_names(&rest.target, out);
         }
     }
 

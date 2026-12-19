@@ -226,6 +226,20 @@ fn common_source_spellings_and_propagation_shapes_are_tracked() {
     }
 }
 
+#[test]
+fn destructured_for_of_assignment_targets_keep_iterable_taint() {
+    for code in [
+        "let value; for ([value] of [location.hash]) { el.innerHTML = value; }",
+        "let value; for ({value} of [{value: location.hash}]) { el.innerHTML = value; }",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "destructured for-of target lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]
