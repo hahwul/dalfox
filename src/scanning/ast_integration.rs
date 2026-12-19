@@ -6,8 +6,14 @@ use super::selectors;
 
 #[derive(Default)]
 pub(crate) struct ModuleImportMap {
-    imports: HashMap<String, String>,
-    scopes: Vec<(String, HashMap<String, String>)>,
+    imports: HashMap<String, Option<String>>,
+    scopes: Vec<(String, HashMap<String, Option<String>>)>,
+}
+
+enum ImportMapResolution {
+    NoMatch,
+    Blocked,
+    Resolved(url::Url),
 }
 
 /// Collect the `id` attribute of every `<script>` element in `html`.
@@ -652,17 +658,11 @@ fn parse_module_import_map(document: &Html, document_base: &url::Url) -> ModuleI
 }
 
 fn merge_import_map_entries(
-    imports: &mut HashMap<String, String>,
+    imports: &mut HashMap<String, Option<String>>,
     entries: &serde_json::Map<String, serde_json::Value>,
     document_base: &url::Url,
 ) {
     for (specifier, target) in entries {
-        let Some(target) = target.as_str() else {
-            continue;
-        };
-        if specifier.ends_with('/') && !target.ends_with('/') {
-            continue;
-        }
         let normalized_specifier = if is_url_like_module_specifier(specifier) {
             let Ok(normalized) = document_base.join(specifier) else {
                 continue;
@@ -671,12 +671,22 @@ fn merge_import_map_entries(
         } else {
             specifier.clone()
         };
+        if target.is_null() {
+            imports.entry(normalized_specifier).or_insert(None);
+            continue;
+        }
+        let Some(target) = target.as_str() else {
+            continue;
+        };
+        if specifier.ends_with('/') && !target.ends_with('/') {
+            continue;
+        }
         let Ok(target_url) = document_base.join(target) else {
             continue;
         };
         imports
             .entry(normalized_specifier)
-            .or_insert_with(|| target_url.to_string());
+            .or_insert_with(|| Some(target_url.to_string()));
     }
 }
 
@@ -697,12 +707,16 @@ fn resolve_module_specifier(
         .collect();
     scopes.sort_unstable_by_key(|(scope, _)| std::cmp::Reverse(scope.len()));
     for (_, mappings) in scopes {
-        if let Some(resolved) = resolve_import_map_entry(&normalized_specifier, mappings) {
-            return Some(resolved);
+        match resolve_import_map_entry(&normalized_specifier, mappings) {
+            ImportMapResolution::NoMatch => {}
+            ImportMapResolution::Blocked => return None,
+            ImportMapResolution::Resolved(resolved) => return Some(resolved),
         }
     }
-    if let Some(resolved) = resolve_import_map_entry(&normalized_specifier, &import_map.imports) {
-        return Some(resolved);
+    match resolve_import_map_entry(&normalized_specifier, &import_map.imports) {
+        ImportMapResolution::NoMatch => {}
+        ImportMapResolution::Blocked => return None,
+        ImportMapResolution::Resolved(resolved) => return Some(resolved),
     }
     is_url_like_module_specifier(specifier)
         .then(|| base.join(specifier).ok())
@@ -711,16 +725,27 @@ fn resolve_module_specifier(
 
 fn resolve_import_map_entry(
     specifier: &str,
-    mappings: &HashMap<String, String>,
-) -> Option<url::Url> {
+    mappings: &HashMap<String, Option<String>>,
+) -> ImportMapResolution {
     if let Some(target) = mappings.get(specifier) {
-        return url::Url::parse(target).ok();
+        return target
+            .as_deref()
+            .and_then(|target| url::Url::parse(target).ok())
+            .map(ImportMapResolution::Resolved)
+            .unwrap_or(ImportMapResolution::Blocked);
     }
-    let (prefix, target) = mappings
+    let Some((prefix, target)) = mappings
         .iter()
         .filter(|(prefix, _)| prefix.ends_with('/') && specifier.starts_with(prefix.as_str()))
-        .max_by_key(|(prefix, _)| prefix.len())?;
-    url::Url::parse(&format!("{target}{}", &specifier[prefix.len()..])).ok()
+        .max_by_key(|(prefix, _)| prefix.len())
+    else {
+        return ImportMapResolution::NoMatch;
+    };
+    target
+        .as_ref()
+        .and_then(|target| url::Url::parse(&format!("{target}{}", &specifier[prefix.len()..])).ok())
+        .map(ImportMapResolution::Resolved)
+        .unwrap_or(ImportMapResolution::Blocked)
 }
 
 /// Append same-origin URLs referenced by module imports and re-exports.
