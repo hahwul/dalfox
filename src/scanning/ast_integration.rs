@@ -762,10 +762,7 @@ pub(crate) fn push_same_origin_module_dependencies(
 ) -> usize {
     let mut seen_in_source = HashSet::new();
     let mut skipped_in_scope = 0;
-    let specifiers = crate::scanning::ast_dom_analysis::static_module_specifiers(source_code)
-        .into_iter()
-        .chain(crate::scanning::ast_dom_analysis::literal_dynamic_module_specifiers(source_code));
-    for specifier in specifiers {
+    for specifier in crate::scanning::ast_dom_analysis::module_dependencies(source_code) {
         let Some(resolved) = resolve_module_specifier(&specifier, base, import_map) else {
             continue;
         };
