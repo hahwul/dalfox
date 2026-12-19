@@ -439,6 +439,20 @@ out.appendChild(document.adoptNode(parsed.body.firstChild));
 }
 
 #[test]
+fn aliased_dom_parser_parse_from_string_is_a_sink() {
+    let code = r#"
+const Parser = DOMParser;
+const parser = new Parser();
+parser.parseFromString(location.search, 'text/html');
+"#;
+    let r = AstDomAnalyzer::new().analyze(code).unwrap();
+    assert!(
+        r.iter().any(|v| v.sink == "parseFromString"),
+        "an aliased DOMParser should retain its HTML parsing sink"
+    );
+}
+
+#[test]
 fn dom_parser_parse_from_string_xml_no_finding() {
     // A text/xml parse cannot produce script-bearing nodes, so it is not an
     // XSS sink even with tainted input.

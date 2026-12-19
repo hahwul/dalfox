@@ -704,6 +704,11 @@ impl<'a> DomXssVisitor<'a> {
             // so restrict to the HTML-ish types; an unknown (non-literal) MIME
             // still fires, to fail toward reporting.
             } else if method_name == "parseFromString" {
+                let dom_parser =
+                    self.get_callee_object_expr(&call.callee)
+                        .is_some_and(|receiver| {
+                            self.expression_is_builtin_class(receiver, &["DOMParser"])
+                        });
                 let mime = call
                     .arguments
                     .get(1)
@@ -713,7 +718,10 @@ impl<'a> DomXssVisitor<'a> {
                     None => true,
                     Some(m) => matches!(m, "text/html" | "application/xhtml+xml" | "image/svg+xml"),
                 };
-                if html_ish && let Some(arg0) = call.arguments.first() {
+                if dom_parser
+                    && html_ish
+                    && let Some(arg0) = call.arguments.first()
+                {
                     let (tainted, source_hint) = self.argument_taint_and_source(arg0);
                     if tainted {
                         self.report_vulnerability_with_source(

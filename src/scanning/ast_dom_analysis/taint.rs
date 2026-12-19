@@ -1081,7 +1081,11 @@ impl<'a> DomXssVisitor<'a> {
 
     /// Whether `expr` denotes a built-in instance, either directly at its
     /// constructor or through a variable whose class was recorded at binding.
-    fn expression_is_builtin_class(&self, expr: &Expression<'a>, classes: &[&str]) -> bool {
+    pub(super) fn expression_is_builtin_class(
+        &self,
+        expr: &Expression<'a>,
+        classes: &[&str],
+    ) -> bool {
         match expr.without_parentheses() {
             Expression::RegExpLiteral(_) => classes.contains(&"RegExp"),
             Expression::NewExpression(new_expr) => {
@@ -1109,7 +1113,7 @@ impl<'a> DomXssVisitor<'a> {
     /// a stable alias such as `const M = Map`.
     pub(super) fn builtin_constructor_class_name(&self, name: &str) -> Option<String> {
         let is_supported_builtin = |class: &str| {
-            matches!(class, "URLSearchParams" | "Map" | "Set")
+            matches!(class, "URLSearchParams" | "Map" | "Set" | "DOMParser")
                 && !self.builtin_class_name_is_shadowed(class)
         };
         if is_supported_builtin(name) {

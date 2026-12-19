@@ -138,6 +138,19 @@ fn local_bindings_do_not_inherit_outer_builtin_constructor_aliases() {
     }
 }
 
+#[test]
+fn custom_parse_from_string_methods_are_not_dom_sinks() {
+    for js in [
+        "const parser = { parseFromString(input, mime) { return { body: input }; } }; parser.parseFromString(location.hash, 'text/html');",
+        "class DOMParser { parseFromString(input) { return input; } } const parser = new DOMParser(); parser.parseFromString(location.hash, 'text/html');",
+    ] {
+        assert!(
+            found(js).is_empty(),
+            "an unrelated method with the same name is not a DOMParser sink: {js}"
+        );
+    }
+}
+
 /// A function summary walks the body once per parameter *assuming* it is
 /// tainted. What that hypothetical walk writes to a field or a global must not
 /// survive into the real walk — jQuery's `jQuery.ready` (written by a helper

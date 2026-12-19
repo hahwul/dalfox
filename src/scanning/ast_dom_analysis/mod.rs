@@ -76,7 +76,7 @@ mod webpack;
 /// `call_taint_and_source`) that would reset a per-call depth parameter.
 const MAX_AST_VISIT_DEPTH: u32 = 256;
 
-/// `instance_classes` also holds aliases to built-in collection constructors.
+/// `instance_classes` also holds aliases to built-in constructors.
 /// The NUL prefix cannot collide with a JavaScript class name or webpack tags.
 const BUILTIN_CONSTRUCTOR_ALIAS_PREFIX: &str = "\0builtin-constructor:";
 
@@ -1415,9 +1415,12 @@ impl AstDomAnalyzer {
             &ret.program.body,
             &mut visitor.shadowed_builtin_class_names,
         );
-        visitor
-            .shadowed_builtin_class_names
-            .retain(|name| matches!(name.as_str(), "URLSearchParams" | "Map" | "Set"));
+        visitor.shadowed_builtin_class_names.retain(|name| {
+            matches!(
+                name.as_str(),
+                "URLSearchParams" | "Map" | "Set" | "DOMParser"
+            )
+        });
         DomXssVisitor::collect_declared_names(
             &ret.program.body,
             &mut visitor.return_shadowed_globals,
@@ -1433,7 +1436,10 @@ impl AstDomAnalyzer {
                     visitor
                         .return_shadowed_globals
                         .insert(local.name.to_string());
-                    if matches!(local.name.as_str(), "URLSearchParams" | "Map" | "Set") {
+                    if matches!(
+                        local.name.as_str(),
+                        "URLSearchParams" | "Map" | "Set" | "DOMParser"
+                    ) {
                         visitor
                             .shadowed_builtin_class_names
                             .insert(local.name.to_string());
