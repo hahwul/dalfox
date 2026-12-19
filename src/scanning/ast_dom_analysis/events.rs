@@ -242,7 +242,7 @@ impl<'a> DomXssVisitor<'a> {
             Some("event.newValue".to_string())
         } else if matches!(
             event_name.to_ascii_lowercase().as_str(),
-            "input" | "change" | "keyup" | "keydown" | "keypress" | "paste" | "cut"
+            "beforeinput" | "input" | "change" | "keyup" | "keydown" | "keypress" | "paste" | "cut"
         ) {
             // User-controlled input events: e.target.value is the tainted source
             Some("e.target.value".to_string())

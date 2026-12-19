@@ -240,6 +240,17 @@ fn destructured_for_of_assignment_targets_keep_iterable_taint() {
     }
 }
 
+#[test]
+fn beforeinput_handler_value_is_a_user_input_source() {
+    let found = findings(
+        "el.addEventListener('beforeinput', event => { el.innerHTML = event.target.value; });",
+    );
+    assert!(
+        found.iter().any(|v| v.sink == "innerHTML"),
+        "beforeinput target value lost source taint: {found:?}"
+    );
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]
