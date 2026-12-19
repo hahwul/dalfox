@@ -47,10 +47,15 @@ impl<'a> DomXssVisitor<'a> {
         call: &CallExpression<'a>,
         callee_str: &str,
     ) -> Option<String> {
-        if callee_str != "localStorage.getItem" && callee_str != "sessionStorage.getItem" {
+        let normalized = ["window.", "self.", "globalThis."]
+            .iter()
+            .find_map(|prefix| callee_str.strip_prefix(prefix))
+            .unwrap_or(callee_str);
+        if normalized != "localStorage.getItem" && normalized != "sessionStorage.getItem" {
             return None;
         }
 
+        let callee_str = normalized;
         if let Some(key) = Self::extract_static_string_argument(call, 0) {
             Some(format!("{callee_str}({key})"))
         } else {
@@ -64,19 +69,35 @@ impl<'a> DomXssVisitor<'a> {
         &self,
         member: &StaticMemberExpression<'a>,
     ) -> Option<String> {
-        let object = self.get_expr_string(&member.object)?;
-        let storage = object.strip_prefix("window.").unwrap_or(&object);
+        self.storage_property_source_for(&member.object, member.property.name.as_str())
+    }
+    pub(super) fn computed_storage_property_source(
+        &self,
+        member: &ComputedMemberExpression<'a>,
+    ) -> Option<String> {
+        let property = self.get_computed_property_string(member)?;
+        self.storage_property_source_for(&member.object, &property)
+    }
+    fn storage_property_source_for(
+        &self,
+        object: &Expression<'a>,
+        property: &str,
+    ) -> Option<String> {
+        let object = self.get_expr_string(object)?;
+        let storage = ["window.", "self.", "globalThis."]
+            .iter()
+            .find_map(|prefix| object.strip_prefix(prefix))
+            .unwrap_or(&object);
         if !matches!(storage, "localStorage" | "sessionStorage") {
             return None;
         }
-        let key = member.property.name.as_str();
         if matches!(
-            key,
+            property,
             "length" | "key" | "getItem" | "setItem" | "removeItem" | "clear"
         ) {
             return None;
         }
-        Some(format!("{storage}.getItem({key})"))
+        Some(format!("{storage}.getItem({property})"))
     }
     pub(super) fn url_source_from_argument(&self, arg: &Argument<'a>) -> Option<String> {
         let expr = match arg {
@@ -94,10 +115,7 @@ impl<'a> DomXssVisitor<'a> {
         &self,
         new_expr: &NewExpression<'a>,
     ) -> Option<String> {
-        let Expression::Identifier(id) = &new_expr.callee else {
-            return None;
-        };
-        if id.name.as_str() != "URL" {
+        if !self.expression_is_url_constructor(&new_expr.callee) {
             return None;
         }
 
@@ -105,6 +123,24 @@ impl<'a> DomXssVisitor<'a> {
             .arguments
             .first()
             .and_then(|arg| self.url_source_from_argument(arg))
+    }
+    fn expression_is_url_constructor(&self, expr: &Expression<'a>) -> bool {
+        match expr.without_parentheses() {
+            Expression::Identifier(id) => {
+                self.builtin_constructor_class_name(id.name.as_str())
+                    .as_deref()
+                    == Some("URL")
+            }
+            Expression::StaticMemberExpression(member) => {
+                member.property.name == "URL"
+                    && self.global_alias_of(&member.object) == Some("window")
+            }
+            Expression::ComputedMemberExpression(member) => {
+                self.get_computed_property_string(member).as_deref() == Some("URL")
+                    && self.global_alias_of(&member.object) == Some("window")
+            }
+            _ => false,
+        }
     }
     pub(super) fn url_object_source_for_expr(&self, expr: &Expression<'a>) -> Option<String> {
         match expr {
@@ -188,10 +224,7 @@ impl<'a> DomXssVisitor<'a> {
                 .get(id.name.as_str())
                 .cloned(),
             Expression::NewExpression(new_expr) => {
-                let Expression::Identifier(id) = &new_expr.callee else {
-                    return None;
-                };
-                if id.name.as_str() != "URLSearchParams" {
+                if !self.expression_is_url_search_params_constructor(&new_expr.callee) {
                     return None;
                 }
                 new_expr
@@ -206,6 +239,24 @@ impl<'a> DomXssVisitor<'a> {
                 self.url_search_params_source_for_expr(&paren.expression)
             }
             _ => None,
+        }
+    }
+    fn expression_is_url_search_params_constructor(&self, expr: &Expression<'a>) -> bool {
+        match expr.without_parentheses() {
+            Expression::Identifier(id) => {
+                self.builtin_constructor_class_name(id.name.as_str())
+                    .as_deref()
+                    == Some("URLSearchParams")
+            }
+            Expression::StaticMemberExpression(member) => {
+                member.property.name == "URLSearchParams"
+                    && self.global_alias_of(&member.object) == Some("window")
+            }
+            Expression::ComputedMemberExpression(member) => {
+                self.get_computed_property_string(member).as_deref() == Some("URLSearchParams")
+                    && self.global_alias_of(&member.object) == Some("window")
+            }
+            _ => false,
         }
     }
     pub(super) fn url_search_params_get_source(

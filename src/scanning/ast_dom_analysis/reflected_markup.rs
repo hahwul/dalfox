@@ -268,6 +268,11 @@ impl<'a> DomXssVisitor<'a> {
                 _ => None,
             },
             Expression::CallExpression(call) => {
+                if matches!(&call.callee, Expression::Identifier(id) if matches!(id.name.as_str(), "$" | "jQuery"))
+                {
+                    return Self::extract_static_string_argument(call, 0)
+                        .and_then(|selector| selector_tag(&selector));
+                }
                 let method = self.get_callee_property_name(&call.callee)?;
                 let arg = Self::extract_static_string_argument(call, 0)?;
                 match method.as_str() {

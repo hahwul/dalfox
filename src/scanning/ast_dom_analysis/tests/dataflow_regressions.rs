@@ -226,6 +226,243 @@ fn common_source_spellings_and_propagation_shapes_are_tracked() {
     }
 }
 
+#[test]
+fn destructured_for_of_assignment_targets_keep_iterable_taint() {
+    for code in [
+        "let value; for ([value] of [location.hash]) { el.innerHTML = value; }",
+        "let value; for ({value} of [{value: location.hash}]) { el.innerHTML = value; }",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "destructured for-of target lost source taint: {code} -> {found:?}"
+        );
+    }
+
+    let after_loop = findings("for (const value of [location.hash]) {} document.write(value);");
+    assert!(
+        after_loop.is_empty(),
+        "a block-scoped for-of binding leaked taint past its loop: {after_loop:?}"
+    );
+}
+
+#[test]
+fn beforeinput_handler_value_is_a_user_input_source() {
+    let found = findings(
+        "el.addEventListener('beforeinput', event => { el.innerHTML = event.target.value; });",
+    );
+    assert!(
+        found.iter().any(|v| v.sink == "innerHTML"),
+        "beforeinput target value lost source taint: {found:?}"
+    );
+}
+
+#[test]
+fn input_event_property_handlers_taint_target_value() {
+    for code in [
+        "el.oninput = event => { el.innerHTML = event.target.value; };",
+        "el.onpaste = function (e) { el.innerHTML = e.target.value; };",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "input event property handler lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
+#[test]
+fn hashchange_and_popstate_property_handlers_taint_payload_fields() {
+    for code in [
+        "window.onhashchange = event => { el.innerHTML = event.newURL; };",
+        "window.onpopstate = ({state}) => { el.innerHTML = state; };",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "history event property handler lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
+#[test]
+fn composition_handlers_taint_live_user_input() {
+    for code in [
+        "el.addEventListener('compositionend', e => { el.innerHTML = e.target.value; });",
+        "el.oncompositionupdate = e => { el.innerHTML = e.target.value; };",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "composition handler lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
+#[test]
+fn qualified_storage_getitem_calls_remain_sources() {
+    for code in [
+        "el.innerHTML = window.localStorage.getItem('token');",
+        "el.innerHTML = globalThis.sessionStorage.getItem('token');",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "qualified storage read lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
+#[test]
+fn global_url_search_params_constructors_keep_query_taint() {
+    for code in [
+        "const params = new window.URLSearchParams(location.search); el.innerHTML = params.get('q');",
+        "const params = new globalThis.URLSearchParams(location.hash); el.innerHTML = params.get('q');",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "global URLSearchParams constructor lost query taint: {code} -> {found:?}"
+        );
+    }
+
+    let found = findings(
+        "function render(URLSearchParams) { const params = new window.URLSearchParams(location.search); el.innerHTML = params.get('q'); } render(function () {});",
+    );
+    assert!(
+        found.iter().any(|v| v.sink == "innerHTML"),
+        "a local constructor parameter must not shadow window.URLSearchParams: {found:?}"
+    );
+}
+
+#[test]
+fn global_url_constructors_keep_component_taint() {
+    for code in [
+        "const url = new window.URL(location.href); el.innerHTML = url.hash;",
+        "const url = new globalThis['URL'](location.search); el.innerHTML = url.search;",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "global URL constructor lost component taint: {code} -> {found:?}"
+        );
+    }
+}
+
+#[test]
+fn qualified_xhr_constructors_keep_response_sources() {
+    for code in [
+        "const xhr = new window.XMLHttpRequest(); el.innerHTML = xhr.responseText;",
+        "const xhr = new globalThis['XMLHttpRequest'](); el.innerHTML = xhr.response;",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "qualified XHR constructor lost response taint: {code} -> {found:?}"
+        );
+    }
+}
+
+#[test]
+fn aliases_of_global_url_and_xhr_constructors_keep_class_flows() {
+    for code in [
+        "const URLParams = window.URLSearchParams; const params = new URLParams(location.search); el.innerHTML = params.get('q');",
+        "const XHR = globalThis.XMLHttpRequest; const xhr = new XHR(); el.innerHTML = xhr.responseText;",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "aliased global constructor lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
+#[test]
+fn computed_storage_properties_are_tainted_values() {
+    for code in [
+        "el.innerHTML = localStorage['token'];",
+        "el.innerHTML = window.sessionStorage[`payload`];",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "computed storage read lost source taint: {code} -> {found:?}"
+        );
+    }
+}
+
+#[test]
+fn for_in_json_keys_keep_attacker_controlled_names() {
+    let found =
+        findings("for (const key in JSON.parse(location.hash.slice(1))) { el.innerHTML = key; }");
+    assert!(
+        found.iter().any(|v| v.sink == "innerHTML"),
+        "attacker-controlled JSON key lost source taint: {found:?}"
+    );
+
+    let found = findings("for (const index in location.hash) { el.innerHTML = index; }");
+    assert!(
+        found.is_empty(),
+        "string iteration yields numeric indices, not source text: {found:?}"
+    );
+
+    let after_loop =
+        findings("for (const key in JSON.parse(location.hash.slice(1))) {} document.write(key);");
+    assert!(
+        after_loop.is_empty(),
+        "a block-scoped for-in key leaked taint past its loop: {after_loop:?}"
+    );
+
+    let shadowed_json = findings(
+        "const JSON = {parse: input => ({safe: true})}; for (const key in JSON.parse(location.hash)) { document.write(key); }",
+    );
+    assert!(
+        shadowed_json.is_empty(),
+        "a local JSON.parse implementation must not taint generated keys: {shadowed_json:?}"
+    );
+}
+
+#[test]
+fn local_html_helpers_override_generic_sink_names() {
+    let safe = findings("function html(value) { console.log(value); } html(location.hash);");
+    assert!(
+        safe.is_empty(),
+        "a user-defined non-sink named html must not be reported: {safe:?}"
+    );
+
+    let dangerous = findings("function html(value) { el.innerHTML = value; } html(location.hash);");
+    assert!(
+        dangerous.iter().any(|v| v.sink == "innerHTML"),
+        "the function summary must keep a real sink under the html name: {dangerous:?}"
+    );
+}
+
+#[test]
+fn with_statement_walks_body_without_leaking_function_locals() {
+    let found = findings("with (document) { document.write(location.hash); }");
+    assert!(
+        found.iter().any(|v| v.sink == "document.write"),
+        "sink in a with body was skipped: {found:?}"
+    );
+
+    let safe = findings(
+        "function render() { with (document) { var q = location.hash; } } render(); document.write(q);",
+    );
+    assert!(
+        safe.is_empty(),
+        "var declared in a with body leaked past its function: {safe:?}"
+    );
+}
+
+#[test]
+fn thrown_expressions_still_walk_executable_sinks() {
+    let found = findings("throw eval(location.hash);");
+    assert!(
+        found.iter().any(|v| v.sink == "eval"),
+        "eval inside a thrown expression was skipped: {found:?}"
+    );
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]

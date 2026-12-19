@@ -439,6 +439,34 @@ out.appendChild(document.adoptNode(parsed.body.firstChild));
 }
 
 #[test]
+fn aliased_dom_parser_parse_from_string_is_a_sink() {
+    let code = r#"
+const Parser = DOMParser;
+const parser = new Parser();
+parser.parseFromString(location.search, 'text/html');
+"#;
+    let r = AstDomAnalyzer::new().analyze(code).unwrap();
+    assert!(
+        r.iter().any(|v| v.sink == "parseFromString"),
+        "an aliased DOMParser should retain its HTML parsing sink"
+    );
+}
+
+#[test]
+fn global_object_dom_parser_spellings_remain_sinks() {
+    for code in [
+        "const parser = new window.DOMParser(); parser.parseFromString(location.hash, 'text/html');",
+        "const Parser = globalThis.DOMParser; const parser = new Parser(); parser.parseFromString(location.hash, 'text/html');",
+    ] {
+        let r = AstDomAnalyzer::new().analyze(code).unwrap();
+        assert!(
+            r.iter().any(|v| v.sink == "parseFromString"),
+            "global DOMParser spelling should remain a sink: {code}"
+        );
+    }
+}
+
+#[test]
 fn dom_parser_parse_from_string_xml_no_finding() {
     // A text/xml parse cannot produce script-bearing nodes, so it is not an
     // XSS sink even with tainted input.
@@ -4650,6 +4678,16 @@ fn for_of_taints_loop_binding_from_tainted_iterable() {
     assert!(
         vulns.iter().any(|v| v.sink.contains("eval")),
         "for-of body sink should be detected, got {vulns:?}"
+    );
+}
+
+#[test]
+fn for_of_taints_existing_assignment_target_from_tainted_iterable() {
+    let code = r#"let value = 'safe'; for (value of location.hash) { document.write(value); }"#;
+    let vulns = AstDomAnalyzer::new().analyze(code).unwrap();
+    assert!(
+        vulns.iter().any(|v| v.sink.contains("document.write")),
+        "for-of assignment target should inherit iterable taint, got {vulns:?}"
     );
 }
 

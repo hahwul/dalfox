@@ -707,6 +707,7 @@ impl<'a> DomXssVisitor<'a> {
             s.params_span.start >= factory.params_span.end && s.params_span.end <= end
         };
         let classes = self.instance_classes.checkpoint();
+        let plain_objects = self.plain_object_vars.checkpoint();
         let bound = self.bound_function_aliases.checkpoint();
         let globals = self.global_aliases.checkpoint();
         let local_names = self.local_names.checkpoint();
@@ -771,6 +772,7 @@ impl<'a> DomXssVisitor<'a> {
         for name in &locals {
             self.clear_instance_field_taints(name);
             self.instance_classes.remove(name);
+            self.plain_object_vars.remove(name);
             self.bound_function_aliases.remove(name);
             self.global_aliases.remove(name);
             self.local_names.insert(name.clone());
@@ -797,6 +799,7 @@ impl<'a> DomXssVisitor<'a> {
         let probe_fields = self.field_taints.checkpoint();
         let probe_aliases = self.var_aliases.checkpoint();
         let probe_classes = self.instance_classes.checkpoint();
+        let probe_plain_objects = self.plain_object_vars.checkpoint();
         let probe_bound_aliases = self.bound_function_aliases.checkpoint();
         let probe_css = self.css_custom_property_sources.checkpoint();
         let probe_idb_requests = self.idb_request_vars.checkpoint();
@@ -835,6 +838,7 @@ impl<'a> DomXssVisitor<'a> {
         self.field_taints.rollback(probe_fields);
         self.var_aliases.rollback(probe_aliases);
         self.instance_classes.rollback(probe_classes);
+        self.plain_object_vars.rollback(probe_plain_objects);
         self.bound_function_aliases.rollback(probe_bound_aliases);
         self.css_custom_property_sources.rollback(probe_css);
         self.idb_request_vars.rollback(probe_idb_requests);
@@ -934,5 +938,6 @@ impl<'a> DomXssVisitor<'a> {
         self.global_aliases.rollback(globals);
         self.bound_function_aliases.rollback(bound);
         self.instance_classes.rollback(classes);
+        self.plain_object_vars.rollback(plain_objects);
     }
 }

@@ -36,6 +36,13 @@ impl<'a> DomXssVisitor<'a> {
         // read back, or a stale `m.body` would stay tainted after
         // `m = new Message('static')`.
         self.clear_instance_field_taints(var_name);
+        if matches!(init, Expression::ObjectExpression(_))
+            || matches!(init, Expression::Identifier(id) if self.plain_object_vars.contains(id.name.as_str()))
+        {
+            self.plain_object_vars.insert(var_name.to_string());
+        } else {
+            self.plain_object_vars.remove(var_name);
+        }
 
         // Register summaries for function expressions assigned to variables.
         if let Expression::FunctionExpression(func_expr) = init
@@ -90,19 +97,38 @@ impl<'a> DomXssVisitor<'a> {
                 format!("{BUILTIN_CONSTRUCTOR_ALIAS_PREFIX}{class}"),
             );
             assigned_instance_class = true;
-        } else if let Expression::NewExpression(new_expr) = init
-            && let Expression::Identifier(class_id) = &new_expr.callee
-        {
-            let class = self
-                .builtin_constructor_class_name(class_id.name.as_str())
-                .unwrap_or_else(|| class_id.name.to_string());
-            self.instance_classes
-                .insert(var_name.to_string(), class.clone());
-            // `const m = new Message(tainted)` — record the accessor reads that
-            // now hand the tainted constructor argument back out, so a later
-            // `m.body` resolves without re-deriving the construction.
-            self.seed_instance_field_taints(var_name, &class, &new_expr.arguments);
+        } else if let Some(class) = self.global_builtin_constructor_name(init) {
+            self.instance_classes.insert(
+                var_name.to_string(),
+                format!("{BUILTIN_CONSTRUCTOR_ALIAS_PREFIX}{class}"),
+            );
             assigned_instance_class = true;
+        } else if self.expression_is_dom_parser_constructor(init) {
+            self.instance_classes.insert(
+                var_name.to_string(),
+                format!("{BUILTIN_CONSTRUCTOR_ALIAS_PREFIX}DOMParser"),
+            );
+            assigned_instance_class = true;
+        } else if let Expression::NewExpression(new_expr) = init {
+            let class = match &new_expr.callee {
+                Expression::Identifier(class_id) => Some(
+                    self.builtin_constructor_class_name(class_id.name.as_str())
+                        .unwrap_or_else(|| class_id.name.to_string()),
+                ),
+                callee if self.expression_is_dom_parser_constructor(callee) => {
+                    Some("DOMParser".to_string())
+                }
+                callee => self.global_builtin_constructor_name(callee),
+            };
+            if let Some(class) = class {
+                self.instance_classes
+                    .insert(var_name.to_string(), class.clone());
+                // `const m = new Message(tainted)` — record the accessor reads that
+                // now hand the tainted constructor argument back out, so a later
+                // `m.body` resolves without re-deriving the construction.
+                self.seed_instance_field_taints(var_name, &class, &new_expr.arguments);
+                assigned_instance_class = true;
+            }
         } else if let Some(module) = self.webpack_import(init) {
             // `var r = n(456)` in a webpack factory: `r.Z(x)` is module 456's
             // export `Z`.
@@ -588,6 +614,16 @@ impl<'a> DomXssVisitor<'a> {
             self.field_taints.remove(&format!("{var_name}.{property}"));
         }
     }
+    /// A plain object literal cannot turn an HTML sink property write into a
+    /// browser sink. Unknown receivers remain conservative.
+    pub(super) fn expr_is_plain_object(&self, expr: &Expression<'a>) -> bool {
+        match expr.without_parentheses() {
+            Expression::ObjectExpression(_) => true,
+            Expression::Identifier(id) => self.plain_object_vars.contains(id.name.as_str()),
+            _ => false,
+        }
+    }
+
     pub(super) fn static_member_source(
         &self,
         member: &StaticMemberExpression<'a>,
@@ -644,6 +680,9 @@ impl<'a> DomXssVisitor<'a> {
         &self,
         member: &ComputedMemberExpression<'a>,
     ) -> Option<String> {
+        if let Some(source) = self.computed_storage_property_source(member) {
+            return Some(source);
+        }
         if let Some(path) = self.get_computed_member_string(member) {
             if let Some(source) = self.field_taints.get(&path) {
                 return Some(source.clone());

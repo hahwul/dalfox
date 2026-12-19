@@ -138,6 +138,49 @@ fn local_bindings_do_not_inherit_outer_builtin_constructor_aliases() {
     }
 }
 
+#[test]
+fn custom_parse_from_string_methods_are_not_dom_sinks() {
+    for js in [
+        "const parser = { parseFromString(input, mime) { return { body: input }; } }; parser.parseFromString(location.hash, 'text/html');",
+        "class DOMParser { parseFromString(input) { return input; } } const parser = new DOMParser(); parser.parseFromString(location.hash, 'text/html');",
+    ] {
+        assert!(
+            found(js).is_empty(),
+            "an unrelated method with the same name is not a DOMParser sink: {js}"
+        );
+    }
+}
+
+#[test]
+fn plain_object_property_writes_are_not_dom_sinks() {
+    for js in [
+        "const model = {}; model.innerHTML = location.hash;",
+        "const model = {}; model.outerHTML = location.hash;",
+        "const model = {}; const alias = model; alias.innerHTML = location.hash;",
+        "({}).innerHTML = location.hash;",
+    ] {
+        assert!(
+            found(js).is_empty(),
+            "a plain object cannot be a DOM property sink: {js}"
+        );
+    }
+    assert!(
+        !found("const el = document.createElement('div'); el.innerHTML = location.hash;")
+            .is_empty(),
+        "a real DOM element must remain a sink"
+    );
+    assert!(
+        !found("const model = document.createElement('div'); { const model = {}; } model.innerHTML = location.hash;")
+            .is_empty(),
+        "a block-local object must not hide the outer element"
+    );
+    assert!(
+        !found("const model = {}; model.href = location.hash.slice(1);").is_empty(),
+        "URL-shaped fields retain their conservative sink context: {:?}",
+        found("const model = {}; model.href = location.hash.slice(1);")
+    );
+}
+
 /// A function summary walks the body once per parameter *assuming* it is
 /// tainted. What that hypothetical walk writes to a field or a global must not
 /// survive into the real walk — jQuery's `jQuery.ready` (written by a helper

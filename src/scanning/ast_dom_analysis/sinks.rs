@@ -139,8 +139,11 @@ impl<'a> DomXssVisitor<'a> {
                 // as the generic `innerHTML`. The script-element form is
                 // the correct one for PoC payload selection.
                 let receiver_tag = self.expr_element_tag(&member.object);
+                let plain_object_html_sink = self.expr_is_plain_object(&member.object)
+                    && matches!(prop_name, "innerHTML" | "outerHTML");
                 let is_sink = !script_text_sink
                     && self.is_assignment_sink_property(prop_name)
+                    && !plain_object_html_sink
                     && !Self::attr_is_inert_on(prop_name, receiver_tag.as_deref());
 
                 // Also check if the full member path is a sink (e.g., location.href)
@@ -312,26 +315,36 @@ impl<'a> DomXssVisitor<'a> {
                         self.element_tag_vars.remove(target_name);
                     }
                 }
+                if matches!(&assign.right, Expression::ObjectExpression(_))
+                    || matches!(&assign.right, Expression::Identifier(id) if self.plain_object_vars.contains(id.name.as_str()))
+                {
+                    self.plain_object_vars.insert(target_name.to_string());
+                } else {
+                    self.plain_object_vars.remove(target_name);
+                }
                 let mut assigned_instance_class = false;
                 self.clear_instance_field_taints(target_name);
                 if let Expression::RegExpLiteral(_) = &assign.right {
                     self.instance_classes
                         .insert(target_name.to_string(), "RegExp".to_string());
                     assigned_instance_class = true;
-                } else if let Expression::NewExpression(new_expr) = &assign.right
-                    && let Expression::Identifier(class_id) = &new_expr.callee
-                {
-                    self.instance_classes
-                        .insert(target_name.to_string(), class_id.name.to_string());
-                    // Same accessor bookkeeping the declarator form does, so
-                    // `m = new Message(tainted); el.innerHTML = m.body` is not
-                    // a blind spot the `const` spelling avoids.
-                    self.seed_instance_field_taints(
-                        target_name,
-                        class_id.name.as_str(),
-                        &new_expr.arguments,
-                    );
-                    assigned_instance_class = true;
+                } else if let Expression::NewExpression(new_expr) = &assign.right {
+                    let class = match &new_expr.callee {
+                        Expression::Identifier(class_id) => Some(class_id.name.to_string()),
+                        callee if self.expression_is_dom_parser_constructor(callee) => {
+                            Some("DOMParser".to_string())
+                        }
+                        _ => None,
+                    };
+                    if let Some(class) = class {
+                        self.instance_classes
+                            .insert(target_name.to_string(), class.clone());
+                        // Same accessor bookkeeping the declarator form does, so
+                        // `m = new Message(tainted); el.innerHTML = m.body` is not
+                        // a blind spot the `const` spelling avoids.
+                        self.seed_instance_field_taints(target_name, &class, &new_expr.arguments);
+                        assigned_instance_class = true;
+                    }
                 }
                 if !assigned_instance_class {
                     self.instance_classes.remove(target_name);
@@ -545,6 +558,11 @@ impl<'a> DomXssVisitor<'a> {
         let value = match method.as_str() {
             "wrap" | "wrapAll" | "wrapInner" | "replaceWith" => call.arguments.first(),
             "attr" | "prop" if call.arguments.len() >= 2 => {
+                let receiver_tag = self
+                    .get_callee_object_expr(&call.callee)
+                    .and_then(|receiver| self.expr_element_tag(receiver));
+                let executable_src =
+                    matches!(receiver_tag.as_deref(), Some("script" | "iframe" | "frame"));
                 let dangerous = call
                     .arguments
                     .first()
@@ -554,11 +572,11 @@ impl<'a> DomXssVisitor<'a> {
                             // A *property* write: `on*` properties ignore a
                             // string, while `innerHTML` & co. parse it.
                             matches!(name.as_str(), "href" | "srcdoc" | "innerHTML" | "outerHTML")
+                                || (name == "src" && executable_src)
                         } else {
-                            // `src` is left out: on a jQuery chain the element
-                            // is usually an `<img>`, where no URL runs script.
                             let name = name.to_ascii_lowercase();
-                            name != "src" && Self::is_dangerous_attr_name(&name)
+                            (name != "src" && Self::is_dangerous_attr_name(&name))
+                                || (name == "src" && executable_src)
                         }
                     });
                 if !dangerous {
@@ -704,6 +722,11 @@ impl<'a> DomXssVisitor<'a> {
             // so restrict to the HTML-ish types; an unknown (non-literal) MIME
             // still fires, to fail toward reporting.
             } else if method_name == "parseFromString" {
+                let dom_parser =
+                    self.get_callee_object_expr(&call.callee)
+                        .is_some_and(|receiver| {
+                            self.expression_is_builtin_class(receiver, &["DOMParser"])
+                        });
                 let mime = call
                     .arguments
                     .get(1)
@@ -713,7 +736,10 @@ impl<'a> DomXssVisitor<'a> {
                     None => true,
                     Some(m) => matches!(m, "text/html" | "application/xhtml+xml" | "image/svg+xml"),
                 };
-                if html_ish && let Some(arg0) = call.arguments.first() {
+                if dom_parser
+                    && html_ish
+                    && let Some(arg0) = call.arguments.first()
+                {
                     let (tainted, source_hint) = self.argument_taint_and_source(arg0);
                     if tainted {
                         self.report_vulnerability_with_source(
@@ -883,9 +909,14 @@ impl<'a> DomXssVisitor<'a> {
         }
 
         // Check if calling a sink function (full name like document.write)
+        let user_defined_sink_name = match &call.callee {
+            Expression::Identifier(id) => self.function_summaries.contains_key(id.name.as_str()),
+            _ => false,
+        };
         let direct_sink_name = self
             .get_expr_string(&call.callee)
-            .filter(|name| self.sinks.contains(name.as_str()));
+            .filter(|name| self.sinks.contains(name.as_str()))
+            .filter(|_| !user_defined_sink_name);
         let bound_sink_name = if direct_sink_name.is_none() {
             if let Expression::Identifier(id) = &call.callee {
                 self.bound_function_aliases

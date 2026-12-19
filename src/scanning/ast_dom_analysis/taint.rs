@@ -787,6 +787,9 @@ impl<'a> DomXssVisitor<'a> {
         self.is_tainted(&member.object)
     }
     pub(super) fn computed_member_is_tainted(&self, member: &ComputedMemberExpression<'a>) -> bool {
+        if self.computed_storage_property_source(member).is_some() {
+            return true;
+        }
         if let Some(property) = self.get_computed_property_string(member) {
             if property == "length" && self.expression_returns_dom_collection(&member.object) {
                 return false;
@@ -1081,10 +1084,19 @@ impl<'a> DomXssVisitor<'a> {
 
     /// Whether `expr` denotes a built-in instance, either directly at its
     /// constructor or through a variable whose class was recorded at binding.
-    fn expression_is_builtin_class(&self, expr: &Expression<'a>, classes: &[&str]) -> bool {
+    pub(super) fn expression_is_builtin_class(
+        &self,
+        expr: &Expression<'a>,
+        classes: &[&str],
+    ) -> bool {
         match expr.without_parentheses() {
             Expression::RegExpLiteral(_) => classes.contains(&"RegExp"),
             Expression::NewExpression(new_expr) => {
+                if classes.contains(&"DOMParser")
+                    && self.expression_is_dom_parser_constructor(&new_expr.callee)
+                {
+                    return true;
+                }
                 let Expression::Identifier(id) = &new_expr.callee else {
                     return false;
                 };
@@ -1105,12 +1117,77 @@ impl<'a> DomXssVisitor<'a> {
         }
     }
 
+    /// Whether an expression names the page's built-in `DOMParser`
+    /// constructor, including its explicit global-object spellings.
+    pub(super) fn expression_is_dom_parser_constructor(&self, expr: &Expression<'a>) -> bool {
+        match expr.without_parentheses() {
+            Expression::Identifier(id) => {
+                id.name == "DOMParser" && !self.builtin_class_name_is_shadowed("DOMParser")
+            }
+            Expression::StaticMemberExpression(member) => {
+                member.property.name == "DOMParser"
+                    && self.global_alias_of(&member.object) == Some("window")
+            }
+            Expression::ComputedMemberExpression(member) => {
+                self.get_computed_property_string(member).as_deref() == Some("DOMParser")
+                    && self.global_alias_of(&member.object) == Some("window")
+            }
+            _ => false,
+        }
+    }
+
+    /// Class name for a browser constructor reached through a global object,
+    /// such as `window.XMLHttpRequest` or `globalThis.FileReader`.
+    pub(super) fn global_builtin_constructor_name(&self, expr: &Expression<'a>) -> Option<String> {
+        let (object, name) = match expr.without_parentheses() {
+            Expression::StaticMemberExpression(member) => {
+                (&member.object, member.property.name.as_str().to_string())
+            }
+            Expression::ComputedMemberExpression(member) => {
+                (&member.object, self.get_computed_property_string(member)?)
+            }
+            _ => return None,
+        };
+        if self.global_alias_of(object) != Some("window")
+            || !matches!(
+                name.as_str(),
+                "URL"
+                    | "URLSearchParams"
+                    | "XMLHttpRequest"
+                    | "FileReader"
+                    | "BroadcastChannel"
+                    | "EventSource"
+                    | "MessageChannel"
+                    | "SharedWorker"
+                    | "WebSocket"
+                    | "Worker"
+            )
+        {
+            return None;
+        }
+        Some(name)
+    }
+
     /// Built-in collection constructor represented by a direct global name or
     /// a stable alias such as `const M = Map`.
     pub(super) fn builtin_constructor_class_name(&self, name: &str) -> Option<String> {
         let is_supported_builtin = |class: &str| {
-            matches!(class, "URLSearchParams" | "Map" | "Set")
-                && !self.builtin_class_name_is_shadowed(class)
+            matches!(
+                class,
+                "URL"
+                    | "URLSearchParams"
+                    | "Map"
+                    | "Set"
+                    | "DOMParser"
+                    | "XMLHttpRequest"
+                    | "FileReader"
+                    | "BroadcastChannel"
+                    | "EventSource"
+                    | "MessageChannel"
+                    | "SharedWorker"
+                    | "WebSocket"
+                    | "Worker"
+            ) && !self.builtin_class_name_is_shadowed(class)
         };
         if is_supported_builtin(name) {
             return Some(name.to_string());
@@ -1122,7 +1199,7 @@ impl<'a> DomXssVisitor<'a> {
             .map(str::to_string)
     }
 
-    fn builtin_class_name_is_shadowed(&self, name: &str) -> bool {
+    pub(super) fn builtin_class_name_is_shadowed(&self, name: &str) -> bool {
         self.shadowed_builtin_class_names.contains(name)
             || self.local_names.contains(name)
             || self.shadow_params.contains(name)

@@ -630,3 +630,30 @@ fn jquery_prop_follows_property_semantics() {
         assert!(found(js).is_empty(), "{js}");
     }
 }
+
+#[test]
+fn jquery_src_is_a_sink_only_for_executable_element_types() {
+    for (js, sink) in [
+        (
+            "$('script').attr('src', location.hash.slice(1));",
+            "attr:src",
+        ),
+        (
+            "$('iframe').attr('src', location.hash.slice(1));",
+            "attr:src",
+        ),
+        (
+            "$('script').prop('src', location.hash.slice(1));",
+            "prop:src",
+        ),
+    ] {
+        assert_eq!(sinks(js), [sink], "{js}");
+    }
+    for js in [
+        "$('#avatar').attr('src', location.hash.slice(1));",
+        "$('img').prop('src', location.hash.slice(1));",
+        "$('video').attr('src', location.hash.slice(1));",
+    ] {
+        assert!(found(js).is_empty(), "{js}");
+    }
+}

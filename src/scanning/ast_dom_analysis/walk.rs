@@ -100,15 +100,43 @@ impl<'a> DomXssVisitor<'a> {
             // common (especially minified) loop form.
             Statement::ForOfStatement(for_of) => {
                 self.walk_expression(&for_of.right);
+                let lexical_names = match &for_of.left {
+                    ForStatementLeft::VariableDeclaration(decl)
+                        if decl.kind != VariableDeclarationKind::Var =>
+                    {
+                        let mut names = HashSet::new();
+                        for declarator in &decl.declarations {
+                            Self::collect_binding_pattern_strs(&declarator.id, &mut names);
+                        }
+                        names
+                    }
+                    _ => HashSet::new(),
+                };
+                let outer_bindings = lexical_names
+                    .iter()
+                    .map(|name| (name.clone(), self.take_binding_state(name)))
+                    .collect::<Vec<_>>();
                 // `for (const [k, v] of params)` binds through a pattern.
-                if self.is_tainted(&for_of.right)
-                    && let ForStatementLeft::VariableDeclaration(var_decl) = &for_of.left
-                {
+                if self.is_tainted(&for_of.right) {
                     let source = self
                         .find_source_in_expr(&for_of.right)
                         .unwrap_or_else(|| "unknown source".to_string());
-                    for decl in &var_decl.declarations {
-                        self.taint_binding_pattern(&decl.id, &source);
+                    match &for_of.left {
+                        ForStatementLeft::VariableDeclaration(var_decl) => {
+                            for decl in &var_decl.declarations {
+                                self.taint_binding_pattern(&decl.id, &source);
+                            }
+                        }
+                        target => {
+                            let mut names = HashSet::new();
+                            Self::collect_for_loop_left(target, &mut names);
+                            for name in names {
+                                self.page_url_objects.remove(name.as_str());
+                                self.forget_url_lead(&name);
+                                self.taint_var(name.clone());
+                                self.var_aliases.insert(name, source.clone());
+                            }
+                        }
                     }
                 }
                 let mut bound = HashSet::new();
@@ -119,20 +147,47 @@ impl<'a> DomXssVisitor<'a> {
                 self.branch_depth += 1;
                 self.with_block_bindings(&bound, |v| v.walk_statement(&for_of.body));
                 self.branch_depth -= 1;
+                for (name, state) in outer_bindings {
+                    self.restore_binding_state(name, state);
+                }
             }
-            // `for (k in obj)` binds property *keys* (strings), not the iterated
-            // values, so don't taint the binding; still walk the iterated
-            // expression and the body so sources/sinks inside them are seen.
+            // `for (k in obj)` binds property keys, not values. A parsed
+            // attacker-controlled JSON object can have attacker-controlled keys;
+            // strings and arrays still yield only numeric indices.
             Statement::ForInStatement(for_in) => {
                 self.walk_expression(&for_in.right);
                 let mut bound = HashSet::new();
                 Self::collect_for_loop_left(&for_in.left, &mut bound);
-                if let ForStatementLeft::AssignmentTargetIdentifier(id) = &for_in.left {
-                    bound.insert(id.name.to_string());
+                let lexical_names = match &for_in.left {
+                    ForStatementLeft::VariableDeclaration(decl)
+                        if decl.kind != VariableDeclarationKind::Var =>
+                    {
+                        let mut names = HashSet::new();
+                        for declarator in &decl.declarations {
+                            Self::collect_binding_pattern_strs(&declarator.id, &mut names);
+                        }
+                        names
+                    }
+                    _ => HashSet::new(),
+                };
+                let outer_bindings = lexical_names
+                    .iter()
+                    .map(|name| (name.clone(), self.take_binding_state(name)))
+                    .collect::<Vec<_>>();
+                if let Some(source) = self.tainted_json_parse_source(&for_in.right) {
+                    for name in &bound {
+                        self.page_url_objects.remove(name.as_str());
+                        self.forget_url_lead(name);
+                        self.taint_var(name.clone());
+                        self.var_aliases.insert(name.clone(), source.clone());
+                    }
                 }
                 self.branch_depth += 1;
                 self.with_block_bindings(&bound, |v| v.walk_statement(&for_in.body));
                 self.branch_depth -= 1;
+                for (name, state) in outer_bindings {
+                    self.restore_binding_state(name, state);
+                }
             }
             Statement::DoWhileStatement(do_while) => {
                 self.branch_depth += 1;
@@ -144,6 +199,10 @@ impl<'a> DomXssVisitor<'a> {
             // through so the labeled loop/block isn't skipped.
             Statement::LabeledStatement(labeled) => {
                 self.walk_statement(&labeled.body);
+            }
+            Statement::WithStatement(with_stmt) => {
+                self.walk_expression(&with_stmt.object);
+                self.walk_statement(&with_stmt.body);
             }
             Statement::FunctionDeclaration(func_decl) => self.walk_function_declaration(func_decl),
             Statement::ClassDeclaration(class_decl) => self.walk_class_declaration(class_decl),
@@ -193,6 +252,9 @@ impl<'a> DomXssVisitor<'a> {
                 } else {
                     self.collect_return_url_lead(return_stmt.argument.as_ref());
                 }
+            }
+            Statement::ThrowStatement(throw_stmt) => {
+                self.walk_expression(&throw_stmt.argument);
             }
             Statement::SwitchStatement(switch_stmt) => {
                 self.walk_expression(&switch_stmt.discriminant);
@@ -252,15 +314,20 @@ impl<'a> DomXssVisitor<'a> {
     fn with_block_bindings(&mut self, names: &HashSet<String>, walk: impl FnOnce(&mut Self)) {
         let outer_require = self.webpack_require.clone();
         let outer_map = self.webpack_map_var.clone();
+        let hidden_plain_objects: Vec<String> = names
+            .iter()
+            .filter(|name| self.plain_object_vars.remove(name.as_str()))
+            .cloned()
+            .collect();
         let mut hidden_builtin_constructor_aliases = Vec::new();
         for name in names {
             self.forget_webpack_binding(name);
             if let Some(class) = self
                 .instance_classes
                 .get(name)
-                .and_then(|class| class.strip_prefix(BUILTIN_CONSTRUCTOR_ALIAS_PREFIX))
+                .filter(|class| class.starts_with(BUILTIN_CONSTRUCTOR_ALIAS_PREFIX))
             {
-                hidden_builtin_constructor_aliases.push((name.clone(), class.to_string()));
+                hidden_builtin_constructor_aliases.push((name.clone(), class.clone()));
                 self.instance_classes.remove(name.as_str());
             }
         }
@@ -303,8 +370,13 @@ impl<'a> DomXssVisitor<'a> {
             self.global_aliases.insert(name, global);
         }
         for (name, class) in hidden_builtin_constructor_aliases {
-            self.instance_classes
-                .insert(name, format!("{BUILTIN_CONSTRUCTOR_ALIAS_PREFIX}{class}"));
+            self.instance_classes.insert(name, class);
+        }
+        for name in names {
+            self.plain_object_vars.remove(name.as_str());
+        }
+        for name in hidden_plain_objects {
+            self.plain_object_vars.insert(name);
         }
     }
     /// Parameter *flows* belong to the summary registered for this
@@ -990,6 +1062,11 @@ impl<'a> DomXssVisitor<'a> {
                 _ => {}
             }
         }
+        let shadowed_plain_objects: Vec<String> = own_names
+            .iter()
+            .filter(|name| self.plain_object_vars.remove(name.as_str()))
+            .cloned()
+            .collect();
         // Inside a webpack factory its third parameter is `require`; a
         // nested function that binds the same name hides it.
         let outer_require = self.webpack_require.clone();
@@ -1131,7 +1208,11 @@ impl<'a> DomXssVisitor<'a> {
         self.global_aliases.rollback(global_aliases_checkpoint);
         for name in &own_names {
             self.instance_classes.remove(name.as_str());
+            self.plain_object_vars.remove(name.as_str());
             self.named_this.remove(name);
+        }
+        for name in shadowed_plain_objects {
+            self.plain_object_vars.insert(name);
         }
         self.named_this.extend(shadowed_this);
         for (name, class) in shadowed_instances {
@@ -1218,6 +1299,28 @@ impl<'a> DomXssVisitor<'a> {
             field_only: self.field_only_taint.remove(name),
             url_lead: self.url_leads.remove(name),
             page_url: self.page_url_objects.remove(name),
+        }
+    }
+
+    fn restore_binding_state(&mut self, name: String, state: BindingState) {
+        self.take_binding_state(&name);
+        if state.tainted {
+            self.tainted_vars.insert(name.clone());
+        }
+        if let Some(alias) = state.alias {
+            self.var_aliases.insert(name.clone(), alias);
+        }
+        if state.global {
+            self.global_taints.insert(name.clone());
+        }
+        if state.field_only {
+            self.field_only_taint.insert(name.clone());
+        }
+        if let Some(lead) = state.url_lead {
+            self.url_leads.insert(name.clone(), lead);
+        }
+        if state.page_url {
+            self.page_url_objects.insert(name);
         }
     }
 
@@ -1337,6 +1440,9 @@ impl<'a> DomXssVisitor<'a> {
                 Statement::LabeledStatement(labeled) => {
                     Self::collect_declared_names(std::slice::from_ref(&labeled.body), out);
                 }
+                Statement::WithStatement(with_stmt) => {
+                    Self::collect_declared_names(std::slice::from_ref(&with_stmt.body), out);
+                }
                 Statement::SwitchStatement(switch_stmt) => {
                     for case in &switch_stmt.cases {
                         Self::collect_declared_names(&case.consequent, out);
@@ -1360,10 +1466,110 @@ impl<'a> DomXssVisitor<'a> {
     }
 
     fn collect_for_loop_left(left: &ForStatementLeft<'a>, out: &mut HashSet<String>) {
-        if let ForStatementLeft::VariableDeclaration(decl) = left {
-            for declarator in &decl.declarations {
-                Self::collect_binding_pattern_strs(&declarator.id, out);
+        match left {
+            ForStatementLeft::VariableDeclaration(decl) => {
+                for declarator in &decl.declarations {
+                    Self::collect_binding_pattern_strs(&declarator.id, out);
+                }
             }
+            ForStatementLeft::AssignmentTargetIdentifier(id) => {
+                out.insert(id.name.to_string());
+            }
+            ForStatementLeft::ArrayAssignmentTarget(array) => {
+                Self::collect_assignment_target_array_names(array, out);
+            }
+            ForStatementLeft::ObjectAssignmentTarget(object) => {
+                Self::collect_assignment_target_object_names(object, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn tainted_json_parse_source(&self, expr: &Expression<'a>) -> Option<String> {
+        let Expression::CallExpression(call) = expr.without_parentheses() else {
+            return None;
+        };
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return None;
+        };
+        if self.get_member_string(member).as_deref() != Some("JSON.parse")
+            || self.builtin_class_name_is_shadowed("JSON")
+        {
+            return None;
+        }
+        let source = call
+            .arguments
+            .first()
+            .and_then(Argument::as_expression)
+            .filter(|argument| self.is_tainted(argument))
+            .and_then(|argument| self.find_source_in_expr(argument))?;
+        Some(source)
+    }
+
+    fn collect_assignment_target_names(target: &AssignmentTarget<'a>, out: &mut HashSet<String>) {
+        match target {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                out.insert(id.name.to_string());
+            }
+            AssignmentTarget::ArrayAssignmentTarget(array) => {
+                Self::collect_assignment_target_array_names(array, out);
+            }
+            AssignmentTarget::ObjectAssignmentTarget(object) => {
+                Self::collect_assignment_target_object_names(object, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_assignment_target_default_names(
+        target: &AssignmentTargetMaybeDefault<'a>,
+        out: &mut HashSet<String>,
+    ) {
+        match target {
+            AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(default) => {
+                Self::collect_assignment_target_names(&default.binding, out);
+            }
+            AssignmentTargetMaybeDefault::AssignmentTargetIdentifier(id) => {
+                out.insert(id.name.to_string());
+            }
+            AssignmentTargetMaybeDefault::ArrayAssignmentTarget(array) => {
+                Self::collect_assignment_target_array_names(array, out);
+            }
+            AssignmentTargetMaybeDefault::ObjectAssignmentTarget(object) => {
+                Self::collect_assignment_target_object_names(object, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_assignment_target_array_names(
+        array: &ArrayAssignmentTarget<'a>,
+        out: &mut HashSet<String>,
+    ) {
+        for element in array.elements.iter().flatten() {
+            Self::collect_assignment_target_default_names(element, out);
+        }
+        if let Some(rest) = &array.rest {
+            Self::collect_assignment_target_names(&rest.target, out);
+        }
+    }
+
+    fn collect_assignment_target_object_names(
+        object: &ObjectAssignmentTarget<'a>,
+        out: &mut HashSet<String>,
+    ) {
+        for property in &object.properties {
+            match property {
+                AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(property) => {
+                    out.insert(property.binding.name.to_string());
+                }
+                AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) => {
+                    Self::collect_assignment_target_default_names(&property.binding, out);
+                }
+            }
+        }
+        if let Some(rest) = &object.rest {
+            Self::collect_assignment_target_names(&rest.target, out);
         }
     }
 

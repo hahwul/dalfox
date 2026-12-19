@@ -50,6 +50,14 @@ impl<'a> DomXssVisitor<'a> {
             );
             self.field_taints
                 .insert(format!("{param_name}.target"), "e.target.value".to_string());
+        } else if event_source == "location.hash" {
+            self.field_taints
+                .insert(format!("{param_name}.newURL"), "location.hash".to_string());
+            self.field_taints
+                .insert(format!("{param_name}.oldURL"), "location.hash".to_string());
+        } else if event_source == "history.state" {
+            self.field_taints
+                .insert(format!("{param_name}.state"), "history.state".to_string());
         }
 
         let body_frame = self.enter_body();
@@ -240,10 +248,7 @@ impl<'a> DomXssVisitor<'a> {
             Some(self.message_event_source_for_receiver(receiver))
         } else if event_name.eq_ignore_ascii_case("storage") {
             Some("event.newValue".to_string())
-        } else if matches!(
-            event_name.to_ascii_lowercase().as_str(),
-            "input" | "change" | "keyup" | "keydown" | "keypress" | "paste" | "cut"
-        ) {
+        } else if Self::user_input_event_source(event_name).is_some() {
             // User-controlled input events: e.target.value is the tainted source
             Some("e.target.value".to_string())
         } else if event_name.eq_ignore_ascii_case("hashchange") {
@@ -253,6 +258,23 @@ impl<'a> DomXssVisitor<'a> {
         } else {
             None
         }
+    }
+    fn user_input_event_source(event_name: &str) -> Option<&'static str> {
+        matches!(
+            event_name.to_ascii_lowercase().as_str(),
+            "beforeinput"
+                | "input"
+                | "change"
+                | "compositionstart"
+                | "compositionupdate"
+                | "compositionend"
+                | "keyup"
+                | "keydown"
+                | "keypress"
+                | "paste"
+                | "cut"
+        )
+        .then_some("e.target.value")
     }
     /// `target.onmessage = handler` / `window.onstorage = handler`; a bare
     /// `onmessage = handler` (no `receiver`) sets the window's.
@@ -267,8 +289,17 @@ impl<'a> DomXssVisitor<'a> {
             ("onmessage", Some(receiver)) => self.message_event_source_for_receiver(receiver),
             ("onmessage", None) => "event.data".to_string(),
             ("onstorage", _) => "event.newValue".to_string(),
-            _ => return,
+            ("onhashchange", _) => "location.hash".to_string(),
+            ("onpopstate", _) => "history.state".to_string(),
+            _ => property_name
+                .strip_prefix("on")
+                .and_then(Self::user_input_event_source)
+                .map(str::to_string)
+                .unwrap_or_default(),
         };
+        if event_source.is_empty() {
+            return;
+        }
 
         match right {
             Expression::FunctionExpression(func) => {
