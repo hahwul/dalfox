@@ -321,6 +321,20 @@ fn global_url_search_params_constructors_keep_query_taint() {
     }
 }
 
+#[test]
+fn global_url_constructors_keep_component_taint() {
+    for code in [
+        "const url = new window.URL(location.href); el.innerHTML = url.hash;",
+        "const url = new globalThis['URL'](location.search); el.innerHTML = url.search;",
+    ] {
+        let found = findings(code);
+        assert!(
+            found.iter().any(|v| v.sink == "innerHTML"),
+            "global URL constructor lost component taint: {code} -> {found:?}"
+        );
+    }
+}
+
 /// A page-URL copy pins the navigation sinks it feeds, so the binding must not
 /// outlive its scope or survive a rebinding — a stale entry hides a real flow.
 #[test]

@@ -99,10 +99,7 @@ impl<'a> DomXssVisitor<'a> {
         &self,
         new_expr: &NewExpression<'a>,
     ) -> Option<String> {
-        let Expression::Identifier(id) = &new_expr.callee else {
-            return None;
-        };
-        if id.name.as_str() != "URL" {
+        if !self.expression_is_url_constructor(&new_expr.callee) {
             return None;
         }
 
@@ -110,6 +107,24 @@ impl<'a> DomXssVisitor<'a> {
             .arguments
             .first()
             .and_then(|arg| self.url_source_from_argument(arg))
+    }
+    fn expression_is_url_constructor(&self, expr: &Expression<'a>) -> bool {
+        match expr.without_parentheses() {
+            Expression::Identifier(id) => {
+                self.builtin_constructor_class_name(id.name.as_str()).as_deref() == Some("URL")
+            }
+            Expression::StaticMemberExpression(member) => {
+                member.property.name == "URL"
+                    && self.global_alias_of(&member.object) == Some("window")
+                    && !self.builtin_class_name_is_shadowed("URL")
+            }
+            Expression::ComputedMemberExpression(member) => {
+                self.get_computed_property_string(member).as_deref() == Some("URL")
+                    && self.global_alias_of(&member.object) == Some("window")
+                    && !self.builtin_class_name_is_shadowed("URL")
+            }
+            _ => false,
+        }
     }
     pub(super) fn url_object_source_for_expr(&self, expr: &Expression<'a>) -> Option<String> {
         match expr {

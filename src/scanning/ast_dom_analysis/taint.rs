@@ -1137,7 +1137,7 @@ impl<'a> DomXssVisitor<'a> {
     /// a stable alias such as `const M = Map`.
     pub(super) fn builtin_constructor_class_name(&self, name: &str) -> Option<String> {
         let is_supported_builtin = |class: &str| {
-            matches!(class, "URLSearchParams" | "Map" | "Set" | "DOMParser")
+            matches!(class, "URL" | "URLSearchParams" | "Map" | "Set" | "DOMParser")
                 && !self.builtin_class_name_is_shadowed(class)
         };
         if is_supported_builtin(name) {
