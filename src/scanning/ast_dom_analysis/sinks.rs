@@ -545,6 +545,11 @@ impl<'a> DomXssVisitor<'a> {
         let value = match method.as_str() {
             "wrap" | "wrapAll" | "wrapInner" | "replaceWith" => call.arguments.first(),
             "attr" | "prop" if call.arguments.len() >= 2 => {
+                let receiver_tag = self
+                    .get_callee_object_expr(&call.callee)
+                    .and_then(|receiver| self.expr_element_tag(receiver));
+                let executable_src =
+                    matches!(receiver_tag.as_deref(), Some("script" | "iframe" | "frame"));
                 let dangerous = call
                     .arguments
                     .first()
@@ -554,11 +559,11 @@ impl<'a> DomXssVisitor<'a> {
                             // A *property* write: `on*` properties ignore a
                             // string, while `innerHTML` & co. parse it.
                             matches!(name.as_str(), "href" | "srcdoc" | "innerHTML" | "outerHTML")
+                                || (name == "src" && executable_src)
                         } else {
-                            // `src` is left out: on a jQuery chain the element
-                            // is usually an `<img>`, where no URL runs script.
                             let name = name.to_ascii_lowercase();
-                            name != "src" && Self::is_dangerous_attr_name(&name)
+                            (name != "src" && Self::is_dangerous_attr_name(&name))
+                                || (name == "src" && executable_src)
                         }
                     });
                 if !dangerous {
