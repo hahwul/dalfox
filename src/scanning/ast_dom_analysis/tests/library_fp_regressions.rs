@@ -41,6 +41,19 @@ fn selector_result_counts_are_not_tainted_by_selector_text() {
     );
 }
 
+#[test]
+fn custom_class_named_like_a_collection_keeps_its_size_taint() {
+    for js in [
+        "class Map { constructor(value) { this._value = value; } get size() { return this._value; } } const map = new Map(location.hash); document.body.innerHTML = map.size;",
+        "function render(Map) { const map = new Map(location.hash); document.body.innerHTML = map.size; }",
+    ] {
+        assert!(
+            !found(js).is_empty(),
+            "a shadowed Map.size can return attacker-controlled markup: {js}"
+        );
+    }
+}
+
 /// A function summary walks the body once per parameter *assuming* it is
 /// tainted. What that hypothetical walk writes to a field or a global must not
 /// survive into the real walk — jQuery's `jQuery.ready` (written by a helper

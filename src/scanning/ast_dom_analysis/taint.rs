@@ -1074,14 +1074,51 @@ impl<'a> DomXssVisitor<'a> {
         match expr.without_parentheses() {
             Expression::RegExpLiteral(_) => classes.contains(&"RegExp"),
             Expression::NewExpression(new_expr) => {
-                matches!(&new_expr.callee, Expression::Identifier(id) if classes.contains(&id.name.as_str()))
+                matches!(&new_expr.callee, Expression::Identifier(id)
+                    if classes.contains(&id.name.as_str())
+                        && !self.builtin_class_name_is_shadowed(id.name.as_str()))
             }
-            Expression::Identifier(id) => self
-                .instance_classes
-                .get(id.name.as_str())
-                .is_some_and(|class| classes.contains(&class.as_str())),
+            Expression::Identifier(id) => {
+                self.instance_classes
+                    .get(id.name.as_str())
+                    .is_some_and(|class| {
+                        classes.contains(&class.as_str())
+                            && !self.builtin_class_name_is_shadowed(class.as_str())
+                    })
+            }
             _ => false,
         }
+    }
+
+    fn builtin_class_name_is_shadowed(&self, name: &str) -> bool {
+        if self.local_names.contains(name)
+            || self.shadow_params.contains(name)
+            || self.value_locals.contains(name)
+        {
+            return true;
+        }
+
+        let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
+        self.source_code.match_indices(name).any(|(index, _)| {
+            let before = self.source_code[..index].trim_end();
+            let after = self.source_code[index + name.len()..].trim_start();
+            if before.chars().next_back().is_some_and(is_ident)
+                || after.chars().next().is_some_and(is_ident)
+            {
+                return false;
+            }
+
+            // This is deliberately conservative: any declaration of a
+            // built-in's name can shadow it, and retaining taint is safer than
+            // assuming a user-defined collection has a numeric `size`.
+            ["class", "function", "const", "let", "var", "import"]
+                .iter()
+                .any(|keyword| {
+                    before.strip_suffix(keyword).is_some_and(|prefix| {
+                        prefix.chars().next_back().is_none_or(|ch| !is_ident(ch))
+                    })
+                })
+        })
     }
 
     fn expression_returns_dom_collection(&self, expr: &Expression<'a>) -> bool {
