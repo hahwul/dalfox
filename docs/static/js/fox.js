@@ -531,6 +531,7 @@
   // channels: R = body, G = tail tip / chest, B = socks, black = eye.
   // ---------------------------------------------------------------------------
   var off = document.createElement('canvas');
+  off.width = off.height = 1;
   var octx = off.getContext('2d', { willReadFrequently: true });
   var COL_BODY = '#ff0000', COL_TIP = '#00ff00', COL_SOCK = '#0000ff', COL_EYE = '#000000';
 
@@ -988,7 +989,10 @@
     if (c1 < c0 || r1 < r0) return;
     var gw = c1 - c0 + 1, gh = r1 - r0 + 1;
     var pw = gw * 2, ph = gh * 2;
-    if (off.width !== pw || off.height !== ph) { off.width = pw; off.height = ph; }
+    // Resizing resets the backing store. Keep enough room for the largest
+    // fox and clear/read only the current mask, which always starts at (0, 0).
+    if (off.width < pw) off.width = pw;
+    if (off.height < ph) off.height = ph;
     octx.setTransform(1, 0, 0, 1, 0, 0);
     octx.clearRect(0, 0, pw, ph);
     // local units -> offscreen pixels (2 per cell); y flips

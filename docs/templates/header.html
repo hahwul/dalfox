@@ -51,7 +51,11 @@
   <link rel="apple-touch-icon" sizes="180x180" href="{{ base_url }}/icons/apple-touch-icon.png" />
   <meta name="apple-mobile-web-app-title" content="Dalfox" />
   <link rel="manifest" href="{{ base_url }}/icons/site.webmanifest" />
+  {# Crinja lacks substring "in". Inline code needs no highlighter. #}
+  {% if content and (content | replace("<pre", "")) != content %}
   {{ highlight_css }}
+  <script defer src="{{ base_url }}/assets/js/highlight.min.js"></script>
+  {% endif %}
   {{ auto_includes_css }}
 </head>
 <body data-section="{{ page.section }}"{% if landing %} class="is-landing"{% endif %}>

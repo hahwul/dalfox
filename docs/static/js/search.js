@@ -1,5 +1,6 @@
 (function () {
   var searchData = null;
+  var loading = false;
   var activeIndex = -1;
   var overlay = document.getElementById('searchOverlay');
   var input = document.getElementById('searchInput');
@@ -17,14 +18,29 @@
     return /^\/ko(\/|$)/.test(path) === pageIsKo;
   }
 
-  function loadSearchData(cb) {
-    if (searchData) return cb(searchData);
+  function loadSearchData() {
+    if (searchData || loading) return;
+    loading = true;
     var base = document.querySelector('link[rel="stylesheet"]').href;
     var searchUrl = base.substring(0, base.indexOf('/css/')) + '/search.json';
     fetch(searchUrl)
-      .then(function (r) { return r.json(); })
-      .then(function (data) { searchData = data; cb(data); })
-      .catch(function () { searchData = []; cb([]); });
+      .then(function (r) {
+        if (!r.ok) throw new Error('Search index unavailable');
+        return r.json();
+      })
+      .then(function (data) {
+        searchData = data.filter(function (item) { return inCurrentLang(item.url); })
+          .map(function (item) {
+            return {
+              url: item.url, title: item.title, content: item.content,
+              lowerTitle: item.title.toLowerCase(), lowerContent: item.content.toLowerCase()
+            };
+          });
+        // Use the latest input once, even if several keys arrived during loading.
+        if (overlay.open) search(input.value);
+      })
+      .catch(function () { searchData = null; })
+      .finally(function () { loading = false; });
   }
 
   function openSearch() {
@@ -32,7 +48,7 @@
     resultsEl.innerHTML = '';
     activeIndex = -1;
     overlay.showModal();
-    loadSearchData(function () {});
+    loadSearchData();
   }
 
   var trigger = document.querySelector('.search-trigger');
@@ -65,9 +81,7 @@
     return escapeHtml(text).replace(re, '<mark>$1</mark>');
   }
 
-  function getSnippet(content, query) {
-    var lower = content.toLowerCase();
-    var idx = lower.indexOf(query.toLowerCase());
+  function getSnippet(content, query, idx) {
     var start = Math.max(0, idx - 60);
     var end = Math.min(content.length, idx + query.length + 100);
     var snippet = content.substring(start, end).replace(/\s+/g, ' ').trim();
@@ -82,18 +96,18 @@
       activeIndex = -1;
       return;
     }
-    var q = query.trim().toLowerCase();
+    var term = query.trim();
+    var q = term.toLowerCase();
     var results = [];
     for (var i = 0; i < searchData.length; i++) {
       var item = searchData[i];
-      if (!inCurrentLang(item.url)) continue;
-      var titleIdx = item.title.toLowerCase().indexOf(q);
-      var contentIdx = item.content.toLowerCase().indexOf(q);
+      var titleIdx = item.lowerTitle.indexOf(q);
+      var contentIdx = item.lowerContent.indexOf(q);
       if (titleIdx !== -1 || contentIdx !== -1) {
         // Title matches always rank above content-only matches; within each
         // group an earlier match position ranks higher.
         var score = titleIdx !== -1 ? 10000 - titleIdx : -contentIdx;
-        results.push({ item: item, score: score });
+        results.push({ item: item, score: score, contentIdx: contentIdx });
       }
     }
     results.sort(function (a, b) { return b.score - a.score; });
@@ -108,10 +122,10 @@
     var html = '';
     for (var j = 0; j < results.length; j++) {
       var r = results[j].item;
-      var snippet = getSnippet(r.content, query.trim());
+      var snippet = getSnippet(r.content, term, results[j].contentIdx);
       html += '<a class="search-result-item" href="' + r.url + '" data-index="' + j + '">'
-        + '<div class="search-result-title">' + highlightMatch(r.title, query.trim()) + '</div>'
-        + '<div class="search-result-snippet">' + highlightMatch(snippet, query.trim()) + '</div>'
+        + '<div class="search-result-title">' + highlightMatch(r.title, term) + '</div>'
+        + '<div class="search-result-snippet">' + highlightMatch(snippet, term) + '</div>'
         + '</a>';
     }
     html += '<div class="search-hint"><span><kbd>&uarr;</kbd><kbd>&darr;</kbd> ' + L.navigate + '</span><span><kbd>Enter</kbd> ' + L.open + '</span><span><kbd>ESC</kbd> ' + L.close + '</span></div>';
@@ -131,7 +145,8 @@
 
   if (input) {
     input.addEventListener('input', function () {
-      loadSearchData(function () { search(input.value); });
+      if (searchData) search(input.value);
+      else loadSearchData();
     });
 
     input.addEventListener('keydown', function (e) {
