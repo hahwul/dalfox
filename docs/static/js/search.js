@@ -21,6 +21,7 @@
   function loadSearchData() {
     if (searchData || loading) return;
     loading = true;
+    resultsEl.textContent = '';
     var base = document.querySelector('link[rel="stylesheet"]').href;
     var searchUrl = base.substring(0, base.indexOf('/css/')) + '/search.json';
     fetch(searchUrl)
@@ -36,11 +37,22 @@
               lowerTitle: item.title.toLowerCase(), lowerContent: item.content.toLowerCase()
             };
           });
-        // Use the latest input once, even if several keys arrived during loading.
-        if (overlay.open) search(input.value);
       })
-      .catch(function () { searchData = null; })
-      .finally(function () { loading = false; });
+      .catch(function () {
+        if (!overlay.open) return;
+        var message = document.createElement('div');
+        message.className = 'search-no-results';
+        message.setAttribute('role', 'status');
+        message.textContent = pageIsKo
+          ? '검색 색인을 불러오지 못했습니다. 검색어를 수정하면 다시 시도합니다.'
+          : 'Could not load the search index. Edit your query to retry.';
+        resultsEl.replaceChildren(message);
+      })
+      .finally(function () {
+        loading = false;
+        // Use the latest input once, even if several keys arrived during loading.
+        if (searchData && overlay.open) search(input.value);
+      });
   }
 
   function openSearch() {
