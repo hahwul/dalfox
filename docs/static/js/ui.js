@@ -2,10 +2,10 @@
 // Extracted from inline <script> blocks / onclick handlers so the site can ship
 // a strict `script-src 'self'` Content-Security-Policy (no 'unsafe-inline').
 (function () {
-  // --- Syntax highlighting (highlight.js is loaded locally, before this file) ---
-  if (window.hljs && typeof window.hljs.highlightAll === 'function') {
-    window.hljs.highlightAll();
-  }
+  // The deferred highlighter is only included on pages with code blocks.
+  document.addEventListener('DOMContentLoaded', function () {
+    if (window.hljs) window.hljs.highlightAll();
+  });
 
   // --- Active nav/sidebar link highlighting ---
   var path = location.pathname.replace(/\/$/, '') || '/';
