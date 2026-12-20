@@ -4095,7 +4095,12 @@ async fn test_webhook_rejects_an_untrusted_certificate_with_an_insecure_scan() {
     // Local test certificate and key. The certificate is valid for the
     // listener address, but the webhook client has no reason to trust it.
     let pem = include_bytes!("../../tests/fixtures/webhook-localhost.pem");
-    let tls = rustls::ServerConfig::builder()
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .expect("default crypto provider installed")
+        .clone();
+    let tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(
             vec![CertificateDer::from_pem_slice(pem).unwrap()],
