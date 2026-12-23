@@ -1,7 +1,7 @@
 use crate::parameter_analysis::Param;
 use reqwest::{Client, redirect::Policy};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use url::Url;
 
@@ -163,8 +163,11 @@ type ClientCacheKey = (u64, Option<String>, bool, bool);
 /// by the timeout caps, but a server/MCP caller chooses the proxy string
 /// freely (any host, port or query), and each distinct one used to mint a
 /// permanent entry. Past this, one proxy-keyed entry is evicted per insert;
-/// in-flight clones keep working, a later build just re-pools.
+/// in-flight clones keep working, a later build just re-pools. Applies to each
+/// [`PrivateClients`] set too, which also ends with its job.
 const MAX_PROXY_CLIENTS: usize = 64;
+
+type ClientMap = Mutex<HashMap<ClientCacheKey, Client>>;
 
 /// Process-wide cache of reqwest::Clients keyed by ClientCacheKey. Each
 /// cached entry is cheap to clone (reqwest::Client is internally Arc'd).
@@ -173,9 +176,70 @@ const MAX_PROXY_CLIENTS: usize = 64;
 /// number of pooled clients, which prevents the connection storm that
 /// otherwise turned localhost requests into spurious ECONNREFUSED at
 /// high worker counts.
-fn client_cache() -> &'static Mutex<HashMap<ClientCacheKey, Client>> {
-    static CACHE: OnceLock<Mutex<HashMap<ClientCacheKey, Client>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+fn client_cache() -> &'static Arc<ClientMap> {
+    static CACHE: OnceLock<Arc<ClientMap>> = OnceLock::new();
+    CACHE.get_or_init(Arc::default)
+}
+
+/// The live [`PrivateClients`] sets, by the runtime each belongs to.
+fn private_caches() -> MutexGuard<'static, HashMap<tokio::runtime::Id, Arc<ClientMap>>> {
+    static CACHES: LazyLock<Mutex<HashMap<tokio::runtime::Id, Arc<ClientMap>>>> =
+        LazyLock::new(Mutex::default);
+    CACHES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The cache `build_client` uses on the calling thread: the current runtime's
+/// private set if it has one, else the process-wide cache.
+fn current_client_cache() -> Arc<ClientMap> {
+    tokio::runtime::Handle::try_current()
+        .ok()
+        .and_then(|rt| private_caches().get(&rt.id()).cloned())
+        .unwrap_or_else(|| client_cache().clone())
+}
+
+/// Gives one runtime its own Clients for as long as this value lives.
+///
+/// A pooled connection is driven by the runtime that opened it. Jobs that share
+/// Clients across runtimes therefore stall on each other's connections while
+/// the owner is busy, and lose requests when it ends. Keyed by runtime rather
+/// than by a task-local, which `tokio::spawn` would not inherit.
+///
+/// Drop it only after the runtime itself: a task still winding down would
+/// otherwise pool its connections in the process-wide cache.
+pub(crate) struct PrivateClients {
+    runtime: tokio::runtime::Id,
+    clients: Arc<ClientMap>,
+}
+
+impl PrivateClients {
+    pub(crate) fn register(runtime: &tokio::runtime::Handle) -> Self {
+        let this = Self {
+            runtime: runtime.id(),
+            clients: Arc::default(),
+        };
+        private_caches().insert(this.runtime, this.clients.clone());
+        this
+    }
+}
+
+impl Drop for PrivateClients {
+    fn drop(&mut self) {
+        let mut caches = private_caches();
+        // Tokio may reuse the id of a finished runtime, so the entry can
+        // already belong to a newer one.
+        if caches
+            .get(&self.runtime)
+            .is_some_and(|c| Arc::ptr_eq(c, &self.clients))
+        {
+            caches.remove(&self.runtime);
+        }
+    }
+}
+
+/// Whether `runtime` has a private client set registered.
+#[cfg(test)]
+pub(crate) fn has_private_clients(runtime: tokio::runtime::Id) -> bool {
+    private_caches().contains_key(&runtime)
 }
 
 #[derive(Debug, Clone)]
@@ -360,7 +424,8 @@ impl Target {
             self.insecure,
         );
         // Fast path: return a cached Client if one matches the key.
-        if let Ok(guard) = client_cache().lock()
+        let cache = current_client_cache();
+        if let Ok(guard) = cache.lock()
             && let Some(c) = guard.get(&key)
         {
             return Ok(c.clone());
@@ -390,7 +455,7 @@ impl Target {
         }
 
         let client = client_builder.build()?;
-        if let Ok(mut guard) = client_cache().lock() {
+        if let Ok(mut guard) = cache.lock() {
             if key.1.is_some()
                 && !guard.contains_key(&key)
                 && guard.keys().filter(|k| k.1.is_some()).count() >= MAX_PROXY_CLIENTS

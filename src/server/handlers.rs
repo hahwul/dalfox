@@ -781,16 +781,14 @@ pub(crate) async fn preflight_handler(
     // (and any in-flight probes) and returns `_preflight_permit` to the pool
     // instead of holding a slot until the target finishes or times out.
     let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
-    // Run the analysis on tokio's blocking pool (reused across calls) with a
-    // current_thread runtime inside because analyze_parameters and scraper-
-    // backed HTML inspection are !Send.
+    // Run the analysis on tokio's blocking pool (reused across calls) with its
+    // own runtime inside because analyze_parameters and scraper-backed HTML
+    // inspection are !Send.
     let outcome: Result<serde_json::Value, PreflightError> =
         tokio::task::spawn_blocking(move || {
             // Hold the admission permit for the lifetime of this blocking thread.
             let _preflight_permit = preflight_permit;
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
+            let rt = crate::job::runtime::JobRuntime::new()
                 .map_err(|e| PreflightError::RuntimeUnavailable(e.to_string()))?;
             // Everything that touches the network runs inside the per-job
             // limiter scope (`RATE_LIMITER_JOB`), which is what

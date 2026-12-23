@@ -137,42 +137,59 @@ where
  * ---------------------------
  */
 
+// Rustdoc on the fields below is published verbatim as the parameter's
+// `description`, and `tools/list` can land in a model's context whole. Say what
+// the name, type, `default`, `minimum` and `maximum` beside it do not; notes for
+// us are `//` comments.
+
+/// The published input schema for `T`.
+///
+/// The variants of `blind_oob`'s type carry rustdoc about serde and REST parity;
+/// the property's own description covers them for the client.
+pub(super) fn input_schema<T: JsonSchema + std::any::Any>() -> Arc<rmcp::model::JsonObject> {
+    let schema = rmcp::handler::server::common::schema_for_input::<T>()
+        .unwrap_or_else(|e| unreachable!("tool parameters are always a struct: {e}"));
+    let mut value = serde_json::Value::Object(schema.as_ref().clone());
+    drop_keywords(&mut value, NOISE_KEYWORDS);
+    if let Some(blind_oob) = value.pointer_mut("/$defs/BlindOobRequest") {
+        drop_keywords(blind_oob, &["description"]);
+    }
+    match value {
+        serde_json::Value::Object(map) => Arc::new(map),
+        other => unreachable!("schema root is not an object: {other}"),
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ScanWithDalfoxParams {
-    /// Target URL to scan for XSS vulnerabilities. Must start with http:// or https://.
-    /// Example: "https://example.com/search?q=test"
+    /// URL to scan; must start with http:// or https://.
     // `url` is the REST envelope's spelling (`ScanRequest` accepts both).
     #[serde(alias = "url")]
     pub target: String,
 
-    /// Specific parameters to test. Supports location hints via "name:location" syntax.
-    /// Locations: query, body, json, multipart, graphql, xml, path, fragment, header, cookie.
-    /// Examples: ["q", "id:query", "user:body", "auth:header"]
+    /// Specific parameters to test, optionally as "name:location". Locations:
+    /// query, body, json, multipart, graphql, xml, path, fragment, header, cookie.
+    /// Example: ["q", "user:body", "auth:header"]
     #[serde(default)]
     pub param: Vec<String>,
 
-    /// HTTP method to use for requests (GET, POST, PUT, etc.).
+    /// HTTP method.
     #[serde(default = "default_method")]
     pub method: String,
 
-    /// Request body data for POST/PUT. Supports form-urlencoded and JSON.
-    /// Example: "user=admin&pass=test" or "{\"user\":\"admin\"}"
+    /// Request body for POST/PUT, as form-urlencoded or JSON text.
     #[serde(default)]
     pub data: Option<String>,
 
-    /// Custom HTTP headers. Each entry as "Name: Value".
-    /// Example: ["Authorization: Bearer token", "X-Custom: value"]
+    /// Custom headers, each "Name: Value".
     #[serde(alias = "header", default)]
     pub headers: Vec<String>,
 
-    /// Cookies to include. Each entry as "name=value".
-    /// Example: ["session=abc123", "lang=en"]
-    /// A single `Cookie:`-header string (the REST spelling) is also accepted.
+    /// Cookies, each "name=value".
     #[serde(alias = "cookie", default, deserialize_with = "cookies_string_or_seq")]
     pub cookies: Vec<String>,
 
-    /// Custom User-Agent header string.
     #[serde(default)]
     pub user_agent: Option<String>,
 
@@ -182,118 +199,114 @@ pub(crate) struct ScanWithDalfoxParams {
     // header lines forwarded to the attacker-supplied target URL — the same
     // class of arbitrary file read addressed in v2 by GHSA-35wr-x7v6-9fv2.
     // MCP callers can supply cookies directly via the `cookies` field.
-    /// Encoding strategies to apply to payloads. Available: url, html, htmlpad, base64, 2url, 3url, 4url, unicode, zwsp, none.
-    /// Default: ["url", "html"]
+    /// Encodings to apply to payloads: url, html, htmlpad, base64, 2url, 3url,
+    /// 4url, unicode, zwsp, none.
     #[serde(default = "default_encoders")]
     pub encoders: Vec<String>,
 
-    /// HTTP request timeout in seconds (1-299). Default: 10
+    /// Per-request timeout in seconds.
     #[serde(default = "default_timeout")]
     #[schemars(range(min = 1, max = 299))]
     pub timeout: u64,
 
-    /// Whole-scan wall-clock budget in seconds (0-86400). When the budget is
-    /// reached the scan stops, returns whatever partial results it gathered, and
-    /// settles as `cancelled` with an error_message containing `SCAN_TIMEOUT:`. 0 = no
-    /// budget (unbounded). Use this to bound long/deep scans. Default: 0
+    /// Whole-scan wall-clock budget in seconds; 0 = unbounded. When it is reached
+    /// the scan stops, returns its partial results, and settles as `cancelled` with
+    /// an error_message containing `SCAN_TIMEOUT:`. Use it to bound long or deep
+    /// scans.
     #[serde(default)]
     #[schemars(range(max = 86400))]
     pub scan_timeout: u64,
 
-    /// Delay between requests in milliseconds (0-9999). Default: 0
+    /// Delay between requests in milliseconds.
     #[serde(default)]
     #[schemars(range(max = 9999))]
     pub delay: u64,
 
-    /// Follow HTTP redirects (3xx). Default: false
     #[serde(default)]
     pub follow_redirects: bool,
 
-    /// Skip TLS/SSL certificate verification (accept self-signed, expired, or
-    /// hostname-mismatched certs). Default: true. Set false to enforce
-    /// certificate validation.
+    /// Skip TLS certificate verification (accept self-signed, expired, or
+    /// hostname-mismatched certs). Set false to enforce it.
     #[serde(default = "default_true")]
     pub insecure: bool,
 
-    /// HTTP/SOCKS proxy URL. Example: "http://127.0.0.1:8080"
+    /// HTTP/SOCKS proxy URL, e.g. "http://127.0.0.1:8080".
     #[serde(default)]
     pub proxy: Option<String>,
 
-    /// Include the raw HTTP request text in each finding for forensic analysis.
+    /// Include the raw HTTP request text in each finding.
     #[serde(default)]
     pub include_request: bool,
 
-    /// Include the raw HTTP response body in each finding for forensic analysis.
+    /// Include the raw HTTP response body in each finding.
     #[serde(default)]
     pub include_response: bool,
 
-    /// Skip parameter mining (DOM and dictionary-based discovery). Default: false
+    /// Skip parameter mining (DOM and dictionary-based discovery).
     #[serde(default)]
     pub skip_mining: bool,
 
-    /// Skip initial parameter discovery from HTML. Default: false
+    /// Skip initial parameter discovery from HTML.
     #[serde(default)]
     pub skip_discovery: bool,
 
-    /// Enable deep scan mode for more thorough testing. Default: false
+    /// More thorough: test every payload even after a finding, without the built-in
+    /// per-parameter payload cap.
     #[serde(default)]
     pub deep_scan: bool,
 
-    /// Skip AST-based JavaScript analysis. Default: false
+    /// Skip AST-based JavaScript analysis (DOM XSS).
     #[serde(default)]
     pub skip_ast_analysis: bool,
 
-    /// Fetch and AST-analyze same-origin external <script src> bundles and
-    /// <link rel="modulepreload"> chunks for DOM-XSS.
-    /// Off by default to preserve request budget. Default: false
+    /// Also fetch and AST-analyze same-origin external <script src> bundles and
+    /// <link rel="modulepreload"> chunks for DOM XSS. Costs extra requests.
     #[serde(default)]
     pub analyze_external_js: bool,
 
     /// Also report outdated / known-vulnerable JS libraries (informational,
-    /// CWE-1104, 0 extra requests). Default: false
+    /// CWE-1104, no extra requests).
     #[serde(default)]
     pub detect_outdated_libs: bool,
 
-    /// Blind XSS callback URL (e.g., your Burp Collaborator or interact.sh URL).
-    /// Must be an absolute http:// or https:// URL with a host, or omitted /
-    /// empty for no blind XSS — setting it writes stored `<script src=...>`
+    /// Blind XSS callback URL, e.g. your Burp Collaborator or interact.sh URL:
+    /// absolute http(s) with a host. Setting it writes stored `<script src=...>`
     /// payloads into every parameter of the target, so a value that could never
-    /// receive a callback is rejected rather than left behind. Default: none.
+    /// receive a callback is rejected. Omit for no blind XSS.
     #[serde(alias = "blind", default)]
     pub blind_callback_url: Option<String>,
 
-    /// Number of concurrent workers (1-500). Default: 50
+    /// Number of concurrent workers.
     #[serde(alias = "worker", default = "default_workers")]
     #[schemars(range(min = 1, max = 500))]
     pub workers: usize,
 
-    /// Cap the scan's outbound request rate (requests/second). 0 = unlimited
-    /// (the default). Use this to be gentle on a fragile target or to stay
-    /// under a WAF's threshold. Enforced across all worker tasks.
+    /// Cap on outbound requests per second across all workers; 0 = unlimited. Set
+    /// it for a fragile target or to stay under a WAF's threshold.
     #[serde(default)]
     pub rate_limit: u32,
 
-    /// WAF handling mode: "auto" (detect then bypass), "force" (same as "auto";
-    /// use force_waf to pin a WAF), or "off" (detect only). Default: "auto"
+    /// "auto" (detect then bypass), "force" (same as "auto"; use force_waf to pin a
+    /// WAF), or "off" (detect only).
     #[serde(default = "default_waf_bypass")]
     pub waf_bypass: String,
 
-    /// Skip the WAF provocation probe; detection still reads the normal
-    /// preflight response. Default: false
+    /// Skip the WAF provocation probe; detection still reads the normal preflight
+    /// response.
     #[serde(default)]
     pub skip_waf_probe: bool,
 
-    /// Force a specific WAF profile (e.g. "cloudflare", "akamai", "modsec")
-    /// instead of detecting one. Default: none.
+    /// WAF profile to use instead of detecting one, e.g. "cloudflare", "akamai",
+    /// "modsec".
     #[serde(default)]
     pub force_waf: Option<String>,
 
-    /// Enable adaptive WAF evasion. Default: false
+    /// Adaptive WAF evasion: slow, randomized pacing with a cooldown on blocks.
     #[serde(default)]
     pub waf_evasion: bool,
 
-    /// WAF detection confidence floor in [0.0, 1.0]; fingerprints below this are
-    /// dropped. Default: 0.3
+    /// WAF detection confidence floor in [0.0, 1.0]; fingerprints below it are
+    /// dropped.
     //
     // f64 (not the `f32` `ScanArgs` uses internally) so the generated tool
     // schema's `default` renders as a clean `0.3` instead of the f32→f64
@@ -304,115 +317,106 @@ pub(crate) struct ScanWithDalfoxParams {
     #[serde(default = "default_waf_min_confidence")]
     pub waf_min_confidence: f64,
 
-    /// Finding confidence floor: "low" keeps every finding; "high" drops
-    /// findings graded low (every R, plus AST flows dalfox cannot stand
-    /// behind, and low-graded V findings such as direct header/cookie reflections
-    /// or CSP-blocked inline payloads) from the results. Informational (I) findings
-    /// carry no grade and are always kept. Default: none (same as "low").
+    /// "low" (same as omitting it) keeps every finding. "high" drops findings
+    /// graded low from the results: every R, AST flows dalfox cannot stand behind,
+    /// and low-graded V findings such as direct header/cookie reflections or
+    /// CSP-blocked inline payloads. Informational (I) findings carry no grade and
+    /// are always kept.
     #[serde(default)]
     pub min_confidence: Option<String>,
-    /// Finding tiers: legacy (default) preserves V/A/R; confidence maps high to V,
-    /// low to R and re-derives severity. Detection method stays unchanged.
+    /// "legacy" (default) preserves V/A/R; "confidence" maps high to V, low to R
+    /// and re-derives severity. detection_method stays unchanged.
     #[serde(default)]
     pub tier_model: Option<String>,
 
-    /// Fetch remote XSS payloads from providers. Available: "portswigger",
-    /// "payloadbox". An unregistered name is rejected, because it would fetch
-    /// nothing and silently shrink the scan's payload coverage. Default: none.
+    /// Remote XSS payload providers to fetch: "portswigger", "payloadbox". Unknown
+    /// names are rejected.
     #[serde(default)]
     pub remote_payloads: Vec<String>,
 
-    /// Fetch remote parameter wordlists from providers. Available: "burp",
-    /// "assetnote". An unregistered name is rejected, because it would fetch
-    /// nothing and silently shrink parameter mining. Default: none.
+    /// Remote parameter wordlists to fetch: "burp", "assetnote". Unknown names are
+    /// rejected.
     #[serde(default)]
     pub remote_wordlists: Vec<String>,
 
-    /// Hard cap on payloads tested per parameter (0 = unlimited aside from the
-    /// built-in safety cap). Use a small value (e.g. 10–50) for agent smoke
-    /// scans. Default: 0
+    /// Hard cap on payloads tested per parameter; 0 = only the built-in safety cap.
+    /// Use a small value (10-50) for smoke scans.
     #[serde(default)]
     pub max_payloads_per_param: usize,
 
-    /// Out-of-band blind XSS via interactsh: `true` registers with the public
-    /// oast.* mesh, a list names the servers to try (e.g. ["oast.fun"]),
-    /// `false`/omitted leaves it off. Injects stored `<script src=...>`
-    /// payloads whose callbacks become V findings with detection_method=oob.
-    /// The callback poller runs only for this scan and stops when it finishes
-    /// or is cancelled. Default: off
+    /// Out-of-band blind XSS via interactsh: `true` or an empty list registers with
+    /// the public oast.* mesh, a list (or comma-separated string) names the servers
+    /// to try in order, e.g. ["oast.fun"], `false` or omitted leaves it off.
+    /// Injects stored `<script src=...>` payloads whose callbacks become V findings
+    /// with detection_method=oob. Polling stops when the scan finishes or is
+    /// cancelled.
     #[serde(default)]
     pub blind_oob: Option<crate::job::spec::BlindOobRequest>,
 
-    /// Seconds to keep polling for OOB callbacks after the scan's last
-    /// request (0-600; counts against scan_timeout). Default: 30
+    /// Seconds to keep polling for OOB callbacks after the scan's last request;
+    /// counts against scan_timeout. Default: 30
     #[serde(default)]
     #[schemars(range(max = 600))]
     pub blind_oob_wait: Option<u64>,
 
-    /// Regex that must keep matching an authenticated response (e.g.
-    /// "Sign out"). Turns session-loss detection on even without cookies or an
-    /// Authorization header; a lost session ends the scan as error with an
-    /// error_message starting "SESSION_LOST:". Default: none
+    /// Regex that must keep matching an authenticated response, e.g. "Sign out".
+    /// Turns session-loss detection on even without cookies or an Authorization
+    /// header; a lost session ends the scan as error with an error_message starting
+    /// "SESSION_LOST:".
     #[serde(default)]
     pub session_check: Option<String>,
 
-    /// Probe this absolute http(s) URL instead of the target when checking the
-    /// session (e.g. an authenticated /api/me). Default: none
+    /// Absolute http(s) URL to probe instead of the target when checking the
+    /// session, e.g. an authenticated /api/me.
     #[serde(default)]
     pub session_check_url: Option<String>,
 
-    /// Stored-XSS mode: inject at the target, then look for the payload on
-    /// sxss_url and on the pages discovery ties to the injected form.
-    /// Default: false
+    /// Stored-XSS mode: inject at the target, then look for the payload on sxss_url
+    /// and on the pages discovery ties to the injected form.
     #[serde(default)]
     pub sxss: bool,
 
-    /// Absolute http(s) URLs where the stored value is displayed (e.g. the
-    /// list or detail page). Requires sxss=true. Default: none
+    /// Absolute http(s) URLs where the stored value is displayed, e.g. the list or
+    /// detail page. Requires sxss=true.
     #[serde(default)]
     pub sxss_url: Vec<String>,
 
-    /// HTTP method for the stored-XSS check request. Default: "GET"
+    /// HTTP method for the stored-XSS check request.
     #[serde(default = "default_sxss_method")]
     pub sxss_method: String,
 
-    /// Re-checks of the stored-XSS URL for slow propagation (0-20). Default: 3
+    /// Re-checks of the stored-XSS URL for slow propagation.
     #[serde(default = "default_sxss_retries")]
     #[schemars(range(max = 20))]
     pub sxss_retries: u32,
 
-    /// Parameter names to leave untested (e.g. a CSRF token). Default: none
+    /// Parameter names to leave untested, e.g. a CSRF token.
     #[serde(default)]
     pub ignore_param: Vec<String>,
 
     /// HTTP status codes whose responses are skipped, e.g. [302, 404].
-    /// Default: none
     #[serde(default)]
     pub ignore_return: Vec<u16>,
 
-    /// Retries on HTTP 5xx and transient transport errors (0-5; 429 is
-    /// always retried). Default: 0
+    /// Retries on HTTP 5xx and transient transport errors; 429 is always retried.
     #[serde(default)]
     #[schemars(range(max = 5))]
     pub retries: u32,
 
-    /// Base backoff between retries in ms (0-10000). Default: 1000
+    /// Base backoff between retries in ms.
     #[serde(default = "default_retry_delay")]
     #[schemars(range(max = 10000))]
     pub retry_delay: u64,
 
-    /// When true, block until the scan reaches a terminal status (done / error
-    /// / cancelled) or `wait_timeout_sec` elapses, then return the same shape
-    /// as `get_results_dalfox` (includes results when available). When false
-    /// (default), return immediately with `{scan_id, status: "queued"}` and
-    /// poll via `get_results_dalfox`. Default: false
+    /// true blocks until the scan is terminal (done / error / cancelled) or
+    /// `wait_timeout_sec` elapses, then returns the get_results_dalfox shape. false
+    /// returns a queued scan_id immediately; poll get_results_dalfox.
     #[serde(default)]
     pub wait: bool,
 
-    /// Wall-clock seconds to wait when `wait` is true (1–86400). Default: 300.
-    /// Ignored when `wait` is false. On timeout the job is left running and the
-    /// response includes `wait_timed_out: true` plus current progress — cancel
-    /// with `cancel_scan_dalfox` if you no longer need it.
+    /// Seconds to wait when `wait` is true. On timeout the job keeps running and
+    /// the response has `wait_timed_out: true` plus current progress;
+    /// cancel_scan_dalfox stops it.
     #[serde(default = "default_wait_timeout_sec")]
     #[schemars(range(min = 1, max = 86400))]
     pub wait_timeout_sec: u64,
@@ -471,16 +475,14 @@ pub(super) fn default_true() -> bool {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GetResultsDalfoxParams {
-    /// The scan_id returned by scan_with_dalfox when the scan was started.
+    /// The scan_id returned by scan_with_dalfox.
     pub scan_id: String,
 
-    /// Zero-based index of the first finding to return. Default: 0.
-    /// Use with `limit` to page through large result sets.
+    /// Zero-based index of the first finding to return.
     #[serde(default)]
     pub offset: usize,
 
-    /// Maximum number of findings to return in this response. Omit or set
-    /// to 0 to return all findings from `offset` onward.
+    /// Maximum findings to return; 0 = all from `offset` on.
     #[serde(default)]
     pub limit: usize,
 }
@@ -488,17 +490,15 @@ pub(crate) struct GetResultsDalfoxParams {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListScansDalfoxParams {
-    /// Optional status filter: "queued", "running", "done", "error", or "cancelled". Omit to list all.
+    /// "queued", "running", "done", "error", or "cancelled". Omit to list all.
     #[serde(default)]
     pub status: Option<String>,
 
-    /// Zero-based index of the first scan to return (scans are ordered
-    /// newest-first by queue time). Default: 0.
+    /// Zero-based index of the first scan to return.
     #[serde(default)]
     pub offset: usize,
 
-    /// Maximum number of scans to return. Omit or set to 0 to return all from
-    /// `offset` onward.
+    /// Maximum scans to return; 0 = all from `offset` on.
     #[serde(default)]
     pub limit: usize,
 }
@@ -506,54 +506,47 @@ pub(crate) struct ListScansDalfoxParams {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CancelScanDalfoxParams {
-    /// The scan_id of the scan to cancel.
     pub scan_id: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DeleteScanDalfoxParams {
-    /// The scan_id of the scan to delete from memory.
-    /// The scan must be in a terminal state (done, error, cancelled).
     pub scan_id: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PreflightDalfoxParams {
-    /// Target URL to analyze. Must start with http:// or https://.
+    /// URL to analyze; must start with http:// or https://.
     #[serde(alias = "url")]
     pub target: String,
 
-    /// Accepted for symmetry with scan_with_dalfox but NOT used by preflight:
-    /// preflight always reports the full auto-discovered parameter set (the
-    /// impact estimate), matching the REST `/preflight` endpoint. Pass the
-    /// filter to scan_with_dalfox when you actually run the scan.
+    /// Ignored: preflight always reports every discovered parameter. Pass the
+    /// filter to scan_with_dalfox.
     #[serde(default)]
     pub param: Vec<String>,
 
-    /// HTTP method to use. Default: GET
+    /// HTTP method.
     #[serde(default = "default_method")]
     pub method: String,
 
-    /// Request body data for POST/PUT.
+    /// Request body for POST/PUT.
     #[serde(default)]
     pub data: Option<String>,
 
-    /// Custom HTTP headers. Each entry as "Name: Value".
+    /// Custom headers, each "Name: Value".
     #[serde(alias = "header", default)]
     pub headers: Vec<String>,
 
-    /// Cookies to include. Each entry as "name=value".
-    /// A single `Cookie:`-header string (the REST spelling) is also accepted.
+    /// Cookies, each "name=value".
     #[serde(alias = "cookie", default, deserialize_with = "cookies_string_or_seq")]
     pub cookies: Vec<String>,
 
-    /// Custom User-Agent header string.
     #[serde(default)]
     pub user_agent: Option<String>,
 
-    /// HTTP request timeout in seconds (1-299). Default: 10
+    /// Per-request timeout in seconds.
     #[serde(default = "default_timeout")]
     #[schemars(range(min = 1, max = 299))]
     pub timeout: u64,
@@ -562,41 +555,33 @@ pub(crate) struct PreflightDalfoxParams {
     #[serde(default)]
     pub proxy: Option<String>,
 
-    /// Follow HTTP redirects. Default: false
     #[serde(default)]
     pub follow_redirects: bool,
 
-    /// Skip TLS/SSL certificate verification. Default: true. Set false to
-    /// enforce certificate validation.
+    /// Skip TLS certificate verification. Set false to enforce it.
     #[serde(default = "default_true")]
     pub insecure: bool,
 
-    /// Skip parameter mining. Default: false
+    /// Skip parameter mining.
     #[serde(default)]
     pub skip_mining: bool,
 
-    /// Skip parameter discovery. Default: false
+    /// Skip parameter discovery.
     #[serde(default)]
     pub skip_discovery: bool,
 
-    /// Encoding strategies the subsequent scan will apply to payloads
-    /// (url, html, htmlpad, base64, 2url, 3url, 4url, unicode, zwsp, none).
-    /// Used only to make the estimated_total_requests reflect that scan's
-    /// fan-out; the default matches scan_with_dalfox. Default: ["url", "html"]
+    /// Encoders the later scan will use (url, html, htmlpad, base64, 2url, 3url,
+    /// 4url, unicode, zwsp, none). Only shapes estimated_total_requests.
     #[serde(default = "default_encoders")]
     pub encoders: Vec<String>,
 
-    /// The `max_payloads_per_param` the subsequent scan will use. Like
-    /// `encoders`, this only shapes estimated_total_requests — preflight sends
-    /// no payloads. 0 (the default) means the built-in per-parameter safety
-    /// cap applies, which is what the estimate then reflects.
+    /// The later scan's `max_payloads_per_param`; 0 = the built-in safety cap. Only
+    /// shapes estimated_total_requests.
     #[serde(default)]
     pub max_payloads_per_param: usize,
 
-    /// Whether the subsequent scan will run with deep_scan. Only shapes
-    /// estimated_total_requests: deep_scan lifts the built-in per-parameter
-    /// payload safety cap, so the estimate is correspondingly larger.
-    /// Default: false
+    /// Whether the later scan will use deep_scan, which lifts the built-in payload
+    /// cap. Only shapes estimated_total_requests.
     #[serde(default)]
     pub deep_scan: bool,
 }

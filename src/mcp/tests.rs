@@ -3091,8 +3091,7 @@ fn preflight_params_share_the_scan_tool_argument_policy() {
 /// `additionalProperties: false` for clients that validate before calling.
 #[test]
 fn scan_tool_schema_advertises_one_spelling_and_closes_the_object() {
-    let schema = serde_json::to_value(rmcp::schemars::schema_for!(ScanWithDalfoxParams))
-        .expect("the scan tool schema serializes");
+    let schema = serde_json::Value::Object(input_schema::<ScanWithDalfoxParams>().as_ref().clone());
 
     assert_eq!(
         schema.get("additionalProperties"),
@@ -3123,6 +3122,58 @@ fn scan_tool_schema_advertises_one_spelling_and_closes_the_object() {
 
 // MCP structured-output contract (outputSchema / structuredContent / metadata)
 
+fn published_output_schema(tool: &str) -> serde_json::Value {
+    let router = DalfoxMcp::tool_router();
+    let tool = router.get(tool).expect("the tool is registered");
+    let schema = tool.output_schema.as_ref().expect("an outputSchema");
+    serde_json::Value::Object(schema.as_ref().clone())
+}
+
+/// The keys `schema` requires that `value` lacks, at any depth.
+fn missing_required(
+    value: &serde_json::Value,
+    schema: &serde_json::Value,
+    root: &serde_json::Value,
+) -> Vec<String> {
+    if let Some(reference) = schema["$ref"].as_str() {
+        let target = root
+            .pointer(reference.trim_start_matches('#'))
+            .expect("a local $ref resolves");
+        return missing_required(value, target, root);
+    }
+    if let Some(branches) = schema["anyOf"].as_array() {
+        // Only `Option<struct>` produces these: the struct, or null.
+        let branches = branches.iter().filter(|b| b["type"] != "null");
+        return branches
+            .filter(|_| !value.is_null())
+            .flat_map(|b| missing_required(value, b, root))
+            .collect();
+    }
+    match value {
+        serde_json::Value::Object(map) => {
+            let required = schema["required"].as_array().into_iter().flatten();
+            let mut missing: Vec<String> = required
+                .filter_map(|key| key.as_str())
+                .filter(|key| !map.contains_key(*key))
+                .map(str::to_string)
+                .collect();
+            for (key, value) in map {
+                missing.extend(
+                    missing_required(value, &schema["properties"][key], root)
+                        .into_iter()
+                        .map(|inner| format!("{key}.{inner}")),
+                );
+            }
+            missing
+        }
+        serde_json::Value::Array(items) => items
+            .iter()
+            .flat_map(|item| missing_required(item, &schema["items"], root))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Deserialize a tool response's `structuredContent` into its declared mirror
 /// type, which carries `deny_unknown_fields`.
 ///
@@ -3138,6 +3189,15 @@ fn assert_conforms<T: serde::de::DeserializeOwned>(result: &CallToolResult, tool
     if let Err(e) = serde_json::from_value::<T>(structured.clone()) {
         panic!("{tool} response does not match its declared outputSchema: {e}\nbody: {structured}");
     }
+    // Serde lets an absent `Option` through, but the client validates against
+    // the published schema, where the key may be `required`.
+    let name = tool.split('/').next().expect("a tool name");
+    let schema = published_output_schema(name);
+    let missing = missing_required(structured, &schema, &schema);
+    assert!(
+        missing.is_empty(),
+        "{tool} leaves out keys its published outputSchema requires: {missing:?}\nbody: {structured}"
+    );
     // The spec asks a structured-output tool to keep serving the serialized
     // JSON in a text block for clients that predate the field. Losing that
     // would silently break every consumer reading the text today.
@@ -3215,6 +3275,98 @@ fn every_tool_publishes_title_annotations_and_output_schema() {
     assert_eq!(by_name("get_results_dalfox").open_world_hint, Some(false));
 }
 
+/// A client may load all of `tools/list` into a model's context, so its size is
+/// a cost every session pays. It was 52.9 KB before the descriptions were
+/// trimmed and 35.2 KB after; a new scan option costs roughly 200 bytes.
+///
+/// If this fails, look for text the schema already carries (defaults, ranges,
+/// enums) or maintainer notes in `///` before raising the budget.
+#[test]
+fn tools_list_stays_within_its_size_budget() {
+    const BUDGET_BYTES: usize = 39_000;
+    let size = serde_json::to_string(&DalfoxMcp::tool_router().list_all())
+        .expect("tools serialize")
+        .len();
+    assert!(
+        size <= BUDGET_BYTES,
+        "tools/list is {size} bytes, over its {BUDGET_BYTES}-byte budget"
+    );
+}
+
+/// Trimming may only touch prose and noise keywords. The two scan-status
+/// schemas have to keep one structure, and a noise keyword must not return
+/// through a new field.
+#[test]
+fn trimming_the_published_schemas_keeps_their_structure() {
+    let without = |schema: &rmcp::model::JsonObject, keywords: &[&str]| {
+        let mut value = serde_json::Value::Object(schema.clone());
+        drop_keywords(&mut value, keywords);
+        value
+    };
+    assert_eq!(
+        without(&scan_submission_schema(), &["description"]),
+        without(&scan_status_schema(), &["description"]),
+        "scan_with_dalfox may drop descriptions, not fields, types or `required`"
+    );
+    for tool in DalfoxMcp::tool_router().list_all() {
+        let output = tool.output_schema.as_ref().expect("an outputSchema");
+        for schema in [&tool.input_schema, output] {
+            assert_eq!(
+                without(schema, NOISE_KEYWORDS),
+                serde_json::Value::Object(schema.as_ref().clone()),
+                "{} publishes a noise keyword",
+                tool.name
+            );
+        }
+        assert_eq!(
+            tool.input_schema.get("additionalProperties"),
+            Some(&serde_json::json!(false)),
+            "{} must keep refusing unknown arguments in its schema",
+            tool.name
+        );
+    }
+
+    // A property may share its name with a keyword; only the keyword goes.
+    let mut value = serde_json::json!({
+        "type": "object",
+        "format": "noise",
+        "properties": {"format": {"type": "integer", "format": "uint"}},
+        "required": ["format"],
+    });
+    drop_keywords(&mut value, NOISE_KEYWORDS);
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "type": "object",
+            "properties": {"format": {"type": "integer"}},
+            "required": ["format"],
+        })
+    );
+}
+
+/// `SHARED_TYPE_DOCS` addresses engine types by path, so a rename there would
+/// silently publish their maintainer-facing rustdoc again.
+#[test]
+fn shared_type_docs_all_reach_the_published_schema() {
+    let schema = serde_json::Value::Object(scan_status_schema().as_ref().clone());
+    for (pointer, text) in SHARED_TYPE_DOCS {
+        let node = schema
+            .pointer(pointer)
+            .unwrap_or_else(|| panic!("{pointer} is not in the scan-status schema any more"));
+        assert_eq!(
+            node.get("description").and_then(|d| d.as_str()),
+            *text,
+            "{pointer}"
+        );
+    }
+    // An intra-doc link is the usual sign of rustdoc not written for a client.
+    let tools = serde_json::to_string(&DalfoxMcp::tool_router().list_all()).expect("serializes");
+    assert!(
+        !tools.contains("[`"),
+        "a published description links to a Rust item: add it to SHARED_TYPE_DOCS or reword it"
+    );
+}
+
 #[test]
 fn server_info_identifies_dalfox_not_the_mcp_runtime() {
     use rmcp::handler::server::ServerHandler;
@@ -3266,6 +3418,29 @@ async fn list_scans_result_conforms_to_its_schema() {
         }))
         .await
         .expect("list_scans_dalfox");
+    assert_conforms::<outputs::ListScansOut>(&result, "list_scans_dalfox");
+}
+
+#[tokio::test]
+async fn a_scan_list_cut_by_size_conforms_to_its_schema() {
+    let mcp = DalfoxMcp::new();
+    for id in ["a", "b"] {
+        let mut job = test_job(JobStatus::Error, None);
+        job.error_message = Some("x".repeat(1_500_000));
+        mcp.lock_jobs().insert(id.to_string(), job);
+    }
+    let result = mcp
+        .list_scans_dalfox(Parameters(ListScansDalfoxParams {
+            status: None,
+            offset: 0,
+            limit: 0,
+        }))
+        .await
+        .expect("list_scans_dalfox");
+    assert_eq!(
+        parse_result_json(&result)["pagination"]["truncated_by_size"],
+        true
+    );
     assert_conforms::<outputs::ListScansOut>(&result, "list_scans_dalfox");
 }
 
@@ -4903,6 +5078,213 @@ async fn cancelling_the_call_stops_the_scan_it_started() {
         status, "cancelled",
         "a withdrawn wait=true call must stop its scan, not leave it running"
     );
+}
+
+// The `wait=true` tests below run on a paused clock, which only moves once the
+// runtime is idle, and never while a `spawn_blocking` task is alive. Elapsed
+// time is therefore exact: zero means "woken", anything else is a timer.
+
+/// A running job named `scan`, with the lease its worker would hold.
+fn waited_job(mcp: &DalfoxMcp) -> crate::job::WorkerLease {
+    let mut job = test_job(JobStatus::Running, None);
+    let lease = job.issue_worker_lease();
+    mcp.lock_jobs().insert("scan".to_string(), job);
+    lease
+}
+
+/// Wait on `scan`, returning the body and how long the wait took.
+async fn wait_on_scan(mcp: &DalfoxMcp, budget_sec: u64) -> (serde_json::Value, Duration) {
+    let started = tokio::time::Instant::now();
+    let result = mcp
+        .wait_for_scan("scan", "http://t/", budget_sec)
+        .await
+        .expect("the wait returns a result");
+    (parse_result_json(&result), started.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_call_returns_the_moment_its_scan_finishes() {
+    // The whole path, on the runtimes it really uses: the scan runs on its own
+    // one, and has to wake a waiter that lives on this one.
+    let mcp = DalfoxMcp::new();
+    let started = tokio::time::Instant::now();
+    let result = mcp
+        .scan_with_dalfox(Parameters(ScanWithDalfoxParams {
+            wait: true,
+            wait_timeout_sec: 60,
+            ..default_scan_params("http://127.0.0.1:1/?q=a")
+        }))
+        .await
+        .expect("wait mode returns a tool result");
+    let body = parse_result_json(&result);
+    assert_eq!(body["status"], "error", "{body}");
+    assert_eq!(body["settled"], true, "{body}");
+    assert_eq!(started.elapsed(), Duration::ZERO, "no timer was waited out");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_call_wakes_for_every_outcome() {
+    for outcome in ["done", "error", "cancelled"] {
+        let mcp = DalfoxMcp::new();
+        let lease = waited_job(&mcp);
+        let ((body, waited), ()) = tokio::join!(wait_on_scan(&mcp, 300), async {
+            sleep(Duration::from_millis(130)).await;
+            {
+                let mut jobs = mcp.lock_jobs();
+                let job = jobs.get_mut("scan").expect("job");
+                match outcome {
+                    "done" => {
+                        finished_run().settle(job, Arc::default(), 0, true);
+                    }
+                    "error" => assert!(job.fail("boom".to_string())),
+                    _ => assert!(job.cancel()),
+                }
+            }
+            sleep(Duration::from_millis(20)).await;
+            drop(lease);
+        });
+        assert_eq!(body["status"], outcome);
+        assert_eq!(body["settled"], true, "{body}");
+        assert_eq!(waited, Duration::from_millis(150), "{outcome}");
+    }
+}
+
+/// A scan that ran to completion and found nothing.
+fn finished_run() -> crate::job::runner::ScanRun {
+    crate::job::runner::ScanRun {
+        results: Default::default(),
+        reachability_failed: false,
+        timed_out: false,
+        was_cancelled: false,
+        panicked: false,
+        worker_panics: 0,
+        session_lost: None,
+        findings_capped: false,
+        warnings: Vec::new(),
+        min_confidence: None,
+        tier_model: None,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scan_finishing_as_the_wait_begins_is_not_missed() {
+    // Another thread finishes the job while the waiter is between reading it
+    // and awaiting the change. A missed wake-up falls through to the poll
+    // timer, which shows up as elapsed time.
+    let started = tokio::time::Instant::now();
+    for _ in 0..500 {
+        let mcp = DalfoxMcp::new();
+        let lease = waited_job(&mcp);
+        let worker = {
+            let mcp = mcp.clone();
+            tokio::task::spawn_blocking(move || {
+                mcp.lock_jobs().get_mut("scan").expect("job").cancel();
+                drop(lease);
+            })
+        };
+        let (body, _) = wait_on_scan(&mcp, 300).await;
+        assert_eq!(body["settled"], true);
+        worker.await.expect("worker");
+    }
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_that_keeps_its_lease_holds_the_response_only_for_the_grace() {
+    let finish_at = |mcp: DalfoxMcp, ms: u64| async move {
+        sleep(Duration::from_millis(ms)).await;
+        mcp.lock_jobs().get_mut("scan").expect("job").cancel();
+    };
+
+    let mcp = DalfoxMcp::new();
+    let _lease = waited_job(&mcp);
+    let ((body, waited), ()) = tokio::join!(wait_on_scan(&mcp, 300), finish_at(mcp.clone(), 100));
+    assert_eq!(body["status"], "cancelled");
+    assert_eq!(body["settled"], false);
+    assert_eq!(waited, Duration::from_millis(100) + SETTLE_GRACE);
+
+    // The wait budget still wins when it ends inside the grace, and a scan
+    // that did finish is not reported as timed out.
+    let mcp = DalfoxMcp::new();
+    let _lease = waited_job(&mcp);
+    let ((body, waited), ()) = tokio::join!(wait_on_scan(&mcp, 1), finish_at(mcp.clone(), 900));
+    assert_eq!(body["status"], "cancelled");
+    assert!(body.get("wait_timed_out").is_none(), "{body}");
+    assert_eq!(waited, Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_expired_wait_budget_leaves_the_scan_running() {
+    let mcp = DalfoxMcp::new();
+    let _lease = waited_job(&mcp);
+    let (body, waited) = wait_on_scan(&mcp, 3).await;
+    assert_eq!(waited, Duration::from_secs(3));
+    assert_eq!(body["status"], "running");
+    assert_eq!(body["wait_timed_out"], true);
+    assert_eq!(body["wait_timeout_sec"], 3);
+    let jobs = mcp.lock_jobs();
+    assert!(
+        !jobs["scan"]
+            .cancelled
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_removed_under_a_waiter_ends_the_wait() {
+    let mcp = DalfoxMcp::new();
+    let _lease = waited_job(&mcp);
+    let started = tokio::time::Instant::now();
+    let (result, ()) = tokio::join!(mcp.wait_for_scan("scan", "http://t/", 300), async {
+        sleep(Duration::from_millis(100)).await;
+        mcp.lock_jobs().remove("scan");
+    });
+    assert!(result.is_err(), "there is no scan left to report");
+    assert!(started.elapsed() <= Duration::from_secs(2), "one poll");
+}
+
+#[tokio::test(start_paused = true)]
+async fn neither_stalled_progress_nor_the_grace_delays_a_waiting_call() {
+    use rmcp::model::{ProgressToken, RequestId, RequestMetaObject};
+
+    // A client that never drains its progress notifications.
+    let sink = Box::pin(futures::sink::unfold((), |(), _| {
+        std::future::pending::<std::io::Result<()>>()
+    }));
+    let running =
+        rmcp::service::serve_directly(DalfoxMcp::new(), (sink, futures::stream::pending()), None);
+    let context = || {
+        let mut context =
+            rmcp::service::RequestContext::new(RequestId::Number(1), running.peer().clone());
+        context.meta = RequestMetaObject::with_progress_token(ProgressToken(RequestId::Number(2)));
+        context
+    };
+    let cancel_scan = |mcp: &DalfoxMcp| {
+        mcp.lock_jobs().get_mut("scan").expect("job").cancel();
+    };
+
+    // The scan finishes while the first notification is stuck.
+    let mcp = DalfoxMcp::new();
+    let lease = waited_job(&mcp);
+    let ctx = context();
+    let ((_, waited), ()) = tokio::join!(call_scope::bind(&ctx, wait_on_scan(&mcp, 300)), async {
+        sleep(Duration::from_millis(10)).await;
+        cancel_scan(&mcp);
+        drop(lease);
+    });
+    assert_eq!(waited, Duration::from_millis(10));
+
+    // The client withdraws while a finished scan is held for its worker.
+    let mcp = DalfoxMcp::new();
+    let _lease = waited_job(&mcp);
+    let ctx = context();
+    let ((_, waited), ()) = tokio::join!(call_scope::bind(&ctx, wait_on_scan(&mcp, 300)), async {
+        sleep(Duration::from_millis(10)).await;
+        cancel_scan(&mcp);
+        sleep(Duration::from_millis(10)).await;
+        ctx.ct.cancel();
+    });
+    assert_eq!(waited, Duration::from_millis(20));
 }
 
 #[tokio::test]

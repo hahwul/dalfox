@@ -25,7 +25,8 @@ Terminal jobs auto-purge after 1 hour.
   `structuredContent` object conforming to it. The same JSON is still in the text
   content block, so text-parsing clients keep working — but if your client surfaces
   `structuredContent`, read that: it is already a parsed object and it is the thing the
-  schema validates.
+  schema validates. `scan_with_dalfox` and `get_results_dalfox` publish the same schema;
+  only the `get_results_dalfox` copy describes each field.
 - **Behaviour hints.** `scan_with_dalfox` and `preflight_dalfox` set `openWorldHint`
   and `destructiveHint` to `true` and `readOnlyHint` to `false`. Both can send a
   `POST` with caller-supplied data and change state on the target.

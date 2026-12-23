@@ -17,6 +17,7 @@ const DISTINCT_TIMEOUT_A: u64 = 60_002;
 const DISTINCT_TIMEOUT_B: u64 = 60_003;
 const INSECURE_TIMEOUT: u64 = 60_004;
 const PROXY_FLOOD_TIMEOUT: u64 = 60_005;
+const PRIVATE_TIMEOUT: u64 = 60_006;
 
 /// Count cached Clients whose key carries `timeout`. Scoping by a
 /// per-test-unique timeout isolates the measurement from any other test
@@ -79,6 +80,46 @@ fn test_client_cache_separates_on_insecure() {
         2,
         "secure and insecure clients must not share a cache entry"
     );
+}
+
+/// Every task on a runtime with private clients uses them, including the ones a
+/// task-local would miss; a runtime without them uses the process-wide cache.
+#[test]
+fn test_private_clients_cover_every_task_of_their_runtime() {
+    let build = || {
+        let mut t = parse_target("http://example.com").unwrap();
+        t.timeout = PRIVATE_TIMEOUT;
+        t.build_client().unwrap();
+    };
+    let everywhere = async || {
+        build();
+        tokio::spawn(async move { build() }).await.unwrap();
+        tokio::task::spawn_blocking(build).await.unwrap();
+    };
+
+    let job = tokio::runtime::Runtime::new().unwrap();
+    let private = PrivateClients::register(job.handle());
+    job.block_on(everywhere());
+    assert_eq!(cache_entries_with_timeout(PRIVATE_TIMEOUT), 0);
+    assert_eq!(private.clients.lock().unwrap().len(), 1);
+
+    let plain = tokio::runtime::Runtime::new().unwrap();
+    plain.block_on(everywhere());
+    assert_eq!(cache_entries_with_timeout(PRIVATE_TIMEOUT), 1);
+    assert_eq!(private.clients.lock().unwrap().len(), 1);
+}
+
+/// Tokio may hand a finished runtime's id to a new one before the old set is
+/// released; that release must not take the new runtime's set with it.
+#[test]
+fn test_private_clients_survive_a_reused_runtime_id() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let old = PrivateClients::register(rt.handle());
+    let new = PrivateClients::register(rt.handle());
+    drop(old);
+    assert!(has_private_clients(rt.handle().id()));
+    drop(new);
+    assert!(!has_private_clients(rt.handle().id()));
 }
 
 /// Scanner default: a freshly parsed target trusts invalid certs unless

@@ -529,6 +529,8 @@ Every tool publishes an `outputSchema` in `tools/list` and answers `tools/call` 
 `structuredContent` object that conforms to it, so a client can validate and destructure
 a response instead of parsing a string. The same JSON is still served in the usual text
 content block, so nothing that reads the text today has to change.
+`scan_with_dalfox` and `get_results_dalfox` publish the same schema, but only the one on
+`get_results_dalfox` describes each field; the other is kept short because clients load both.
 
 Each tool also carries a display `title` and the standard behaviour hints, which is what
 lets a client decide on its own which calls are safe to make without asking:

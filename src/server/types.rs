@@ -96,6 +96,8 @@ pub(crate) struct AppState {
     pub(crate) jobs: Arc<Mutex<HashMap<String, Job>>>,
     // optional log file path (plain logs only; no ANSI color codes)
     pub(crate) log_file: Option<String>,
+    /// Keeps `log_file` open between lines.
+    pub(crate) log_handle: LogHandle,
     // raw allowed origins as provided (after split)
     pub(crate) allowed_origins: Option<Vec<String>>,
     // compiled regex patterns derived from allowed_origins entries starting with "regex:" or with wildcard '*'

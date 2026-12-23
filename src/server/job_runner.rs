@@ -3,11 +3,12 @@
 //! hosts `hydrate_preflight_target`, shared with the preflight handler.
 
 use super::*;
+use crate::job::runtime::JobRuntime;
 use crate::job::spec::ScanRequestSpec;
 
 /// Spawn `run_scan_job` on the blocking pool with full panic / runtime-build
 /// isolation. Without this wrapper, a panic inside the spawned task — or a
-/// failure to build the inner current-thread runtime — silently drops the
+/// failure to build the inner [`JobRuntime`] — silently drops the
 /// `JoinHandle` and leaves the job pinned in `Queued`/`Running` forever.
 /// `purge_expired_jobs` only collects terminal jobs, so the orphan also
 /// leaks the job slot indefinitely.
@@ -28,10 +29,7 @@ pub(crate) fn spawn_scan_task(
     tokio::task::spawn_blocking(move || {
         // Held for the whole task; dropping it releases the job to retention.
         let _lease = lease;
-        let rt = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
+        let rt = match JobRuntime::for_scan() {
             Ok(r) => r,
             Err(e) => {
                 let msg = format!("scan runtime build failed: {}", e);
@@ -79,10 +77,7 @@ pub(crate) fn spawn_scan_task(
 /// the terminal webhook; if even that fails, the job is unrecoverable from
 /// this thread.
 fn fail_job_via_fresh_runtime(state: &AppState, job_id: &str, url: &str, msg: String) {
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
+    let Ok(rt) = JobRuntime::new() else {
         log(
             state,
             "ERR",
@@ -130,10 +125,15 @@ pub(crate) async fn mark_job_error(
 ) {
     let reason = msg.clone();
     let (transitioned, progress) = match state.jobs.lock().await.get_mut(job_id) {
-        Some(job) => (
-            job.fail(msg).then(|| job.callback_url.clone()),
-            Some(job.progress.clone()),
-        ),
+        Some(job) => {
+            let progress = job.progress.clone();
+            // As in `ScanRun::settle`: a worker still mid-poll may push again.
+            job.progress.live_results = Arc::default();
+            (
+                job.fail(msg).then(|| job.callback_url.clone()),
+                Some(progress),
+            )
+        }
         None => (None, None),
     };
     // Every error exit comes through here, a worker panic included, and none

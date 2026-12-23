@@ -526,6 +526,86 @@ fn cancelled_job_with_a_live_worker_is_not_evictable() {
     assert!(job.is_evictable());
 }
 
+/// Whether `act` completes a `lifecycle` future that was created before it and
+/// first polled after it — a waiter caught between its read and its await.
+fn notifies(job: &mut Job, act: impl FnOnce(&mut Job)) -> bool {
+    use futures::FutureExt;
+    let lifecycle = job.lifecycle.clone();
+    let changed = lifecycle.notified();
+    act(job);
+    changed.now_or_never().is_some()
+}
+
+#[test]
+fn every_terminal_transition_notifies_a_waiter_that_has_not_awaited_yet() {
+    let queued = || Job::new_queued("http://a".to_string());
+    let run = runner::ScanRun {
+        results: Default::default(),
+        reachability_failed: false,
+        timed_out: false,
+        was_cancelled: false,
+        panicked: false,
+        worker_panics: 0,
+        session_lost: None,
+        findings_capped: false,
+        warnings: Vec::new(),
+        min_confidence: None,
+        tier_model: None,
+    };
+
+    assert!(notifies(&mut queued(), |job| {
+        run.settle(job, Arc::default(), 0, false);
+    }));
+    assert!(notifies(&mut queued(), |job| {
+        job.fail("boom".to_string());
+    }));
+    assert!(notifies(&mut queued(), |job| {
+        job.cancel();
+    }));
+    // Starting is not an outcome: nobody waiting for one should wake for it.
+    assert!(!notifies(&mut queued(), |job| {
+        job.start();
+    }));
+}
+
+#[test]
+fn a_waiter_woken_by_the_lease_sees_the_job_settled() {
+    use std::task::{Context, Wake, Waker};
+
+    // Reads the job from inside the wake, the earliest a waiter could.
+    struct ReadsOnWake {
+        job: Job,
+        settled: OnceLock<bool>,
+    }
+    impl Wake for ReadsOnWake {
+        fn wake(self: Arc<Self>) {
+            let _ = self.settled.set(self.job.is_settled());
+        }
+    }
+
+    let mut job = Job::new_queued("http://a".to_string());
+    let lease = job.issue_worker_lease();
+    let second = lease.clone();
+    job.cancel();
+    let waiter = Arc::new(ReadsOnWake {
+        job: job.clone(),
+        settled: OnceLock::new(),
+    });
+    let waker = Waker::from(waiter.clone());
+    let mut changed = std::pin::pin!(job.lifecycle.notified());
+    assert!(
+        changed
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+
+    drop(lease);
+    assert_eq!(waiter.settled.get(), None, "one holder is still running");
+    drop(second);
+    assert_eq!(waiter.settled.get(), Some(&true));
+}
+
 #[test]
 fn enforce_retention_cap_never_evicts_a_draining_job() {
     let mut jobs: HashMap<String, Job> = HashMap::new();
@@ -2210,6 +2290,33 @@ fn settle_note_fills_empty_message_and_appends_only_when_asked() {
     }
 }
 
+/// On a multi-threaded runtime an aborted worker can push once more after the
+/// job settled. That raw finding must not stay on the job record.
+#[tokio::test]
+async fn settle_detaches_the_raw_findings_from_the_job_record() {
+    let mut job = Job::new_queued("http://t/".into());
+    let live = job.progress.live_results.clone();
+    let run = runner::ScanRun {
+        results: live.clone(),
+        reachability_failed: false,
+        timed_out: true,
+        was_cancelled: true,
+        panicked: false,
+        worker_panics: 0,
+        session_lost: None,
+        findings_capped: false,
+        warnings: Vec::new(),
+        min_confidence: None,
+        tier_model: None,
+    };
+    run.settle(&mut job, Arc::new(Vec::new()), 5, false);
+    live.lock().await.push(
+        crate::scanning::result::Result::builder(crate::scanning::result::FindingType::Reflected)
+            .build(),
+    );
+    assert!(job.progress.live_results.lock().await.is_empty());
+}
+
 /// A session found dead before a cancel / `scan_timeout` keeps the
 /// `cancelled` status but must not vanish: it was the reason nothing reflected.
 #[test]
@@ -2601,7 +2708,7 @@ async fn cancel_stops_blind_injection_mid_pass() {
 /// #1664: a cancel during the pre-scan phases (preflight GET, discovery,
 /// mining) used to wait out every in-flight and queued probe — nothing there
 /// polled the flag, and with `scan_timeout = 0` the budget is a plain `.await`.
-/// Runs the job on its own current-thread runtime, like `spawn_scan_task`, so
+/// Runs the job on its own runtime, like `spawn_scan_task`, so
 /// "the runner returned" is "the worker lease dropped", and dropping that
 /// runtime is what kills the probes discovery had already spawned.
 #[test]
