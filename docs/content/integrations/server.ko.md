@@ -17,10 +17,10 @@ dalfox server
 자주 쓰는 옵션:
 
 ```bash
+export DALFOX_API_KEY="$(openssl rand -hex 16)"
 dalfox server \
   --port 6664 \
   --host 0.0.0.0 \
-  --api-key "8f2b1c6d4a9e7053b8c1f4d2e6a09b73" \
   --log-file /var/log/dalfox.log
 ```
 
@@ -35,7 +35,7 @@ dalfox server \
 `--api-key`를 설정했거나 `DALFOX_API_KEY`를 export 했다면, 모든 요청에 다음이 들어가야 합니다:
 
 ```
-X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73
+X-API-KEY: <key>
 ```
 
 표준 헤더만 쓰는 클라이언트나 게이트웨이를 위해 `Authorization: Bearer <key>`로도 같은
@@ -164,7 +164,7 @@ JSONP는 `<script src>` 로드로 전달되는데, 스크립트 로드에는 검
 
 ```bash
 curl -X POST http://127.0.0.1:6664/scan \
-  -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" \
+  -H "X-API-KEY: $DALFOX_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "target": "https://target.app?q=test",
@@ -204,7 +204,7 @@ curl -X POST http://127.0.0.1:6664/scan \
 ### 상태 폴링
 
 ```bash
-curl -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" http://127.0.0.1:6664/scan/9f2c…
+curl -H "X-API-KEY: $DALFOX_API_KEY" http://127.0.0.1:6664/scan/9f2c…
 ```
 
 응답 (실행 중):
@@ -264,7 +264,7 @@ curl -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" http://127.0.0.1:6664/scan
 ### 스캔 목록 조회
 
 ```bash
-curl -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" 'http://127.0.0.1:6664/scans?status=running'
+curl -H "X-API-KEY: $DALFOX_API_KEY" 'http://127.0.0.1:6664/scans?status=running'
 ```
 
 `status`는 `queued`, `running`, `done`, `error`, `cancelled` 중 하나이며 대소문자는
@@ -305,7 +305,7 @@ curl -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" 'http://127.0.0.1:6664/sca
 ### 스캔 취소
 
 ```bash
-curl -X DELETE -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" http://127.0.0.1:6664/scan/9f2c…
+curl -X DELETE -H "X-API-KEY: $DALFOX_API_KEY" http://127.0.0.1:6664/scan/9f2c…
 ```
 
 응답 데이터는 `{scan_id, target, cancelled, previous_status}`입니다. `cancelled`는
@@ -324,7 +324,7 @@ curl -X DELETE -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" http://127.0.0.1
 
 ```bash
 curl -X POST http://127.0.0.1:6664/preflight \
-  -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" \
+  -H "X-API-KEY: $DALFOX_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"target":"https://target.app"}'
 ```
@@ -656,8 +656,11 @@ Description=Dalfox scanner service
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/dalfox server --port 6664 --host 127.0.0.1 --log-file /var/log/dalfox.log
-Environment=DALFOX_API_KEY=8f2b1c6d4a9e7053b8c1f4d2e6a09b73
+ExecStart=/usr/local/bin/dalfox server --port 6664 --host 127.0.0.1 --log-file /var/log/dalfox/dalfox.log
+EnvironmentFile=/etc/dalfox/server.env
+LogsDirectory=dalfox
+LogsDirectoryMode=0700
+NoNewPrivileges=true
 Restart=on-failure
 User=dalfox
 
@@ -665,7 +668,12 @@ User=dalfox
 WantedBy=multi-user.target
 ```
 
+API 키는 유닛 파일이 아니라 root만 읽을 수 있는 파일에 둡니다. 유닛의 `Environment=` 값은 `systemctl show`로 모든 로컬 사용자에게 보입니다.
+
 ```bash
+sudo useradd --system --shell /usr/sbin/nologin dalfox
+sudo install -d -m 0700 /etc/dalfox
+printf 'DALFOX_API_KEY=%s\n' "$(openssl rand -hex 16)" | sudo install -m 0600 /dev/stdin /etc/dalfox/server.env
 sudo systemctl enable --now dalfox
 ```
 
