@@ -3021,7 +3021,7 @@ pub(crate) async fn capture_sxss_baseline(
         let method = args.sxss_method.parse().unwrap_or(reqwest::Method::GET);
         let request = crate::utils::build_request(client, target, method, url, None);
         crate::record_outbound_request().await;
-        if let Ok(resp) = session::send(target, cookie_jar(param), request, None).await
+        if let Ok(resp) = session::send_aside(target, cookie_jar(param), request, None).await
             && let Ok(text) = crate::utils::http::read_body_counted(resp).await
         {
             bodies.push(text);
@@ -3130,7 +3130,7 @@ pub(crate) async fn sxss_store_probe(
                 let request =
                     crate::utils::build_request(client, target, method, url.clone(), None);
                 crate::record_outbound_request().await;
-                if let Ok(resp) = session::send(target, cookie_jar(param), request, None).await
+                if let Ok(resp) = session::send_aside(target, cookie_jar(param), request, None).await
                     // A download never renders: not a stored sink.
                     && !crate::utils::http::is_attachment(resp.headers())
                     && let Ok(text) = crate::utils::http::read_body_counted(resp).await
@@ -3359,7 +3359,8 @@ async fn fetch_injection_response(
                 crate::record_outbound_request().await;
                 // Counts a transport failure itself: a retrieval URL that never
                 // answers means the stored payload was never actually checked.
-                let sent = session::send(target, cookie_jar(param), check_request, None).await;
+                let sent =
+                    session::send_aside(target, cookie_jar(param), check_request, None).await;
                 let Ok(resp) = sent else {
                     continue;
                 };

@@ -10,16 +10,20 @@
 
 use crate::target_parser::Target;
 use crate::target_parser::session::{self, CookieJar, is_refusal, send};
-use reqwest::header::{HeaderName, HeaderValue};
+use reqwest::header::HeaderName;
 use reqwest::{Client, RequestBuilder, Response};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::{OnceCell, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use url::Url;
 
-/// Longest token taken over from a page. The page decides how long it is, and every
-/// payload sends it. Room for a sizeable `__VIEWSTATE`.
+/// Longest tokens taken over from a page, together. The page decides how long they
+/// are, and every payload sends them. Room for a sizeable `__VIEWSTATE`.
 const MAX_TOKEN_BYTES: usize = 256 * 1024;
+
+/// Most tokens renewed per form. The page decides how many fields look like one.
+const MAX_TOKENS: usize = 32;
 
 #[derive(Debug)]
 pub struct FormContext {
@@ -35,23 +39,18 @@ pub struct FormContext {
     /// one: a server with session files (PHP's default) handles one request per
     /// session at a time, so cookies would make a parallel scan a serial one.
     pub(crate) cookies: Option<CookieJar>,
-    /// Set once `page` was loaded in that session.
+    /// Set once `page` was loaded in that session, so that `tokens` belong to it.
     loaded: OnceCell<()>,
     /// Held alone from reading a token to submitting it. A newer token may void
     /// the older one, so nothing else may load the page in between.
     visit: Arc<RwLock<()>>,
-    /// Every submission is made through one parameter, so what the server did
-    /// with the token of one tells about the next.
-    learns: bool,
-    /// A submission was made with the tokens as they are now.
-    submitted: AtomicBool,
-    /// The tokens are good for further submissions.
+    /// A token is good for further submissions, see [`Self::see_if_token_lasts`].
     reusable: AtomicBool,
-    /// A submission was seen to use up a token. One that is still there after the
-    /// next was then only not looked at: the payload failed some other check.
-    rotates: AtomicBool,
-    /// [`MASKED_TOKENS`] holds here.
-    masks: AtomicBool,
+    /// A submission with a used token was refused, which may have been for the
+    /// payload. If the server takes the next one, tokens are reused again.
+    unsure: AtomicBool,
+    /// The server took a used token, so tokens do last.
+    proved: AtomicBool,
     /// This server refuses for other reasons than the token.
     refuses_anyway: AtomicBool,
 }
@@ -79,6 +78,10 @@ const MASKED_TOKENS: [&str; 5] = [
     "gorilla.csrf.Token",
     "_csrf",
 ];
+
+fn is_masked(token: &str) -> bool {
+    MASKED_TOKENS.contains(&token)
+}
 
 /// Whether a field name is one frameworks give their anti-CSRF token.
 fn is_token_name(name: &str) -> bool {
@@ -184,46 +187,45 @@ impl FormContext {
             cookies: Some(CookieJar::default()),
             loaded: OnceCell::new(),
             visit: target.session.visit(target),
-            learns: true,
-            submitted: AtomicBool::new(false),
             reusable: AtomicBool::new(false),
-            rotates: AtomicBool::new(false),
-            masks: AtomicBool::new(true),
+            unsure: AtomicBool::new(false),
+            proved: AtomicBool::new(false),
             refuses_anyway: AtomicBool::new(false),
         }
     }
 
-    /// A form found on the target's page. `tokens` names its fields for which
-    /// [`is_token_field`] holds. `stateful` says the scan looks for what a
+    /// A form found on the target's page. The flag of a field says whether
+    /// [`is_token_field`] holds for it. `stateful` says the scan looks for what a
     /// submission leaves in the session, and not only at the answer to it.
     pub(crate) fn discovered(
         target: &Target,
         action: Url,
-        fields: impl IntoIterator<Item = (String, String)>,
-        tokens: Vec<String>,
+        fields: impl IntoIterator<Item = (String, String, bool)>,
         stateful: bool,
     ) -> Self {
-        let fields: Arc<[_]> = fields.into_iter().collect();
-        let tokens: Vec<_> = fields
-            .iter()
-            .filter(|(name, _)| tokens.contains(name))
-            .cloned()
-            .collect();
+        let mut tokens = Vec::new();
+        let mut plain = Vec::new();
+        for (name, value, is_token) in fields {
+            if is_token {
+                tokens.push((name.clone(), value.clone()));
+            }
+            plain.push((name, value));
+        }
+        tokens.sort_by_key(|(name, _)| !is_token_name(name));
+        tokens.truncate(MAX_TOKENS);
+        let fields = plain.into();
         let needs_session = stateful || !tokens.is_empty();
         let mut form = Self::new(target, target.url.clone(), action, fields, tokens);
         if !needs_session {
             form.cookies = None;
         }
-        // Discovery goes through all fields. The one that fails validation
-        // leaves a token unspent that the next one spends.
-        form.learns = false;
         form
     }
 
     /// Continue the session the page was served in, instead of loading it again.
-    pub(crate) fn join_session<'a>(&self, set_cookies: impl IntoIterator<Item = &'a HeaderValue>) {
+    pub(crate) fn join_session(&self, visitor: &CookieJar) {
         if let Some(cookies) = &self.cookies {
-            cookies.absorb(&self.page, &self.page, set_cookies);
+            cookies.take_over(visitor);
             let _ = self.loaded.set(());
         }
     }
@@ -238,7 +240,9 @@ impl FormContext {
             self.fields.clone(),
             self.tokens().clone(),
         );
-        form.masks = AtomicBool::new(self.masks.load(Relaxed));
+        let lasts = self.reusable.load(Relaxed) || self.unsure.load(Relaxed);
+        form.reusable = AtomicBool::new(lasts);
+        form.proved = AtomicBool::new(self.proved.load(Relaxed));
         if self.cookies.is_none() {
             form.cookies = None;
         }
@@ -282,7 +286,11 @@ impl FormContext {
         let client = target.build_client_or_default();
         for page in pages {
             form.page = page;
-            let Some(html) = form.load_page(&client, target).await else {
+            let html = {
+                let _aside = target.session.stand_aside(target).await;
+                form.load_page(&client, target).await
+            };
+            let Some(html) = html else {
                 continue;
             };
             let forms = rendered_post_forms(&html, &form.page);
@@ -290,6 +298,7 @@ impl FormContext {
                 // The rest only sounds like one (`token_type`).
                 form.tokens()
                     .retain(|(name, _)| rendered.hidden(name).is_some());
+                form.try_token(&client, target, data).await;
                 return Some(Arc::new(form));
             }
         }
@@ -300,10 +309,21 @@ impl FormContext {
         self.tokens.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// `body`, urlencoded or a captured multipart one, with the tokens as they are
-    /// now and everything else byte for byte.
+    /// `body` with the tokens as they are now. It is a JSON object that Dalfox
+    /// wrote, or one that is urlencoded or captured multipart, of which everything
+    /// else stays byte for byte.
     pub(crate) fn with_tokens(&self, body: &str) -> String {
         let tokens = self.tokens();
+        if body.starts_with('{')
+            && let Ok(serde_json::Value::Object(mut object)) = serde_json::from_str(body)
+        {
+            for (name, value) in &*tokens {
+                if let Some(field) = object.get_mut(name) {
+                    *field = value.as_str().into();
+                }
+            }
+            return serde_json::Value::Object(object).to_string();
+        }
         if crate::target_parser::raw_multipart_parts(body).is_some() {
             let mut raw = body.to_string();
             for (name, value) in &*tokens {
@@ -327,8 +347,18 @@ impl FormContext {
         self.tokens().iter().any(|(token, _)| token == name)
     }
 
-    /// Note how the server took a harmless submission.
-    pub(crate) fn record_answer(&self, target: &Target, status: u16, text: &str) {
+    /// Whether a submission with a payload in `param` still carries a token. The
+    /// payload may itself be in a field that only looks like one.
+    pub(crate) fn has_token_beside(&self, param: &str) -> bool {
+        self.tokens().iter().any(|(token, _)| token != param)
+    }
+
+    /// Note how the server took a harmless submission with the marker in `param`.
+    pub(crate) fn record_answer(&self, target: &Target, param: &str, status: u16, text: &str) {
+        // That one had no valid token, so it says nothing.
+        if self.is_token(param) && is_token_name(param) {
+            return;
+        }
         let names = self.fields.iter().map(|(name, _)| name.as_str());
         let session = &target.session;
         session.record_submission(&self.action, names, status, text);
@@ -357,31 +387,80 @@ impl FormContext {
         retry: Option<(u32, u64)>,
         build: impl Fn() -> RequestBuilder,
     ) -> Result<Response, reqwest::Error> {
-        let turn = self.turn(client, target, param).await;
-        let answer = self.send(target, build(), retry).await?;
-        if !turn.reuses_token
-            || !is_refusal(answer.status().as_u16())
-            || self.refuses_anyway.load(Relaxed)
-            || target.session.is_cancelled()
-        {
+        let (turn, answer) = self.attempt(client, target, param, retry, &build).await?;
+        if !is_refusal(answer.status().as_u16()) {
+            if turn.reuses_token {
+                self.proved.store(true, Relaxed);
+            } else if self.unsure.swap(false, Relaxed) {
+                self.reusable.store(true, Relaxed);
+            }
             return Ok(answer);
         }
-        // Did the token go bad, say with a session the last payload ended?
-        drop(turn);
+        if !turn.reuses_token {
+            return Ok(answer);
+        }
+        // Was it the payload, or did the token go bad, say with a session that the
+        // last payload ended? Either way the next submission gets a new token.
         self.reusable.store(false, Relaxed);
+        self.unsure.store(true, Relaxed);
+        if self.refuses_anyway.load(Relaxed) || target.session.is_cancelled() {
+            return Ok(answer);
+        }
+        drop(turn);
         Box::pin(async {
-            let _turn = self.turn(client, target, param).await;
             session::count(retry).await;
-            let answer = self.send(target, build(), retry).await?;
-            if is_refusal(answer.status().as_u16()) {
-                self.refuses_anyway.store(true, Relaxed);
+            let (turn, answer) = self.attempt(client, target, param, retry, &build).await?;
+            // A block rule, but only if used tokens are known to be fine here.
+            // Until then a single-use token may be all there is to it.
+            let proved = self.proved.load(Relaxed);
+            if turn.reuses_token {
+            } else if is_refusal(answer.status().as_u16()) {
+                self.refuses_anyway.store(proved, Relaxed);
             } else {
-                self.masks.store(false, Relaxed);
-                self.reusable.store(false, Relaxed);
+                self.unsure.store(false, Relaxed);
+                self.reusable.store(proved, Relaxed);
             }
             Ok(answer)
         })
         .await
+    }
+
+    /// One submission, repeated as `retry` allows when the server is busy or does
+    /// not answer.
+    async fn attempt(
+        &self,
+        client: &Client,
+        target: &Target,
+        param: &str,
+        retry: Option<(u32, u64)>,
+        build: &impl Fn() -> RequestBuilder,
+    ) -> Result<(Turn, Response), reqwest::Error> {
+        let (retries, delay) = retry.unwrap_or_default();
+        let mut done = 0;
+        loop {
+            let turn = self.turn(client, target, param).await;
+            // The failed one may have used up its token, so each repeat needs
+            // another. That cannot be left to `send`.
+            let once = done < retries && !turn.reuses_token && self.has_token_beside(param);
+            let left = if once { 0 } else { retries - done };
+            let answer = self
+                .send(target, build(), retry.map(|_| (left, delay)))
+                .await;
+            let wait = once
+                .then(|| crate::utils::http::transient_backoff(&answer, done, retries, delay))
+                .flatten()
+                .filter(|_| !target.session.is_cancelled());
+            let Some(wait) = wait else {
+                return Ok((turn, answer?));
+            };
+            if answer.is_err() {
+                crate::untick_request_failure();
+            }
+            drop(turn);
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            done += 1;
+            session::count(retry).await;
+        }
     }
 
     async fn send(
@@ -406,19 +485,23 @@ impl FormContext {
             reuses_token,
             _guard: Some(Guard::Shared(self.visit.clone().read_owned().await)),
         };
-        if self.tokens().is_empty() {
+        if !self.has_token_beside(param) {
             let turn = shared(false).await;
             if self.cookies.is_some() {
                 // A failed load leaves the cell empty for the next one to retry.
                 let load = async || match Box::pin(self.load_page(client, target)).await {
-                    Some(_) => Ok(()),
+                    Some(html) => {
+                        self.adopt(&html);
+                        Ok(())
+                    }
                     None => Err(()),
                 };
                 let _ = self.loaded.get_or_try_init(load).await;
             }
             return turn;
         }
-        if self.reusable.load(Relaxed) {
+        let reusable = || self.reusable.load(Relaxed) && self.loaded.initialized();
+        if reusable() {
             return shared(true).await;
         }
         let guard = self.visit.clone().write_owned().await;
@@ -429,13 +512,13 @@ impl FormContext {
                 _guard: None,
             };
         }
-        // A payload in the token field itself replaces the token.
-        if !self.is_token(param) {
-            if self.reusable.load(Relaxed) {
-                drop(guard);
-                return shared(true).await;
-            }
-            Box::pin(self.renew(client, target)).await;
+        if reusable() {
+            drop(guard);
+            return shared(true).await;
+        }
+        if let Some(html) = Box::pin(self.load_page(client, target)).await {
+            self.adopt(&html);
+            let _ = self.loaded.set(());
         }
         Turn {
             reuses_token: false,
@@ -443,23 +526,42 @@ impl FormContext {
         }
     }
 
-    /// Load the page and take over the token it shows. When that is the one just
-    /// submitted, loading the page again is of no use.
-    async fn renew(&self, client: &Client, target: &Target) {
-        let Some(html) = self.load_page(client, target).await else {
-            return;
-        };
-        let changed = self.adopt(&html);
-        if !self.submitted.swap(true, Relaxed) || !self.learns {
-            return;
-        }
-        match changed {
-            Some(true) => self.rotates.store(true, Relaxed),
-            Some(false) if !self.rotates.load(Relaxed) => self.reusable.store(true, Relaxed),
-            _ => {}
+    /// Load the page after a submission that the server took, and see whether it
+    /// still shows the token of that submission. Then later ones can go out at
+    /// once and without a page load each.
+    ///
+    /// Only after one that was taken: a value that fails validation leaves a
+    /// single-use token unspent, and the page shows that one again as well.
+    pub(crate) async fn see_if_token_lasts(&self, client: &Client, target: &Target) {
+        // Another form may be about to submit the token that this page replaces.
+        let _alone = self.visit.write().await;
+        if let Some(html) = self.load_page(client, target).await
+            && self.adopt(&html) == Some(false)
+        {
+            self.reusable.store(true, Relaxed);
         }
     }
 
+    /// [`Self::see_if_token_lasts`] for the operator's `body`, sent as it is but for
+    /// the token. If the server does not take that, it takes nothing.
+    async fn try_token(&self, client: &Client, target: &Target, body: &str) {
+        let build = || {
+            crate::utils::build_request(
+                client,
+                target,
+                target.parse_method(),
+                target.url.clone(),
+                Some(self.with_tokens(body)),
+            )
+        };
+        crate::record_outbound_request().await;
+        let answer = Box::pin(self.submit(client, target, "", None, build)).await;
+        if answer.is_ok_and(|answer| !is_refusal(answer.status().as_u16())) {
+            self.see_if_token_lasts(client, target).await;
+        }
+    }
+
+    /// The caller holds the visit.
     async fn load_page(&self, client: &Client, target: &Target) -> Option<String> {
         let request = crate::utils::build_request(
             client,
@@ -481,12 +583,13 @@ impl FormContext {
     /// a token of its own.
     fn find_in<'f>(&self, forms: &'f [RenderedForm]) -> Option<&'f RenderedForm> {
         let tokens: Vec<String> = self.tokens().iter().map(|(name, _)| name.clone()).collect();
+        // Sets, because the page decides how many fields there are to compare.
+        let names: HashSet<&str> = self.fields.iter().map(|(name, _)| &**name).collect();
+        let pairs: HashSet<(&str, &str)> = self.fields.iter().map(|(n, v)| (&**n, &**v)).collect();
         let likeness = |form: &RenderedForm| {
-            let same = |(name, value): &&(String, Option<String>)| {
-                self.fields.iter().any(|(n, v)| {
-                    n == name
-                        && (tokens.contains(n) || value.as_ref().is_none_or(|value| value == v))
-                })
+            let same = |(name, value): &&(String, Option<String>)| match value {
+                Some(value) if !tokens.contains(name) => pairs.contains(&(&**name, &**value)),
+                _ => names.contains(&**name),
             };
             let same_action = form.action.as_ref() == Some(&self.action);
             (same_action, form.fields.iter().filter(same).count())
@@ -504,14 +607,19 @@ impl FormContext {
     fn adopt(&self, html: &str) -> Option<bool> {
         let forms = rendered_post_forms(html, &self.page);
         let form = self.find_in(&forms)?;
-        let masks = self.masks.load(Relaxed);
         let mut changed = false;
-        for (name, value) in &mut *self.tokens() {
-            let new = form.hidden(name).filter(|new| new.len() <= MAX_TOKEN_BYTES);
-            let Some(new) = new.filter(|new| new != value) else {
+        let mut tokens = self.tokens();
+        let mut size: usize = tokens.iter().map(|(_, value)| value.len()).sum();
+        for (name, value) in &mut *tokens {
+            let Some(new) = form.hidden(name).filter(|new| new != value) else {
                 continue;
             };
-            changed |= !(masks && MASKED_TOKENS.contains(&name.as_str()));
+            let resized = size - value.len() + new.len();
+            if resized > size.max(MAX_TOKEN_BYTES) {
+                continue;
+            }
+            size = resized;
+            changed |= !is_masked(name);
             new.clone_into(value);
         }
         Some(changed)

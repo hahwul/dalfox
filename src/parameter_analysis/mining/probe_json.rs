@@ -117,7 +117,8 @@ pub async fn probe_json_body_params(
 
                 crate::record_outbound_request().await;
                 let resp =
-                    crate::target_parser::session::send(&target_clone, None, request, None).await;
+                    crate::target_parser::session::send_aside(&target_clone, None, request, None)
+                        .await;
 
                 let mut discovered: Option<Param> = None;
                 if let Some(text) =

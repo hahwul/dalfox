@@ -35,7 +35,7 @@ pub(crate) use mining::detect_injection_context;
 
 use crate::engine_options::EngineOptions;
 use crate::target_parser::Target;
-use crate::target_parser::session::send;
+use crate::target_parser::session::{CookieJar, send_aside};
 pub use discovery::*;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 pub use mining::*;
@@ -1986,9 +1986,8 @@ pub(crate) async fn fetch_text(
     // submits its fields) may change what that page returns — a stored
     // comment, a flash message — so the cached copy is no longer a baseline.
     forget_base_response();
-    let _aside = target.session.stand_aside().await;
     crate::record_outbound_request().await;
-    let resp = send(target, None, request, None).await.ok()?;
+    let resp = send_aside(target, None, request, None).await.ok()?;
     crate::utils::http::read_body_counted(resp).await.ok()
 }
 
@@ -2008,10 +2007,12 @@ pub(crate) async fn fetch_injection(
     let answer = sent.await.ok()?;
     let status = answer.status().as_u16();
     let text = crate::utils::http::read_body_counted(answer).await.ok()?;
+    // JSON is only a guess here, and what the endpoint says to it does not tell
+    // whether it takes the form.
     if let Some(form) = &param.form
-        && !form.is_token(&param.name)
+        && param.location != Location::JsonBody
     {
-        form.record_answer(target, status, &text);
+        form.record_answer(target, &param.name, status, &text);
     }
     Some(text)
 }
@@ -2025,8 +2026,7 @@ pub(crate) async fn send_with_body(
 ) -> Result<reqwest::Response, reqwest::Error> {
     crate::record_outbound_request().await;
     let Some(form) = target.session.data_form() else {
-        let _aside = target.session.stand_aside().await;
-        return send(target, None, build(), None).await;
+        return send_aside(target, None, build(), None).await;
     };
     let client = target.build_client_or_default();
     Box::pin(form.submit(&client, target, "", None, build)).await
@@ -2099,7 +2099,9 @@ pub(crate) async fn read_submission(
 pub(crate) struct BaseResponse {
     pub(crate) status: u16,
     pub(crate) location: Option<String>,
-    pub(crate) set_cookies: Vec<reqwest::header::HeaderValue>,
+    /// The visitor it was served to. `None` for the one submitting the operator's
+    /// body.
+    pub(crate) visitor: Option<CookieJar>,
     pub(crate) body: String,
 }
 
@@ -2134,14 +2136,16 @@ pub(crate) async fn fetch_base_response(target: &Target) -> Option<Arc<BaseRespo
             target.request_body(),
         )
     };
-    let response = send_with_body(target, build).await.ok()?;
+    let (response, visitor) = if target.session.data_form().is_some() {
+        (send_with_body(target, build).await, None)
+    } else {
+        let visitor = CookieJar::default();
+        crate::record_outbound_request().await;
+        let response = send_aside(target, Some(&visitor), build(), None).await;
+        (response, Some(visitor))
+    };
+    let response = response.ok()?;
     let status = response.status().as_u16();
-    let set_cookies = response
-        .headers()
-        .get_all(reqwest::header::SET_COOKIE)
-        .iter()
-        .cloned()
-        .collect();
     let location = response
         .headers()
         .get("location")
@@ -2151,7 +2155,7 @@ pub(crate) async fn fetch_base_response(target: &Target) -> Option<Arc<BaseRespo
     Some(Arc::new(BaseResponse {
         status,
         location,
-        set_cookies,
+        visitor,
         body,
     }))
 }

@@ -405,10 +405,11 @@ pub async fn blind_scan_forms_with(
         None,
     );
     crate::record_outbound_request().await;
-    let Ok(resp) = crate::target_parser::session::send(target, None, fetch, None).await else {
+    let visitor = crate::target_parser::session::CookieJar::default();
+    let sent = crate::target_parser::session::send_aside(target, Some(&visitor), fetch, None);
+    let Ok(resp) = sent.await else {
         return;
     };
-    let page_headers = resp.headers().clone();
     let Ok(html) = crate::utils::http::read_body(resp).await else {
         return;
     };
@@ -419,11 +420,11 @@ pub async fn blind_scan_forms_with(
         name: String,
         value: String,
         injectable: bool,
+        token: bool,
     }
     struct FormInfo {
         action: url::Url,
         fields: Vec<FormField>,
-        tokens: Vec<String>,
     }
     // Bounds matching form discovery (`discovery/form.rs`): each injectable
     // field is a POST whose body re-serializes every field, so one hostile
@@ -461,7 +462,6 @@ pub async fn blind_scan_forms_with(
             };
 
             let mut fields: Vec<FormField> = Vec::new();
-            let mut tokens: Vec<String> = Vec::new();
             for input in form.select(input_sel) {
                 let name = input.value().attr("name").unwrap_or("").to_string();
                 if name.is_empty() {
@@ -473,10 +473,8 @@ pub async fn blind_scan_forms_with(
                     .value()
                     .attr("type")
                     .is_some_and(|t| t.eq_ignore_ascii_case("hidden"));
-                if hidden && is_token_field(&name, &value) {
-                    tokens.push(name.clone());
-                }
                 fields.push(FormField {
+                    token: hidden && is_token_field(&name, &value),
                     name,
                     value,
                     injectable,
@@ -496,34 +494,27 @@ pub async fn blind_scan_forms_with(
             out.push(FormInfo {
                 action: action_url,
                 fields,
-                tokens,
             });
         }
         out
     };
 
-    for FormInfo {
-        action,
-        fields,
-        tokens,
-    } in forms
-    {
+    for FormInfo { action, fields } in forms {
         let action_str = action.as_str().to_string();
-        let pairs: Vec<(&str, &str)> = fields.iter().map(|f| (&*f.name, &*f.value)).collect();
-        let body = crate::parameter_analysis::discovery::encode_pairs(pairs.iter().copied());
+        let pairs = fields.iter().map(|f| (&*f.name, &*f.value));
+        let body = crate::parameter_analysis::discovery::encode_pairs(pairs);
         let body: std::sync::Arc<str> = body.into();
         // Submitted the way the scan submits a discovered form: whole, in the
         // page's session, with a token the server still takes.
         let form = std::sync::Arc::new(FormContext::discovered(
             target,
             action,
-            pairs
+            fields
                 .iter()
-                .map(|&(name, value)| (name.into(), value.into())),
-            tokens,
+                .map(|f| (f.name.clone(), f.value.clone(), f.token)),
             crate::parameter_analysis::is_stateful(target, args),
         ));
-        form.join_session(page_headers.get_all(reqwest::header::SET_COOKIE));
+        form.join_session(&visitor);
         // Every field is still submitted; only the injected ones are capped.
         // A payload goes into all fields of its name, so each name is sent once.
         let mut names = std::collections::HashSet::new();

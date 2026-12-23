@@ -1040,8 +1040,7 @@ async fn send_for(
     if let Some(form) = &param.form {
         return Box::pin(form.submit(client, target, &param.name, retry, build)).await;
     }
-    let _aside = target.session.stand_aside().await;
-    crate::target_parser::session::send(target, cookie_jar(param), build(), retry).await
+    crate::target_parser::session::send_aside(target, cookie_jar(param), build(), retry).await
 }
 
 /// Build the injection request for `value` at `param`'s location.

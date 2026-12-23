@@ -14,9 +14,10 @@ use reqwest::header::{
     CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, REFERER, SET_COOKIE,
 };
 use reqwest::{Method, Request, RequestBuilder, Response, StatusCode};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use tokio::sync::{RwLock, RwLockReadGuard};
 use url::Url;
 
@@ -56,10 +57,34 @@ pub struct TargetSession {
     /// that issues it was found.
     data_form: tokio::sync::OnceCell<Option<Arc<FormContext>>>,
     /// See [`Self::visit`].
-    visit: Arc<RwLock<()>>,
+    visit: OnceLock<Arc<RwLock<()>>>,
     /// Set when the scan is to stop.
     cancel: OnceLock<Arc<AtomicBool>>,
     submissions: Mutex<BTreeMap<String, Submissions>>,
+}
+
+/// The lock of each login in use, see [`TargetSession::visit`].
+static LOGINS: LazyLock<Mutex<HashMap<u64, Weak<RwLock<()>>>>> = LazyLock::new(Mutex::default);
+
+fn operator_cookies(target: &Target) -> impl Iterator<Item = &(String, String)> {
+    let is_cookie = |(name, _): &&(String, String)| name.eq_ignore_ascii_case("cookie");
+    let headers = target.headers.iter().filter(is_cookie);
+    target.cookies.iter().chain(headers)
+}
+
+/// The lock shared by all targets on this host that send these cookies.
+fn login_lock(target: &Target) -> Arc<RwLock<()>> {
+    let mut login = DefaultHasher::new();
+    target.url.host_str().hash(&mut login);
+    operator_cookies(target).for_each(|cookie| cookie.hash(&mut login));
+    let mut logins = lock(&LOGINS);
+    logins.retain(|_, lock| lock.strong_count() > 0);
+    let known = logins.entry(login.finish()).or_default();
+    known.upgrade().unwrap_or_else(|| {
+        let new = Arc::default();
+        *known = Arc::downgrade(&new);
+        new
+    })
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -148,6 +173,12 @@ impl CookieJar {
         }
     }
 
+    /// Go on as the visitor `other` belongs to.
+    pub(crate) fn take_over(&self, other: &CookieJar) {
+        let cookies = lock(&other.0).clone();
+        *lock(&self.0) = cookies;
+    }
+
     /// The kept cookies to add to a request for `url` that already sends the
     /// `own` Cookie header. A name in `own` wins: it is the operator's value, or
     /// the payload.
@@ -200,19 +231,25 @@ impl CookieJar {
 
 impl TargetSession {
     /// The lock for a form that is submitted in a session of its own. A session
-    /// cookie from the operator makes everything sent the same visitor, so there
-    /// is one lock for all then. Whatever is not a form holds that one shared.
+    /// cookie from the operator makes everything sent the same visitor, also for
+    /// other targets on the host, so there is one lock for all then. Whatever is
+    /// not a form holds that one shared.
     pub(crate) fn visit(&self, target: &Target) -> Arc<RwLock<()>> {
-        let is_cookie = |(name, _): &(String, String)| name.eq_ignore_ascii_case("cookie");
-        if target.cookies.is_empty() && !target.headers.iter().any(is_cookie) {
+        if operator_cookies(target).next().is_none() {
             return Arc::default();
         }
-        self.visit.clone()
+        self.visit.get_or_init(|| login_lock(target)).clone()
     }
 
-    /// Wait until no form is between its token and the submission of it.
-    pub(crate) async fn stand_aside(&self) -> RwLockReadGuard<'_, ()> {
-        self.visit.read().await
+    /// Wait until no form is between its token and the submission of it, and keep
+    /// it so. Anything that loads a page with the operator's cookies has to: the
+    /// page may issue a new token that voids the one in use.
+    pub(crate) async fn stand_aside(&self, target: &Target) -> RwLockReadGuard<'_, ()> {
+        let visit = || match operator_cookies(target).next() {
+            Some(_) => login_lock(target),
+            None => Arc::default(),
+        };
+        self.visit.get_or_init(visit).read().await
     }
 
     pub(crate) fn stop_on(&self, cancel: Arc<AtomicBool>) {
@@ -251,10 +288,10 @@ impl TargetSession {
         // Reported in warnings and logs, which must not repeat `user:pass@`.
         let _ = endpoint.set_username("");
         let _ = endpoint.set_password(None);
-        // A login form says 401 to the marker as it does to any wrong password,
+        // A login form says so to the marker as it does to any wrong password,
         // and an error page printing the marker is one the payloads get to.
         let refused = is_refusal(status)
-            && !(status == 401 && fields.into_iter().any(is_password_name))
+            && !(status != 419 && fields.into_iter().any(is_password_name))
             && !crate::scanning::markers::probe_reflected(text);
         let mut submissions = lock(&self.submissions);
         let entry = submissions.entry(endpoint.to_string()).or_default();
@@ -341,6 +378,17 @@ pub(crate) async fn send(
         }
     })
     .await
+}
+
+/// [`send`] for anything but the submission of a form.
+pub(crate) async fn send_aside(
+    target: &Target,
+    jar: Option<&CookieJar>,
+    request: RequestBuilder,
+    retry: Option<(u32, u64)>,
+) -> Result<Response, reqwest::Error> {
+    let _aside = target.session.stand_aside(target).await;
+    send(target, jar, request, retry).await
 }
 
 async fn send_with_jar(

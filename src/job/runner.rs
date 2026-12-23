@@ -693,7 +693,11 @@ pub(crate) async fn execute_scan(
                         // (record_outbound_request), so it isn't missing from the
                         // job's requests_sent tally.
                         crate::record_outbound_request().await;
-                        if let Ok(resp) = preflight.send().await {
+                        let answer = {
+                            let _aside = target.session.stand_aside(target).await;
+                            preflight.send().await
+                        };
+                        if let Ok(resp) = answer {
                             // Clone the headers before `read_body` consumes the
                             // response: the posture needs both them and the
                             // document (a page can declare its CSP with

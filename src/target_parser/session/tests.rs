@@ -135,6 +135,8 @@ fn only_an_endpoint_that_refused_everything_is_reported() {
         401,
         "no",
     );
+    let login = "http://app.test/login2";
+    record(&session, login, &["user", "Password"], 403, "no");
     let echo = crate::scanning::markers::bracketed_marker();
     record(&session, "http://app.test/echo", &["a"], 403, echo);
     assert_eq!(

@@ -68,9 +68,7 @@ Some pages echo every parameter you send (a search page that prints the whole qu
 
 ## Forms, CSRF tokens and cookies
 
-A field found in a `POST` form is tested by submitting the whole form: the other fields keep the values the page gave them, in discovery and in every payload after it.
-
-If the form has a hidden anti-CSRF token (`csrf_token`, `authenticity_token`, `__RequestVerificationToken`, `_wpnonce`, or a hidden value that looks generated), Dalfox loads the page again before each submission to get a fresh one, and sends the submissions of that form one at a time. It stops doing so once the page keeps showing the same token after a submission, or when the field belongs to a framework whose tokens last for the session (Django, Rails, ASP.NET). Until then each submission costs one extra `GET`, so forms with single-use tokens scan slower.
+Dalfox [submits a form whole](#forms-on-the-page). If a `POST` form has a hidden anti-CSRF token (`csrf_token`, `authenticity_token`, `__RequestVerificationToken`, `_wpnonce`, or a hidden value that looks generated), Dalfox loads the page again before each submission to get a fresh one, and sends the submissions of that form one at a time. It stops doing so once the page still shows the same token after an accepted submission, or when the field belongs to a framework whose tokens last for the session (Django, Rails, ASP.NET). Until then each submission costs one extra `GET`, so forms with single-use tokens scan slower.
 
 If the server later refuses a reused token, Dalfox gets a new one and sends that payload again. Submissions carry the `Referer` and `Origin` of the page, unless you set your own.
 
@@ -83,9 +81,9 @@ dalfox scan https://target.app/profile/save -X POST \
 
 If neither page has a form with that field, the body is sent as you wrote it.
 
-When a form has a token, cookies the target sets are sent back with it, so a token tied to a session works without a login. Other requests carry them only under `--sxss` or `-F`, where the value may show up on a later page of the same session. Many servers handle one request per session at a time, so sending cookies everywhere would slow the scan down. Each parameter gets a session of its own, so a value the server keeps in the session of one is not reported on another. A cookie you pass with `--cookies` or `-H` is never replaced.
+When a form has a token, cookies the target sets are sent back with it, so a token tied to a session works without a login. Other requests carry them only under `--sxss` or `-F`, where the value may show up on a later page of the same session. Many servers handle one request per session at a time, so sending cookies everywhere would slow the scan down. Each parameter gets a session of its own, so a value the server keeps in the session of one is not reported on another. A cookie you pass with `--cookies` or `-H` is never replaced. It makes all requests the same visitor, so targets on one host that share it also take turns while one of them submits a form with a token.
 
-When a form or body answers every harmless submission with `401`, `403` or `419`, its parameters were not tested. (A `401` from a form with a password field is not counted: that is how a login form answers a wrong password.) Dalfox warns and reports the target as `incomplete` with `SUBMISSION_REJECTED`. The usual fix is to pass a logged-in session with `--cookies`.
+When a form or body answers every harmless submission with `401`, `403` or `419`, its parameters were not tested. (A `401` or `403` from a form with a password field is not counted: that is how a login form answers a wrong password.) Dalfox warns and reports the target as `incomplete` with `SUBMISSION_REJECTED`. The usual fix is to pass a logged-in session with `--cookies`.
 
 Tokens in a `<meta>` tag or sent as a header (`X-CSRF-Token`) are not refreshed.
 

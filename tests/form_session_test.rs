@@ -38,6 +38,8 @@ struct App {
     flash: bool,
     /// The form is on `/edit` and posts to `/save`.
     split: bool,
+    /// Two fields are empty, and the handler wants both without the page saying so.
+    wants_all: bool,
     blocks: Blocks,
 }
 
@@ -60,6 +62,7 @@ impl Default for App {
             multipart: false,
             flash: false,
             split: false,
+            wants_all: false,
             blocks: Blocks::Nothing,
         }
     }
@@ -175,10 +178,15 @@ async fn serve(
         // Reflected, but of no use: it only keeps the scan busy with this page.
         let q = self::fields(uri.query().unwrap_or("")).remove("q");
         let q = q.unwrap_or_default().replace(['<', '>'], "");
+        let inputs = if app.wants_all {
+            "<input name=nick><input name=bio>"
+        } else {
+            "<input name=nick value=a>"
+        };
         let mut response = axum::response::Html(format!(
             "<!doctype html><html><body><p>{flash}</p><p>{q}</p>\
              <form method=post action='{action}' {enctype}>{hidden}\
-             <input type=hidden name=kind value=profile><input name=nick value=a>\
+             <input type=hidden name=kind value=profile>{inputs}\
              </form></body></html>"
         ))
         .into_response();
@@ -211,7 +219,12 @@ async fn serve(
                 axum::response::Html("<p>the form expired</p>"),
             )
                 .into_response()
-        } else if !fields.contains_key("kind") {
+        } else if !fields.contains_key("kind")
+            || app.wants_all
+                && ["nick", "bio"]
+                    .iter()
+                    .any(|n| fields.get(*n).is_none_or(String::is_empty))
+        {
             axum::response::Html("<p>missing field</p>").into_response()
         } else if app.blocks == Blocks::Value {
             let nick = nick.replace('"', "&quot;");
@@ -410,6 +423,21 @@ async fn a_spent_token_is_not_sent_again() {
     assert!(run.verified("nick"), "{}", run.report);
 }
 
+/// The one request that finds out whether a form wants all fields needs a valid
+/// token as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_that_wants_every_field_gets_them_with_a_token() {
+    for token in [Token::OneTime, Token::PerSession] {
+        let app = App {
+            token,
+            wants_all: true,
+            ..App::default()
+        };
+        let run = scan(app, "/", &[]).await;
+        assert!(run.verified("nick"), "{token:?}: {}", run.report);
+    }
+}
+
 /// With the operator's session everything sent is one visitor. A page loaded for
 /// `q` must not void the token `nick` is about to be submitted with.
 #[tokio::test(flavor = "multi_thread")]
@@ -559,7 +587,7 @@ async fn scan_router(router: Router, path: &str, args: &[&str]) -> (i32, serde_j
         .args(["scan", &format!("{base}{path}"), "-f", "json"])
         .args(["--skip-mining-dict", "--config"])
         .arg(&config)
-        .args(args)
+        .args(args.iter().map(|a| a.replace("{base}", &base)))
         .stdin(std::process::Stdio::null())
         .output()
         .await
@@ -758,16 +786,322 @@ async fn a_query_parameter_is_tested_behind_a_token_in_the_body() {
 
 /// A login form answers the marker as it answers any wrong password.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_login_form_that_says_401_was_tested() {
+async fn a_login_form_that_refuses_the_marker_was_tested() {
     let page = "<!doctype html><form method=post action=/in><input name=user>\
                 <input type=password name=password></form>";
-    let router = Router::new()
-        .route("/", get(move || async move { axum::response::Html(page) }))
+    for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+        let router = Router::new()
+            .route("/", get(move || async move { axum::response::Html(page) }))
+            .route(
+                "/in",
+                axum::routing::post(move || async move { (status, "wrong password") }),
+            );
+        let (exit, report) = scan_router(router, "/", &[]).await;
+        assert_eq!(report["meta"]["target_summary"][0]["status"], "clean");
+        assert_eq!(exit, 0);
+    }
+}
+
+/// A page whose token lasts until a submission is accepted. `accepts` looks at
+/// the submitted fields; what it returns is the answer, `None` a complaint that
+/// leaves the token alone. The server never answers with an error status.
+fn one_token_at_a_time(
+    form: &'static str,
+    accepts: fn(&HashMap<String, String>) -> Option<String>,
+) -> Router {
+    let state = Arc::new(Mutex::new(0u32));
+    let shown = state.clone();
+    Router::new()
         .route(
-            "/in",
-            axum::routing::post(|| async { (StatusCode::UNAUTHORIZED, "wrong password") }),
+            "/",
+            get(move || async move {
+                let serial = *shown.lock().unwrap();
+                axum::response::Html(format!(
+                    "<!doctype html><form method=post action=/save>\
+                     <input type=hidden name=csrf_token value=tok{serial}>{form}</form>"
+                ))
+            }),
+        )
+        .route(
+            "/save",
+            axum::routing::post(move |body: Bytes| async move {
+                let fields = fields(&String::from_utf8_lossy(&body));
+                let mut serial = state.lock().unwrap();
+                if fields.get("csrf_token") != Some(&format!("tok{serial}")) {
+                    return axum::response::Html("<p>expired</p>".to_string());
+                }
+                let Some(answer) = accepts(&fields) else {
+                    return axum::response::Html("<p>invalid value</p>".to_string());
+                };
+                *serial += 1;
+                axum::response::Html(format!("<!doctype html>{answer}"))
+            }),
+        )
+}
+
+/// A payload that fails validation leaves the token unspent. The page then shows
+/// it again, which does not mean that it can be used twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_left_by_a_refused_value_is_not_taken_for_a_reusable_one() {
+    let site = one_token_at_a_time("<input name=nick value=a>", |fields| {
+        let nick = fields.get("nick")?;
+        (!nick.contains('<')).then(|| format!("<input name=x value=\"{nick}\">"))
+    });
+    let (_, report) = scan_router(site, "/", &["--skip-mining"]).await;
+    let found = report["findings"].as_array().unwrap();
+    assert!(
+        found
+            .iter()
+            .any(|f| f["type"] == "V" && f["param"] == "nick"),
+        "{report}"
+    );
+}
+
+/// `id` is shown only if it starts with a number, and only to a valid token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checked_value_in_a_supplied_body_goes_with_a_token() {
+    let site = one_token_at_a_time("<input name=id value=12>", |fields| {
+        let id = fields.get("id")?;
+        id.starts_with("12").then(|| format!("<p>Number {id}</p>"))
+    });
+    let args = [
+        "-X",
+        "POST",
+        "-d",
+        "csrf_token=old&id=12",
+        "-H",
+        "Referer: {base}/",
+    ];
+    let (_, report) = scan_router(site, "/save", &args).await;
+    let found = report["findings"].as_array().unwrap();
+    assert!(
+        found.iter().any(|f| f["type"] == "V" && f["param"] == "id"),
+        "{report}"
+    );
+}
+
+/// What a test server gets to see of a request.
+struct Ask {
+    post: bool,
+    path: String,
+    cookie: String,
+    body: String,
+}
+
+/// Answer every request with `(status, headers, body)`.
+type Answer = (u16, Vec<(&'static str, String)>, String);
+
+fn answering(answer: impl Fn(&Ask) -> Answer + Send + Sync + 'static) -> Router {
+    let answer = Arc::new(answer);
+    let handle = move |method: axum::http::Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+        let cookie = headers.get(header::COOKIE).map(|c| c.as_bytes().to_vec());
+        let (status, headers, body) = answer(&Ask {
+            post: method == "POST",
+            path: uri.path().to_string(),
+            cookie: String::from_utf8(cookie.unwrap_or_default()).unwrap(),
+            body: String::from_utf8_lossy(&body).to_string(),
+        });
+        let mut response = axum::response::Html(body).into_response();
+        *response.status_mut() = StatusCode::from_u16(status).unwrap();
+        for (name, value) in headers {
+            response.headers_mut().append(name, value.parse().unwrap());
+        }
+        std::future::ready(response)
+    };
+    Router::new().fallback(get(handle.clone()).post(handle))
+}
+
+/// Tokens that are taken once each. `name` is what their field is called. `save`
+/// also gets what came with a spent one (`false`), but its answer is not used.
+fn single_use(
+    name: &'static str,
+    inputs: &'static str,
+    save: impl Fn(&HashMap<String, String>, bool) -> (u16, String) + Send + Sync + 'static,
+) -> Router {
+    let state = Mutex::new((0, HashSet::new()));
+    answering(move |ask| {
+        let (serial, unspent) = &mut *state.lock().unwrap();
+        if ask.post {
+            let fields = fields(&ask.body);
+            let Some(token) = fields.get(name) else {
+                return (403, vec![], "no token".into());
+            };
+            let valid = unspent.remove(token);
+            let (status, body) = save(&fields, valid);
+            if !valid {
+                return (403, vec![], "expired".into());
+            }
+            return (status, vec![], format!("<!doctype html>{body}"));
+        }
+        *serial += 1;
+        unspent.insert(format!("tok{serial}"));
+        let page = format!(
+            "<!doctype html><form method=post action=/save>\
+             <input type=hidden name={name} value=tok{serial}>{inputs}</form>"
         );
-    let (exit, report) = scan_router(router, "/", &[]).await;
-    assert_eq!(report["meta"]["target_summary"][0]["status"], "clean");
-    assert_eq!(exit, 0);
+        (200, vec![], page)
+    })
+}
+
+/// A product code looks like a token. The payload goes there, and the real token
+/// still has to be a new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_field_that_only_looks_like_a_token_is_tested_with_one() {
+    let inputs = "<input name=nick><input type=hidden name=item value=SKU1234567890abcd>";
+    let site = single_use("csrf_token", inputs, |fields, _| {
+        (200, fields["item"].clone())
+    });
+    let (_, report) = scan_router(site, "/", &["-p", "item", "--skip-mining"]).await;
+    assert_eq!(params(&report), ["item"].into(), "{report}");
+}
+
+/// `_csrf` usually lasts for the session, here it does not. A refusal of the
+/// payload must not pass for proof that the token was fine.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_payload_does_not_hide_that_tokens_are_spent() {
+    let sent: Arc<[Mutex<HashSet<String>>; 2]> = Arc::default();
+    let log = sent.clone();
+    let inputs = "<input name=nick value=a>";
+    let site = single_use("_csrf", inputs, move |fields, valid| {
+        let nick = &fields["nick"];
+        log[usize::from(valid)].lock().unwrap().insert(nick.clone());
+        if nick.contains("onload") || nick.contains("onerror") {
+            return (403, "blocked".into());
+        }
+        let tags = ["<svg", "<img", "<details"];
+        (
+            200,
+            tags.iter().fold(nick.clone(), |s, tag| s.replace(tag, "")),
+        )
+    });
+    let (_, report) = scan_router(site, "/", &["--skip-mining"]).await;
+    assert_eq!(params(&report), ["nick"].into(), "{report}");
+    // What went out with a spent token was sent again with a new one.
+    let [spent, valid] = &*sent;
+    let (spent, valid) = (spent.lock().unwrap(), valid.lock().unwrap());
+    let untested: Vec<_> = spent.difference(&valid).collect();
+    // The default value, next to a payload in the token field itself.
+    assert_eq!(untested, ["a"]);
+}
+
+/// A busy server has used up the token before it says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_gets_a_token_of_its_own() {
+    let seen = Mutex::new(HashSet::new());
+    let site = single_use(
+        "csrf_token",
+        "<input name=nick value=a>",
+        move |fields, valid| {
+            let nick = &fields["nick"];
+            if valid && nick.contains('<') && seen.lock().unwrap().insert(nick.clone()) {
+                return (503, "busy".into());
+            }
+            (200, nick.clone())
+        },
+    );
+    let args = ["--skip-mining", "--retries", "1", "--retry-delay", "10"];
+    let (_, report) = scan_router(site, "/", &args).await;
+    assert_eq!(params(&report), ["nick"].into(), "{report}");
+    let requests = report["meta"]["total_requests"].as_u64().unwrap();
+    assert!(requests < 200, "{requests}");
+}
+
+/// The cookie the form needs is set on the way to its page.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cookie_from_a_redirect_to_the_page_goes_with_the_form() {
+    let site = answering(|ask| match (ask.post, &*ask.path) {
+        (true, _) if ask.cookie.contains("seen=1") => {
+            let nick = fields(&ask.body).remove("nick");
+            (200, vec![], nick.unwrap_or_default())
+        }
+        (true, _) => (403, vec![], "no".into()),
+        (false, "/") => {
+            let to = ("location", "/form".to_string());
+            (
+                302,
+                vec![to, ("set-cookie", "seen=1; Path=/".into())],
+                String::new(),
+            )
+        }
+        _ => {
+            let page = "<!doctype html><form method=post action=/save><input name=nick></form>";
+            (200, vec![], page.into())
+        }
+    });
+    let (_, report) = scan_router(site, "/", &["-F", "--skip-mining"]).await;
+    assert_eq!(params(&report), ["nick"].into(), "{report}");
+}
+
+/// The server takes only the last token it issued to the session, and both pages
+/// are scanned at once with the operator's.
+#[tokio::test(flavor = "multi_thread")]
+async fn pages_behind_one_login_do_not_void_each_others_tokens() {
+    let serial = Mutex::new(0);
+    let site = answering(move |ask| {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let mut serial = serial.lock().unwrap();
+        if ask.post {
+            let fields = fields(&ask.body);
+            return match fields.get("csrf_token") == Some(&format!("tok{serial}")) {
+                true => (200, vec![], fields["nick"].clone()),
+                false => (403, vec![], "expired".into()),
+            };
+        }
+        *serial += 1;
+        let page = format!(
+            "<!doctype html><form method=post action={}><input type=hidden name=csrf_token \
+             value=tok{serial}><input name=nick></form>",
+            ask.path
+        );
+        (200, vec![], page)
+    });
+    let args = [
+        "{base}/b",
+        "{base}/c",
+        "--cookies",
+        "sid=me",
+        "--skip-mining",
+    ];
+    let (_, report) = scan_router(site, "/a", &args).await;
+    let targets = report["meta"]["target_summary"].as_array().unwrap();
+    assert_eq!(targets.len(), 3);
+    assert!(
+        targets.iter().all(|t| t["status"] == "findings"),
+        "{report}"
+    );
+}
+
+/// The endpoint reads JSON, and only with the token of the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_json_endpoint_behind_the_form_gets_the_token_too() {
+    let sessions = Mutex::new(0);
+    let site = answering(move |ask| {
+        let sid = ask.cookie.strip_prefix("sid=").map(str::to_string);
+        if ask.post {
+            let Ok(json) = serde_json::from_str::<serde_json::Value>(&ask.body) else {
+                return (415, vec![], "JSON only".into());
+            };
+            return match json["csrf_token"].as_str() == sid.map(|sid| format!("t{sid}")).as_deref()
+            {
+                true => (200, vec![], json["nick"].as_str().unwrap().into()),
+                false => (403, vec![], "expired".into()),
+            };
+        }
+        let sid = sid.unwrap_or_else(|| {
+            let mut sessions = sessions.lock().unwrap();
+            *sessions += 1;
+            sessions.to_string()
+        });
+        let page = format!(
+            "<!doctype html><form method=post action=/save><input type=hidden \
+             name=csrf_token value=t{sid}><input name=nick value=a></form>"
+        );
+        (
+            200,
+            vec![("set-cookie", format!("sid={sid}; Path=/"))],
+            page,
+        )
+    });
+    let (_, report) = scan_router(site, "/", &["--skip-mining"]).await;
+    assert_eq!(params(&report), ["nick"].into(), "{report}");
 }

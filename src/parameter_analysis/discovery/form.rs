@@ -38,13 +38,13 @@ pub(crate) async fn check_form_discovery_with(
     // miners that follow.
     let shared;
     let fetched;
-    let mut page_cookies: &[reqwest::header::HeaderValue] = &[];
+    let mut visitor = None;
     let html: &str = if target.parse_method() == reqwest::Method::GET {
         let Some(base) = crate::parameter_analysis::base_response(target).await else {
             return;
         };
         shared = base;
-        page_cookies = &shared.set_cookies;
+        visitor = shared.visitor.as_ref();
         &shared.body
     } else {
         let request = crate::utils::build_request(
@@ -172,7 +172,6 @@ pub(crate) async fn check_form_discovery_with(
 
     let mut batch: Vec<Param> = Vec::new();
 
-    let mut session_used = false;
     let mut typed_probes = 0;
     for FormInfo {
         url: form_url,
@@ -181,22 +180,26 @@ pub(crate) async fn check_form_discovery_with(
     } in forms
     {
         let found_before = batch.len();
-        let form = (location != Location::Query).then(|| {
+        // Whether a token outlives the submission it was used in.
+        let mut knows_token = false;
+        let has_password = controls.iter().any(|c| c.kind == ControlKind::Password);
+        // A stored value is asked for by name (`--sxss`), and the handler that
+        // stores it wants the other fields too.
+        let mut fields = submitted_fields(&controls, keep_unreflected);
+        // A form too large to be sent whole has no use for a token either.
+        let form = (location != Location::Query && fields.is_some()).then(|| {
             let form = FormContext::discovered(
                 target,
                 form_url.clone(),
-                controls.iter().map(|c| (c.name.clone(), c.value.clone())),
                 controls
                     .iter()
-                    .filter(|c| c.token)
-                    .map(|c| c.name.clone())
-                    .collect(),
+                    .map(|c| (c.name.clone(), c.value.clone(), c.token)),
                 crate::parameter_analysis::is_stateful(target, args),
             );
             // The session of the base page is good for one form. In the next
             // one's answers it would show what the probes stored through this one.
-            if !std::mem::replace(&mut session_used, true) {
-                form.join_session(page_cookies);
+            if let Some(visitor) = visitor.take() {
+                form.join_session(visitor);
             }
             Arc::new(form)
         });
@@ -206,7 +209,6 @@ pub(crate) async fn check_form_discovery_with(
             form_action_url: Some(form_url.to_string()),
             form_origin_url: Some(target.url.to_string()),
             form_fields: fields.clone(),
-            // A form too large to be sent whole has no use for a token either.
             form: form.clone().filter(|_| fields.is_some()),
             ..Param::new(
                 control.name.clone(),
@@ -214,10 +216,6 @@ pub(crate) async fn check_form_discovery_with(
                 location.clone(),
             )
         };
-        let has_password = controls.iter().any(|c| c.kind == ControlKind::Password);
-        // A stored value is asked for by name (`--sxss`), and the handler that
-        // stores it wants the other fields too.
-        let mut fields = submitted_fields(&controls, keep_unreflected);
         let fill_required = keep_unreflected || !has_password;
         for filled in [false, true] {
             if filled {
@@ -243,10 +241,8 @@ pub(crate) async fn check_form_discovery_with(
                 let (Some(first), Some(&(_, value))) = (sent().next(), all.first()) else {
                     break;
                 };
-                let probe = Param {
-                    form_fields: shared_fields(encode_pairs(all.iter().copied())),
-                    ..param_of(first, &None)
-                };
+                let all_fields = shared_fields(encode_pairs(all.iter().copied()));
+                let probe = param_of(first, &all_fields);
                 let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
                 let text = Box::pin(fetch_injection(&client, target, &probe, value)).await;
                 if target.delay > 0 {
@@ -261,6 +257,17 @@ pub(crate) async fn check_form_discovery_with(
                 let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
                 let param = param_of(control, &fields);
                 let text = Box::pin(fetch_injection(&client, target, &param, test_value)).await;
+                if !knows_token
+                    && let Some(form) = param
+                        .form
+                        .as_ref()
+                        .filter(|f| f.has_token_beside(&param.name))
+                    && let Some(text) = &text
+                    && crate::scanning::markers::probe_reflected(text)
+                {
+                    knows_token = true;
+                    Box::pin(form.see_if_token_lasts(&client, target)).await;
+                }
                 batch.extend(form_field_param(text, keep_unreflected, param));
                 if target.delay > 0 {
                     sleep(Duration::from_millis(target.delay)).await;
@@ -290,7 +297,7 @@ pub(crate) async fn check_form_discovery_with(
                 form: Some(form), ..
             }) = &found
             {
-                form.record_answer(target, 200, "");
+                form.record_answer(target, &control.name, 200, "");
             }
             batch.extend(found);
         }
@@ -306,11 +313,12 @@ pub(crate) async fn check_form_discovery_with(
                 serde_json::Value::Object(map).to_string()
             };
             let param_of = |control: &Control, fields: String| Param {
-                form_fields: shared_fields(fields),
                 location: Location::JsonBody,
-                ..param_of(control, &None)
+                ..param_of(control, &shared_fields(fields))
             };
-            let probe = param_of(&controls[0], json(&|_| test_value));
+            // The marker is in every field. Not in the token, which is filled in.
+            let first = controls.iter().find(|c| !c.token).unwrap_or(&controls[0]);
+            let probe = param_of(first, json(&|_| test_value));
             if let Some(text) = fetch_injection(&client, target, &probe, test_value).await
                 && crate::scanning::markers::probe_reflected(&text)
             {

@@ -9,8 +9,9 @@ fn form(fields: &[(&str, &str)], tokens: &[&str]) -> FormContext {
     FormContext::discovered(
         &target,
         url("http://app.test/save"),
-        fields.iter().map(|(k, v)| (k.to_string(), v.to_string())),
-        tokens.iter().map(|t| t.to_string()).collect(),
+        fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string(), tokens.contains(k))),
         false,
     )
 }
@@ -111,7 +112,7 @@ fn the_token_is_taken_from_the_right_one_of_several_forms() {
 }
 
 /// Django shows another spelling of one token on every load. That is no reason
-/// to load the page for each payload, until the server is seen to refuse one.
+/// to load the page for each payload.
 #[test]
 fn a_masked_token_does_not_count_as_a_new_one() {
     let form = form(
@@ -129,21 +130,21 @@ fn a_masked_token_does_not_count_as_a_new_one() {
         form.with_tokens("csrfmiddlewaretoken=a&name="),
         "csrfmiddlewaretoken=b&name="
     );
-    form.masks.store(false, Relaxed);
-    assert_eq!(form.adopt(&page("c")), Some(true));
 }
 
 /// A server with session files handles one request per session at a time.
 #[test]
 fn a_form_without_a_token_needs_no_session() {
-    let cookies = [HeaderValue::from_static("sid=1")];
+    let page = url("http://app.test/");
+    let visitor = CookieJar::default();
+    let sid = reqwest::header::HeaderValue::from_static("sid=1");
+    visitor.absorb(&page, &page, [&sid]);
     let plain = form(&[("name", "")], &[]);
-    plain.join_session(&cookies);
+    plain.join_session(&visitor);
     assert!(plain.cookies.is_none());
     let protected = form(&[("t_token", "a")], &["t_token"]);
-    protected.join_session(&cookies);
+    protected.join_session(&visitor);
     let jar = protected.cookies.as_ref().unwrap();
-    let page = url("http://app.test/");
     assert_eq!(jar.cookies_for(&page, &page, ""), Some("sid=1".into()));
 }
 
@@ -153,10 +154,9 @@ fn a_form_without_a_token_needs_no_session() {
 async fn a_cancelled_scan_does_not_queue_for_the_token() {
     let mut target = crate::target_parser::parse_target("http://127.0.0.1:9/").unwrap();
     target.timeout = 1;
-    let fields = vec![("t_token".to_string(), "a".to_string())];
-    let tokens = vec!["t_token".to_string()];
+    let fields = vec![("t_token".to_string(), "a".to_string(), true)];
     let action = target.url.clone();
-    let form = FormContext::discovered(&target, action, fields, tokens, false);
+    let form = FormContext::discovered(&target, action, fields, false);
     let client = Client::new();
     let first = form.turn(&client, &target, "x").await;
     assert!(matches!(first._guard, Some(Guard::Alone(_))));
@@ -184,9 +184,73 @@ fn only_the_token_of_a_body_is_written_anew() {
 
 #[test]
 fn a_page_cannot_make_every_payload_carry_megabytes() {
-    let form = form(&[("t_token", "old")], &["t_token"]);
-    let huge = "x".repeat(MAX_TOKEN_BYTES + 1);
-    let page = format!("<form method=post><input type=hidden name=t_token value={huge}></form>");
-    assert_eq!(form.adopt(&page), Some(false));
-    assert_eq!(form.with_tokens("t_token=old"), "t_token=old");
+    let names: Vec<String> = (0..MAX_TOKENS * 2).map(|i| format!("token{i}")).collect();
+    let mut fields: Vec<(&str, &str)> = names.iter().map(|n| (&**n, "old")).collect();
+    // The one that matters may come last.
+    fields.insert(0, ("item", "SKU1234567890abcd"));
+    let tokens: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
+    let form = form(&fields, &tokens);
+    assert_eq!(form.tokens().len(), MAX_TOKENS);
+    assert!(!form.is_token("item"));
+
+    let page = |value: &str| {
+        let input = |name| format!("<input type=hidden name={name} value={value}>");
+        let inputs: String = names.iter().map(input).collect();
+        format!("<form method=post>{inputs}</form>")
+    };
+    form.adopt(&page(&"x".repeat(MAX_TOKEN_BYTES / 3)));
+    let size = |form: &FormContext| form.tokens().iter().map(|(_, v)| v.len()).sum::<usize>();
+    assert!((MAX_TOKEN_BYTES / 3..=MAX_TOKEN_BYTES).contains(&size(&form)));
+    form.adopt(&page("new"));
+    assert_eq!(size(&form), 3 * MAX_TOKENS);
+}
+
+/// A small form is also tried as JSON. Its token goes along there as well.
+#[test]
+fn a_json_body_gets_the_token() {
+    let form = form(&[("t_token", "a\"b"), ("name", "")], &["t_token"]);
+    assert_eq!(
+        form.with_tokens(r#"{"name":"t_token=1&x","t_token":"old"}"#),
+        r#"{"name":"t_token=1&x","t_token":"a\"b"}"#
+    );
+}
+
+/// Everything sent with one login is one visitor, whichever target it is for.
+#[tokio::test]
+async fn targets_behind_one_login_wait_for_each_other() {
+    let target = |url: &str, cookie: &str| {
+        let mut target = crate::target_parser::parse_target(url).unwrap();
+        target.cookies = vec![("sid".to_string(), cookie.to_string())];
+        target
+    };
+    let field = |n: &str| (n.to_string(), "a".to_string(), true);
+    // Nothing listens there, so a page load that does not wait fails at once.
+    let a = target("http://127.0.0.1:1/a", "me");
+    let form =
+        |target: &Target| FormContext::discovered(target, a.url.clone(), [field("t_token")], false);
+    let turn = form(&a).visit.clone().write_owned().await;
+    let waits = async |request: std::pin::Pin<Box<dyn Future<Output = ()> + '_>>| {
+        // Longer than the reachability probe takes, which tries twice.
+        let wait = std::time::Duration::from_millis(500);
+        tokio::time::timeout(wait, request).await.is_err()
+    };
+    let aside = |url: &str, cookie: &str| {
+        let other = target(url, cookie);
+        Box::pin(async move { drop(other.session.stand_aside(&other).await) })
+    };
+    let b = target("http://127.0.0.1:1/b", "me");
+    let form_b = form(&b);
+    let client = b.build_client_or_default();
+    assert!(waits(Box::pin(async { drop(a.session.stand_aside(&a).await) })).await);
+    assert!(waits(aside("http://127.0.0.1:1/b", "me")).await);
+    assert!(waits(Box::pin(form_b.see_if_token_lasts(&client, &b))).await);
+    let probe = crate::job::send_reachability_probe(&b);
+    assert!(waits(Box::pin(async { assert!(!probe.await) })).await);
+    let page = crate::utils::http::fetch_full_page_after_partial(&client, &b);
+    assert!(waits(Box::pin(async { drop(page.await) })).await);
+    assert!(!waits(aside("http://127.0.0.1:1/b", "you")).await);
+    assert!(!waits(aside("http://other.test/a", "me")).await);
+    drop(turn);
+    assert!(!waits(aside("http://127.0.0.1:1/b", "me")).await);
+    assert!(!waits(Box::pin(form_b.see_if_token_lasts(&client, &b))).await);
 }

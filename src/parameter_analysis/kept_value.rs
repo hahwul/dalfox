@@ -125,11 +125,16 @@ fn candidates(target: &Target, args: &EngineOptions, found: &[Param]) -> Vec<Can
             .any(|spec| spec == name || spec.split(':').next() == Some(name))
     };
 
+    let data_form = target.session.data_form();
+    // The value it came with is spent.
+    let is_token = |name: &str| data_form.is_some_and(|form| form.is_token(name));
+
     let mut out: Vec<Candidate> = Vec::new();
     for (name, value, location) in query.chain(body) {
         if (!args.param.is_empty() && !named(&args.param, &name))
             || named(&args.ignore_param, &name)
             || value.len() > MAX_VALUE_LEN
+            || location == Location::Body && is_token(&name)
             || out
                 .iter()
                 .any(|c| c.param.name == name && c.param.location == location)
@@ -158,7 +163,7 @@ fn candidates(target: &Target, args: &EngineOptions, found: &[Param]) -> Vec<Can
         out.push(Candidate {
             // For the token and session that go with the operator's body.
             param: Param {
-                form: target.session.data_form().cloned(),
+                form: data_form.cloned(),
                 ..Param::new(name, value, location)
             },
             must_show,

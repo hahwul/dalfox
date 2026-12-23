@@ -776,7 +776,7 @@ async fn verify_sxss_dom(
             // answers is not silently read as "the payload isn't there".
             let jar = cookie_jar(param);
             if let Ok(resp) =
-                crate::target_parser::session::send(target, jar, check_request, None).await
+                crate::target_parser::session::send_aside(target, jar, check_request, None).await
             {
                 // `--ignore-return`: same gate as the reflection retrieval loop.
                 if args.ignore_return.contains(&resp.status().as_u16())
