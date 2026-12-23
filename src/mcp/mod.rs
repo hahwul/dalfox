@@ -68,6 +68,12 @@ pub(crate) use params::{
     PreflightDalfoxParams, ScanWithDalfoxParams,
 };
 
+/// How long a finished `wait=true` scan is held for its worker to let go, so the
+/// response can normally say `settled: true`. After `done` / `error` that takes
+/// milliseconds. A scan cancelled by another call needs longer to wind down and
+/// store its partial results; past this it is answered as it stands.
+const SETTLE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// MCP handler state.
 //
 // `#[tool_router]` generates `Self::tool_router()`, which *builds* a router —
@@ -607,21 +613,44 @@ target, proxy, blind_callback_url, or include_* settings of a later call."
             return Ok(structured_linking_scan(out, &scan_id, &target));
         }
 
-        // Synchronous agent path: poll until terminal or wait budget expires.
-        // Does not cancel on timeout — the job keeps running so the caller can
-        // keep polling or cancel explicitly.
-        let deadline =
+        self.wait_for_scan(&scan_id, &target, wait_timeout_sec)
+            .await
+    }
+
+    /// Synchronous agent path: block until the scan settles or the wait budget
+    /// expires. Does not cancel on timeout — the job keeps running so the
+    /// caller can keep polling or cancel explicitly.
+    async fn wait_for_scan(
+        &self,
+        scan_id: &str,
+        target: &str,
+        wait_timeout_sec: u64,
+    ) -> Result<CallToolResult, ErrorData> {
+        let disappeared =
+            || ErrorData::internal_error("scan_id disappeared while waiting (unexpected)", None);
+        let mut wake_at =
             tokio::time::Instant::now() + std::time::Duration::from_secs(wait_timeout_sec);
+        let lifecycle = self
+            .lock_jobs()
+            .get(scan_id)
+            .map(|job| job.lifecycle.clone())
+            .ok_or_else(disappeared)?;
+        let mut finished = false;
         loop {
-            let Some(out) = self.results_json_for_scan(&scan_id, 0, 0) else {
-                return Err(ErrorData::internal_error(
-                    "scan_id disappeared while waiting (unexpected)",
-                    None,
-                ));
-            };
+            // Before the read; see `Job::lifecycle`.
+            let changed = lifecycle.notified();
+            let out = self
+                .results_json_for_scan(scan_id, 0, 0)
+                .ok_or_else(disappeared)?;
             let status = out.get("status").and_then(|v| v.as_str()).unwrap_or("");
             if matches!(status, "done" | "error" | "cancelled") {
-                return Ok(structured_linking_scan(out, &scan_id, &target));
+                if out["settled"] == true {
+                    return Ok(structured_linking_scan(out, scan_id, target));
+                }
+                if !finished {
+                    finished = true;
+                    wake_at = wake_at.min(tokio::time::Instant::now() + SETTLE_GRACE);
+                }
             }
             let poll_ms = out
                 .get("progress")
@@ -644,14 +673,15 @@ target, proxy, blind_callback_url, or include_* settings of a later call."
                 // is left alone below: there the caller got an answer and was
                 // told the scan continues.
                 _ = call_scope::cancelled() => {
-                    self.cancel_job(&scan_id, "the client cancelled the tool call");
+                    self.cancel_job(scan_id, "the client cancelled the tool call");
                     return Ok(structured_linking_scan(
-                        self.results_json_for_scan(&scan_id, 0, 0).unwrap_or(out),
-                        &scan_id,
-                        &target,
+                        self.results_json_for_scan(scan_id, 0, 0).unwrap_or(out),
+                        scan_id,
+                        target,
                     ));
                 }
-                _ = tokio::time::sleep_until(deadline) => break,
+                _ = tokio::time::sleep_until(wake_at) => break,
+                _ = changed => {}
                 _ = async {
                     // An optional heartbeat must respect cancellation and the wait budget.
                     progress::report_scan_status(&out).await;
@@ -660,15 +690,16 @@ target, proxy, blind_callback_url, or include_* settings of a later call."
             }
         }
 
-        // Budget exhausted while still non-terminal — leave job running.
-        let mut out = self.results_json_for_scan(&scan_id, 0, 0).ok_or_else(|| {
-            ErrorData::internal_error("scan_id disappeared while waiting (unexpected)", None)
-        })?;
+        // Budget exhausted while still non-terminal — leave job running. A
+        // terminal scan gets here when its worker outlasts the settle grace.
+        let mut out = self
+            .results_json_for_scan(scan_id, 0, 0)
+            .ok_or_else(disappeared)?;
         if matches!(out["status"].as_str(), Some("queued" | "running")) {
             out["wait_timed_out"] = serde_json::json!(true);
             out["wait_timeout_sec"] = serde_json::json!(wait_timeout_sec);
         }
-        Ok(structured_linking_scan(out, &scan_id, &target))
+        Ok(structured_linking_scan(out, scan_id, target))
     }
 
     /// Stop a scan the same way `cancel_scan_dalfox` does, for a caller that

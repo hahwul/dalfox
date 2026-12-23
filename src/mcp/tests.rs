@@ -4905,6 +4905,213 @@ async fn cancelling_the_call_stops_the_scan_it_started() {
     );
 }
 
+// The `wait=true` tests below run on a paused clock, which only moves once the
+// runtime is idle, and never while a `spawn_blocking` task is alive. Elapsed
+// time is therefore exact: zero means "woken", anything else is a timer.
+
+/// A running job named `scan`, with the lease its worker would hold.
+fn waited_job(mcp: &DalfoxMcp) -> crate::job::WorkerLease {
+    let mut job = test_job(JobStatus::Running, None);
+    let lease = job.issue_worker_lease();
+    mcp.lock_jobs().insert("scan".to_string(), job);
+    lease
+}
+
+/// Wait on `scan`, returning the body and how long the wait took.
+async fn wait_on_scan(mcp: &DalfoxMcp, budget_sec: u64) -> (serde_json::Value, Duration) {
+    let started = tokio::time::Instant::now();
+    let result = mcp
+        .wait_for_scan("scan", "http://t/", budget_sec)
+        .await
+        .expect("the wait returns a result");
+    (parse_result_json(&result), started.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_call_returns_the_moment_its_scan_finishes() {
+    // The whole path, on the runtimes it really uses: the scan runs on its own
+    // one, and has to wake a waiter that lives on this one.
+    let mcp = DalfoxMcp::new();
+    let started = tokio::time::Instant::now();
+    let result = mcp
+        .scan_with_dalfox(Parameters(ScanWithDalfoxParams {
+            wait: true,
+            wait_timeout_sec: 60,
+            ..default_scan_params("http://127.0.0.1:1/?q=a")
+        }))
+        .await
+        .expect("wait mode returns a tool result");
+    let body = parse_result_json(&result);
+    assert_eq!(body["status"], "error", "{body}");
+    assert_eq!(body["settled"], true, "{body}");
+    assert_eq!(started.elapsed(), Duration::ZERO, "no timer was waited out");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_call_wakes_for_every_outcome() {
+    for outcome in ["done", "error", "cancelled"] {
+        let mcp = DalfoxMcp::new();
+        let lease = waited_job(&mcp);
+        let ((body, waited), ()) = tokio::join!(wait_on_scan(&mcp, 300), async {
+            sleep(Duration::from_millis(130)).await;
+            {
+                let mut jobs = mcp.lock_jobs();
+                let job = jobs.get_mut("scan").expect("job");
+                match outcome {
+                    "done" => {
+                        finished_run().settle(job, Arc::default(), 0, true);
+                    }
+                    "error" => assert!(job.fail("boom".to_string())),
+                    _ => assert!(job.cancel()),
+                }
+            }
+            sleep(Duration::from_millis(20)).await;
+            drop(lease);
+        });
+        assert_eq!(body["status"], outcome);
+        assert_eq!(body["settled"], true, "{body}");
+        assert_eq!(waited, Duration::from_millis(150), "{outcome}");
+    }
+}
+
+/// A scan that ran to completion and found nothing.
+fn finished_run() -> crate::job::runner::ScanRun {
+    crate::job::runner::ScanRun {
+        results: Default::default(),
+        reachability_failed: false,
+        timed_out: false,
+        was_cancelled: false,
+        panicked: false,
+        worker_panics: 0,
+        session_lost: None,
+        findings_capped: false,
+        warnings: Vec::new(),
+        min_confidence: None,
+        tier_model: None,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scan_finishing_as_the_wait_begins_is_not_missed() {
+    // Another thread finishes the job while the waiter is between reading it
+    // and awaiting the change. A missed wake-up falls through to the poll
+    // timer, which shows up as elapsed time.
+    let started = tokio::time::Instant::now();
+    for _ in 0..500 {
+        let mcp = DalfoxMcp::new();
+        let lease = waited_job(&mcp);
+        let worker = {
+            let mcp = mcp.clone();
+            tokio::task::spawn_blocking(move || {
+                mcp.lock_jobs().get_mut("scan").expect("job").cancel();
+                drop(lease);
+            })
+        };
+        let (body, _) = wait_on_scan(&mcp, 300).await;
+        assert_eq!(body["settled"], true);
+        worker.await.expect("worker");
+    }
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_that_keeps_its_lease_holds_the_response_only_for_the_grace() {
+    let finish_at = |mcp: DalfoxMcp, ms: u64| async move {
+        sleep(Duration::from_millis(ms)).await;
+        mcp.lock_jobs().get_mut("scan").expect("job").cancel();
+    };
+
+    let mcp = DalfoxMcp::new();
+    let _lease = waited_job(&mcp);
+    let ((body, waited), ()) = tokio::join!(wait_on_scan(&mcp, 300), finish_at(mcp.clone(), 100));
+    assert_eq!(body["status"], "cancelled");
+    assert_eq!(body["settled"], false);
+    assert_eq!(waited, Duration::from_millis(100) + SETTLE_GRACE);
+
+    // The wait budget still wins when it ends inside the grace, and a scan
+    // that did finish is not reported as timed out.
+    let mcp = DalfoxMcp::new();
+    let _lease = waited_job(&mcp);
+    let ((body, waited), ()) = tokio::join!(wait_on_scan(&mcp, 1), finish_at(mcp.clone(), 900));
+    assert_eq!(body["status"], "cancelled");
+    assert!(body.get("wait_timed_out").is_none(), "{body}");
+    assert_eq!(waited, Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_expired_wait_budget_leaves_the_scan_running() {
+    let mcp = DalfoxMcp::new();
+    let _lease = waited_job(&mcp);
+    let (body, waited) = wait_on_scan(&mcp, 3).await;
+    assert_eq!(waited, Duration::from_secs(3));
+    assert_eq!(body["status"], "running");
+    assert_eq!(body["wait_timed_out"], true);
+    assert_eq!(body["wait_timeout_sec"], 3);
+    let jobs = mcp.lock_jobs();
+    assert!(
+        !jobs["scan"]
+            .cancelled
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_removed_under_a_waiter_ends_the_wait() {
+    let mcp = DalfoxMcp::new();
+    let _lease = waited_job(&mcp);
+    let started = tokio::time::Instant::now();
+    let (result, ()) = tokio::join!(mcp.wait_for_scan("scan", "http://t/", 300), async {
+        sleep(Duration::from_millis(100)).await;
+        mcp.lock_jobs().remove("scan");
+    });
+    assert!(result.is_err(), "there is no scan left to report");
+    assert!(started.elapsed() <= Duration::from_secs(2), "one poll");
+}
+
+#[tokio::test(start_paused = true)]
+async fn neither_stalled_progress_nor_the_grace_delays_a_waiting_call() {
+    use rmcp::model::{ProgressToken, RequestId, RequestMetaObject};
+
+    // A client that never drains its progress notifications.
+    let sink = Box::pin(futures::sink::unfold((), |(), _| {
+        std::future::pending::<std::io::Result<()>>()
+    }));
+    let running =
+        rmcp::service::serve_directly(DalfoxMcp::new(), (sink, futures::stream::pending()), None);
+    let context = || {
+        let mut context =
+            rmcp::service::RequestContext::new(RequestId::Number(1), running.peer().clone());
+        context.meta = RequestMetaObject::with_progress_token(ProgressToken(RequestId::Number(2)));
+        context
+    };
+    let cancel_scan = |mcp: &DalfoxMcp| {
+        mcp.lock_jobs().get_mut("scan").expect("job").cancel();
+    };
+
+    // The scan finishes while the first notification is stuck.
+    let mcp = DalfoxMcp::new();
+    let lease = waited_job(&mcp);
+    let ctx = context();
+    let ((_, waited), ()) = tokio::join!(call_scope::bind(&ctx, wait_on_scan(&mcp, 300)), async {
+        sleep(Duration::from_millis(10)).await;
+        cancel_scan(&mcp);
+        drop(lease);
+    });
+    assert_eq!(waited, Duration::from_millis(10));
+
+    // The client withdraws while a finished scan is held for its worker.
+    let mcp = DalfoxMcp::new();
+    let _lease = waited_job(&mcp);
+    let ctx = context();
+    let ((_, waited), ()) = tokio::join!(call_scope::bind(&ctx, wait_on_scan(&mcp, 300)), async {
+        sleep(Duration::from_millis(10)).await;
+        cancel_scan(&mcp);
+        sleep(Duration::from_millis(10)).await;
+        ctx.ct.cancel();
+    });
+    assert_eq!(waited, Duration::from_millis(20));
+}
+
 #[tokio::test]
 async fn cancel_job_leaves_a_finished_scan_alone() {
     // The cancellation path is shared with `cancel_scan_dalfox`: a scan that

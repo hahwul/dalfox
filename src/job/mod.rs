@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 
 use crate::scanning::result::SanitizedResult;
 use crate::target_parser::Target;
@@ -982,14 +983,32 @@ pub(crate) struct Job {
     /// worker. `strong_count() > 0` means the worker task is still running, and
     /// therefore may still write results, a final status, or a webhook into
     /// this entry. See [`Job::is_evictable`].
-    pub worker_lease: Option<std::sync::Weak<()>>,
+    pub worker_lease: Option<std::sync::Weak<LeaseGuard>>,
+    /// Notified (`notify_waiters`) when the job goes terminal and again when
+    /// its worker lets go, on whatever runtime that happens. Shared by clones.
+    ///
+    /// Create the `notified()` future *before* reading the job: it catches
+    /// every notification from its creation on, polled or not, so no change
+    /// can fall between the read and the await.
+    pub lifecycle: Arc<Notify>,
 }
 
 /// The worker's half of a job's liveness handle: an `Arc` moved into the
 /// spawned task. Dropping it — on completion, on panic, or because the task was
 /// never polled — is what makes [`Job::worker_alive`] go false, so there is no
 /// "clear the flag" path to forget on an error branch.
-pub(crate) type WorkerLease = Arc<()>;
+pub(crate) type WorkerLease = Arc<LeaseGuard>;
+
+/// Notifies [`Job::lifecycle`] when the lease drops. As the `Arc`'s contents it
+/// runs once the strong count is already zero, so whoever it wakes sees
+/// [`Job::worker_alive`] as false.
+pub(crate) struct LeaseGuard(Arc<Notify>);
+
+impl Drop for LeaseGuard {
+    fn drop(&mut self) {
+        self.0.notify_waiters();
+    }
+}
 
 /// How long a terminal job may keep its concurrency slot and its map entry
 /// while its worker is still draining.
@@ -1027,6 +1046,7 @@ impl Job {
             finished_at_ms: None,
             finished_at: None,
             worker_lease: None,
+            lifecycle: Arc::default(),
         }
     }
 
@@ -1035,7 +1055,7 @@ impl Job {
     /// into the spawned task; retention will not evict this entry until it
     /// drops.
     pub(crate) fn issue_worker_lease(&mut self) -> WorkerLease {
-        let lease: WorkerLease = Arc::new(());
+        let lease: WorkerLease = Arc::new(LeaseGuard(self.lifecycle.clone()));
         self.worker_lease = Some(Arc::downgrade(&lease));
         lease
     }
@@ -1186,9 +1206,12 @@ impl Job {
         true
     }
 
+    /// The last step of every move to a terminal status, `ScanRun::settle`
+    /// included.
     fn mark_finished(&mut self) {
         self.finished_at_ms.get_or_insert_with(now_ms);
         self.finished_at.get_or_insert_with(Instant::now);
+        self.lifecycle.notify_waiters();
     }
 
     /// Live progress plus completion/poll hints; `None` while still queued.

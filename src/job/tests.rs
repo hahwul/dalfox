@@ -526,6 +526,86 @@ fn cancelled_job_with_a_live_worker_is_not_evictable() {
     assert!(job.is_evictable());
 }
 
+/// Whether `act` completes a `lifecycle` future that was created before it and
+/// first polled after it — a waiter caught between its read and its await.
+fn notifies(job: &mut Job, act: impl FnOnce(&mut Job)) -> bool {
+    use futures::FutureExt;
+    let lifecycle = job.lifecycle.clone();
+    let changed = lifecycle.notified();
+    act(job);
+    changed.now_or_never().is_some()
+}
+
+#[test]
+fn every_terminal_transition_notifies_a_waiter_that_has_not_awaited_yet() {
+    let queued = || Job::new_queued("http://a".to_string());
+    let run = runner::ScanRun {
+        results: Default::default(),
+        reachability_failed: false,
+        timed_out: false,
+        was_cancelled: false,
+        panicked: false,
+        worker_panics: 0,
+        session_lost: None,
+        findings_capped: false,
+        warnings: Vec::new(),
+        min_confidence: None,
+        tier_model: None,
+    };
+
+    assert!(notifies(&mut queued(), |job| {
+        run.settle(job, Arc::default(), 0, false);
+    }));
+    assert!(notifies(&mut queued(), |job| {
+        job.fail("boom".to_string());
+    }));
+    assert!(notifies(&mut queued(), |job| {
+        job.cancel();
+    }));
+    // Starting is not an outcome: nobody waiting for one should wake for it.
+    assert!(!notifies(&mut queued(), |job| {
+        job.start();
+    }));
+}
+
+#[test]
+fn a_waiter_woken_by_the_lease_sees_the_job_settled() {
+    use std::task::{Context, Wake, Waker};
+
+    // Reads the job from inside the wake, the earliest a waiter could.
+    struct ReadsOnWake {
+        job: Job,
+        settled: OnceLock<bool>,
+    }
+    impl Wake for ReadsOnWake {
+        fn wake(self: Arc<Self>) {
+            let _ = self.settled.set(self.job.is_settled());
+        }
+    }
+
+    let mut job = Job::new_queued("http://a".to_string());
+    let lease = job.issue_worker_lease();
+    let second = lease.clone();
+    job.cancel();
+    let waiter = Arc::new(ReadsOnWake {
+        job: job.clone(),
+        settled: OnceLock::new(),
+    });
+    let waker = Waker::from(waiter.clone());
+    let mut changed = std::pin::pin!(job.lifecycle.notified());
+    assert!(
+        changed
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+
+    drop(lease);
+    assert_eq!(waiter.settled.get(), None, "one holder is still running");
+    drop(second);
+    assert_eq!(waiter.settled.get(), Some(&true));
+}
+
 #[test]
 fn enforce_retention_cap_never_evicts_a_draining_job() {
     let mut jobs: HashMap<String, Job> = HashMap::new();
