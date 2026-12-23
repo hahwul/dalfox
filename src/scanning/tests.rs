@@ -2460,6 +2460,32 @@ async fn test_run_ast_dom_analysis_poc_url_uses_param_pre_encoding() {
 }
 
 #[tokio::test]
+async fn external_js_stays_on_the_target_origin_with_a_foreign_base_href() {
+    // Every script fetch carries the operator's headers and cookies. The page
+    // picks `<base href>`, so an inline module import resolved against it must
+    // still be compared with the target's own origin.
+    let (page_addr, page_hits) = spawn_counting_page("var own = 1;".to_string()).await;
+    let (other_addr, other_hits) = spawn_counting_page("var other = 1;".to_string()).await;
+    let target = parse_target(&format!("http://{page_addr}/")).expect("parse_target");
+    let page = format!(
+        r#"<base href="http://{other_addr}/">
+        <script type="importmap">{{"imports":{{"lib":"./?lib"}}}}</script>
+        <script type="module">
+            import "./?leak"; import "lib"; import("./?late");
+            import "http://{page_addr}/?own";
+        </script>"#
+    );
+    let on = EngineOptions {
+        analyze_external_js: true,
+        ..Default::default()
+    };
+    let client = target.build_client_or_default();
+    fetch_and_analyze_external_js(&client, &target, &page, &on).await;
+    assert_eq!(other_hits.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(page_hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn test_run_ast_dom_analysis_reads_a_reflected_script_src_with_external_js() {
     // The server writes the parameter into a same-origin `<script src>` and
     // the script reads it back through `document.currentScript.src`

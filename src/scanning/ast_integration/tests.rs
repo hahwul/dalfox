@@ -1288,6 +1288,7 @@ fn test_static_module_imports_resolve_only_url_like_same_origin_edges() {
     let skipped = push_same_origin_module_dependencies(
         js,
         &base,
+        &base,
         &ModuleImportMap::default(),
         &mut seen,
         &mut urls,
@@ -1325,6 +1326,7 @@ fn test_static_module_imports_respect_the_remaining_file_budget() {
     let skipped = push_same_origin_module_dependencies(
         js,
         &base,
+        &base,
         &ModuleImportMap::default(),
         &mut seen,
         &mut urls,
@@ -1353,6 +1355,7 @@ fn test_static_module_imports_count_over_budget_urls_once_across_scripts() {
     let first = push_same_origin_module_dependencies(
         "import './over.js';",
         &base,
+        &base,
         &ModuleImportMap::default(),
         &mut seen,
         &mut urls,
@@ -1361,6 +1364,7 @@ fn test_static_module_imports_count_over_budget_urls_once_across_scripts() {
     );
     let second = push_same_origin_module_dependencies(
         "import './over.js';",
+        &base,
         &base,
         &ModuleImportMap::default(),
         &mut seen,
@@ -1416,8 +1420,16 @@ fn test_external_js_urls_resolve_against_the_document_base() {
 fn test_external_js_urls_keep_the_page_origin_with_a_cross_origin_base() {
     let response_url = url::Url::parse("https://example.com/docs/page.html").unwrap();
     let html = r#"<base href="https://cdn.example.net/assets/">
-        <script type="module" src="entry.js"></script>"#;
-    assert!(extract_same_origin_external_js_urls(html, &response_url).is_empty());
+        <script type="module" src="entry.js"></script>
+        <script type="importmap">{"imports":{"lib":"./lib.js"}}</script>
+        <script type="module">
+            import "./inline.js";
+            import "lib";
+            import "https://example.com/own.js";
+        </script>"#;
+    let urls = extract_same_origin_external_js_urls(html, &response_url);
+    let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
+    assert_eq!(urls, ["https://example.com/own.js"]);
 }
 
 #[test]
@@ -1504,6 +1516,7 @@ fn test_url_like_import_map_keys_are_normalized_per_referrer() {
     push_same_origin_module_dependencies(
         "import './module.js';",
         &document_url,
+        &document_url,
         &import_map,
         &mut seen,
         &mut mapped,
@@ -1517,6 +1530,7 @@ fn test_url_like_import_map_keys_are_normalized_per_referrer() {
     let mut local = Vec::new();
     push_same_origin_module_dependencies(
         "import './module.js';",
+        &referrer,
         &referrer,
         &import_map,
         &mut seen,
@@ -1558,6 +1572,7 @@ fn test_import_map_scopes_override_global_aliases_by_specificity() {
         push_same_origin_module_dependencies(
             "import 'pkg/widget.js';",
             &base,
+            &base,
             &import_map,
             &mut seen,
             &mut urls,
@@ -1581,6 +1596,7 @@ fn test_import_map_null_entries_block_global_fallback() {
     push_same_origin_module_dependencies(
         "import 'pkg/widget.js';",
         &scoped_referrer,
+        &scoped_referrer,
         &import_map,
         &mut seen,
         &mut blocked,
@@ -1597,6 +1613,7 @@ fn test_import_map_null_entries_block_global_fallback() {
     let mut global = Vec::new();
     push_same_origin_module_dependencies(
         "import 'pkg/widget.js';",
+        &other_referrer,
         &other_referrer,
         &import_map,
         &mut seen,
@@ -1617,6 +1634,7 @@ fn test_import_map_aliases_share_fetch_cap_slots() {
     let mut urls = Vec::new();
     let skipped = push_same_origin_module_dependencies(
         "import 'first'; import 'second';",
+        &base,
         &base,
         &import_map,
         &mut seen,

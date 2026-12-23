@@ -592,6 +592,7 @@ pub(crate) fn extract_same_origin_external_js_urls_with_module_info(
         push_same_origin_module_dependencies(
             &source,
             &document_base,
+            base,
             &import_map,
             &mut seen,
             &mut imports,
@@ -754,9 +755,15 @@ fn resolve_import_map_entry(
 /// Append same-origin URLs referenced by module imports and re-exports.
 /// Literal dynamic imports are followed too. URL-like specifiers resolve
 /// against the referring module; bare specifiers use the document import map.
+///
+/// The origin is compared with `page_url`, the scanned page, never with `base`:
+/// `<base href>` lets the page pick that one, and each fetch carries the
+/// operator's headers and cookies.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_same_origin_module_dependencies(
     source_code: &str,
     base: &url::Url,
+    page_url: &url::Url,
     import_map: &ModuleImportMap,
     seen: &mut HashSet<String>,
     out: &mut Vec<url::Url>,
@@ -769,7 +776,7 @@ pub(crate) fn push_same_origin_module_dependencies(
         let Some(resolved) = resolve_module_specifier(&specifier, base, import_map) else {
             continue;
         };
-        if !crate::utils::http::is_same_origin(&resolved, base) {
+        if !crate::utils::http::is_same_origin(&resolved, page_url) {
             continue;
         }
         let url = resolved.as_str();
@@ -834,7 +841,7 @@ fn push_same_origin_script_srcs(
 }
 
 /// Resolve `raw` against `base` and push it when it is non-empty, parses,
-/// is same-origin with `base` and has not been seen yet.
+/// is same-origin with `page_url` and has not been seen yet.
 fn push_same_origin_url(
     raw: &str,
     base: &url::Url,
