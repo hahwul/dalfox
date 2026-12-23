@@ -350,6 +350,38 @@ fn an_element_that_shows_no_content_keeps_events_from_what_is_in_it() {
 }
 
 #[test]
+fn only_a_link_that_loads_something_says_so() {
+    for (link, fires) in [
+        ("<link rel=stylesheet href=x onload=alert(1)>", true),
+        (
+            "<link rel='alternate StyleSheet' href=x onerror=alert(1)>",
+            true,
+        ),
+        ("<link rel=prefetch href=x onerror=alert(1)>", true),
+        ("<link rel=canonical href=x onload=alert(1)>", false),
+        ("<link rel=icon href=x onerror=alert(1)>", false),
+        ("<link href=x onload=alert(1)>", false),
+        (
+            "<link rel=canonical href=x accesskey=x onclick=alert(1)>",
+            true,
+        ),
+        ("<link rel=canonical href=x onclick=alert(1)>", false),
+    ] {
+        let document = scraper::Html::parse_document(link);
+        let node = document
+            .select(&scraper::Selector::parse("link").unwrap())
+            .next()
+            .unwrap();
+        let element = Element::html(node);
+        let fired = element
+            .attrs
+            .iter()
+            .any(|(name, _)| is_handler_name(name) && element.can_fire(name));
+        assert_eq!(fired, fires, "{link}");
+    }
+}
+
+#[test]
 fn content_visibility_reaches_elements_without_a_box() {
     let armed = "style=content-visibility:auto oncontentvisibilityautostatechange=alert(1)";
     for (html, fires) in [

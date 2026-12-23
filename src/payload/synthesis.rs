@@ -191,6 +191,9 @@ const HTML_COMMENT_TEMPLATES: &[&str] = &[
 const ATTR_SQ_TEMPLATES: &[&str] = &[
     "' style=content-visibility:auto oncontentvisibilityautostatechange={JS} class={CLASS} x='",
     "' onmouseover={JS} class={CLASS} x='",
+    // For a `<script src>` or `<link href>`, which gets no pointer or focus
+    // event but loads, or fails to. Other kinds of `<link>` do not say.
+    "' rel=stylesheet onload={JS} onerror={JS} class={CLASS} x='",
     "' autofocus onfocus={JS} class={CLASS} x='",
     "' ontoggle={JS} popover class={CLASS} x='",
     "' onbeforeinput={JS} contenteditable class={CLASS} x='",
@@ -231,12 +234,16 @@ const ATTR_SQ_TEMPLATES: &[&str] = &[
     "'><img src=x onerror={JS} class={CLASS}>",
     "'><svg/onload=\"{JS}\"/class={CLASS}>",
     "'><svg onload={JS} id={ID}>",
+    // `<link rel=canonical>` and `<meta>` in the head, when no new tag gets
+    // through: an access key clicks them although nothing is shown.
+    "' accesskey=x onclick={JS} class={CLASS} x='",
 ];
 
 /// Double-quoted attribute value (mirror of [`ATTR_SQ_TEMPLATES`]).
 const ATTR_DQ_TEMPLATES: &[&str] = &[
     "\" style=content-visibility:auto oncontentvisibilityautostatechange={JS} class={CLASS} x=\"",
     "\" onmouseover={JS} class={CLASS} x=\"",
+    "\" rel=stylesheet onload={JS} onerror={JS} class={CLASS} x=\"",
     "\" autofocus onfocus={JS} class={CLASS} x=\"",
     "\" ontoggle={JS} popover class={CLASS} x=\"",
     "\" onbeforeinput={JS} contenteditable class={CLASS} x=\"",
@@ -255,6 +262,7 @@ const ATTR_DQ_TEMPLATES: &[&str] = &[
     "\"><img src=x onerror={JS} class={CLASS}>",
     "\"><svg/onload=\"{JS}\"/class={CLASS}>",
     "\"><svg onload={JS} id={ID}>",
+    "\" accesskey=x onclick={JS} class={CLASS} x=\"",
 ];
 
 /// Unquoted attribute value: a space starts a new attribute on the same tag, or
@@ -262,6 +270,7 @@ const ATTR_DQ_TEMPLATES: &[&str] = &[
 const ATTR_UNQUOTED_TEMPLATES: &[&str] = &[
     "x style=content-visibility:auto oncontentvisibilityautostatechange={JS} class={CLASS} ",
     "x onmouseover={JS} class={CLASS} ",
+    "x rel=stylesheet onload={JS} onerror={JS} class={CLASS} ",
     "x autofocus onfocus={JS} class={CLASS} ",
     "x ontoggle={JS} popover class={CLASS} ",
     "x onmouseover={JS} id={ID} ",
@@ -285,6 +294,7 @@ const ATTR_UNQUOTED_TEMPLATES: &[&str] = &[
     //    quoted `id="…"` then recovers as a clean element id (verified against
     //    `partial-encode`/`multireflect` fixtures). Needs no angles.
     "x/onmouseover=\"{JS}\"/id=\"{ID}\"/",
+    "x accesskey=x onclick={JS} class={CLASS} ",
 ];
 
 /// URL-bearing attribute value (`href` / `src` / …): the protocol itself

@@ -130,9 +130,19 @@ impl<'a> Element<'a> {
         // Neither event bubbles, so only an element that fetches or runs
         // something gets one. A frame that fails to load fires `load`.
         const FETCHES: &[&str] = &[
-            "body", "embed", "image", "img", "link", "object", "script", "style", "svg", "track",
+            "body", "embed", "image", "img", "object", "script", "style", "svg", "track",
         ];
         let image_input = || self.tag_is(&["input"]) && self.type_is("image");
+        // An icon or a canonical link is silent.
+        if self.tag_is(&["link"]) && (is("onload") || is("onerror")) {
+            return self.attr("rel").is_some_and(|rel| {
+                rel.split_ascii_whitespace().any(|kind| {
+                    ["stylesheet", "preload", "modulepreload", "prefetch"]
+                        .iter()
+                        .any(|k| kind.eq_ignore_ascii_case(k))
+                })
+            });
+        }
         if is("onload") {
             return self.svg
                 || self.tag_is(FETCHES)
