@@ -231,8 +231,8 @@ fn check_cross_site(state: &AppState, headers: &HeaderMap) -> Result<(), Denied>
 /// So a browser may only start a scan here with an allowed `Origin`, as
 /// `same-origin`, or as an extension's `fetch` (`none` with mode `cors`, which
 /// no page or redirect can produce). A page cannot change the `User-Agent` of a
-/// request it sends without an `Origin`, and every browser's starts with
-/// `Mozilla/`. So does Windows PowerShell's, which is not a browser.
+/// request it sends without an `Origin`, and every current browser's starts
+/// with `Mozilla/`. So does Windows PowerShell's, which is not a browser.
 ///
 /// With an API key the request already proved itself: no page can attach one.
 pub(crate) fn check_scan_navigation(state: &AppState, headers: &HeaderMap) -> Result<(), Denied> {
@@ -315,14 +315,16 @@ fn check_host(state: &AppState, headers: &HeaderMap) -> Result<(), Denied> {
         .and_then(|value| value.parse().ok())
         .ok_or(Denied::MalformedHost)?;
     let name = host_name_of(&authority).ok_or(Denied::MalformedHost)?;
-    if name
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| !ip.is_unspecified() && ip.to_canonical() == ip)
+    let ip_of = |host: &str| host.parse::<std::net::IpAddr>().ok();
+    let ip = ip_of(name);
+    // An operator may have written the address in brackets or in full.
+    let listed = |host: &String| {
+        host.eq_ignore_ascii_case(name)
+            || (ip.is_some() && ip_of(host.trim_matches(['[', ']'])) == ip)
+    };
+    if ip.is_some_and(|ip| !ip.is_unspecified() && ip.to_canonical() == ip)
         || name.eq_ignore_ascii_case("localhost")
-        || state
-            .allowed_hosts
-            .iter()
-            .any(|h| h.eq_ignore_ascii_case(name))
+        || state.allowed_hosts.iter().any(listed)
     {
         return Ok(());
     }

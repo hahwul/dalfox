@@ -75,6 +75,9 @@ Without an API key, `GET /scan` also refuses a browser that opens the URL
 directly, typed or bookmarked, because a site can redirect an ordinary link
 there and the browser still reports it as typed. Start the scan with curl or
 `POST /scan` instead. Opening the read-only routes in a browser still works.
+The same applies to a web UI you serve from the same address over plain HTTP on
+a LAN, where browsers don't say which site a request came from: let it use
+`POST /scan`, and list its origin in `--allowed-origins`.
 
 The `Host` header is checked the same way, which is what blocks DNS rebinding
 (a hostname the attacker controls, re-resolved to your machine, which the

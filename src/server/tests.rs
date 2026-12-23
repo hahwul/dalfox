@@ -6369,8 +6369,21 @@ async fn test_host_literals_that_alias_loopback_are_refused_unless_bound() {
         );
     }
     // `run_server` lists the address the operator bound to.
-    state.allowed_hosts = vec!["0.0.0.0".to_string()];
-    assert_eq!(status(state, "0.0.0.0:6664").await, StatusCode::OK);
+    for (bound, host) in [
+        ("0.0.0.0", "0.0.0.0:6664"),
+        ("::", "[::]:6664"),
+        ("[::]", "[::]:6664"),
+        ("0:0:0:0:0:0:0:0", "[::]:6664"),
+        ("::", "[0:0:0:0:0:0:0:0]:6664"),
+    ] {
+        state.allowed_hosts = vec![bound.to_string()];
+        assert_eq!(
+            status(state.clone(), host).await,
+            StatusCode::OK,
+            "{bound} {host}"
+        );
+    }
+    assert_eq!(status(state, "0.0.0.0:6664").await, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
