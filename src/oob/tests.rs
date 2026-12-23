@@ -524,6 +524,29 @@ fn interaction_reads_null_and_missing_fields_as_empty() {
     assert!(it.remote_address.is_empty() && it.timestamp.is_empty());
 }
 
+#[tokio::test]
+async fn registration_error_names_the_server_by_origin() {
+    let err = OobSession::start(
+        &OobConfig {
+            servers: vec!["http://OOBUSER:OOBPASS@127.0.0.1:1/OOBPATH".to_string()],
+            secret: None,
+            wait_secs: 1,
+            timeout: 2,
+            proxy: None,
+            insecure: true,
+        },
+        std::future::pending(),
+    )
+    .await
+    .err()
+    .expect("port 1 refuses")
+    .to_string();
+    assert!(err.contains("http://127.0.0.1:1"), "{err}");
+    for secret in ["OOBUSER", "OOBPASS", "OOBPATH"] {
+        assert!(!err.contains(secret), "{err}");
+    }
+}
+
 #[test]
 fn interaction_fields_are_bounded() {
     let long = "é".repeat(100_000);

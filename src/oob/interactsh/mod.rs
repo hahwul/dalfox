@@ -87,7 +87,7 @@ pub async fn register_first(
         let client = match InteractshClient::new(server, config, keys.clone()) {
             Ok(c) => c,
             Err(e) => {
-                last_err = Some(format!("init {server}: {e}").into());
+                last_err = Some(format!("init {}: {e}", split_server(server).0).into());
                 continue;
             }
         };
@@ -100,7 +100,9 @@ pub async fn register_first(
         };
         match registered {
             Ok(()) => return Ok(client),
-            Err(e) => last_err = Some(format!("register {server}: {e}").into()),
+            // By origin, not as given: the option also accepts userinfo and a
+            // path, and this text reaches logs and a job's `warnings`.
+            Err(e) => last_err = Some(format!("register {}: {e}", client.base).into()),
         }
     }
     Err(last_err.unwrap_or_else(|| "no OOB servers configured".into()))
