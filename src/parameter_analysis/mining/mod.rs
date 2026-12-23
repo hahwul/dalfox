@@ -66,6 +66,7 @@ use probe_json::*;
 use probe_multipart::*;
 use probe_query::*;
 use probe_response_id::*;
+pub(crate) use probe_xml::body_is_xml;
 use probe_xml::*;
 
 pub async fn mine_parameters(

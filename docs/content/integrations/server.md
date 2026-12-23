@@ -671,6 +671,10 @@ discovered set is truncated and the scan still ends `done`, with a
 server log. Split such a target with `param` if every parameter matters. A
 `param` list longer than 512 names is refused with `400`.
 
+`/scan` and `/preflight` also refuse a request with more than 10,000 body
+fields, cookies or headers (each counted on its own) with `400`. Body fields are
+form pairs, multipart parts or the top-level keys of a JSON object.
+
 A `deep_scan` scan, which records one finding per reflecting payload, stops once
 it has about 2000 findings (requests already in flight can add a few more). It
 still ends `done`, and `error_message` says the results are partial.

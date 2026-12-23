@@ -7,8 +7,12 @@ use super::*;
 /// `<?xml` prolog. Deliberately strict so JSON / form / HTML bodies are not
 /// mistaken for XML.
 pub(super) fn request_is_xml(target: &Target, data: &str) -> bool {
-    let ct_is_xml = target
-        .headers
+    body_is_xml(&target.headers, data)
+}
+
+/// [`request_is_xml`] for a body whose target is not built yet.
+pub(crate) fn body_is_xml(headers: &[(String, String)], data: &str) -> bool {
+    let ct_is_xml = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
         .is_some_and(|(_, v)| crate::utils::is_xml_content_type(v));

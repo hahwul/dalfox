@@ -7857,6 +7857,18 @@ fn test_validate_scan_options_caps_the_param_list() {
     assert!(err.contains("at most 512"), "{err}");
 }
 
+#[test]
+fn test_validate_scan_options_caps_the_body_fields() {
+    let options = |fields: usize| ScanOptions {
+        data: Some(vec!["a="; fields].join("&")),
+        ..ScanOptions::default()
+    };
+    let max = crate::job::MAX_REQUEST_FIELDS;
+    assert_eq!(validate_scan_options(&mut options(max)), Ok(()));
+    let err = validate_scan_options(&mut options(max + 1)).expect_err("over the cap");
+    assert!(err.contains("body fields"), "{err}");
+}
+
 /// `GET /scan/{id}` pages its findings: `offset` / `limit` like `/scans`, and
 /// a byte budget on every page so the target cannot size the response.
 #[tokio::test]

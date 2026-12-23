@@ -2602,6 +2602,78 @@ fn scan_option_checks_reject_unknown_param_type_and_pairless_cookie() {
 }
 
 #[test]
+fn scan_option_checks_cap_the_fields_a_request_carries() {
+    let list = |item: &str, n: usize, sep: &str| vec![item; n].join(sep);
+    let check = |data: Option<&str>, headers: &[&str], cookies: &[&str], params: &[&str]| {
+        let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        ScanOptionChecks::<f32> {
+            data,
+            headers: &owned(headers),
+            cookies: &owned(cookies),
+            params: &owned(params),
+            ..Default::default()
+        }
+        .validate()
+    };
+    let max = MAX_REQUEST_FIELDS;
+    let form = |n| list("a=", n, "&");
+    let cookies = |n| list("a=1", n, ";");
+    let json = |n| {
+        let keys = (0..n).map(|i| (format!("k{i}"), i.into()));
+        serde_json::Value::Object(keys.collect()).to_string()
+    };
+    let multipart = |n| {
+        let part = "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n";
+        part.repeat(n) + "--b--\r\n"
+    };
+
+    for body in [form(max), json(max), multipart(max)] {
+        assert_eq!(check(Some(&body), &[], &[], &[]), Ok(()));
+    }
+    for body in [form(max + 1), json(max + 1), multipart(max + 1)] {
+        let err = check(Some(&body), &[], &[], &[]).unwrap_err();
+        assert!(err.contains("body fields: 10001;"), "{err}");
+    }
+
+    assert_eq!(check(None, &[], &[&cookies(max)], &[]), Ok(()));
+    let header = format!("Cookie: {}", cookies(max));
+    assert_eq!(check(None, &[&header], &[], &[]), Ok(()));
+    let err = check(None, &[&header], &["b=1"], &[]).unwrap_err();
+    assert!(err.contains("cookies: 10001;"), "{err}");
+
+    assert_eq!(check(None, &vec!["X-A: 1"; max], &[], &[]), Ok(()));
+    let err = check(None, &vec!["X-A: 1"; max + 1], &[], &[]).unwrap_err();
+    assert!(err.contains("headers: 10001;"), "{err}");
+}
+
+/// An HTML fragment inside a JSON or XML document is full of `&` and still one
+/// field, until a spec asks for the body to be read as a form.
+#[test]
+fn text_inside_a_json_or_xml_body_is_not_counted_as_fields() {
+    let text = "&nbsp;x=1".repeat(MAX_REQUEST_FIELDS + 1);
+    let xml_type = ["Content-Type: application/soap+xml".to_string()];
+    for (data, headers) in [
+        (format!(r#"{{"html":"{text}"}}"#), &[][..]),
+        (format!(r#"["{text}"]"#), &[][..]),
+        (format!("<?xml version='1.0'?><a>{text}</a>"), &[][..]),
+        (format!("<a>{text}</a>"), &xml_type[..]),
+    ] {
+        let check = |params: &[String]| {
+            ScanOptionChecks::<f32> {
+                data: Some(&data),
+                headers,
+                params,
+                ..Default::default()
+            }
+            .validate()
+        };
+        assert_eq!(check(&["html:json".to_string()]), Ok(()));
+        let err = check(&["f:multipart".to_string()]).unwrap_err();
+        assert!(err.contains("body fields"), "{err}");
+    }
+}
+
+#[test]
 fn scan_option_checks_reject_an_unknown_min_confidence() {
     for ok in ["low", "high"] {
         assert!(
