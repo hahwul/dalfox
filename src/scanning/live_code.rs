@@ -17,6 +17,7 @@ pub(crate) struct Element<'a> {
     pub(crate) attrs: Vec<(&'a str, &'a str)>,
     /// SVG elements fire `load` whatever their name.
     pub(crate) svg: bool,
+    node: Option<scraper::ElementRef<'a>>,
 }
 
 impl<'a> Element<'a> {
@@ -26,6 +27,7 @@ impl<'a> Element<'a> {
             tag: value.name(),
             attrs: value.attrs().collect(),
             svg: &*value.name.ns == "http://www.w3.org/2000/svg",
+            node: Some(node),
         }
     }
 
@@ -41,6 +43,7 @@ impl<'a> Element<'a> {
                 .filter(|(name, _)| known(name))
                 .collect(),
             svg: node.tag_name().namespace() == Some("http://www.w3.org/2000/svg"),
+            node: None,
         }
     }
 
@@ -80,6 +83,20 @@ impl<'a> Element<'a> {
             || self
                 .attr("style")
                 .is_some_and(|s| s.to_ascii_lowercase().contains("display"))
+    }
+
+    /// Whether an element around this one never shows what is in it. The
+    /// `hidden` attribute and `display:none` do not count: a page takes them
+    /// away again.
+    fn is_inside_unrendered(&self) -> bool {
+        const SHOWS_NO_CONTENT: &[&str] = &[
+            "audio", "datalist", "head", "meter", "option", "progress", "rp", "video",
+        ];
+        self.node.is_some_and(|node| {
+            node.ancestors()
+                .filter_map(scraper::ElementRef::wrap)
+                .any(|e| SHOWS_NO_CONTENT.contains(&e.value().name()))
+        })
     }
 
     /// Whether the browser runs a `scheme` URL it finds in the attribute `attr`.
@@ -133,15 +150,21 @@ impl<'a> Element<'a> {
         if is("onbegin") || is("onend") || is("onrepeat") {
             return self.svg;
         }
-        // Chrome fires it whether or not there is a box, so a hidden input or a
-        // `<meta>` gets it too (Firefox wants a box).
+        // An access key clicks an element that is not shown.
+        if is("onclick") && self.attr("accesskey").is_some() {
+            return true;
+        }
+        if self.is_inside_unrendered() {
+            return false;
+        }
+        // Chrome fires it on an element without a box too, such as a hidden
+        // input (Firefox wants a box).
         if is("oncontentvisibilityautostatechange") {
             return self
                 .attr("style")
                 .is_some_and(style_arms_content_visibility);
         }
-        // An access key clicks an element that is not shown.
-        self.is_rendered() || (is("onclick") && self.attr("accesskey").is_some())
+        self.is_rendered()
     }
 }
 

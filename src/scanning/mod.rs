@@ -958,6 +958,7 @@ impl ScanWorkerCtx {
                 Some(InjectionContext::Html(None) | InjectionContext::Attribute(_))
             )
             && param.framework_sink.is_none()
+            && param.allowed_tag.is_none()
             && !param.in_js_exec_sink
             && param.pre_encoding.is_none()
             && param.pre_encoding_pipeline.is_none()
@@ -1270,10 +1271,7 @@ impl ScanWorkerCtx {
         //
         // `--deep-scan` keeps the probe: exhaustive mode should not depend on
         // an earlier stage's verdict.
-        //
-        // A parameter that takes only short values echoed a marker as well, and
-        // would not echo this longer one.
-        if param.length_limited || (param.marker_echoed && !self.args.deep_scan) {
+        if param.marker_echoed && !self.args.deep_scan {
             crate::dbg_log!(
                 "stage-0 probe skipped (param={}): active probe already observed the marker echo",
                 param.name,
@@ -1281,7 +1279,12 @@ impl ScanWorkerCtx {
             return true;
         }
 
-        let probe_payloads: [&str; 1] = [crate::scanning::markers::bracketed_marker()];
+        let probe_payloads: [&str; 1] = [if param.length_limited {
+            // The whole marker is longer than what the parameter takes.
+            crate::scanning::markers::inner_marker()
+        } else {
+            crate::scanning::markers::bracketed_marker()
+        }];
         let mut probe_reflected = false;
         let mut probe_response_text: Option<String> = None;
         let mut probe_response_is_javascript = false;

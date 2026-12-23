@@ -20,7 +20,7 @@ const MAX_PARAMS: usize = 100;
 /// Add the parameters of the request whose value the page checks to `params`.
 ///
 /// Costs two requests (an address: three) for each parameter that discovery did
-/// not find although the page shows its value.
+/// not find although the page shows its value, and one for a form body.
 pub(super) async fn probe_checked_params(
     target: &Target,
     args: &EngineOptions,
@@ -35,20 +35,39 @@ pub(super) async fn probe_checked_params(
     if candidates.is_empty() {
         return;
     }
+    let asks = |location: Location| {
+        candidates
+            .iter()
+            .find(move |c| c.must_show && c.param.location == location)
+    };
     let page = match cached_base_response() {
         Some(page) => Some(page),
-        None if candidates.iter().any(|c| c.must_show) => base_response(target).await,
+        None if asks(Location::Query).is_some() => base_response(target).await,
         None => None,
+    };
+    // The answer to the form as it came. The base page may be the answer to a
+    // GET without it.
+    let answer = match asks(Location::Body) {
+        Some(Candidate { param, .. }) => {
+            let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
+            let client = target.build_client_or_default();
+            send_probe_request_detailed(&client, target, param, &param.value)
+                .await
+                .text
+        }
+        None => None,
+    };
+    let shown = |param: &Param| {
+        let page = match param.location {
+            Location::Body => answer.as_deref(),
+            _ => page.as_ref().map(|page| &*page.body),
+        };
+        page.is_some_and(|page| shows(page, &param.value))
     };
     let shared = Arc::new(target.clone());
     let handles: Vec<_> = candidates
         .into_iter()
-        .filter(|c| {
-            !c.must_show
-                || page
-                    .as_ref()
-                    .is_some_and(|p| shows(&p.body, &c.param.value))
-        })
+        .filter(|c| !c.must_show || shown(&c.param))
         .take(MAX_PARAMS)
         .map(|Candidate { param, .. }| {
             let (target, semaphore) = (shared.clone(), semaphore.clone());
@@ -142,6 +161,17 @@ fn candidates(target: &Target, args: &EngineOptions, found: &[Param]) -> Vec<Can
     out
 }
 
+/// A value for an empty form field, by its `type` or its name.
+pub(super) fn sample_for_field(input_type: &str, name: &str) -> Option<&'static str> {
+    match input_type.to_ascii_lowercase().as_str() {
+        "email" => Some("a@example.com"),
+        "url" => Some("http://example.com/"),
+        "number" | "range" | "tel" => Some("1"),
+        "date" => Some("2024-01-01"),
+        _ => sample_for(name),
+    }
+}
+
 /// A value for an empty parameter whose name says what belongs in it.
 fn sample_for(name: &str) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
@@ -184,7 +214,11 @@ fn wrapped(param: &Param, prefix: &str, suffix: &str) -> Param {
 }
 
 /// The least that has to stay next to the marker for `param` to reflect it.
-async fn find_wrapping(target: &Target, param: Param, semaphore: &Arc<Semaphore>) -> Option<Param> {
+pub(super) async fn find_wrapping(
+    target: &Target,
+    param: Param,
+    semaphore: &Arc<Semaphore>,
+) -> Option<Param> {
     use crate::scanning::markers;
     let client = target.build_client_or_default();
     let echo = async |param: &Param, marker: &str| {

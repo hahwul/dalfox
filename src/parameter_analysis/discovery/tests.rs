@@ -1913,3 +1913,38 @@ async fn test_check_form_discovery_reads_the_page_with_get_for_a_put_target() {
         "the form on the GET page must be found and probed"
     );
 }
+
+/// End to end from a page with a form, whose fields take only what they name.
+#[tokio::test]
+async fn a_checked_form_field_is_discovered() {
+    let form = r#"<form method="post" action="/form"><input type="number" name="q"></form>"#;
+    let app = axum::Router::new()
+        .route("/", axum::routing::get(move || async move { axum::response::Html(form) }))
+        .route(
+            "/form",
+            axum::routing::post(
+                |axum::Form(map): axum::Form<std::collections::HashMap<String, String>>| async move {
+                    let q = map.get("q").cloned().unwrap_or_default();
+                    axum::response::Html(if q.starts_with(|c: char| c.is_ascii_digit()) {
+                        format!("<p>{q}</p>")
+                    } else {
+                        "no".into()
+                    })
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let args = EngineOptions::from(&crate::cmd::scan::ScanArgs::default());
+    let params = Arc::new(Mutex::new(Vec::new()));
+    check_form_discovery_with(&target, &args, params.clone(), Arc::new(Semaphore::new(2))).await;
+    let params = params.lock().await;
+    assert_eq!(params.len(), 1);
+    assert_eq!(
+        crate::encoding::pre_encoding::apply_param_encoding("X", &params[0]),
+        "1X"
+    );
+    assert_eq!(params[0].location, Location::Body);
+}

@@ -2361,8 +2361,9 @@ fn classify_echo(echo: &Echo) -> Option<ReflectionKind> {
         // raw-text content does NOT decode HTML entities (the JS/CSS
         // tokenizers leave `&quot;` as literal bytes), so an entity-escaped
         // reflection there is inert — see
-        // `html_entity_reflection_in_unsafe_context`.
-        if echo.in_event_handler() {
+        // `html_entity_reflection_in_unsafe_context`. A framework that writes the
+        // attribute to `innerHTML` runs a tag the same way.
+        if echo.in_event_handler() || echo.in_framework_sink() {
             return Some(ReflectionKind::HtmlEntityDecoded);
         }
         // Fall through: check URL-decoded variants — an entity-escape on

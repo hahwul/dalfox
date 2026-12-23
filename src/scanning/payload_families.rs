@@ -28,6 +28,7 @@ pub(crate) fn is_template_shaped_payload(payload: &str) -> bool {
 pub(crate) fn framework_sink_suffix(sink: &str) -> &'static str {
     match sink {
         "v-html" => "-VHtml",
+        "x-html" => "-XHtml",
         "data-bind" => "-DataBind",
         "ng-bind-html" => "-NgBindHtml",
         "dangerouslySetInnerHTML" => "-DangerouslySetInnerHTML",

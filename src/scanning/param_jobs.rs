@@ -188,6 +188,8 @@ fn payload_shape(param: &Param) -> Param {
         in_js_exec_sink: param.in_js_exec_sink,
         case_folded: param.case_folded,
         length_limited: param.length_limited,
+        allowed_tag: param.allowed_tag,
+        framework_sink: param.framework_sink.clone(),
         xml_namespace_candidate: param.xml_namespace_candidate.clone(),
         ..Param::new(String::new(), String::new(), param.location.clone())
     };
@@ -447,6 +449,20 @@ impl PayloadLists {
                     invalid,
                 );
             }
+        }
+
+        // These have a `<` although the prune above removes it: in the one tag the
+        // filter leaves, or where a framework undoes the escaping.
+        if !args.only_custom_payload {
+            let mut first = match param.allowed_tag {
+                Some(tag) => crate::payload::synthesis::allowed_tag_payloads(tag),
+                None => Vec::new(),
+            };
+            if param.framework_sink.is_some() {
+                first.push(crate::payload::synthesis::inner_html_payload());
+            }
+            reflection_payloads.splice(0..0, first.iter().cloned());
+            dom_payloads.splice(0..0, first);
         }
 
         // Append shared payloads (CSP bypass + tech-specific) AFTER the cap so

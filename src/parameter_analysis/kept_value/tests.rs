@@ -162,10 +162,26 @@ async fn a_body_parameter_is_checked_too() {
         "Content-Type".to_string(),
         "application/x-www-form-urlencoded".to_string(),
     ));
+    // The page itself does not show the value: only the answer to the form does.
+    target.method = "GET".to_string();
     let (found, _) = run_on(&mut target, &hits, Vec::new()).await;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].location, Location::Body);
     assert_eq!(sent(&found[0]), "12X");
+
+    // `x` is not shown at all, so it costs nothing.
+    let (mut target, hits) = start(|_| true, "<p>nothing</p>", "form").await;
+    target.data = Some("q=12&x=1".to_string());
+    let (found, requests) = run_on(&mut target, &hits, Vec::new()).await;
+    assert_eq!((found.len(), requests), (0, 1));
+}
+
+#[test]
+fn a_form_field_takes_what_its_type_says() {
+    assert_eq!(sample_for_field("Email", "x"), Some("a@example.com"));
+    assert_eq!(sample_for_field("number", "x"), Some("1"));
+    assert_eq!(sample_for_field("text", "email"), Some("a@example.com"));
+    assert_eq!(sample_for_field("text", "comment"), None);
 }
 
 #[tokio::test]

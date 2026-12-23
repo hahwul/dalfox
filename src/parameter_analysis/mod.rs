@@ -147,7 +147,7 @@ pub struct Param {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form_origin_url: Option<String>,
     /// Framework-specific innerHTML-style sink the marker landed inside
-    /// during discovery: `"v-html"`, `"data-bind"`, `"ng-bind-html"`,
+    /// during discovery: `"v-html"`, `"x-html"`, `"data-bind"`, `"ng-bind-html"`,
     /// `"dangerouslySetInnerHTML"`. When set, the reflection is rendered
     /// as raw HTML by the framework at runtime — entity-encoded
     /// payloads also execute because the browser decodes them at
@@ -241,6 +241,11 @@ pub struct Param {
     /// the few shortest payloads go first. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
     pub length_limited: bool,
+    /// An element the filter lets through with its attributes, although it
+    /// removes or escapes other `<` (`strip_tags($v, '<b><i>')`).
+    /// Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub allowed_tag: Option<&'static str>,
 }
 
 /// How a parameter treated each probed special character, read from the
@@ -385,6 +390,7 @@ impl Param {
             filter: None,
             case_folded: false,
             length_limited: false,
+            allowed_tag: None,
         }
     }
 
@@ -450,8 +456,8 @@ impl Param {
     /// Record the framework innerHTML-style sink the marker landed inside, if
     /// any (see [`Param::framework_sink`]).
     ///
-    /// Only the query and header discovery stages probe for this today; the
-    /// remaining stages leave `framework_sink` unset.
+    /// Only the query and header discovery stages do this; the active probe
+    /// fills it in for the rest.
     pub(crate) fn with_framework_sink(mut self, body: &str) -> Self {
         self.framework_sink =
             detect_framework_html_sink(body, crate::scanning::markers::bracketed_marker())
@@ -1136,6 +1142,13 @@ async fn active_probe_param_shared(
         let close = crate::scanning::markers::close_marker();
         !text.contains(close) && find_ascii_ci(text, close).is_some()
     });
+    if param.framework_sink.is_none()
+        && let Some(text) = &batched_response
+    {
+        param.framework_sink =
+            detect_framework_html_sink(text, crate::scanning::markers::open_marker())
+                .map(ToString::to_string);
+    }
     if !param.in_js_exec_sink
         && let Some(ref text) = batched_response
     {
@@ -1393,12 +1406,15 @@ async fn active_probe_param_shared(
         && param.pre_encoding_pipeline.is_none()
         && echoes
         && (iv.contains(&'<') || lt_escaped)
-        && matches!(param.location, Location::Query | Location::Path)
     {
-        spelling_probe::detect_filter_bypass_spelling(
-            &client, target, &mut param, &semaphore, refused,
-        )
-        .await;
+        if matches!(param.location, Location::Query | Location::Path) {
+            spelling_probe::detect_filter_bypass_spelling(
+                &client, target, &mut param, &semaphore, refused,
+            )
+            .await;
+        } else if !refused {
+            spelling_probe::detect_allowed_tag(&client, target, &mut param, &semaphore).await;
+        }
     }
 
     param

@@ -16,6 +16,7 @@ fn bare(tag: &str) -> Element<'_> {
         tag,
         attrs: Vec::new(),
         svg: false,
+        node: None,
     }
 }
 
@@ -298,6 +299,53 @@ fn style_arms_content_visibility_reads_the_applied_declaration() {
         ("", false),
     ] {
         assert_eq!(style_arms_content_visibility(style), armed, "{style:?}");
+    }
+}
+
+/// Each case as Chrome 159 plays it.
+#[test]
+fn an_element_that_shows_no_content_keeps_events_from_what_is_in_it() {
+    let armed = "style=content-visibility:auto oncontentvisibilityautostatechange=alert(1)";
+    for (before, handler, fires) in [
+        ("<select><option>", armed, false),
+        ("<select><option>", "onfocus=alert(1)", false),
+        ("<select><option>", "onerror=alert(1) src=x", true),
+        ("<datalist><option>", armed, false),
+        ("<video>", armed, false),
+        ("<meter>", "onmouseover=alert(1)", false),
+        ("<ruby>a<rp>", armed, false),
+        ("<button>", armed, true),
+        ("<canvas>", armed, true),
+        ("<details><summary>s</summary>", armed, true),
+    ] {
+        let html = format!("{before}<img id=x {handler}>");
+        let document = scraper::Html::parse_document(&html);
+        let fired = document
+            .select(&scraper::Selector::parse("#x").unwrap())
+            .any(|node| {
+                let element = Element::html(node);
+                element
+                    .attrs
+                    .iter()
+                    .any(|(name, _)| is_handler_name(name) && element.can_fire(name))
+            });
+        assert_eq!(fired, fires, "{html}");
+    }
+    // Nothing in the head is shown; in the body Chrome fires it on a `<meta>`.
+    for (html, fires) in [
+        (format!("<head><meta {armed}></head>"), false),
+        (format!("<body><meta {armed}>"), true),
+    ] {
+        let document = scraper::Html::parse_document(&html);
+        let meta = document
+            .select(&scraper::Selector::parse("meta").unwrap())
+            .next()
+            .unwrap();
+        assert_eq!(
+            Element::html(meta).can_fire("oncontentvisibilityautostatechange"),
+            fires,
+            "{html}"
+        );
     }
 }
 

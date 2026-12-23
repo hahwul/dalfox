@@ -356,7 +356,7 @@ pub(crate) fn detect_framework_html_sink(text: &str, marker: &str) -> Option<&'s
     // calls this for every decoded view that holds the payload. One regex
     // because its literal search is vectorized; this is a whole-body scan.
     static SINK_NAMES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-        regex::bytes::Regex::new("(?i-u)v-html|ng-bind-html|innerhtml|data-bind")
+        regex::bytes::Regex::new("(?i-u)v-html|x-html|ng-bind-html|innerhtml|data-bind")
             .expect("valid sink name regex")
     });
     if marker.is_empty() || !SINK_NAMES.is_match(text.as_bytes()) || !text.contains(marker) {
@@ -372,6 +372,7 @@ pub(crate) fn detect_framework_html_sink(text: &str, marker: &str) -> Option<&'s
             }
             let sink = match name.to_ascii_lowercase().as_str() {
                 "v-html" => Some("v-html"),
+                "x-html" => Some("x-html"),
                 "ng-bind-html" | "[innerhtml]" | "innerhtml" => Some("ng-bind-html"),
                 // Knockout `data-bind` carries multiple clauses
                 // (e.g. `data-bind="text: foo, html: bar"`). Only the

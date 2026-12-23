@@ -79,6 +79,8 @@ pub(crate) async fn check_form_discovery_with(
         is_post: bool,
         is_multipart: bool,
         fields: Vec<(String, String)>,
+        /// What an empty field takes, where its type or name says so.
+        samples: Vec<Option<&'static str>>,
     }
 
     // Parse forms in a tight scope so `scraper::Html` (which is !Send) never
@@ -116,12 +118,18 @@ pub(crate) async fn check_form_discovery_with(
             };
 
             let mut fields: Vec<(String, String)> = Vec::new();
+            let mut samples = Vec::new();
             for input in form.select(input_sel) {
                 let name = input.value().attr("name").unwrap_or("").to_string();
                 if name.is_empty() {
                     continue;
                 }
                 let value = input.value().attr("value").unwrap_or("").to_string();
+                let input_type = input.value().attr("type").unwrap_or("");
+                samples.push(
+                    crate::parameter_analysis::kept_value::sample_for_field(input_type, &name)
+                        .filter(|_| value.is_empty()),
+                );
                 fields.push((name, value));
             }
             if fields.is_empty() {
@@ -168,6 +176,7 @@ pub(crate) async fn check_form_discovery_with(
                 is_post,
                 is_multipart,
                 fields,
+                samples,
             });
         }
         out
@@ -180,8 +189,10 @@ pub(crate) async fn check_form_discovery_with(
         is_post,
         is_multipart,
         fields,
+        samples,
     } in forms
     {
+        let found_before = batch.len();
         if is_post && is_multipart {
             // Multipart form: test each field via multipart/form-data POST
             for (field_idx, (field_name, field_value)) in
@@ -361,6 +372,29 @@ pub(crate) async fn check_form_discovery_with(
                     sleep(Duration::from_millis(target.delay)).await;
                 }
             }
+        }
+
+        // A field that did not come back may only take what its type says.
+        for ((name, _), sample) in fields.iter().zip(samples).take(MAX_FORM_FIELDS) {
+            let Some(sample) = sample.filter(|_| {
+                !is_multipart && !batch[found_before..].iter().any(|p| p.name == *name)
+            }) else {
+                continue;
+            };
+            let location = if is_post {
+                crate::parameter_analysis::Location::Body
+            } else {
+                crate::parameter_analysis::Location::Query
+            };
+            let param = Param {
+                form_action_url: Some(form_url.to_string()),
+                form_origin_url: Some(target.url.to_string()),
+                ..Param::new(name.clone(), sample.to_string(), location)
+            };
+            batch.extend(
+                crate::parameter_analysis::kept_value::find_wrapping(target, param, &semaphore)
+                    .await,
+            );
         }
 
         // Also try JSON body if the form has a single text-like field

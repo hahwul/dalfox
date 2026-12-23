@@ -132,10 +132,9 @@ fn open_context(
             if mining::is_event_handler_attribute(name) {
                 // The browser decodes the attribute before it compiles it.
                 let decode = crate::scanning::check_reflection::decode_html_entities;
-                let value_end = html.end.max(at);
                 let delim = mining::quote_around(
                     &decode(&body[html.start..at]),
-                    &decode(&body[at..value_end]),
+                    &decode(&body[at..html.end]),
                 );
                 let out = delim
                     .as_ref()
