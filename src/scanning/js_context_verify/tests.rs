@@ -779,28 +779,6 @@ fn script_blocks_match_the_regex_form() {
     }
 }
 
-/// CPU time this thread has used. Wall-clock time also counts the tests running
-/// beside this one, which made a coverage run on a small CI machine ten times
-/// slower than the work itself.
-#[cfg(unix)]
-fn thread_time() -> std::time::Duration {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `now` is a valid, writable timespec for the whole call.
-    let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
-    assert_eq!(status, 0, "{}", std::io::Error::last_os_error());
-    std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
-}
-
-/// Without a thread clock, the time since the first call.
-#[cfg(not(unix))]
-fn thread_time() -> std::time::Duration {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed()
-}
-
 /// A page inlining a multi-MiB bundle (or SSR hydration data) paid a
 /// capturing lazy-regex pass over the whole script on every payload response —
 /// ~30 ms each on a 3.5 MiB page in release, tens of seconds per scan.
@@ -809,11 +787,11 @@ fn large_inline_script_scan_stays_cheap() {
     let bundle = "var a=function(b){return b+1};".repeat(140_000); // ~4 MiB
     let html =
         format!("<html><head><script>{bundle}</script></head><body><p>alert(1)</p></body></html>");
-    let start = thread_time();
+    let start = crate::utils::thread_time();
     for _ in 0..10 {
         assert!(!has_inline_script_context_evidence("alert(1)", &html));
     }
-    let elapsed = thread_time() - start;
+    let elapsed = crate::utils::thread_time() - start;
     assert!(
         elapsed < std::time::Duration::from_secs(3),
         "took {elapsed:?}"
