@@ -391,15 +391,19 @@ impl Target {
             } else if crate::DEBUG.load(std::sync::atomic::Ordering::Relaxed) {
                 crate::ceprintln!("[warn] failed to build client: {}, using default", e);
             }
-            // Never a bare `Client::new()`: that one follows redirects to any
-            // host with the operator's headers and reads `HTTP_PROXY`.
-            Client::builder()
-                .timeout(Duration::from_secs(self.timeout))
-                .no_proxy()
-                .redirect(Policy::none())
-                .build()
-                .unwrap_or_default()
+            Self::fallback_client(self.timeout)
         })
+    }
+
+    /// Never a bare `Client::new()`: that one follows redirects to any host with
+    /// the operator's headers and reads `HTTP_PROXY`.
+    fn fallback_client(timeout: u64) -> Client {
+        Client::builder()
+            .timeout(Duration::from_secs(timeout))
+            .no_proxy()
+            .redirect(Policy::none())
+            .build()
+            .unwrap_or_default()
     }
 
     pub(crate) fn build_client(&self) -> Result<Client, Box<dyn std::error::Error>> {

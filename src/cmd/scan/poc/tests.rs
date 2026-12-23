@@ -439,6 +439,19 @@ fn httpie_item_escapes_what_httpie_would_split_on() {
 }
 
 #[test]
+fn httpie_poc_hands_over_to_curl_when_httpie_cannot_write_the_name() {
+    // httpie would read the backslash as escaping the separator after it.
+    let r = hostile_result("Body", r"a\");
+    let out = render_httpie_poc(&r, "http://h/u");
+    let (note, command) = out.split_once('\n').expect("a note and a command");
+    assert_eq!(
+        note,
+        "# httpie cannot write this parameter; curl equivalent:"
+    );
+    assert_eq!(command, render_curl_poc(&r, "http://h/u"));
+}
+
+#[test]
 fn httpie_poc_never_takes_a_field_name_for_an_option() {
     // `<input name="-o/some/path">`: httpie would save the response there.
     for location in ["Header", "Body", "MultipartBody", "JsonBody"] {
