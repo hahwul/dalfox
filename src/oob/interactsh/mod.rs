@@ -87,7 +87,7 @@ pub async fn register_first(
         let client = match InteractshClient::new(server, config, keys.clone()) {
             Ok(c) => c,
             Err(e) => {
-                last_err = Some(format!("init {}: {e}", split_server(server).0).into());
+                last_err = Some(format!("init {}: {e}", server_label(server)).into());
                 continue;
             }
         };
@@ -100,9 +100,7 @@ pub async fn register_first(
         };
         match registered {
             Ok(()) => return Ok(client),
-            // By origin, not as given: the option also accepts userinfo and a
-            // path, and this text reaches logs and a job's `warnings`.
-            Err(e) => last_err = Some(format!("register {}: {e}", client.base).into()),
+            Err(e) => last_err = Some(format!("register {}: {e}", server_label(server)).into()),
         }
     }
     Err(last_err.unwrap_or_else(|| "no OOB servers configured".into()))
@@ -434,6 +432,14 @@ fn split_server(server: &str) -> (String, String) {
         .trim_end_matches('.')
         .to_ascii_lowercase();
     (format!("{scheme}://{host}"), host)
+}
+
+/// How an error names `server`: by origin, not as given. The option also accepts
+/// userinfo and a path, and the text reaches logs and a job's `warnings`. One
+/// that does not parse has no origin, and no part of it is known to be safe.
+fn server_label(server: &str) -> String {
+    parse_server_host(server)
+        .map_or_else(|| "(invalid server address)".to_string(), |(base, _)| base)
 }
 
 /// Random lowercase-alphanumeric DNS label component of length `n`.

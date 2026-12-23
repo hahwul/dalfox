@@ -595,3 +595,25 @@ fn session_reasons_keep_the_path_but_no_query_or_userinfo() {
     b.check_marker_present = Some(false);
     assert!(!baseline_warning(&b).unwrap().contains("TOKEN"));
 }
+
+#[test]
+fn landing_label_drops_session_ids_kept_in_the_path() {
+    for (landing, label) in [
+        (
+            "https://u:p@app.test/a;jsessionid=SECRET/login;x=SECRET?t=SECRET#SECRET",
+            "https://app.test/a/login",
+        ),
+        (
+            "https://app.test/(S(SECRET))/login.aspx",
+            "https://app.test/(...)/login.aspx",
+        ),
+        (
+            "https://app.test/%28S%28SECRET%29%29/",
+            "https://app.test/(...)/",
+        ),
+        ("/login;jsessionid=SECRET?next=SECRET", "/login"),
+        ("https://app.test/login", "https://app.test/login"),
+    ] {
+        assert_eq!(landing_label(landing), label);
+    }
+}

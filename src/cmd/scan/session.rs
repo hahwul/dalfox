@@ -687,16 +687,25 @@ pub(crate) async fn capture_baseline(target: &Target, args: &ScanArgs) -> Option
 
 /// A landing URL as a session message shows it: the path is the evidence, while
 /// userinfo, query and fragment (`?token=`, `?next=`, `#access_token=`) can hold
-/// credentials. The message reaches stderr, the report and a job's
-/// `error_message`.
+/// credentials. So can two shapes of path segment that servers use when cookies
+/// are off: `;jsessionid=…` and ASP.NET's `/(S(…))/`. The message reaches
+/// stderr, the report and a job's `error_message`.
 fn landing_label(landing: &str) -> String {
-    let Ok(mut url) = url::Url::parse(landing) else {
-        return landing
-            .split(['?', '#'])
-            .next()
-            .unwrap_or_default()
-            .to_string();
+    let segment = |segment: &str| {
+        let name = segment.split(';').next().unwrap_or_default();
+        let lower = name.to_ascii_lowercase();
+        if name.starts_with('(') || lower.starts_with("%28") {
+            "(...)".to_string()
+        } else {
+            name.to_string()
+        }
     };
+    let path = |path: &str| path.split('/').map(segment).collect::<Vec<_>>().join("/");
+    let Ok(mut url) = url::Url::parse(landing) else {
+        return path(landing.split(['?', '#']).next().unwrap_or_default());
+    };
+    let cleaned = path(url.path());
+    url.set_path(&cleaned);
     let _ = url.set_username("");
     let _ = url.set_password(None);
     url.set_query(None);
@@ -704,9 +713,9 @@ fn landing_label(landing: &str) -> String {
     url.to_string()
 }
 
-/// How a session diagnostic names its target: method and origin, like every
-/// other stderr diagnostic. The path and query can carry tokens, and stderr
-/// ends up in CI logs; the report on stdout has the full URL.
+/// How a session diagnostic names its target: method and origin. The path and
+/// query can carry tokens, and stderr ends up in CI logs; the report on stdout
+/// has the full URL.
 fn log_label(target: &Target) -> String {
     crate::utils::log::sanitize_log_message(&format!(
         "{} {}",

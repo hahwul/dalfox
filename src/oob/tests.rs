@@ -524,24 +524,35 @@ fn interaction_reads_null_and_missing_fields_as_empty() {
 
 #[tokio::test]
 async fn registration_error_names_the_server_by_origin() {
-    let err = OobSession::start(
-        &OobConfig {
-            servers: vec!["http://OOBUSER:OOBPASS@127.0.0.1:1/OOBPATH".to_string()],
-            secret: None,
-            wait_secs: 1,
-            timeout: 2,
-            proxy: None,
-            insecure: true,
-        },
-        std::future::pending(),
-    )
-    .await
-    .err()
-    .expect("port 1 refuses")
-    .to_string();
-    assert!(err.contains("http://127.0.0.1:1"), "{err}");
-    for secret in ["OOBUSER", "OOBPASS", "OOBPATH"] {
-        assert!(!err.contains(secret), "{err}");
+    for (server, name) in [
+        (
+            "http://OOBUSER:OOBPASS@127.0.0.1:1/OOBPATH",
+            "http://127.0.0.1:1",
+        ),
+        // Not a URL: the port is out of range, or the password has a raw `/`.
+        ("http://OOBUSER:OOBPASS@127.0.0.1:99999/", "invalid server"),
+        ("http://OOBUSER:OOB/PASS@127.0.0.1:1", "invalid server"),
+    ] {
+        let err = OobSession::start(
+            &OobConfig {
+                servers: vec![server.to_string()],
+                secret: None,
+                wait_secs: 1,
+                timeout: 2,
+                proxy: None,
+                insecure: true,
+            },
+            std::future::pending(),
+        )
+        .await
+        .err()
+        .expect("port 1 refuses, and the others are no address")
+        .to_string()
+        .to_ascii_uppercase();
+        assert!(err.contains(&name.to_ascii_uppercase()), "{err}");
+        for secret in ["OOBUSER", "OOBPASS", "OOBPATH"] {
+            assert!(!err.contains(secret), "{err}");
+        }
     }
 }
 
