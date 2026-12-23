@@ -1130,3 +1130,32 @@ fn echo_is_string_data_refuses_a_literal_something_consumes() {
         assert!(!echo_is_string_data(script, "alert(1)"), "{script}");
     }
 }
+
+#[test]
+fn unterminated_script_tags_open_no_block() {
+    // Everything after the first one is inside it.
+    assert_eq!(script_blocks(&"<script ".repeat(50_000)).count(), 0);
+    let html = "<script>a</script><script x=\"> <script>b</script>\" ";
+    let blocks: Vec<_> = script_blocks(html).map(|(_, body)| body).collect();
+    assert_eq!(blocks, ["a"]);
+}
+
+#[test]
+fn long_literal_concatenation_stops_rereading_its_prefix() {
+    // Within the budget each literal is still read as code…
+    let sink = |literals: usize| {
+        format!(
+            "<script>eval({}\"alert(1)\")</script>",
+            "\"a;\"+".repeat(literals)
+        )
+    };
+    assert!(has_js_context_evidence("alert(1)", &sink(20)));
+    // …and past it the literal is taken for a plain string.
+    let start = std::time::Instant::now();
+    assert!(!has_js_context_evidence("alert(1)", &sink(40_000)));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "took {:?}",
+        start.elapsed()
+    );
+}
