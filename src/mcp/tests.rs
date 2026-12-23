@@ -3091,8 +3091,7 @@ fn preflight_params_share_the_scan_tool_argument_policy() {
 /// `additionalProperties: false` for clients that validate before calling.
 #[test]
 fn scan_tool_schema_advertises_one_spelling_and_closes_the_object() {
-    let schema = serde_json::to_value(rmcp::schemars::schema_for!(ScanWithDalfoxParams))
-        .expect("the scan tool schema serializes");
+    let schema = serde_json::Value::Object(input_schema::<ScanWithDalfoxParams>().as_ref().clone());
 
     assert_eq!(
         schema.get("additionalProperties"),
@@ -3213,6 +3212,98 @@ fn every_tool_publishes_title_annotations_and_output_schema() {
     assert_eq!(by_name("delete_scan_dalfox").destructive_hint, Some(true));
     assert_eq!(by_name("get_results_dalfox").read_only_hint, Some(true));
     assert_eq!(by_name("get_results_dalfox").open_world_hint, Some(false));
+}
+
+/// A client may load all of `tools/list` into a model's context, so its size is
+/// a cost every session pays. It was 52.9 KB before the descriptions were
+/// trimmed and 35.2 KB after; a new scan option costs roughly 200 bytes.
+///
+/// If this fails, look for text the schema already carries (defaults, ranges,
+/// enums) or maintainer notes in `///` before raising the budget.
+#[test]
+fn tools_list_stays_within_its_size_budget() {
+    const BUDGET_BYTES: usize = 39_000;
+    let size = serde_json::to_string(&DalfoxMcp::tool_router().list_all())
+        .expect("tools serialize")
+        .len();
+    assert!(
+        size <= BUDGET_BYTES,
+        "tools/list is {size} bytes, over its {BUDGET_BYTES}-byte budget"
+    );
+}
+
+/// Trimming may only touch prose and noise keywords. The two scan-status
+/// schemas have to keep one structure, and a noise keyword must not return
+/// through a new field.
+#[test]
+fn trimming_the_published_schemas_keeps_their_structure() {
+    let without = |schema: &rmcp::model::JsonObject, keywords: &[&str]| {
+        let mut value = serde_json::Value::Object(schema.clone());
+        drop_keywords(&mut value, keywords);
+        value
+    };
+    assert_eq!(
+        without(&scan_submission_schema(), &["description"]),
+        without(&scan_status_schema(), &["description"]),
+        "scan_with_dalfox may drop descriptions, not fields, types or `required`"
+    );
+    for tool in DalfoxMcp::tool_router().list_all() {
+        let output = tool.output_schema.as_ref().expect("an outputSchema");
+        for schema in [&tool.input_schema, output] {
+            assert_eq!(
+                without(schema, NOISE_KEYWORDS),
+                serde_json::Value::Object(schema.as_ref().clone()),
+                "{} publishes a noise keyword",
+                tool.name
+            );
+        }
+        assert_eq!(
+            tool.input_schema.get("additionalProperties"),
+            Some(&serde_json::json!(false)),
+            "{} must keep refusing unknown arguments in its schema",
+            tool.name
+        );
+    }
+
+    // A property may share its name with a keyword; only the keyword goes.
+    let mut value = serde_json::json!({
+        "type": "object",
+        "format": "noise",
+        "properties": {"format": {"type": "integer", "format": "uint"}},
+        "required": ["format"],
+    });
+    drop_keywords(&mut value, NOISE_KEYWORDS);
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "type": "object",
+            "properties": {"format": {"type": "integer"}},
+            "required": ["format"],
+        })
+    );
+}
+
+/// `SHARED_TYPE_DOCS` addresses engine types by path, so a rename there would
+/// silently publish their maintainer-facing rustdoc again.
+#[test]
+fn shared_type_docs_all_reach_the_published_schema() {
+    let schema = serde_json::Value::Object(scan_status_schema().as_ref().clone());
+    for (pointer, text) in SHARED_TYPE_DOCS {
+        let node = schema
+            .pointer(pointer)
+            .unwrap_or_else(|| panic!("{pointer} is not in the scan-status schema any more"));
+        assert_eq!(
+            node.get("description").and_then(|d| d.as_str()),
+            *text,
+            "{pointer}"
+        );
+    }
+    // An intra-doc link is the usual sign of rustdoc not written for a client.
+    let tools = serde_json::to_string(&DalfoxMcp::tool_router().list_all()).expect("serializes");
+    assert!(
+        !tools.contains("[`"),
+        "a published description links to a Rust item: add it to SHARED_TYPE_DOCS or reword it"
+    );
 }
 
 #[test]
