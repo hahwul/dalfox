@@ -924,6 +924,41 @@ fn test_dedupe_keeps_same_name_at_different_form_actions_distinct() {
     dedupe_reflection_params(&mut params, &page_url());
     assert_eq!(params.len(), 2);
 
+    // One URL, told apart by the other fields: `admin-ajax.php`. A token that
+    // each form has a value of its own for does not make two of one form.
+    let with_fields = |fields: &str, location: Location| Param {
+        form_fields: Some(Arc::from(fields)),
+        ..form("https://x/ajax", location)
+    };
+    for location in [Location::Body, Location::Query] {
+        let mut params = vec![
+            with_fields("action=search&t=1&q=", location.clone()),
+            with_fields("action=search&t=2&q=", location.clone()),
+            with_fields("action=login&t=3&q=&pass=", location),
+        ];
+        dedupe_reflection_params(&mut params, &page_url());
+        assert_eq!(params.len(), 2, "{params:?}");
+    }
+    let mut params = vec![
+        with_fields(r#"{"q":"","t":"1"}"#, Location::JsonBody),
+        with_fields(r#"{"q":"","t":"2"}"#, Location::JsonBody),
+        with_fields(r#"{"q":"","id":"2"}"#, Location::JsonBody),
+    ];
+    dedupe_reflection_params(&mut params, &page_url());
+    assert_eq!(params.len(), 2, "{params:?}");
+
+    // Extra fields do not turn the page's own parameter into a second slot.
+    let mut params = vec![
+        Param::new("q".to_string(), "1".to_string(), Location::Query),
+        Param {
+            form_fields: Some(Arc::from("q=&go=Go")),
+            ..form("https://x/y", Location::Query)
+        },
+    ];
+    dedupe_reflection_params(&mut params, &page_url());
+    assert_eq!(params.len(), 1);
+    assert_eq!(params[0].form_fields.as_deref(), Some("q=&go=Go"));
+
     // Same route on both forms: one slot.
     let mut params = vec![
         form("https://x/index.php?page=search", Location::Body),

@@ -160,8 +160,8 @@ impl<'a> Element<'a> {
         if is("onbegin") || is("onend") || is("onrepeat") {
             return self.svg;
         }
-        // An access key clicks an element that is not shown.
-        if is("onclick") && self.attr("accesskey").is_some() {
+        // An access key clicks an element that is not shown, but no hidden input.
+        if is("onclick") && self.attr("accesskey").is_some() && !self.tag_is(&["input"]) {
             return true;
         }
         if self.is_inside_unrendered() {

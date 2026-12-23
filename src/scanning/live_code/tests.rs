@@ -153,7 +153,7 @@ fn events_reach_only_the_elements_that_get_them() {
         (r#"<input type=" HIDDEN ">"#, "onfocus", false),
         (r#"<div type="hidden"></div>"#, "onfocus", true),
         // An access key clicks what is not shown.
-        ("<input type=hidden accesskey=x>", "onclick", true),
+        ("<input type=hidden accesskey=x>", "onclick", false),
         ("<link rel=canonical href=/ accesskey=x>", "onclick", true),
         ("<link rel=canonical href=/>", "onclick", false),
         ("<link rel=stylesheet href=/>", "onload", true),
@@ -349,9 +349,23 @@ fn an_element_that_shows_no_content_keeps_events_from_what_is_in_it() {
     }
 }
 
+/// Whether a handler of the first `tag` in `html` can fire.
+fn fires(html: &str, tag: &str) -> bool {
+    let document = scraper::Html::parse_document(html);
+    let node = document
+        .select(&scraper::Selector::parse(tag).unwrap())
+        .next()
+        .unwrap();
+    let element = Element::html(node);
+    element
+        .attrs
+        .iter()
+        .any(|(name, _)| is_handler_name(name) && element.can_fire(name))
+}
+
 #[test]
 fn only_a_link_that_loads_something_says_so() {
-    for (link, fires) in [
+    for (link, expected) in [
         ("<link rel=stylesheet href=x onload=alert(1)>", true),
         (
             "<link rel='alternate StyleSheet' href=x onerror=alert(1)>",
@@ -361,23 +375,36 @@ fn only_a_link_that_loads_something_says_so() {
         ("<link rel=canonical href=x onload=alert(1)>", false),
         ("<link rel=icon href=x onerror=alert(1)>", false),
         ("<link href=x onload=alert(1)>", false),
+    ] {
+        assert_eq!(fires(link, "link"), expected, "{link}");
+    }
+}
+
+/// Checked in Chrome 159.
+#[test]
+fn an_access_key_clicks_what_is_not_shown() {
+    for (html, tag, expected) in [
         (
-            "<link rel=canonical href=x accesskey=x onclick=alert(1)>",
+            "<link rel=canonical accesskey=x onclick=alert(1)>",
+            "link",
             true,
         ),
-        ("<link rel=canonical href=x onclick=alert(1)>", false),
+        ("<link rel=canonical onclick=alert(1)>", "link", false),
+        (
+            "<meta name=description accesskey=x onclick=alert(1)>",
+            "meta",
+            true,
+        ),
+        ("<datalist><b accesskey=x onclick=alert(1)>", "b", true),
+        ("<datalist><b onclick=alert(1)>", "b", false),
+        ("<input accesskey=x onclick=alert(1)>", "input", true),
+        (
+            "<input type=hidden accesskey=x onclick=alert(1)>",
+            "input",
+            false,
+        ),
     ] {
-        let document = scraper::Html::parse_document(link);
-        let node = document
-            .select(&scraper::Selector::parse("link").unwrap())
-            .next()
-            .unwrap();
-        let element = Element::html(node);
-        let fired = element
-            .attrs
-            .iter()
-            .any(|(name, _)| is_handler_name(name) && element.can_fire(name));
-        assert_eq!(fired, fires, "{link}");
+        assert_eq!(fires(html, tag), expected, "{html}");
     }
 }
 

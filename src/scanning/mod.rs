@@ -234,13 +234,15 @@ fn found_param_key(param: &Param) -> String {
     //
     // A form field is sent to its form's action, so the same name posted to two
     // different actions is two slots too (discovery keeps both, see
-    // `dedupe_reflection_params`); a finding at one must not skip the other.
+    // `dedupe_reflection_params`); a finding at one must not skip the other. The
+    // same goes for two forms with one action and different fields.
     format!(
-        "{:?}\u{1}{}\u{1}{}\u{1}{}",
+        "{:?}\u{1}{}\u{1}{}\u{1}{}\u{1}{}",
         param.location,
         param.name,
         param.effective_wire_name(),
-        param.form_action_url.as_deref().unwrap_or("")
+        param.form_action_url.as_deref().unwrap_or(""),
+        param.form_fields.as_deref().unwrap_or("")
     )
 }
 
