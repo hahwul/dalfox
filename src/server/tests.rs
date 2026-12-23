@@ -34,6 +34,7 @@ fn make_state(
         api_key: api_key.map(|s| s.to_string()),
         jobs: Arc::new(Mutex::new(std::collections::HashMap::new())),
         log_file: None,
+        log_handle: LogHandle::default(),
         allowed_origins: origins.map(|v| v.into_iter().map(|s| s.to_string()).collect()),
         allowed_origin_regexes: vec![],
         allow_all_origins: allow_all,
@@ -2440,6 +2441,148 @@ fn log_file_can_write_to_a_pipe_with_a_reader() {
     let mut line = [0; 5];
     reader.read_exact(&mut line).unwrap();
     assert_eq!(&line, b"line\n");
+}
+
+#[test]
+fn log_file_lines_from_many_threads_arrive_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.log");
+    let handle = LogHandle::default();
+    let line = |thread: usize, n: usize| format!("{thread}-{n}-{}", "x".repeat(n));
+
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            let (handle, path) = (handle.clone(), path.to_str().unwrap());
+            scope.spawn(move || {
+                for n in 0..200 {
+                    let line = format!("{}\n", line(thread, n));
+                    handle.append(path, line.as_bytes()).unwrap();
+                }
+            });
+        }
+    });
+
+    let content = std::fs::read_to_string(&path).unwrap();
+    let mut got: Vec<&str> = content.lines().collect();
+    got.sort_unstable();
+    let mut want: Vec<String> = (0..8)
+        .flat_map(|thread| (0..200).map(move |n| line(thread, n)))
+        .collect();
+    want.sort_unstable();
+    assert_eq!(got, want);
+}
+
+/// Rotation needs no signal: the line after a rename or delete goes to a new
+/// file at the path, and the line after a truncate goes to the start.
+#[test]
+fn log_file_follows_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.log");
+    let rotated = dir.path().join("server.log.1");
+    let mut state = make_state(None, None, false, false, "callback");
+    state.log_file = Some(path.to_string_lossy().into_owned());
+    let messages = |path: &std::path::Path| -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| line.split_once("[INF] ").unwrap().1.to_string())
+            .collect()
+    };
+
+    log(&state, "INF", "one");
+    log(&state, "INF", "two");
+    std::fs::rename(&path, &rotated).unwrap();
+    log(&state, "INF", "renamed");
+    log(&state, "INF", "again");
+    assert_eq!(messages(&rotated), ["one", "two"]);
+    assert_eq!(messages(&path), ["renamed", "again"]);
+
+    // logrotate's `create`: the replacement exists before the next line.
+    std::fs::rename(&path, &rotated).unwrap();
+    std::fs::write(&path, "").unwrap();
+    log(&state, "INF", "replaced");
+    assert_eq!(messages(&rotated), ["renamed", "again"]);
+    assert_eq!(messages(&path), ["replaced"]);
+
+    std::fs::remove_file(&path).unwrap();
+    log(&state, "INF", "deleted");
+    assert_eq!(messages(&path), ["deleted"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap();
+    log(&state, "INF", "truncated");
+    assert_eq!(messages(&path), ["truncated"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn log_file_pipe_survives_a_lost_or_stalled_reader() {
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.log");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let open_reader = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .unwrap()
+    };
+    let path = path.to_str().unwrap();
+    let handle = LogHandle::default();
+    let mut buf = [0; 5];
+
+    let mut reader = open_reader();
+    handle.append(path, b"one.\n").unwrap();
+    reader.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"one.\n");
+    // The pipe stays open between lines, so an empty read is not end of file.
+    assert_eq!(
+        reader.read(&mut buf).unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+
+    drop(reader);
+    assert!(handle.append(path, b"lost\n").is_err());
+    assert!(handle.append(path, b"lost\n").is_err());
+
+    let mut reader = open_reader();
+    handle.append(path, b"two.\n").unwrap();
+    reader.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"two.\n");
+
+    // Nothing was logged while this reader was away, so nothing is lost.
+    drop(reader);
+    let mut reader = open_reader();
+    handle.append(path, b"back\n").unwrap();
+    reader.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"back\n");
+
+    // A reader that stops reading fills the pipe.
+    while handle.append(path, b"fill\n").is_ok() {}
+    let mut drained = Vec::new();
+    let _ = reader.read_to_end(&mut drained);
+    assert!(drained.chunks(5).all(|line| line == b"fill\n"));
+    handle.append(path, b"end.\n").unwrap();
+    reader.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"end.\n");
 }
 
 #[tokio::test]

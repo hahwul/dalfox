@@ -131,9 +131,11 @@ pub async fn run_server(args: ServerArgs) -> Result<(), String> {
     // the whole process lifetime: logs still scrolled past on stdout, and the
     // operator only discovered the empty file after the incident they wanted it
     // for. Creating it up front also means the file exists immediately, so
-    // `tail -F` works from before the first request.
+    // `tail -F` works from before the first request. The handle stays open for
+    // the log helper.
+    let log_handle = LogHandle::default();
     if let Some(path) = &args.log_file
-        && let Err(e) = open_log_file(path)
+        && let Err(e) = log_handle.append(path, b"")
     {
         let msg = format!("Cannot open --log-file {}: {}", path, e);
         crate::ceprintln!("{}", msg);
@@ -144,6 +146,7 @@ pub async fn run_server(args: ServerArgs) -> Result<(), String> {
         api_key,
         jobs: Arc::new(Mutex::new(HashMap::new())),
         log_file: args.log_file.clone(),
+        log_handle,
         allowed_origins: origin_rules.origins,
         allowed_origin_regexes: origin_rules.regexes,
         allow_all_origins: origin_rules.allow_all,

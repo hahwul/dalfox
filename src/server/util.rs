@@ -187,6 +187,59 @@ pub(crate) fn open_log_file(path: &str) -> std::io::Result<std::fs::File> {
     opts.open(path)
 }
 
+/// Device and inode, to notice that a path names a different file than before.
+#[cfg(unix)]
+fn file_id(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+
+/// std has no stable file identity here, so the log is opened for every line.
+#[cfg(not(unix))]
+fn file_id(_: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+/// The open `--log-file` and its [`file_id`], shared by every clone of the
+/// state. Empty until the first append and after a failed one.
+#[derive(Clone, Default)]
+pub(crate) struct LogHandle(Arc<std::sync::Mutex<Option<OpenLog>>>);
+
+type OpenLog = (std::fs::File, (u64, u64));
+
+impl LogHandle {
+    /// Append `bytes` to `path`, opening it unless the open file is still the
+    /// one `path` names. Checking on every call is what lets the log be rotated
+    /// by rename or delete without a signal; it costs one `stat`.
+    pub(crate) fn append(&self, path: &str, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::sync::TryLockError;
+        let mut slot = match self.0.try_lock() {
+            Ok(slot) => slot,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            // Another thread is writing. Waiting for it is slower than opening
+            // the file: on busy CPUs a preempted writer stalls every logger.
+            Err(TryLockError::WouldBlock) => return open_log_file(path)?.write_all(bytes),
+        };
+        // Taken out, so any error below drops the handle and the next call
+        // reopens: a pipe that lost its reader recovers this way.
+        let open = slot.take().filter(|(_, id)| {
+            std::fs::metadata(path).is_ok_and(|meta| file_id(&meta) == Some(*id))
+        });
+        let (mut file, id) = match open {
+            Some((file, id)) => (file, Some(id)),
+            None => {
+                let file = open_log_file(path)?;
+                let id = file_id(&file.metadata()?);
+                (file, id)
+            }
+        };
+        file.write_all(bytes)?;
+        *slot = id.map(|id| (file, id));
+        Ok(())
+    }
+}
+
 /// Emit a structured server log line — gray `{ts}` + colored `{level}` token +
 /// message — to stdout and, when `--log-file` is set, append it to that file.
 /// The message is run through [`sanitize_log_message`](crate::utils::log::sanitize_log_message)
@@ -211,9 +264,6 @@ pub(crate) fn log(state: &AppState, level: &str, message: &str) {
 
     if let Some(path) = &state.log_file {
         let line = format!("[{}] [{}] {}\n", ts, lvl, message);
-        let _ = open_log_file(path).and_then(|mut f| {
-            use std::io::Write;
-            f.write_all(line.as_bytes())
-        });
+        let _ = state.log_handle.append(path, line.as_bytes());
     }
 }
