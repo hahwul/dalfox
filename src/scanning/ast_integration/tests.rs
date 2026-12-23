@@ -2201,32 +2201,41 @@ fn test_posture_from_response_no_csp_anywhere() {
     assert!(!p.trusted_types_enforced);
 }
 
-/// `location.origin` / `location.host` / `document.domain` are taint sources,
-/// but they are fixed by the origin the victim is already on — a link cannot
-/// change them, so they must not reach a vulnerability claim on reachability
-/// grounds. They match the `location` prefix, hence the explicit carve-out.
+/// `location.origin` / `location.host` / `document.domain` are fixed by the
+/// origin the victim is already on — a link cannot change them, so they are no
+/// finding at all. Next to a part a link does change, that part is the source,
+/// and the grade is its grade.
 #[test]
-fn test_grade_ast_finding_origin_fixed_sources_grade_low() {
-    for source in [
+fn test_origin_fixed_sources_never_reach_the_grade() {
+    let sources = |js: &str| -> Vec<String> {
+        crate::scanning::ast_dom_analysis::AstDomAnalyzer::new()
+            .analyze(js)
+            .expect("parses")
+            .into_iter()
+            .map(|finding| finding.source)
+            .collect()
+    };
+    for part in [
         "location.origin",
         "location.host",
         "location.hostname",
         "location.protocol",
+        "location.port",
         "document.domain",
     ] {
-        let (grade, reason) = super::grade_ast_finding(
-            source,
+        let alone = sources(&format!("el.innerHTML = {part};"));
+        assert!(alone.is_empty(), "{part}: {alone:?}");
+
+        let mixed = sources(&format!("el.innerHTML = {part} + location.hash;"));
+        assert_eq!(mixed, ["location.hash"], "{part}");
+        let (grade, _) = super::grade_ast_finding(
+            &mixed[0],
             "innerHTML",
             false,
             false,
             PageSecurityPosture::default(),
         );
-        assert_eq!(grade, Confidence::Low, "source {} should grade low", source);
-        assert!(
-            reason.contains("attacker-controlled page"),
-            "got: {}",
-            reason
-        );
+        assert_eq!(grade, Confidence::High, "{part} + location.hash");
     }
 }
 

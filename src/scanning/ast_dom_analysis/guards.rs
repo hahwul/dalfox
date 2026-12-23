@@ -197,9 +197,7 @@ impl<'a> DomXssVisitor<'a> {
                         Some(target @ GuardTarget::Var(_)) if Self::is_plain_literal(other) => {
                             out.push(target)
                         }
-                        Some(target @ GuardTarget::Message(_))
-                            if !self.is_tainted(other) || self.expr_is_own_origin(other) =>
-                        {
+                        Some(target @ GuardTarget::Message(_)) if !self.is_tainted(other) => {
                             self.note_origin_dep(other);
                             out.push(target)
                         }
@@ -214,19 +212,6 @@ impl<'a> DomXssVisitor<'a> {
             }
             _ => {}
         }
-    }
-
-    /// The page's own origin (`location.origin`, `window.origin`) — a source
-    /// by name, but the one value an origin check is meant to compare with.
-    fn expr_is_own_origin(&self, expr: &Expression<'a>) -> bool {
-        self.get_expr_string(expr.without_parentheses())
-            .is_some_and(|path| {
-                let path = path
-                    .trim_start_matches("window.")
-                    .trim_start_matches("self.")
-                    .trim_start_matches("document.");
-                matches!(path, "location.origin" | "origin")
-            })
     }
 
     /// `LIST.indexOf(x) !== -1` and its spellings. True when `binary` is a

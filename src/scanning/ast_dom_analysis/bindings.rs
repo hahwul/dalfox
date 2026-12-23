@@ -628,6 +628,10 @@ impl<'a> DomXssVisitor<'a> {
         &self,
         member: &StaticMemberExpression<'a>,
     ) -> Option<String> {
+        // `location.host + location.hash` is labelled by the part that is one.
+        if self.reads_page_origin(&member.object, member.property.name.as_str()) {
+            return None;
+        }
         if let Some(source) = self.url_search_params_source_for_member(member) {
             return Some(source);
         }
@@ -648,13 +652,6 @@ impl<'a> DomXssVisitor<'a> {
         }
         if let Some(source) = self.reflected_markup_source_for_member(member) {
             return Some(source);
-        }
-        // `window.location.host` is `location.host`: the origin-fixed label,
-        // not the URL-carried `window.location` the object fallback would give.
-        if matches!(member.property.name.as_str(), "host" | "origin")
-            && self.expr_is_location_object(&member.object)
-        {
-            return Some(format!("location.{}", member.property.name));
         }
         if let Some(full_path) = self.get_member_string(member) {
             if matches!(
@@ -680,6 +677,11 @@ impl<'a> DomXssVisitor<'a> {
         &self,
         member: &ComputedMemberExpression<'a>,
     ) -> Option<String> {
+        if let Some(property) = self.get_computed_property_string(member)
+            && self.reads_page_origin(&member.object, &property)
+        {
+            return None;
+        }
         if let Some(source) = self.computed_storage_property_source(member) {
             return Some(source);
         }

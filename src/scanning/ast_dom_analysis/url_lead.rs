@@ -77,6 +77,35 @@ fn classify_url_prefix(prefix: &str) -> PrefixKind {
     PrefixKind::Partial
 }
 
+/// Literal text a URL starts with that also fixes its host: `/path`, `?q=`,
+/// `https://a.example/`. After `//`, `/\`, `https://` or `https://a.example`
+/// the next operand still names the host. (So may one that itself starts with
+/// `/` after a lone `/`; that is another origin's page, not script.)
+fn text_fixes_host(text: &str) -> bool {
+    if classify_url_prefix(text) != PrefixKind::Pins {
+        return false;
+    }
+    let cleaned: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let url = cleaned
+        .trim_start_matches(|c: char| c <= ' ')
+        .to_ascii_lowercase();
+    let slash = |c: char| matches!(c, '/' | '\\');
+    let after_scheme = url
+        .strip_prefix("https:")
+        .or_else(|| url.strip_prefix("http:"));
+    let rest = after_scheme.unwrap_or(&url);
+    let authority = rest.trim_start_matches(slash);
+    if after_scheme.is_none() && rest.len() - authority.len() < 2 {
+        return true;
+    }
+    authority
+        .find(|c| slash(c) || matches!(c, '?' | '#'))
+        .is_some_and(|end| end > 0)
+}
+
 /// A regex that cannot match at index 0 of a string starting with `http`:
 /// its first atom is one literal character (or a plain class) other than
 /// `h`, taken exactly — no alternation, no optional quantifier.
@@ -283,10 +312,14 @@ impl<'a> DomXssVisitor<'a> {
             }
             _ => {}
         }
-        // Page-authored text of unknown content: assumed not to spell a
-        // script scheme, and possibly empty.
-        if !self.collecting_return_url_lead.get() && !self.is_tainted(expr) {
-            return UrlLead::Passive;
+        if self.collecting_return_url_lead.get() {
+            // Read as text these are `null` and `undefined`, which no script
+            // scheme starts with.
+            if expr.is_null() || expr.is_void() {
+                return UrlLead::Pinned;
+            }
+        } else if !self.is_tainted(expr) {
+            return self.clean_url_lead(expr);
         }
         match expr {
             Expression::StaticMemberExpression(member) => self.url_member_lead(member),
@@ -312,6 +345,34 @@ impl<'a> DomXssVisitor<'a> {
                 .last()
                 .map_or(UrlLead::Open, |last| self.url_lead(last)),
             _ => UrlLead::Open,
+        }
+    }
+
+    /// Lead of an operand that is not attacker input: the page's own origin
+    /// where that can be read off (`location.origin`, a helper returning it),
+    /// else page-authored text of unknown content — assumed not to spell a
+    /// script scheme, and possibly empty.
+    fn clean_url_lead(&self, expr: &Expression<'a>) -> UrlLead {
+        match expr {
+            Expression::StaticMemberExpression(member)
+                if self.reads_page_origin(&member.object, member.property.name.as_str()) =>
+            {
+                self.url_member_lead(member).min(UrlLead::Passive)
+            }
+            // `location.origin.replace(…)` and `baseUrl()`; not a chain of
+            // calls, whose every link would be judged again here.
+            Expression::CallExpression(call)
+                if self
+                    .get_callee_object_expr(&call.callee)
+                    .is_none_or(|receiver| {
+                        matches!(receiver, Expression::StaticMemberExpression(member)
+                            if self.reads_page_origin(&member.object, member.property.name.as_str()))
+                    })
+                    && self.url_call_lead(call) == UrlLead::PageUrl =>
+            {
+                UrlLead::PageUrl
+            }
+            _ => UrlLead::Passive,
         }
     }
 
@@ -376,7 +437,7 @@ impl<'a> DomXssVisitor<'a> {
         // Calls can decode, replace, or supply a different implementation.
         // Prove only the surrounding expression, not another callee's body.
         if self.collecting_return_url_lead.get() {
-            return UrlLead::Open;
+            return self.literal_concat_lead(call);
         }
         if let Some(summary) = self.stable_call_summary(call) {
             let mut lead = summary.return_url_lead.unwrap_or(UrlLead::Open);
@@ -474,6 +535,50 @@ impl<'a> DomXssVisitor<'a> {
                 }
             }
             _ => UrlLead::Open,
+        }
+    }
+
+    /// `"/".concat(a).concat(b)` inside a return proof — what Babel makes of
+    /// `` `/${a}${b}` ``. A string literal's `concat` is the built-in unless
+    /// the script defines one; any other receiver may bring its own.
+    fn literal_concat_lead(&self, call: &CallExpression<'a>) -> UrlLead {
+        if self.page_defined_methods.contains("concat") {
+            return UrlLead::Open;
+        }
+        let mut calls = vec![call];
+        let mut callee = &call.callee;
+        let base = loop {
+            if self.get_callee_property_name(callee).as_deref() != Some("concat") {
+                return UrlLead::Open;
+            }
+            match self.get_callee_object_expr(callee) {
+                Some(Expression::CallExpression(inner)) => {
+                    calls.push(inner);
+                    callee = &inner.callee;
+                }
+                Some(base) => break base,
+                None => return UrlLead::Open,
+            }
+        };
+        let Some(mut text) = self.eval_static_string_expr(base) else {
+            return UrlLead::Open;
+        };
+        for arg in calls.iter().rev().flat_map(|call| &call.arguments) {
+            if let Some(more) = self.eval_static_string_arg(arg) {
+                text.push_str(&more);
+                continue;
+            }
+            if text.is_empty() {
+                return arg
+                    .as_expression()
+                    .map_or(UrlLead::Open, |e| self.url_lead(e));
+            }
+            break;
+        }
+        if text_fixes_host(&text) {
+            UrlLead::Pinned
+        } else {
+            UrlLead::Open
         }
     }
 
@@ -579,7 +684,8 @@ impl<'a> DomXssVisitor<'a> {
 
     pub(super) fn collect_return_url_lead(&mut self, expr: Option<&Expression<'a>>) {
         if self.collecting_return_url_lead.get() {
-            let lead = expr.map_or(UrlLead::Passive, |expr| self.url_lead(expr));
+            // `return;` is `undefined`.
+            let lead = expr.map_or(UrlLead::Pinned, |expr| self.url_lead(expr));
             self.return_url_lead = Some(self.return_url_lead.map_or(lead, |old| old.max(lead)));
         }
     }

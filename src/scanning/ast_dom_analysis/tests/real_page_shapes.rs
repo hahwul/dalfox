@@ -156,11 +156,114 @@ fn values_that_cannot_carry_markup_are_clean() {
         "el.innerHTML = btoa(location.hash);",
         "const { origin } = location; location.href = origin + '/login';",
     ]);
-    // `window.location.host` grades like `location.host`, not as URL-carried.
-    assert_eq!(
-        flows("el.innerHTML = window.location.host;"),
-        ["location.host -> innerHTML"]
-    );
+}
+
+/// A link cannot change the origin the page came from, so none of its parts
+/// is a source, however it is read.
+#[test]
+fn the_pages_own_origin_is_not_a_source() {
+    assert_clean(&[
+        "el.innerHTML = window.location.host;",
+        "el.innerHTML = location['host'];",
+        "el.innerHTML = window.location?.origin;",
+        "el.innerHTML = document['domain'];",
+        "el.innerHTML = location.host.split('.')[0];",
+        "var l = window.location; el.innerHTML = l.host;",
+        "function f() { var location = window.location; el.innerHTML = location.host; } f();",
+        "const { host } = new URL(location.href); el.innerHTML = host;",
+        "const { domain } = document; el.innerHTML = domain;",
+        "import { location } from './x.js'; el.innerHTML = location.host;",
+        "function f() { const location = useLocation(); el.innerHTML = location.host; } f();",
+        "var u = new URL(location.href); el.innerHTML = u['origin'];",
+        "(function (window, document, location) { var s = document.createElement('script'); s.src = '//x.example/?h=' + location.host; })(window, document, window.location);",
+        // Boomerang's iframe loader, on every site that ships it.
+        "var a = document.createElement('iframe'), n = document.domain; a.src = \"javascript:var d=document.open();d.domain='\" + n + \"';void(0);\";",
+        "document.write('<script src=\"//' + location.host + '/x.js\"></scr' + 'ipt>');",
+    ]);
+    // Next to a real source, that one is reported, under its own name.
+    for (js, expected) in [
+        (
+            "el.innerHTML = location.origin + location.hash;",
+            "location.hash -> innerHTML",
+        ),
+        (
+            "el.innerHTML = location['host'] + location.hash;",
+            "location.hash -> innerHTML",
+        ),
+        (
+            "var x = location.host; x += location.hash; el.innerHTML = x;",
+            "location.hash -> innerHTML",
+        ),
+        (
+            "el.innerHTML = ok ? document.domain : document.URL;",
+            "document.URL -> innerHTML",
+        ),
+        (
+            "const { origin, hash } = location; el.innerHTML = origin + hash;",
+            "location.hash -> innerHTML",
+        ),
+        (
+            "el.innerHTML = new URL(location.hash.slice(1), location.origin);",
+            "location.hash -> innerHTML",
+        ),
+        (
+            "(function (location) { el.innerHTML = location.host + location.hash; })(window.location);",
+            "location.hash -> innerHTML",
+        ),
+        (
+            "let c = new URL(window.location.href); el.innerHTML = c.protocol + location.hash;",
+            "location.hash -> innerHTML",
+        ),
+        (
+            "var s = document.createElement('script'); s.src = location.protocol + '//' + location.hash.slice(1);",
+            "location.hash -> src",
+        ),
+    ] {
+        assert_eq!(flows(js), [expected], "{js}");
+    }
+}
+
+/// `host` and `domain` are only the page's own on the page's own objects.
+#[test]
+fn an_origin_property_of_attacker_data_still_reports() {
+    assert_reported(&[
+        "window.addEventListener('message', function (e) { el.innerHTML = e.data.host; });",
+        "var o = JSON.parse(location.hash.slice(1)); el.innerHTML = o.domain;",
+        "el.innerHTML = new URL(location.hash.slice(1)).host;",
+        "var u = new URL(location.hash.slice(1), location.origin); el.innerHTML = u['host'];",
+        "const { host } = new URL(location.hash.slice(1)); el.innerHTML = host;",
+        // A local that only shares the global's name.
+        "function f(location) { el.innerHTML = location.host; } f({ host: location.hash.slice(1) });",
+        "function f(document) { el.innerHTML = document.domain; } f({ domain: location.hash.slice(1) });",
+        "function f() { if (ok) { var location = JSON.parse(window.location.hash.slice(1)); el.innerHTML = location.host; } } f();",
+        "function f() { for (const location of JSON.parse(window.location.hash.slice(1))) { el.innerHTML = location.host; } } f();",
+        "window.addEventListener('message', e => { const { location } = e.data; el.innerHTML = location.host; });",
+        "window.addEventListener('message', e => { let document = e.data; el.innerHTML = document['domain']; });",
+        "window.addEventListener('message', e => { let location = {}; location.host = e.data; el.innerHTML = location.host; });",
+        "fetch('/x').then(r => r.json()).then(location => { el.innerHTML = location.host; });",
+    ]);
+}
+
+/// Not a source, but still a known start: what follows the page's origin
+/// cannot pick the scheme.
+#[test]
+fn the_pages_own_origin_still_pins_a_navigation() {
+    assert_clean(&[
+        "location.href = location.origin + location.hash.slice(1);",
+        "location.href = location.host + location.hash.slice(1);",
+        "location.href = location.protocol + location.hash.slice(1);",
+        "location.href = location.origin.replace('http:', 'https:') + location.hash.slice(1);",
+        "var b = location.origin || (location.protocol + '//' + location.host); location.href = b + location.hash.slice(1);",
+        "function b() { return location.origin + '/app'; } location.href = b() + location.hash.slice(1);",
+        "const b = () => location.protocol + '//x.example'; location.href = b() + location.hash.slice(1);",
+    ]);
+    assert_reported(&[
+        "location.href = location.origin.slice(99) + location.hash.slice(1);",
+        "location.href = location.origin.replace(/^.*$/, '') + location.hash.slice(1);",
+        "location.href = location.port + location.hash.slice(1);",
+        "function b() { return location.origin.slice(99); } location.href = b() + location.hash.slice(1);",
+        "function b() { return ok ? location.origin : ''; } location.href = b() + location.hash.slice(1);",
+    ]);
 }
 
 /// A bare `e` is whatever a minifier named a parameter, so `e.data` is a
@@ -200,6 +303,8 @@ fn strict_origin_checks_vouch_for_message_data() {
         "var ALLOWED = ['https://a.example', 'https://b.example']; window.addEventListener('message', function (e) { if (!ALLOWED.includes(e.origin)) return; el.innerHTML = e.data; });",
         "function onMsg(e) { if (e.origin !== 'https://a.example') return; el.innerHTML = e.data; } window.addEventListener('message', onMsg);",
         "function receive(event) { if (event.origin !== 'https://a.example') { return; } el.innerHTML = event.data; }",
+        "window.addEventListener('message', function (e) { if (e.origin !== location.protocol + '//' + location.host) return; el.innerHTML = e.data; });",
+        "window.addEventListener('message', function (e) { if (e.origin !== location['protocol'] + '//' + location['host']) return; el.innerHTML = e.data; });",
         // The index held in a variable first (w3schools).
         "window.addEventListener('message', function (m) { var w = ['https://a.example']; var i = w.indexOf(m.origin); if (i === -1) { return; } el.innerHTML = m.data; });",
         "function u(d) { el.innerHTML = d; } window.addEventListener('message', function (m) { var w = ['https://a.example']; var i = w.indexOf(m.origin); if (i === -1) return; u(m.data); });",
@@ -207,6 +312,8 @@ fn strict_origin_checks_vouch_for_message_data() {
         "window.addEventListener('message', function (m) { var i = ['https://a.example'].indexOf(m.origin); if (!(i !== -1)) return; el.innerHTML = m.data; });",
     ]);
     assert_reported(&[
+        // The attacker names the origin to trust.
+        "var origin = new URLSearchParams(location.search).get('o'); window.addEventListener('message', function (e) { if (e.origin !== origin) return; el.innerHTML = e.data; });",
         // A substring index through a variable proves nothing either.
         "window.addEventListener('message', function (m) { var i = 'https://a.example'.indexOf(m.origin); if (i === -1) return; el.innerHTML = m.data; });",
         // Anything between the index and its test (review of this change).
@@ -1153,6 +1260,43 @@ fn a_local_value_is_not_the_function_of_the_same_name() {
     // object, is still judged by its own body.
     assert_clean(&[
         "function main(){var S=(function(){function bypassSecurityTrustHtml(v){return String(v).replace(/</g,'&lt;')}return{bypassSecurityTrustHtml:bypassSecurityTrustHtml}})(); x.textContent=S.bypassSecurityTrustHtml(location.hash.slice(1))} main();",
+    ]);
+}
+
+/// `` `/${a}${b}` `` as Babel writes it.
+#[test]
+fn a_returned_concat_chain_keeps_the_urls_fixed_start() {
+    assert_clean(&[
+        "function d(a) { return '/'.concat(a).concat(location.search); } location.href = d(cfg.x);",
+        "function d(a) { return '/'.concat(a); } location.href = d(location.hash.slice(1));",
+        "const d = a => '/s?q='.concat(a, '&x=1'); location.href = d(location.hash.slice(1));",
+        "function d(a) { return 'https://a.example/'.concat(a); } location.href = d(location.hash.slice(1));",
+        "function d(a) { return ''.concat(location.origin, '/x?').concat(a); } location.href = d(location.hash.slice(1));",
+        "function d(a) { return ''.concat(a, '?x=1'); } location.href = d('/fixed' + location.hash);",
+        // No URL at all is not a path without a start.
+        "function d(a) { if (!a) return null; return '/'.concat(a).concat(location.search); } var u = d(cfg.x); if (u) location.href = u;",
+        "function d(a) { if (!a) return; return ok ? '/'.concat(a) : void 0; } location.href = d(location.hash.slice(1));",
+    ]);
+    assert_reported(&[
+        // The next operand names the host, or the scheme.
+        "function d(a) { return '//'.concat(a); } location.href = d(location.hash.slice(1));",
+        "function d(a) { return '/'.concat('/', a); } location.href = d(location.hash.slice(1));",
+        "function d(a) { return '/\\\\'.concat(a); } location.href = d(location.hash.slice(1));",
+        "function d(a) { return 'https://'.concat(a); } location.href = d(location.hash.slice(1));",
+        "function d(a) { return 'https://a.example'.concat(a); } location.href = d(location.hash.slice(1));",
+        "function d(a) { return ''.concat(a).concat(location.search); } location.href = d(location.hash.slice(1));",
+        "function d(a) { return 'java'.concat(a); } location.href = d('script:' + location.hash.slice(1));",
+        // One path without a start.
+        "function d(a) { if (ok) return '/'.concat(a); return a; } location.href = d(location.hash.slice(1));",
+        "function d(a) { if (ok) return null; return a; } location.href = d(location.hash.slice(1));",
+        "function d(a) { if (ok) return; return location.hash.slice(1); } location.href = d();",
+        // What the caller makes of the result.
+        "function d(a) { return '/'.concat(a); } location.href = d(location.hash.slice(1)).slice(1);",
+        "function d(a) { return '/'.concat(a); } el.innerHTML = d(location.hash.slice(1));",
+        "function d(a) { return '/'.concat(a); } var s = document.createElement('script'); s.src = d(location.hash.slice(1));",
+        // Not `String.prototype.concat`.
+        "function d(o, a) { return o.concat(a); } location.href = d({ concat: x => x }, location.hash.slice(1));",
+        "function d(a) { return '/'.concat(a); } String.prototype.concat = x => x; location.href = d(location.hash.slice(1));",
     ]);
 }
 

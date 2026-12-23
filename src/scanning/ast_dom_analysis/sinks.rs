@@ -1877,7 +1877,7 @@ impl<'a> DomXssVisitor<'a> {
                     return None;
                 };
                 let global = self.global_alias_of(arg.as_expression()?)?;
-                (global != id.name.as_str()).then(|| (id.name.to_string(), global))
+                Some((id.name.to_string(), global))
             })
             .collect();
         // `(function (App, $) { … })(App, jQuery)`: `App` inside is `App` outside.

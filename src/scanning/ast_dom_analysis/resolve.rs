@@ -87,8 +87,9 @@ impl<'a> DomXssVisitor<'a> {
     /// Bind or unbind `name` as an alias after `name = value`.
     pub(super) fn bind_global_alias(&mut self, name: &str, value: &Expression<'a>) {
         match self.global_alias_of(value) {
-            // `var window = window` and friends alias nothing new.
-            Some(global) if global != name => {
+            // `var window = window` and friends alias nothing new, except
+            // over a local that hid the global.
+            Some(global) if global != name || self.local_names.contains(name) => {
                 self.global_aliases.insert(name.to_string(), global);
             }
             _ => {
