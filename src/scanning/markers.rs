@@ -7,13 +7,12 @@ static CLASS_MARKER: OnceLock<String> = OnceLock::new();
 static ID_MARKER: OnceLock<String> = OnceLock::new();
 static BRACKETED_MARKER: OnceLock<String> = OnceLock::new();
 
+/// Eight characters of a fresh id. The last is a letter, so what a marker shows
+/// about a page that wants a number at the end is the same in every run.
 fn short_id(seed: &str) -> String {
     let id = crate::utils::make_scan_id(seed);
-    if id.len() >= 8 {
-        id[..8].to_string()
-    } else {
-        id
-    }
+    let last = id.chars().find(char::is_ascii_alphabetic).unwrap_or('a');
+    format!("{}{last}", id.get(..7).unwrap_or(&id))
 }
 
 pub(crate) fn open_marker() -> &'static str {

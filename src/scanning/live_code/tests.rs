@@ -1,0 +1,325 @@
+use super::*;
+use crate::scanning::markers::class_marker;
+
+/// The first element of `html` that is not part of the parser's own skeleton.
+fn with_element<T>(html: &str, check: impl FnOnce(Element) -> T) -> T {
+    let fragment = scraper::Html::parse_fragment(html);
+    let node = fragment
+        .select(&scraper::Selector::parse(":not(html)").expect("valid selector"))
+        .next()
+        .expect("snippet contains an element");
+    check(Element::html(node))
+}
+
+fn bare(tag: &str) -> Element<'_> {
+    Element {
+        tag,
+        attrs: Vec::new(),
+        svg: false,
+    }
+}
+
+fn code_of(payload: &str) -> PayloadCode {
+    PayloadCode::of(payload, |node| {
+        node.value()
+            .attr("class")
+            .is_some_and(|c| c.contains(class_marker()))
+    })
+}
+
+/// Whether `payload`'s code runs on the first element of `html`.
+fn runs(payload: &str, html: &str) -> bool {
+    let payload = payload.replace("{M}", class_marker());
+    with_element(html, |e| code_of(&payload).runs_on(&e, || "".into()))
+}
+
+#[test]
+fn javascript_urls_run_only_where_a_browser_follows_them() {
+    // Pin the (element, attribute) pairs that browsers actually dereference
+    // as code. xssmaze /mediacontext exercises src reflections on every media
+    // element; verification must NOT promote those to V, while the genuine
+    // navigation/frame-load/submit pairs must keep doing so. Any change to
+    // the whitelist surfaces here instead of silently flipping behavior.
+
+    // Should be exec URL contexts (V allowed):
+    for (tag, attr) in [
+        ("a", "href"),
+        ("area", "href"),
+        ("iframe", "src"),
+        ("embed", "src"),
+        ("frame", "src"),
+        ("object", "data"),
+        ("form", "action"),
+        ("input", "formaction"),
+        ("button", "formaction"),
+        // Case insensitivity guarantee
+        ("A", "HREF"),
+        ("IFRAME", "Src"),
+    ] {
+        assert!(
+            bare(tag).follows_url(attr, UrlScheme::JavaScript),
+            "{tag}@{attr} must be a verified-V exec URL context"
+        );
+    }
+
+    // Resource-fetch / inert pairs (V forbidden — only R should fire):
+    for (tag, attr) in [
+        ("img", "src"),
+        ("audio", "src"),
+        ("video", "src"),
+        ("source", "src"),
+        ("script", "src"),
+        ("track", "src"),
+        // The standard refuses the scheme here, or the value is no URL
+        ("base", "href"),
+        ("link", "href"),
+        ("use", "xlink:href"),
+        ("iframe", "srcdoc"),
+        // Other innocuous combinations
+        ("img", "alt"),
+        ("a", "target"),
+        ("div", "data-href"),
+        ("link", "rel"),
+        ("meta", "content"),
+        ("iframe", "name"),
+    ] {
+        assert!(
+            !bare(tag).follows_url(attr, UrlScheme::JavaScript),
+            "{tag}@{attr} must NOT be treated as exec URL context"
+        );
+    }
+}
+
+#[test]
+fn data_urls_run_only_as_a_frame_document() {
+    for (tag, attr, expected) in [
+        ("iframe", "src", true),
+        ("object", "data", true),
+        // Browsers refuse to take the page itself to a data: document.
+        ("a", "href", false),
+        ("form", "action", false),
+        ("button", "formaction", false),
+    ] {
+        assert_eq!(
+            bare(tag).follows_url(attr, UrlScheme::DataHtml),
+            expected,
+            "{tag}@{attr}"
+        );
+    }
+}
+
+#[test]
+fn a_url_runs_when_the_payload_arrived_whole_and_still_parses() {
+    let payload = "javascript:alert(1)";
+    for (value, expected) in [
+        ("javascript:alert(1)", true),
+        (" JAVASCRIPT:alert(1)", true),
+        ("java\tscript:alert(1)", true),
+        ("javascript:alert(1)//&next=/home", true),
+        // `alert(1)&next=/home` assigns to an expression: a syntax error.
+        ("javascript:alert(1)&next=/home", false),
+        ("JAVASCRIPT:ALERT(1)", false),
+        ("javascript:alert1", false),
+        ("/go?to=javascript:alert(1)", false),
+        ("javascript:void(0)", false),
+    ] {
+        assert_eq!(
+            url_runs(&bare("a"), "href", value, payload),
+            expected,
+            "{value}"
+        );
+    }
+    // The URL is percent-decoded before it is compiled.
+    assert!(url_runs(
+        &bare("a"),
+        "href",
+        "javascript:%61lert(1)",
+        "javascript:%61lert(1)"
+    ));
+}
+
+#[test]
+fn events_reach_only_the_elements_that_get_them() {
+    for (html, name, expected) in [
+        ("<svg></svg>", "onload", true),
+        ("<img src=x>", "onerror", true),
+        ("<input type=image src=x>", "onerror", true),
+        ("<input type=text>", "onerror", false),
+        ("<a href=/>x</a>", "onload", false),
+        ("<div></div>", "onerror", false),
+        ("<div></div>", "onmouseover", true),
+        ("<input type=text>", "onfocus", true),
+        (r#"<input type=" HIDDEN ">"#, "onfocus", false),
+        (r#"<div type="hidden"></div>"#, "onfocus", true),
+        // An access key clicks what is not shown.
+        ("<input type=hidden accesskey=x>", "onclick", true),
+        ("<link rel=canonical href=/ accesskey=x>", "onclick", true),
+        ("<link rel=canonical href=/>", "onclick", false),
+        ("<link rel=stylesheet href=/>", "onload", true),
+        ("<meta name=description>", "onmouseover", false),
+        (
+            "<meta name=description style=display:block>",
+            "onmouseover",
+            true,
+        ),
+    ] {
+        assert_eq!(
+            with_element(html, |e| e.can_fire(name)),
+            expected,
+            "{name} on {html}"
+        );
+    }
+}
+
+#[test]
+fn a_handler_runs_only_as_far_as_its_code_survived() {
+    let tag = "<svg onload=alert(1) class={M}>";
+    for (html, expected) in [
+        ("<svg onload=alert(1)></svg>", true),
+        // JavaScript names are case-sensitive.
+        ("<svg onload=ALERT(1)></svg>", false),
+        // Parentheses, or the name, removed.
+        ("<svg onload=alert1></svg>", false),
+        ("<svg onload=(1)></svg>", false),
+        // `alert(1)>` is a syntax error.
+        ("<svg onload=alert(1)&gt;></svg>", false),
+        // The server added code but kept the call.
+        ("<svg onload=\"x=1;alert(1);\"></svg>", true),
+        // Altered but still calling a sink.
+        ("<svg onload=alert(/1/)></svg>", true),
+        // The page's own handler, not the payload's.
+        ("<button onclick=\"confirm('ok')\"></button>", false),
+    ] {
+        assert_eq!(runs(tag, html), expected, "{html}");
+    }
+}
+
+/// Bypass shapes name no sink, so only their arriving whole can be checked.
+#[test]
+fn an_obfuscated_handler_runs_when_it_arrived_whole() {
+    let payload = "\" onfocus=self['ale'+'rt'](1) autofocus class={M} x=\"";
+    assert!(runs(payload, "<input onfocus=\"self['ale'+'rt'](1)\">"));
+    assert!(!runs(payload, "<input onfocus=\"SELF['ALE'+'RT'](1)\">"));
+    assert!(!runs(payload, "<input onfocus=\"self['ale'+''](1)\">"));
+    assert!(!runs(payload, "<input>"));
+}
+
+/// The marker of a payload that opens its own tag, dropped on the page's
+/// element by an unquoted value: `<input value=<iframe/src=… class=…>`.
+#[test]
+fn a_marker_on_the_pages_own_element_proves_nothing() {
+    let framed = "<iframe/src=javascript:alert(1) class={M}>";
+    assert!(!runs(
+        framed,
+        "<input value=\"<iframe/src=javascript:alert(1)\">"
+    ));
+    assert!(runs(framed, "<iframe src=javascript:alert(1)></iframe>"));
+    // Without code the element itself is the exploit.
+    let clobber = "<form class={M}><input name=action></form>";
+    assert!(runs(clobber, "<form></form>"));
+    assert!(!runs(clobber, "<div></div>"));
+}
+
+#[test]
+fn handlers_are_read_from_attribute_fragments() {
+    let handlers = |payload: &str| code_of(payload).handlers;
+    let one = |name: &str, value: &str| vec![(name.to_string(), value.to_string())];
+    assert_eq!(handlers("button=alert(1)"), []);
+    assert_eq!(handlers("\" id=dlx x=\""), []);
+    assert_eq!(
+        handlers("\" onmouseover=alert(1) x=\""),
+        one("onmouseover", "alert(1)")
+    );
+    assert_eq!(
+        handlers("'/onfocus=\"alert (1)\"/x='"),
+        one("onfocus", "alert (1)")
+    );
+    // Only a server that decodes first makes a handler of this one.
+    assert_eq!(
+        handlers("\" onfocus&#61;alert(1) x=\""),
+        one("onfocus", "alert(1)")
+    );
+    assert_eq!(handlers("\" onmouseover=x onfocus=alert(1) \"").len(), 2);
+}
+
+#[test]
+fn reading_handlers_is_linear_in_their_count() {
+    let many = " onx=a".repeat(40_000);
+    let start = std::time::Instant::now();
+    assert_eq!(code_of(&many).handlers.len(), 40_000);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn deeply_nested_payload_does_not_stall_the_payload_parse() {
+    // This gate parses once per payload, so one pathological entry in a
+    // `--custom-payload` file or a fetched `--remote-payloads` list stalls the
+    // whole scan: html5ever's tree building is O(depth^2). Measured on this
+    // shape in debug — 15.2 s unbounded vs 11 ms through the nesting guard.
+    //
+    // A wall-clock assertion is the only way to pin the call site: both parsers
+    // return the same answer for realistic payloads, which is precisely why the
+    // swap is safe. The bound is set far from both figures (≈270x the bounded
+    // time, ≈5x under the unbounded one) so it can only fail if the guard is
+    // gone, not because the machine is busy.
+    let depth = 20_000;
+    let payload = format!(
+        "{}<svg onload=alert(1) class={}>{}",
+        "<div>".repeat(depth),
+        class_marker(),
+        "</div>".repeat(depth)
+    );
+    let start = std::time::Instant::now();
+    let _ = code_of(&payload);
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed.as_secs() < 3,
+        "nesting guard is not applied to the payload parse: took {elapsed:?}"
+    );
+}
+
+#[test]
+fn style_arms_content_visibility_reads_the_applied_declaration() {
+    for (style, armed) in [
+        ("content-visibility:auto", true),
+        ("CONTENT-VISIBILITY : AUTO ;", true),
+        ("color:red; content-visibility: auto", true),
+        ("--x-content-visibility:auto", false),
+        ("content-visibility:auto;content-visibility:visible", false),
+        (
+            "content-visibility:auto !important;content-visibility:visible",
+            true,
+        ),
+        ("content-visibility:hidden", false),
+        ("", false),
+    ] {
+        assert_eq!(style_arms_content_visibility(style), armed, "{style:?}");
+    }
+}
+
+#[test]
+fn content_visibility_reaches_elements_without_a_box() {
+    let armed = "style=content-visibility:auto oncontentvisibilityautostatechange=alert(1)";
+    for (html, fires) in [
+        (format!("<input type=hidden {armed}>"), true),
+        (format!("<meta name=description {armed}>"), true),
+        (format!("<div {armed}>x</div>"), true),
+        (
+            "<input type=hidden oncontentvisibilityautostatechange=alert(1)>".to_string(),
+            false,
+        ),
+        ("<input type=hidden onfocus=alert(1)>".to_string(), false),
+    ] {
+        let fired = with_element(&html, |element| {
+            element
+                .attrs
+                .iter()
+                .any(|(name, _)| is_handler_name(name) && element.can_fire(name))
+        });
+        assert_eq!(fired, fires, "{html}");
+    }
+}

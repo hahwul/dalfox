@@ -2631,3 +2631,67 @@ async fn failed_base_fetch_is_not_shared() {
         })
         .await;
 }
+
+/// Probe a page that shows `edit(value)` in a paragraph.
+async fn probe_edited(edit: fn(&str) -> String) -> Param {
+    use axum::{Router, extract::Query, response::Html, routing::get};
+    use std::collections::HashMap;
+    let page = move |Query(p): Query<HashMap<String, String>>| async move {
+        let v = edit(p.get("x").map(String::as_str).unwrap_or_default());
+        Html(format!("<html><body><p>{v}</p></body></html>"))
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().route("/", get(page));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    active_probe_param(
+        &parse_target(&format!("http://{addr}/?x=1")).unwrap(),
+        probe_param("x", Location::Query),
+        Arc::new(Semaphore::new(8)),
+    )
+    .await
+}
+
+/// A value cut to 30 characters loses the close marker. That used to read as
+/// "every special character is filtered" and dropped all tag payloads.
+#[tokio::test]
+async fn active_probe_reads_a_cut_off_echo() {
+    let cut = |v: &str| v.chars().take(30).collect::<String>();
+    let p = probe_edited(cut).await;
+    assert!(p.length_limited);
+    assert_eq!(p.invalid_specials.as_deref(), Some(&[][..]));
+
+    let p = probe_edited(|v| {
+        v.replace('<', "")
+            .replace('"', "&quot;")
+            .chars()
+            .take(30)
+            .collect()
+    })
+    .await;
+    assert!(p.length_limited);
+    assert_eq!(p.invalid_specials.as_deref(), Some(&['<'][..]));
+
+    // Refused above 40 characters: the bare markers still pass.
+    let p = probe_edited(|v| if v.len() > 40 { "no".into() } else { v.into() }).await;
+    assert!(p.length_limited);
+    assert_eq!(p.invalid_specials.as_deref(), Some(&[][..]));
+
+    let p = probe_edited(|v| v.to_string()).await;
+    assert!(!p.length_limited);
+}
+
+#[tokio::test]
+async fn active_probe_sees_letters_change_case() {
+    assert!(probe_edited(|v| v.to_uppercase()).await.case_folded);
+    // Payloads are lower case already, and so is the rest of a capitalized word.
+    assert!(!probe_edited(|v| v.to_lowercase()).await.case_folded);
+    let capitalize = |v: &str| {
+        let mut v = v.to_lowercase();
+        if let Some(first) = v.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        v
+    };
+    assert!(!probe_edited(capitalize).await.case_folded);
+}

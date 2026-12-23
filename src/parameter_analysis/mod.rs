@@ -24,6 +24,7 @@
 //! All work runs under `target.workers` semaphore gating.
 
 pub mod discovery;
+mod kept_value;
 pub mod mining;
 mod spelling_probe;
 pub(crate) mod xml_inject;
@@ -229,6 +230,16 @@ pub struct Param {
     /// verdict. `None` when the probe produced no trustworthy reading.
     #[serde(skip)]
     pub filter: Option<FilterFingerprint>,
+    /// The probe's closing marker came back in other letters: the server
+    /// upper-cases or title-cases what it reflects, so `alert(1)` arrives as
+    /// `ALERT(1)`. Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub case_folded: bool,
+    /// The dense probe was cut off, or refused although its bare markers pass:
+    /// a limit on the length of the value explains both. Only decides whether
+    /// the few shortest payloads go first. Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub length_limited: bool,
 }
 
 /// How a parameter treated each probed special character, read from the
@@ -371,6 +382,8 @@ impl Param {
             xml_namespace_candidate: None,
             is_cookie: None,
             filter: None,
+            case_folded: false,
+            length_limited: false,
         }
     }
 
@@ -616,6 +629,37 @@ fn joined_reflected_segments(body: &str) -> String {
         rest = rest.get(close.len()..).unwrap_or("");
     }
     segments.join("\0")
+}
+
+/// Split the probe characters of an echo that was cut off: the open marker came
+/// back, the close marker did not. The characters come back in the order they
+/// were sent, so one that is missing in front of another that arrived was
+/// filtered, and the missing rest of the list is behind the cut. Nothing is
+/// known about those, and a payload may well fit in front of the cut, so they
+/// count as valid. `None` when nothing arrived behind the marker.
+fn cut_off_specials(body: &str, probe_chars: &[char]) -> Option<(Vec<char>, Vec<char>)> {
+    let open = crate::scanning::markers::open_marker();
+    let mut rest = &body[find_ascii_ci(body, open)? + open.len()..];
+    let (mut valid, mut invalid, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+    for &c in probe_chars {
+        let raw = c.to_string();
+        let arrived = std::iter::once(&*raw)
+            .chain(encoded_variants(c).iter().copied())
+            .find(|form| rest.starts_with(form));
+        match arrived {
+            Some(form) => {
+                rest = &rest[form.len()..];
+                invalid.append(&mut missing);
+                valid.push(c);
+            }
+            None => missing.push(c),
+        }
+    }
+    if valid.is_empty() {
+        return None;
+    }
+    valid.append(&mut missing);
+    Some((valid, invalid))
 }
 
 /// Send one probe request that injects `payload` into `param`'s location and
@@ -1086,6 +1130,11 @@ async fn active_probe_param_shared(
         && batched.text.as_deref().is_some_and(body_has_probe_marker))
     .then_some(batched.content_type);
     let batched_response = batched.text;
+    // The close marker: `str.capitalize()` touches only the first letter.
+    param.case_folded = batched_response.as_deref().is_some_and(|text| {
+        let close = crate::scanning::markers::close_marker();
+        !text.contains(close) && find_ascii_ci(text, close).is_some()
+    });
     if !param.in_js_exec_sink
         && let Some(ref text) = batched_response
     {
@@ -1203,12 +1252,17 @@ async fn active_probe_param_shared(
                 {
                     need_per_char_fallback = true;
                     refused = true;
+                    param.length_limited = true;
                 }
-                // Never echoes, or a partial strip — keep the legacy
-                // "all invalid" classification.
+                // Cut off behind the open marker, or never echoes at all,
+                // which keeps the legacy "all invalid" classification.
                 None => {
-                    invalid.extend_from_slice(&probe_chars);
                     echoes = false;
+                    let cut = batched_response
+                        .as_deref()
+                        .and_then(|body| cut_off_specials(body, &probe_chars));
+                    param.length_limited = cut.is_some();
+                    (valid, invalid) = cut.unwrap_or_else(|| (Vec::new(), probe_chars.clone()));
                 }
             }
         }
@@ -1395,6 +1449,8 @@ pub async fn analyze_parameters(
                 pb.clone(),
             )
             .await;
+
+            kept_value::probe_checked_params(target, args, &reflection_params, &semaphore).await;
         })
         .await;
     // Mining can push the same `(name, location)` slot again — most

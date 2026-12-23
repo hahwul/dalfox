@@ -1071,7 +1071,7 @@ fn named_reference(rest: &[u8]) -> Option<(Option<char>, usize)> {
 ///
 /// The text is what `urlencoding::decode` returns; that one walks the input
 /// byte by byte, which shows on a whole response body.
-fn percent_decoded(input: &str, plus_is_space: bool) -> Option<(String, bool)> {
+pub(crate) fn percent_decoded(input: &str, plus_is_space: bool) -> Option<(String, bool)> {
     let bytes = input.as_bytes();
     let hex = |i: usize| char::from(*bytes.get(i)?).to_digit(16);
     let mut out = Vec::new();

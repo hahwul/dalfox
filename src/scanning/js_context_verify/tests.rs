@@ -1130,3 +1130,34 @@ fn echo_is_string_data_refuses_a_literal_something_consumes() {
         assert!(!echo_is_string_data(script, "alert(1)"), "{script}");
     }
 }
+
+/// An uncaught exception reaches the window's error handler. In an `on*`
+/// attribute a bare `onerror` names the element's own.
+#[test]
+fn a_throw_into_the_error_handler_is_a_call() {
+    let page = |code: &str| format!("<script>var a='{code}';</script>");
+    for (payload, runs) in [
+        ("';throw onerror=alert,1//", true),
+        ("';throw window.onerror=alert,1//", true),
+        ("';throw (self.onerror=confirm,1)//", true),
+        ("';throw onerror=init,1//", false),
+        ("';throw onclick=alert,1//", false),
+        ("';throw box.onerror=alert,1//", false),
+        ("';throw alert,1//", false),
+    ] {
+        assert_eq!(
+            has_inline_script_context_evidence(payload, &page(payload)),
+            runs,
+            "{payload}"
+        );
+    }
+    for (handler, runs) in [
+        ("throw window.onerror=alert,1", true),
+        ("window.onerror=alert;throw 1", true),
+        ("throw onerror=alert,1", false),
+        ("onerror=alert;throw 1", false),
+        ("if(this.onerror==alert)alert(1)", true),
+    ] {
+        assert_eq!(handler_runs(handler, [handler]), runs, "{handler}");
+    }
+}

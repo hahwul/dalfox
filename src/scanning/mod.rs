@@ -99,6 +99,7 @@ pub mod xss_common;
 mod ast_dom_phase;
 mod block_learner;
 mod confidence;
+mod live_code;
 mod param_jobs;
 mod payload_families;
 mod progress;
@@ -1269,7 +1270,10 @@ impl ScanWorkerCtx {
         //
         // `--deep-scan` keeps the probe: exhaustive mode should not depend on
         // an earlier stage's verdict.
-        if param.marker_echoed && !self.args.deep_scan {
+        //
+        // A parameter that takes only short values echoed a marker as well, and
+        // would not echo this longer one.
+        if param.length_limited || (param.marker_echoed && !self.args.deep_scan) {
             crate::dbg_log!(
                 "stage-0 probe skipped (param={}): active probe already observed the marker echo",
                 param.name,

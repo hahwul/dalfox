@@ -186,6 +186,8 @@ fn payload_shape(param: &Param) -> Param {
         escaped_specials: sorted(&param.escaped_specials),
         js_breakout: param.js_breakout.clone(),
         in_js_exec_sink: param.in_js_exec_sink,
+        case_folded: param.case_folded,
+        length_limited: param.length_limited,
         xml_namespace_candidate: param.xml_namespace_candidate.clone(),
         ..Param::new(String::new(), String::new(), param.location.clone())
     };
@@ -342,6 +344,20 @@ impl PayloadLists {
                 }
                 reflection_payloads = merged;
             }
+        }
+
+        if !args.only_custom_payload
+            && !xml_namespace_probe_only
+            && let Some(context) = &param.injection_context
+        {
+            let constrained = crate::payload::synthesis::constrained_payloads(
+                context,
+                param.invalid_specials.as_deref().unwrap_or_default(),
+                param.case_folded,
+                param.length_limited,
+            );
+            reflection_payloads.splice(0..0, constrained.iter().cloned());
+            dom_payloads.splice(0..0, constrained);
         }
 
         if param.in_js_exec_sink && !args.only_custom_payload && !xml_namespace_probe_only {
