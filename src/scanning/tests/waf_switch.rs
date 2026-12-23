@@ -14,10 +14,10 @@ use std::collections::{BTreeMap, HashMap};
 
 type Block = fn() -> Response;
 /// Parameter -> value -> times sent.
-type Sent = BTreeMap<String, BTreeMap<String, usize>>;
+pub(super) type Sent = BTreeMap<String, BTreeMap<String, usize>>;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Waf {
+pub(super) enum Waf {
     None,
     /// Bypass on from the first request.
     Active,
@@ -25,10 +25,10 @@ enum Waf {
     Passive,
 }
 
-struct Run {
-    found: Vec<crate::scanning::result::Result>,
-    sent: Sent,
-    stats: Arc<crate::waf::bypass::MutationStats>,
+pub(super) struct Run {
+    pub(super) found: Vec<crate::scanning::result::Result>,
+    pub(super) sent: Sent,
+    pub(super) stats: Arc<crate::waf::bypass::MutationStats>,
 }
 
 impl Run {
@@ -41,7 +41,7 @@ impl Run {
     }
 }
 
-fn args() -> crate::engine_options::EngineOptions {
+pub(super) fn args() -> crate::engine_options::EngineOptions {
     crate::engine_options::EngineOptions {
         waf_bypass: crate::cmd::scan::DEFAULT_WAF_BYPASS.to_string(),
         encoders: crate::engine_options::EngineOptions::default().encoders,
@@ -51,7 +51,7 @@ fn args() -> crate::engine_options::EngineOptions {
 }
 
 /// Scan `params` of a server that answers `answer(name, value)`.
-async fn scan(
+pub(super) async fn scan(
     waf: Waf,
     args: crate::engine_options::EngineOptions,
     params: &[&str],
@@ -60,7 +60,7 @@ async fn scan(
     scan_with(DEFAULT_WORKERS, waf, args, params, answer).await
 }
 
-async fn scan_with(
+pub(super) async fn scan_with(
     workers: usize,
     waf: Waf,
     args: crate::engine_options::EngineOptions,
@@ -137,7 +137,7 @@ fn stripped(value: &str) -> Response {
     Html(format!("<html><body><p>{text}</p></body></html>")).into_response()
 }
 
-fn missing(always: &Sent, switched: &Sent) -> Vec<(String, String)> {
+pub(super) fn missing(always: &Sent, switched: &Sent) -> Vec<(String, String)> {
     always
         .iter()
         .flat_map(|(name, values)| values.keys().map(move |v| (name, v)))

@@ -42,15 +42,6 @@ pub(crate) fn estimate_param_requests(
     let dom_len = get_dom_payloads(p, scan_args).map_or(0, |v| v.len());
     apply_cap(refl_len).saturating_add(apply_cap(dom_len))
 }
-/// === Stage 4: Payload Generation — build per-parameter payload sets ===
-///
-/// For each (non-fragment) reflection parameter, build a [`ParamPayloadJob`]
-/// of `(param, reflection payloads, DOM payloads)` by applying, in order:
-/// context-aware base generation, the shared CSP/tech payloads, WAF bypass
-/// mutations + extra encoders, the adaptive angle prune/hoist, and the
-/// `--max-payloads-per-param` cap. Returns the jobs plus the total payload
-/// count used to size the progress bar (one tick per reflection + DOM
-/// payload).
 /// Whether the HTTP scan phase will actually test `param`.
 ///
 /// URL fragments are client-side only — HTTP servers never see them — so
@@ -145,21 +136,141 @@ pub(crate) fn dedup_wire_identical(
     (out, 0)
 }
 
-pub(crate) fn generate_param_jobs(
-    target: &Target,
-    args: &EngineOptions,
-    waf_strategy: Option<&crate::waf::bypass::BypassStrategy>,
-    shared_payloads: &[String],
-) -> (Vec<ParamPayloadJob>, u64) {
-    let mut total_tasks = 0u64;
-    let mut param_jobs: Vec<ParamPayloadJob> = Vec::with_capacity(target.reflection_params.len());
-    for param in &target.reflection_params {
-        // URL fragments are client-side only — HTTP servers never see them, so
-        // reflection probes for `Location::Fragment` params would be pure-waste
-        // requests. See `param_is_http_scannable`.
-        if !param_is_http_scannable(param) {
-            continue;
+/// One payload of a finished list. The same text sits in the lists of every
+/// parameter with the same [`payload_shape`], so the lists share it. Not
+/// `Arc<str>`: that copies every text again when a list is finished.
+pub(crate) type Payload = Arc<String>;
+
+/// A finished payload list, shared by the parameters that get the same one.
+#[derive(Clone)]
+pub(crate) struct PayloadList(Arc<[Payload]>);
+
+impl PayloadList {
+    /// The list for one phase to reorder, extend and drop. Copies pointers, no
+    /// text.
+    pub(crate) fn into_vec(self) -> Vec<Payload> {
+        self.0.to_vec()
+    }
+}
+
+impl std::ops::Deref for PayloadList {
+    type Target = [Payload];
+    fn deref(&self) -> &[Payload] {
+        &self.0
+    }
+}
+
+impl From<Vec<String>> for PayloadList {
+    fn from(payloads: Vec<String>) -> Self {
+        Self(payloads.into_iter().map(Payload::new).collect())
+    }
+}
+
+/// `param` with only the fields its payload lists depend on. The generators are
+/// handed this instead of the parameter, so equal shapes cannot give different
+/// lists: a field that is not copied here is one they cannot see.
+fn payload_shape(param: &Param) -> Param {
+    // Read as sets by every generator; the per-character probe fills them in
+    // the order its responses arrive.
+    let sorted = |specials: &Option<Vec<char>>| {
+        let mut specials = specials.clone();
+        if let Some(chars) = &mut specials {
+            chars.sort_unstable();
         }
+        specials
+    };
+    let mut shape = Param {
+        injection_context: param.injection_context.clone(),
+        valid_specials: sorted(&param.valid_specials),
+        invalid_specials: sorted(&param.invalid_specials),
+        escaped_specials: sorted(&param.escaped_specials),
+        js_breakout: param.js_breakout.clone(),
+        in_js_exec_sink: param.in_js_exec_sink,
+        xml_namespace_candidate: param.xml_namespace_candidate.clone(),
+        ..Param::new(String::new(), String::new(), param.location.clone())
+    };
+    // Only `dedup_wire_identical` reads these, and only for a query parameter.
+    // Elsewhere they can carry a whole request body.
+    if param.location == crate::parameter_analysis::Location::Query {
+        shape.pre_encoding = param.pre_encoding.clone();
+        shape.pre_encoding_pipeline = param.pre_encoding_pipeline.clone();
+    }
+    shape
+}
+
+/// What [`PayloadLists::build`] makes for one [`payload_shape`].
+struct BuiltLists {
+    reflection: PayloadList,
+    dom: PayloadList,
+    /// Bypass variants made on the way, for `MutationStats`.
+    variants: HashMap<crate::waf::bypass::MutationType, u64>,
+}
+
+/// Payload lists by [`payload_shape`], each built once.
+///
+/// The parameters of a target mostly share one or two shapes, and the lists of
+/// one shape are megabytes that take milliseconds to build (ten times that with
+/// WAF bypass on). One instance belongs to one combination of options, bypass
+/// strategy and shared payloads: those are not part of the key.
+#[derive(Default)]
+pub(crate) struct PayloadLists(
+    std::sync::Mutex<HashMap<String, Arc<std::sync::OnceLock<BuiltLists>>>>,
+);
+
+impl PayloadLists {
+    /// The reflection and DOM lists of `param`. Counts the bypass variants in
+    /// them toward `stats` for every parameter, built here or not.
+    pub(crate) fn for_param(
+        &self,
+        param: &Param,
+        args: &EngineOptions,
+        waf_strategy: Option<&crate::waf::bypass::BypassStrategy>,
+        shared_payloads: &[String],
+        stats: Option<&crate::waf::bypass::MutationStats>,
+    ) -> (PayloadList, PayloadList) {
+        let shape = payload_shape(param);
+        // `Param` is not `Hash`; its `Debug` form names every field. The map
+        // lock is not held while building, only the slot of this shape is.
+        let slot = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(format!("{shape:?}"))
+            .or_default()
+            .clone();
+        let mut reused = true;
+        let built = slot.get_or_init(|| {
+            reused = false;
+            Self::build(&param.name, &shape, args, waf_strategy, shared_payloads)
+        });
+        if reused {
+            crate::dbg_log!(
+                "param {}: same payload lists as an earlier parameter",
+                param.name
+            );
+        }
+        if let Some(stats) = stats
+            && let Ok(mut total) = stats.variants_generated.lock()
+        {
+            for (mutation, count) in &built.variants {
+                *total.entry(*mutation).or_insert(0) += count;
+            }
+        }
+        (built.reflection.clone(), built.dom.clone())
+    }
+
+    /// Build the lists of one shape by applying, in order: context-aware base
+    /// generation, the `--max-payloads-per-param` cap, WAF bypass mutations +
+    /// extra encoders, the adaptive angle prune/hoist, and the shared CSP/tech
+    /// payloads. `name` is the parameter to log it under.
+    fn build(
+        name: &str,
+        param: &Param,
+        args: &EngineOptions,
+        waf_strategy: Option<&crate::waf::bypass::BypassStrategy>,
+        shared_payloads: &[String],
+    ) -> BuiltLists {
+        let stats = crate::waf::bypass::MutationStats::default();
         let xml_namespace_payloads = param
             .xml_namespace_candidate
             .as_deref()
@@ -269,7 +380,7 @@ pub(crate) fn generate_param_jobs(
         if args.max_payloads_per_param == 0 && (refl_dropped > 0 || dom_dropped > 0) {
             crate::dbg_log!(
                 "param {}: built-in payload safety cap {} left {} reflection + {} DOM base payload(s) unsent (wire repeats among them included); raise with --max-payloads-per-param or --deep-scan",
-                param.name,
+                name,
                 cap,
                 refl_dropped,
                 dom_dropped
@@ -285,9 +396,8 @@ pub(crate) fn generate_param_jobs(
         // per-target effectiveness counter in
         // target_summary.waf.bypass.mutations_applied[].
         if let Some(strategy) = waf_strategy {
-            let stats = target.mutation_stats.as_deref();
-            reflection_payloads = expand_waf_payloads(&reflection_payloads, strategy, stats);
-            dom_payloads = expand_waf_payloads(&dom_payloads, strategy, stats);
+            reflection_payloads = expand_waf_payloads(&reflection_payloads, strategy, Some(&stats));
+            dom_payloads = expand_waf_payloads(&dom_payloads, strategy, Some(&stats));
         }
 
         // Adaptive prune + reorder: when active probing recorded that the
@@ -313,7 +423,7 @@ pub(crate) fn generate_param_jobs(
             if refl_before != reflection_payloads.len() || dom_before != dom_payloads.len() {
                 crate::dbg_log!(
                     "adaptive prune (param={}): reflection {}→{}, dom {}→{} (invalid_specials={:?})",
-                    param.name,
+                    name,
                     refl_before,
                     reflection_payloads.len(),
                     dom_before,
@@ -330,9 +440,8 @@ pub(crate) fn generate_param_jobs(
             let mut shared_refl: Vec<String> = shared_payloads.to_vec();
             let mut shared_dom: Vec<String> = shared_payloads.to_vec();
             if let Some(strategy) = waf_strategy {
-                let stats = target.mutation_stats.as_deref();
-                shared_refl = expand_waf_payloads(&shared_refl, strategy, stats);
-                shared_dom = expand_waf_payloads(&shared_dom, strategy, stats);
+                shared_refl = expand_waf_payloads(&shared_refl, strategy, Some(&stats));
+                shared_dom = expand_waf_payloads(&shared_dom, strategy, Some(&stats));
             }
             // Apply the same adaptive prune the base set got: when the server
             // strips `<`/`>`, angle-bearing shared payloads (many CSP-bypass
@@ -362,6 +471,39 @@ pub(crate) fn generate_param_jobs(
             dom_payloads = dedup_wire_identical(dom_payloads, param, 0).0;
         }
 
+        BuiltLists {
+            reflection: reflection_payloads.into(),
+            dom: dom_payloads.into(),
+            variants: stats.snapshot().variants,
+        }
+    }
+}
+
+/// === Stage 4: Payload Generation — build per-parameter payload sets ===
+///
+/// One [`ParamPayloadJob`] of `(param, reflection payloads, DOM payloads)` per
+/// (non-fragment) reflection parameter, see [`PayloadLists`]. Returns the jobs
+/// plus the total payload count used to size the progress bar (one tick per
+/// reflection + DOM payload).
+pub(crate) fn generate_param_jobs(
+    target: &Target,
+    args: &EngineOptions,
+    waf_strategy: Option<&crate::waf::bypass::BypassStrategy>,
+    shared_payloads: &[String],
+) -> (Vec<ParamPayloadJob>, u64) {
+    let lists = PayloadLists::default();
+    let stats = target.mutation_stats.as_deref();
+    let mut total_tasks = 0u64;
+    let mut param_jobs: Vec<ParamPayloadJob> = Vec::with_capacity(target.reflection_params.len());
+    for param in &target.reflection_params {
+        // URL fragments are client-side only — HTTP servers never see them, so
+        // reflection probes for `Location::Fragment` params would be pure-waste
+        // requests. See `param_is_http_scannable`.
+        if !param_is_http_scannable(param) {
+            continue;
+        }
+        let (reflection_payloads, dom_payloads) =
+            lists.for_param(param, args, waf_strategy, shared_payloads, stats);
         // One pb.inc(1) per reflection payload plus one per DOM payload.
         // The previous `len * (1 + len)` formula overcounted by orders of
         // magnitude, which made `{eta}` meaningless (it would project hours

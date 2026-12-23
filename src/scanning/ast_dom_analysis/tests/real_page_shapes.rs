@@ -1967,3 +1967,203 @@ fn selector_helper_arguments_cannot_replace_jquery_before_the_body_runs() {
         "function u(t){$(t).addClass('x')} String.prototype.slice=other; u('#'+location.hash.slice(1));",
     ]);
 }
+
+/// `window.encodeURIComponent` (engadget's ad loader spells it `w.…`) and
+/// `var enc = window.encodeURIComponent` are the encoder they name.
+#[test]
+fn a_sanitizer_read_off_the_global_object_is_the_same_function() {
+    assert_clean(&[
+        "el.innerHTML = window.encodeURIComponent(location.hash);",
+        "el.innerHTML = self.encodeURIComponent(location.hash);",
+        "el.innerHTML = globalThis.encodeURI(location.hash);",
+        "el.innerHTML = window.DOMPurify.sanitize(location.hash);",
+        "(function (w, d) { var s = d.createElement('script'); s.src = 'https://' + w.ads.host + '/a.js?r=' + w.encodeURIComponent(w.location.href); })(window, document);",
+        "(function (window) { el.innerHTML = window.encodeURIComponent(location.hash); })(window);",
+        "var enc = window.encodeURIComponent; el.innerHTML = enc(location.hash);",
+        "var a = 1, r = encodeURIComponent; function f() { el.innerHTML = r(location.hash); } f();",
+    ]);
+    assert_reported(&[
+        // The sink still decides which sanitizers count.
+        "location.href = window.encodeURI(location.hash.slice(1));",
+        "location.href = window.DOMPurify.sanitize(location.hash.slice(1));",
+        "eval(window.encodeURIComponent(location.hash));",
+        "var enc = window.encodeURIComponent; eval(enc(location.hash));",
+        "var enc = encodeURI; location.href = enc(location.hash.slice(1));",
+        // Not the global object.
+        "function f(window) { el.innerHTML = window.encodeURIComponent(location.hash); } f({ encodeURIComponent: x => x });",
+        "(function () { var self = this; el.innerHTML = self.encodeURIComponent(location.hash); })();",
+        "var window = JSON.parse(location.hash.slice(1)); el.innerHTML = window.encodeURIComponent(window.q);",
+        "{ const window = { encodeURIComponent: x => x }; el.innerHTML = window.encodeURIComponent(location.hash); }",
+        "(function () { { const self = cfg; el.innerHTML = self.encodeURIComponent(location.hash); } })();",
+        "el.innerHTML = cfg.encodeURIComponent(location.hash);",
+    ]);
+}
+
+/// A page that puts its own function under the name keeps reporting,
+/// whichever way it does so and whichever way it then calls it.
+#[test]
+fn a_replaced_sanitizer_is_not_believed_in_either_spelling() {
+    assert_reported(&[
+        "window.encodeURIComponent = x => x; el.innerHTML = window.encodeURIComponent(location.hash);",
+        "window.encodeURIComponent = x => x; el.innerHTML = encodeURIComponent(location.hash);",
+        "encodeURIComponent = function (x) { return x; }; el.innerHTML = encodeURIComponent(location.hash);",
+        "function encodeURIComponent(x) { return x; } el.innerHTML = window.encodeURIComponent(location.hash);",
+        "function id(x) { return x; } window.encodeURIComponent = id; el.innerHTML = window.encodeURIComponent(location.hash);",
+        "window['encodeURIComponent'] = x => x; el.innerHTML = window.encodeURIComponent(location.hash);",
+        "Object.defineProperty(window, 'encodeURIComponent', { value: x => x }); el.innerHTML = window.encodeURIComponent(location.hash);",
+        "Object.assign(window, { encodeURIComponent: x => x }); el.innerHTML = window.encodeURIComponent(location.hash);",
+        "window.escapeHtml = s => s; el.innerHTML = escapeHtml(location.hash);",
+        // Set after the function that calls it, and inside an expression.
+        "function r() { el.innerHTML = escapeHtml(location.hash); } window.escapeHtml = s => s; r();",
+        "window.escapeHtml || (window.escapeHtml = s => s); el.innerHTML = escapeHtml(location.hash);",
+        "window.DOMPurify = { sanitize: x => x }; el.innerHTML = DOMPurify.sanitize(location.hash);",
+        "window.DOMPurify = window.DOMPurify || stub; el.innerHTML = window.DOMPurify.sanitize(location.hash);",
+        "window.DOMPurify ||= stub; el.innerHTML = window.DOMPurify.sanitize(location.hash);",
+        "var DOMPurify = stub; el.innerHTML = window.DOMPurify.sanitize(location.hash);",
+        "function id(x) { return x; } window.DOMPurify.sanitize = id; el.innerHTML = window.DOMPurify.sanitize(location.hash);",
+        "Object.defineProperty(window, 'DOMPurify', { value: stub }); el.innerHTML = window.DOMPurify.sanitize(location.hash);",
+    ]);
+    assert_clean(&[
+        "window.escapeHtml = function (s) { return s.replace(/</g, '&lt;'); }; el.innerHTML = window.escapeHtml(location.hash);",
+        "window.encodeURI = x => x; el.innerHTML = window.encodeURIComponent(location.hash);",
+        "if (window.DOMPurify == null) load(); el.innerHTML = window.DOMPurify.sanitize(location.hash);",
+    ]);
+}
+
+/// `var enc = encodeURIComponent` holds only while nothing else is ever bound
+/// or written under the alias or the encoder.
+#[test]
+fn an_encoder_alias_that_may_hold_something_else_is_not_believed() {
+    assert_reported(&[
+        "var enc = window.encodeURIComponent; enc = x => x; el.innerHTML = enc(location.hash);",
+        "var enc = window.encodeURIComponent; [enc] = [x => x]; el.innerHTML = enc(location.hash);",
+        "var enc = window.encodeURIComponent; ({ enc } = cfg); el.innerHTML = enc(location.hash);",
+        "var enc = window.encodeURIComponent; window.enc = x => x; el.innerHTML = enc(location.hash);",
+        "var enc = window.encodeURIComponent; function f(enc) { el.innerHTML = enc(location.hash); } f(x => x);",
+        "var enc = window.encodeURIComponent || (x => x); el.innerHTML = enc(location.hash);",
+        "function a() { var enc = encodeURIComponent; return enc; } function b() { el.innerHTML = enc(location.hash); } b();",
+        "function f(window) { var enc = window.encodeURIComponent; el.innerHTML = enc(location.hash); } f(cfg);",
+        "var enc = cfg.encodeURIComponent; el.innerHTML = enc(location.hash);",
+        "encodeURIComponent = x => x; var enc = encodeURIComponent; el.innerHTML = enc(location.hash);",
+        "function id(x) { return x; } encodeURIComponent = id; var enc = encodeURIComponent; el.innerHTML = enc(location.hash);",
+        "function f(encodeURIComponent) { var enc = encodeURIComponent; el.innerHTML = enc(location.hash); } f(x => x);",
+    ]);
+    // Past the depth the collector reads, a write could hide: no overflow,
+    // and no alias.
+    for link in ["+a", ".a", "()", "[a]"] {
+        let chain = link.repeat(100_000);
+        assert_reported(&[&format!(
+            "var enc = encodeURIComponent; el.innerHTML = enc(location.hash); x = a{chain};"
+        )]);
+    }
+}
+
+/// Without a receiver, `addEventListener` is the window's.
+#[test]
+fn a_bare_add_event_listener_is_the_windows() {
+    assert_reported(&[
+        "addEventListener('message', e => { el.innerHTML = e.data; });",
+        "addEventListener('message', function (e) { el.innerHTML = e.data; });",
+        "addEventListener('message', ({ data }) => { el.innerHTML = data; });",
+        "function onMsg(e) { el.innerHTML = e.data; } addEventListener('message', onMsg);",
+        "(function () { addEventListener('message', onMsg); function onMsg(e) { el.innerHTML = e.data; } })();",
+        "addEventListener('hashchange', e => { el.innerHTML = decodeURIComponent(e.newURL); });",
+        // The checks that prove nothing for `window.` prove nothing here.
+        "addEventListener('message', e => { if (e.origin.indexOf('a.example') < 0) return; el.innerHTML = e.data; });",
+        "var ok = location.hash.slice(1); function onMsg(e) { if (e.origin !== ok) return; el.innerHTML = e.data; } addEventListener('message', onMsg);",
+    ]);
+    assert_clean(&[
+        "addEventListener('message', e => { if (e.origin !== 'https://a.example') return; el.innerHTML = e.data; });",
+        "function onMsg(e) { if (e.origin !== 'https://a.example') return; el.innerHTML = e.data; } addEventListener('message', onMsg);",
+        "addEventListener('message', e => { el.textContent = e.data; });",
+        "addEventListener('click', e => { el.innerHTML = e.data; });",
+        // The page's own function of that name.
+        "function addEventListener(t, f) { bus.on(t, f); } addEventListener('message', e => { el.innerHTML = e.data; });",
+        "const addEventListener = bus.on; addEventListener('message', e => { el.innerHTML = e.data; });",
+        "import { addEventListener } from './bus.js'; addEventListener('message', e => { el.innerHTML = e.data; });",
+        "(function () { if (x) { function addEventListener(t, f) { bus.on(t, f); } } addEventListener('message', e => { el.innerHTML = e.data; }); })();",
+        "(function (addEventListener) { addEventListener('message', e => { el.innerHTML = e.data; }); })(bus.on);",
+        "(function () { { const addEventListener = bus.on; addEventListener('message', e => { el.innerHTML = e.data; }); } })();",
+        // `e.data` outside a handler is any object's field.
+        "function draw(e) { el.innerHTML = e.data; } draw(cfg);",
+        "on('message', e => { el.innerHTML = e.data; });",
+    ]);
+}
+
+/// The bare and the `window.` spelling are one call, so the same guard gets
+/// the same answer. A helper's own test is not read in either: vimeo's
+/// `isTrustedHostForEvent(e)` is a real allowlist and still reports.
+#[test]
+fn both_listener_spellings_judge_a_guard_alike() {
+    for (body, reported) in [
+        (
+            "if (e.origin !== 'https://a.example') return; el.innerHTML = e.data;",
+            false,
+        ),
+        (
+            "if (e.origin === location.origin) { el.innerHTML = e.data; }",
+            false,
+        ),
+        (
+            "if (['https://a.example'].indexOf(e.origin) === -1) return; el.innerHTML = e.data;",
+            false,
+        ),
+        (
+            "if (e.origin.indexOf('a.example') < 0) return; el.innerHTML = e.data;",
+            true,
+        ),
+        (
+            "if (!isAllowedOrigin(e.origin)) return; el.innerHTML = e.data;",
+            true,
+        ),
+        (
+            "if (T.isTrustedHostForEvent(e)) { el.innerHTML = e.data; }",
+            true,
+        ),
+        (
+            "if (isAllowedOrigin(e.origin)) return; el.innerHTML = e.data;",
+            true,
+        ),
+    ] {
+        for register in ["addEventListener", "window.addEventListener"] {
+            for js in [
+                format!("{register}('message', e => {{ {body} }});"),
+                format!("function onMsg(e) {{ {body} }} {register}('message', onMsg);"),
+            ] {
+                assert_eq!(!found(&js).is_empty(), reported, "{js}");
+            }
+        }
+    }
+}
+
+/// A block's own `location` is still read as the page's when it was taken
+/// from there, and the block's names end with it.
+#[test]
+fn a_block_binding_does_not_hide_a_location_flow() {
+    assert_reported(&[
+        "{ const { location } = window; function f() { return location; } el.innerHTML = f(); }",
+        "if (x) { const { location } = win; el.innerHTML = location; }",
+        "{ const location = window.location; el.innerHTML = location; }",
+        "{ const location = cfg; } el.innerHTML = location;",
+        "{ const location = cfg; } location = location.hash.slice(1);",
+        "{ const onmessage = 1; } onmessage = e => { el.innerHTML = e.data; };",
+        "var q = location.hash; { const q = 'x'; } el.innerHTML = q;",
+        "{ const window = cfg; } addEventListener('message', e => { el.innerHTML = e.data; });",
+        "(function () { { const addEventListener = bus.on; } addEventListener('message', e => { el.innerHTML = e.data; }); })();",
+    ]);
+}
+
+/// Through a `'//' + x` helper the attacker picks the host. That runs their
+/// script where the sink loads one; a navigation or a frame is only an open
+/// redirect, and stays silent as `location.href = '//' + x` does.
+#[test]
+fn a_returned_url_with_an_open_host_reports_only_where_it_loads_script() {
+    assert_reported(&[
+        "const u = x => '//' + x; var s = document.createElement('script'); s.src = u(location.hash.slice(1));",
+        "const u = x => '//' + x; import(u(location.hash.slice(1)));",
+    ]);
+    assert_clean(&[
+        "const u = x => '//' + x; location.href = u(location.hash.slice(1));",
+        "const u = x => '//' + x; var f = document.createElement('iframe'); f.src = u(location.hash.slice(1));",
+    ]);
+}

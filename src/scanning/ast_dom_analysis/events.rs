@@ -232,9 +232,10 @@ impl<'a> DomXssVisitor<'a> {
             _ => "event.data".to_string(),
         }
     }
+    /// What the listener's event carries; no `receiver` means the window.
     pub(super) fn event_listener_source(
         &self,
-        receiver: &Expression<'a>,
+        receiver: Option<&Expression<'a>>,
         arg: Option<&Argument<'a>>,
     ) -> Option<String> {
         let event_name = arg
@@ -245,7 +246,10 @@ impl<'a> DomXssVisitor<'a> {
             })?;
 
         if event_name.eq_ignore_ascii_case("message") {
-            Some(self.message_event_source_for_receiver(receiver))
+            Some(receiver.map_or_else(
+                || "event.data".to_string(),
+                |receiver| self.message_event_source_for_receiver(receiver),
+            ))
         } else if event_name.eq_ignore_ascii_case("storage") {
             Some("event.newValue".to_string())
         } else if Self::user_input_event_source(event_name).is_some() {

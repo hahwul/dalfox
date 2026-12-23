@@ -14,6 +14,10 @@ Most real targets sit behind a WAF. Dalfox fingerprints the WAF and, once it blo
 3. If the probe came back like the landing page, the WAF is present but has not blocked anything. Dalfox reports it and scans as it would without a WAF until a payload is blocked: 403/406/429/503, a dropped connection, a known block page, or another non-2xx status that a harmless value in the same parameter does not get.
 4. Once something is blocked, by the probe or during the scan, the scanner adds the WAF's extra encoders to your encoder list and the WAF's mutation list to the payload generator, and starts the per-WAF pacing. Payloads already sent get their variants too. Parameters that finished before the first block are not scanned again.
 5. Mutations are capped at 4 variants per base payload to keep the request count in check.
+6. When a parameter answers a harmless value but refuses 10 payloads, Dalfox sends up to 24 more requests that each carry one piece of the remaining payloads (`<svg`, `onerror=`, `alert`) in harmless text. A piece that is refused twice, with harmless text of the same length accepted in between, is refused wherever it appears, so payloads containing it are left out.
+7. While a WAF is blocking, payloads in an encoding that the server sends back undecoded (full-width letters, character references, extra URL-encoding) are left out after eight of them came back unchanged. Encodings the server was seen to decode stay in.
+
+Dalfox still sends every 50th payload it would leave out, and every one that contains something it has not sent before. If the WAF accepts one, the piece is dropped and the payloads left out because of it are sent. If harmless text is refused too, the target is limiting or banning the scan, and nothing is left out. `--deep-scan`, `--sxss`, `--only-custom-payload`, and `--waf-bypass off` always send everything.
 
 Bypass is on from the first request when Dalfox cannot tell whether the WAF blocks (the probe was skipped or failed, or the landing page looks like a block page itself), and with `--force-waf`, `--waf-evasion`, `--deep-scan`, or `--sxss`.
 
@@ -178,6 +182,8 @@ Turn on the debug stream to see fingerprint decisions and the active strategy:
 ```bash
 dalfox scan --debug https://target.app 2>&1 | grep -i waf
 ```
+
+Lines starting with `WAF learning` list the refused pieces and how many payloads were left out for each parameter. The JSON output has the total in `target_summary[].waf.bypass.requests_skipped`.
 
 ## Next
 

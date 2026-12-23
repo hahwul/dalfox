@@ -55,7 +55,7 @@ Dictionary and DOM candidates are tested in buckets of up to 64 names per reques
 
 On a page whose body differs between identical requests (a rotating widget, a timestamp), only a status-code change counts as such a response change. A multi-name bucket that fails, or that the server rejects for its size (a query-length limit), is split and retried rather than dropped.
 
-A name that is answered with 403, 406, or 429 when the plain page is not, and whose canary does not reflect, was refused by a WAF or rate limiter. It is not reported as a parameter; the other names in its bucket are still tested.
+A name that is answered with 403, 406, or 429 when the plain page is not, and whose canary does not reflect, was refused by a WAF or rate limiter. It is not reported as a parameter; the other names in its bucket are still tested. If requests without any name are refused too, and still are after a few seconds, mining stops and says how many names were not tested.
 
 With no `-W` or remote wordlist, Dalfox uses its built-in list: XSS-oriented names plus a broader set taken from gori's Param Miner wordlist (API, authentication, pagination, feature flags, media, and operational names).
 
@@ -163,7 +163,16 @@ Single-step encodings are found by sending the marker already encoded:
 | `base64` | `BASE64(payload)` |
 | `2base64` | `BASE64(BASE64(payload))` |
 
-Two- and three-round URL encoding (`2url` / `3url`) is found later, by active probing: it tries them on query and path parameters whose `<` is filtered, to catch servers that URL-decode more than once.
+Other spellings of `<` are found later, by active probing. It tries them on query parameters whose `<` does not come back raw and on path parameters whose `<` is removed or refused, and keeps a spelling only when the server returns it as a raw `<`:
+
+| Spelling | Finds servers that |
+|----------|--------------------|
+| `2url`, `3url`, `4url` | URL-decode the value more than once |
+| fullwidth `＜` | normalize Unicode (NFKC) after the filter |
+| entity `&lt;` | decode HTML entities after the filter |
+| `%00` before the value (query only) | stop checking at a NUL byte |
+
+A parameter where none of them works usually costs one extra request, or up to five when the server refuses requests that contain `<`.
 
 Composable pipelines are inferred from the parameter's existing value. When it decodes as a structured wrapper, Dalfox probes every leaf string field as its own virtual sub-parameter and keeps the leaves whose marker is reflected:
 

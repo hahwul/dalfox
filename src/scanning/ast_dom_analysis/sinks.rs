@@ -12,6 +12,7 @@ impl<'a> DomXssVisitor<'a> {
         }
         self.note_webpack_assignment(&assign.left);
         self.note_webpack_runtime(assign);
+        self.note_assigned_sanitizer(assign);
         // The property written decides which sanitizers count (see `SinkCtx`).
         let sink = match &assign.left {
             AssignmentTarget::StaticMemberExpression(member) => {
@@ -1333,11 +1334,24 @@ impl<'a> DomXssVisitor<'a> {
     /// `addEventListener('x', handler)` — walk the handler body with the event parameter bound, so `e.data`-style sources are seen.
     pub(super) fn handle_add_event_listener(&mut self, call: &CallExpression<'a>) -> bool {
         // Check if this is an addEventListener call with a function argument
-        if let Expression::StaticMemberExpression(member) = &call.callee
-            && member.property.name.as_str() == "addEventListener"
-            && call.arguments.len() >= 2
-        {
-            let event_source = self.event_listener_source(&member.object, call.arguments.first());
+        let receiver = match &call.callee {
+            Expression::StaticMemberExpression(member)
+                if member.property.name == "addEventListener" =>
+            {
+                Some(&member.object)
+            }
+            // Bare, it is the window's, unless the page has its own.
+            Expression::Identifier(id)
+                if id.name == "addEventListener"
+                    && !self.is_local_name(&id.name)
+                    && !self.function_summaries.contains_key(id.name.as_str()) =>
+            {
+                None
+            }
+            _ => return false,
+        };
+        if call.arguments.len() >= 2 {
+            let event_source = self.event_listener_source(receiver, call.arguments.first());
             let (Some(event_source), Some(handler)) = (
                 event_source.as_deref(),
                 call.arguments.get(1).and_then(|arg| arg.as_expression()),

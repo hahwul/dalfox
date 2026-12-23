@@ -1262,8 +1262,13 @@ impl<'a> DomXssVisitor<'a> {
             .filter(|name| self.value_locals.contains(name.as_str()))
             .cloned()
             .collect();
+        let block_names_checkpoint = self.block_names.checkpoint();
+        for name in &names {
+            self.block_names.insert(name.clone());
+        }
         // …and the global object an outer `var d = document` stood for.
         self.with_block_bindings(&names, |v| v.walk_statements(statements));
+        self.block_names.rollback(block_names_checkpoint);
         for name in value_locals {
             self.value_locals.insert(name);
         }

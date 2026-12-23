@@ -46,6 +46,7 @@ fn test_pre_encoding_type_roundtrip() {
         PreEncodingType::DoubleBase64,
         PreEncodingType::DoubleUrl,
         PreEncodingType::TripleUrl,
+        PreEncodingType::QuadUrl,
         PreEncodingType::WafWindowPad,
     ] {
         let s = enc.as_str();
@@ -93,14 +94,6 @@ fn test_encoding_probes_all_change_the_marker() {
 }
 
 #[test]
-fn test_multi_url_decode_probes() {
-    let probes = multi_url_decode_probes();
-    assert_eq!(probes.len(), 2);
-    assert_eq!(probes[0], (PreEncodingType::DoubleUrl, 1));
-    assert_eq!(probes[1], (PreEncodingType::TripleUrl, 2));
-}
-
-#[test]
 fn test_encode_consistency() {
     // Ensure apply_pre_encoding matches PreEncodingType::encode
     let payload = "<script>alert(1)</script>";
@@ -109,6 +102,7 @@ fn test_encode_consistency() {
         PreEncodingType::DoubleBase64,
         PreEncodingType::DoubleUrl,
         PreEncodingType::TripleUrl,
+        PreEncodingType::QuadUrl,
     ] {
         assert_eq!(
             apply_pre_encoding(payload, &Some(enc.as_str().to_string())),
@@ -126,7 +120,7 @@ fn multi_url_path_param_decodes_back_to_the_payload_on_the_wire() {
     use crate::parameter_analysis::{Location, Param};
     let payload = "<svg/onload=alert(1)>";
     let base = url::Url::parse("https://ex.com/a/b").unwrap();
-    for (enc, decodes) in [("2url", 2), ("3url", 3)] {
+    for (enc, decodes) in [("2url", 2), ("3url", 3), ("4url", 4)] {
         let mut param = Param::new(
             "path_segment_1".to_string(),
             "b".to_string(),

@@ -267,3 +267,94 @@ async fn a_page_that_is_always_forbidden_still_finds_a_name_that_changes_it() {
     server.abort();
     assert_eq!(names(&params), ["debug"]);
 }
+
+fn refused() -> Response {
+    StatusCode::FORBIDDEN.into_response()
+}
+
+fn echo(params: &HashMap<String, String>, name: &str) -> Response {
+    let value = params.get(name).cloned().unwrap_or_default();
+    Html(format!("<html><body>{value}</body></html>")).into_response()
+}
+
+/// Bisecting a refused bucket looks for the name behind it. When the target
+/// refuses everyone there is none, and every name used to be asked on its own.
+#[tokio::test]
+async fn mining_stops_when_harmless_requests_are_refused_too() {
+    let (target, requests, server) = serve(|params, n| {
+        if n < 20 {
+            echo(&params, "none")
+        } else {
+            refused()
+        }
+    })
+    .await;
+    let words: String = (0..2000).map(|i| format!("name_{i}\n")).collect();
+    let params = mine(&target, &words).await;
+    server.abort();
+    assert!(params.is_empty());
+    let sent = requests.load(Ordering::Relaxed);
+    assert!(sent < 40, "{sent} requests");
+}
+
+/// The same names refused by a limit that lifts by itself are asked again.
+#[tokio::test]
+async fn names_refused_during_a_short_ban_are_not_lost() {
+    let banned = Arc::new(AtomicUsize::new(0));
+    let (target, _, server) = serve(move |params, _| {
+        // From the first request with `q` on, nine are refused: enough to give
+        // up `q` on its own, and the check without any name after it.
+        let started = banned.load(Ordering::Relaxed) > 0;
+        if (started || params.contains_key("q")) && banned.fetch_add(1, Ordering::Relaxed) < 9 {
+            return refused();
+        }
+        echo(&params, "q")
+    })
+    .await;
+    let words: String = std::iter::once("q\n".to_string())
+        .chain((1..16).map(|i| format!("name_{i}\n")))
+        .collect();
+    let params = mine(&target, &words).await;
+    server.abort();
+    assert_eq!(names(&params), ["q"]);
+}
+
+/// Many refused names in a row do not end mining while a harmless request passes.
+#[tokio::test]
+async fn a_long_row_of_refused_names_does_not_stop_mining() {
+    let (target, _, server) = serve(|params, _| {
+        if params.keys().any(|name| name.starts_with("bad_")) {
+            refused()
+        } else {
+            echo(&params, "q")
+        }
+    })
+    .await;
+    let words: String = (0..200)
+        .map(|i| format!("bad_{i}\n"))
+        .chain(["q\n".to_string()])
+        .collect();
+    let params = mine(&target, &words).await;
+    server.abort();
+    assert_eq!(names(&params), ["q"]);
+}
+
+/// A page that fails for everyone from the start is not a limit that may lift.
+#[tokio::test]
+async fn a_page_that_never_answers_is_not_waited_for() {
+    let harmless = Arc::new(AtomicUsize::new(0));
+    let seen = harmless.clone();
+    let (target, _, server) = serve(move |params, _| {
+        if params.is_empty() {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    })
+    .await;
+    let words: String = (0..2000).map(|i| format!("name_{i}\n")).collect();
+    let params = mine(&target, &words).await;
+    server.abort();
+    assert!(params.is_empty());
+    // The one request that asks for a baseline.
+    assert_eq!(harmless.load(Ordering::Relaxed), 1);
+}

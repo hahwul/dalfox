@@ -8,7 +8,8 @@
 //! ## Stage 4: Payload Generation (`generate_param_jobs`)
 //! Builds per-parameter payload sets based on `injection_context`, CSP bypass,
 //! technology-specific payloads, and WAF bypass mutations/encoders.
-//! Output: `ParamPayloadJob` tuples fed into the concurrent scan loop.
+//! Output: `ParamPayloadJob` tuples fed into the concurrent scan loop. Parameters
+//! that would get the same lists share one copy (`PayloadLists`).
 //!
 //! ## Stage 5: Reflection Check (`ScanWorkerCtx::run_reflection_phase`, see
 //! also the `check_reflection` module)
@@ -96,6 +97,7 @@ pub mod xss_common;
 
 // Scan-hub helper modules (extracted for parallel work / navigability).
 mod ast_dom_phase;
+mod block_learner;
 mod confidence;
 mod param_jobs;
 mod payload_families;
@@ -124,7 +126,7 @@ use tokio::sync::{Mutex, RwLock, Semaphore};
 
 /// A per-parameter work unit for the scan loop: the parameter, its reflection
 /// payloads (checked in Stage 5), and its DOM payloads (verified in Stage 6).
-pub type ParamPayloadJob = (Param, Vec<String>, Vec<String>);
+pub(crate) type ParamPayloadJob = (Param, PayloadList, PayloadList);
 
 /// Count how many results in `results` match `filter` and survive
 /// the confidence floor, --only-poc and --limit-result-type in the selected tier model.
@@ -467,12 +469,12 @@ impl EscaperProof {
 
     /// Called between batches with `sent` payloads done. Queues the per-tag
     /// samples when they are due, and returns `true` when the phase can end.
-    fn complete(&mut self, payloads: &mut Vec<String>, sent: usize) -> bool {
+    fn complete(&mut self, payloads: &mut Vec<Payload>, sent: usize) -> bool {
         if !self.holds {
             return false;
         }
         if self.samples_end.is_none() && self.escaped >= ESCAPED_PAYLOAD_BUDGET {
-            let (samples, rest): (Vec<String>, Vec<String>) =
+            let (samples, rest): (Vec<Payload>, Vec<Payload>) =
                 payloads.drain(sent..).partition(|p| {
                     let before = self.tags.len();
                     self.tags.extend(Self::tags_in(p));
@@ -615,6 +617,9 @@ struct WafSwitch {
     target: Arc<Target>,
     strategy: crate::waf::bypass::BypassStrategy,
     shared_payloads: Vec<String>,
+    /// The bypass lists, for all parameters that reach
+    /// `ScanWorkerCtx::bypass_payloads`.
+    lists: PayloadLists,
 }
 
 /// Mutable per-parameter state shared across a single worker's probe,
@@ -636,12 +641,14 @@ struct ParamScanState {
     /// This parameter's payload lists were rebuilt after [`WafSwitch`] engaged.
     bypass_applied: bool,
     /// DOM list rebuilt while the reflection phase was running.
-    bypass_dom: Option<Vec<String>>,
+    bypass_dom: Option<Vec<Payload>>,
     /// What the reflection phase sent while bypass was held back.
-    reflection_sent: Vec<String>,
+    reflection_sent: Vec<Payload>,
     /// The rest of the bypass list, when the DOM phase is the first to see a
     /// block. Sent after that phase.
-    late_reflection: Vec<String>,
+    late_reflection: Vec<Payload>,
+    /// What this parameter's WAF refuses; see [`block_learner`].
+    learner: block_learner::BlockLearner,
     /// Reflection already confirmed for this param locally — skip the
     /// remaining reflection payloads.
     reflection_found_locally: bool,
@@ -653,7 +660,7 @@ struct ParamScanState {
     /// re-sending that request; the entry still feeds its early-exit budgets.
     /// Bounded by the DOM payload set, and a verified entry's body is trimmed
     /// to the evidence bound.
-    dom_reuse: HashMap<String, crate::scanning::check_dom_verification::DomVerifyEvidenceOutcome>,
+    dom_reuse: HashMap<Payload, crate::scanning::check_dom_verification::DomVerifyEvidenceOutcome>,
 }
 
 /// Grow speculative batches gradually: early catalog hits should not cost a
@@ -698,6 +705,9 @@ struct ScanWorkerCtx {
     params_done: Option<Arc<AtomicU32>>,
     /// Set while bypass is held back; see [`WafSwitch`].
     waf_switch: Option<Arc<WafSwitch>>,
+    /// Tokens refused on some parameter of this target. Another parameter asks
+    /// once more before it relies on one.
+    refused_tokens: Arc<std::sync::Mutex<Vec<block_learner::RefusedToken>>>,
 }
 
 impl ScanWorkerCtx {
@@ -757,29 +767,25 @@ impl ScanWorkerCtx {
 
     /// The reflection and DOM lists `param` would have had with bypass on from
     /// the start, built by the same code.
-    fn bypass_payloads(&self, param: &Param) -> (Vec<String>, Vec<String>) {
+    fn bypass_payloads(&self, param: &Param) -> (Vec<Payload>, Vec<Payload>) {
         let Some(switch) = &self.waf_switch else {
             return Default::default();
         };
-        let mut target = (*switch.target).clone();
-        target.reflection_params = vec![param.clone()];
-        generate_param_jobs(
-            &target,
+        let (reflection, dom) = switch.lists.for_param(
+            param,
             &self.args,
             Some(&switch.strategy),
             &switch.shared_payloads,
-        )
-        .0
-        .pop()
-        .map(|(_, reflection, dom)| (reflection, dom))
-        .unwrap_or_default()
+            switch.target.mutation_stats.as_deref(),
+        );
+        (reflection.into_vec(), dom.into_vec())
     }
 
     /// Replace `payloads[sent..]` with the payloads of `full` not sent yet.
-    fn replace_unsent(&self, payloads: &mut Vec<String>, sent: usize, full: Vec<String>) {
+    fn replace_unsent(&self, payloads: &mut Vec<Payload>, sent: usize, full: Vec<Payload>) {
         let before = payloads.len();
         payloads.truncate(sent);
-        let done: HashSet<String> = payloads.iter().cloned().collect();
+        let done: HashSet<Payload> = payloads.iter().cloned().collect();
         payloads.extend(full.into_iter().filter(|p| !done.contains(p)));
         self.resize_progress(before, payloads.len());
     }
@@ -897,24 +903,28 @@ impl ScanWorkerCtx {
     /// Run one payload's DOM-verification request under the global per-request
     /// budget. Pure I/O; see [`Self::fetch_reflection`].
     ///
-    /// The DOM verdict does not carry the body, so while bypass is held back the
-    /// request goes through [`Self::fetch_reflection`], which computes the same
-    /// verdict and also looks for a block page. It has no verdict for a body it
-    /// drops (JSON, say): `body_dropped` then keeps this parameter on the plain
-    /// path.
+    /// The DOM verdict does not carry the body, so while bypass is held back, or
+    /// when the learner reads the body (`want_body`), the request goes through
+    /// [`Self::fetch_reflection`], which computes the same verdict and also looks
+    /// for a block page. It has no verdict for a body it drops (JSON, say):
+    /// `body_dropped` then keeps this parameter on the plain path.
     async fn fetch_dom(
         &self,
         param: &Param,
         payload: &str,
         waf_streak: &std::sync::atomic::AtomicU32,
         body_dropped: &std::sync::atomic::AtomicBool,
-    ) -> crate::scanning::check_dom_verification::DomVerifyEvidenceOutcome {
-        if self.waf_dormant() && !body_dropped.load(Ordering::Relaxed) {
-            let (_, _, status, _, dom, ..) = self
+        want_body: bool,
+    ) -> (
+        crate::scanning::check_dom_verification::DomVerifyEvidenceOutcome,
+        Option<check_reflection::ReflectionBody>,
+    ) {
+        if (want_body || self.waf_dormant()) && !body_dropped.load(Ordering::Relaxed) {
+            let (_, body, status, _, dom, ..) = self
                 .fetch_reflection(param, payload, waf_streak, true)
                 .await;
             if let Some(dom) = dom {
-                return dom;
+                return (dom, body.filter(|_| want_body));
             }
             if status == 0 {
                 return Default::default();
@@ -922,14 +932,15 @@ impl ScanWorkerCtx {
             body_dropped.store(true, Ordering::Relaxed);
         }
         let _permit = self.req_budget.acquire().await;
-        check_dom_verification_with_evidence(
+        let outcome = check_dom_verification_with_evidence(
             self.client.as_ref(),
             self.request_target(),
             param,
             payload,
             &self.args,
         )
-        .await
+        .await;
+        (outcome, None)
     }
 
     /// Whether [`EscaperProof`] may be tried on `param`. Only for plain HTML text
@@ -1023,9 +1034,11 @@ impl ScanWorkerCtx {
     async fn scan_param(
         &self,
         param: Param,
-        reflection_payloads: Vec<String>,
-        dom_payloads: Vec<String>,
+        reflection_payloads: impl Into<PayloadList>,
+        dom_payloads: impl Into<PayloadList>,
     ) {
+        let reflection_payloads = reflection_payloads.into();
+        let dom_payloads = dom_payloads.into();
         // `acquire()` only errors if the semaphore has been closed. Nothing
         // closes this one today (it lives for the whole scan), so the error
         // path is currently unreachable — but `expect` would turn any future
@@ -1038,7 +1051,10 @@ impl ScanWorkerCtx {
             return;
         };
 
-        let mut state = ParamScanState::default();
+        let mut state = ParamScanState {
+            learner: self.block_learner(&param),
+            ..Default::default()
+        };
         // Per-parameter consecutive-WAF-block streak driving the `--waf-evasion`
         // backoff escalation. Owned here (not on `ParamScanState`) so the
         // concurrent per-payload fetches in the reflection phase can share it by
@@ -1137,7 +1153,11 @@ impl ScanWorkerCtx {
             // clone payloads for params whose HPP phase would immediately return.
             let hpp_payloads: Vec<String> =
                 if self.args.hpp && param.location == crate::parameter_analysis::Location::Query {
-                    reflection_payloads.iter().take(5).cloned().collect()
+                    reflection_payloads
+                        .iter()
+                        .take(5)
+                        .map(|p| p.to_string())
+                        .collect()
                 } else {
                     vec![]
                 };
@@ -1146,7 +1166,7 @@ impl ScanWorkerCtx {
                 if let PhaseFlow::Abort = self
                     .run_reflection_phase(
                         &param,
-                        reflection_payloads,
+                        reflection_payloads.into_vec(),
                         &dom_payloads,
                         &mut state,
                         &waf_streak,
@@ -1162,7 +1182,7 @@ impl ScanWorkerCtx {
                 // never preempts a higher-signal reflection finding.
                 self.run_csti_phase(&param, &mut state, &waf_streak).await;
                 if let PhaseFlow::Abort = self
-                    .run_dom_phase(&param, dom_payloads, &mut state, &waf_streak)
+                    .run_dom_phase(&param, dom_payloads.into_vec(), &mut state, &waf_streak)
                     .await
                 {
                     self.flush_results(&mut state.local_results).await;
@@ -1367,8 +1387,8 @@ impl ScanWorkerCtx {
     async fn run_reflection_phase(
         &self,
         param: &Param,
-        mut reflection_payloads: Vec<String>,
-        dom_payloads: &[String],
+        mut reflection_payloads: Vec<Payload>,
+        dom_payloads: &[Payload],
         state: &mut ParamScanState,
         waf_streak: &std::sync::atomic::AtomicU32,
     ) -> PhaseFlow {
@@ -1383,7 +1403,7 @@ impl ScanWorkerCtx {
         let dom_wanted: HashSet<&str> = if self.args.sxss || self.waf_active() {
             HashSet::new()
         } else {
-            dom_payloads.iter().map(String::as_str).collect()
+            dom_payloads.iter().map(|p| p.as_str()).collect()
         };
         // Within-parameter concurrency: the reflection set is issued in chunks
         // of up to `request_concurrency()` requests in flight at once (each
@@ -1443,10 +1463,26 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - i) as u64);
                 break;
             }
+            if state.learner.due() {
+                let (sent, unsent) = reflection_payloads.split_at(i);
+                self.learn_refused_tokens(param, sent, unsent, state, waf_streak)
+                    .await;
+                proof.holds = false;
+            }
             let chunk = payload_chunk_size(i, concurrency);
-            let end = (i + chunk).min(proof.batch_limit(total));
+            let limit = proof.batch_limit(total);
+            let batch = self.next_batch(
+                param,
+                &reflection_payloads,
+                (i, limit),
+                chunk,
+                true,
+                &mut state.learner,
+            );
+            inert_echo_count += batch.inert;
+            let picked = batch.picked.iter().map(|&at| &reflection_payloads[at]);
             let dom_found = state.dom_found_locally;
-            let fetched = futures::future::join_all(reflection_payloads[i..end].iter().map(|p| {
+            let fetched = futures::future::join_all(picked.clone().map(|p| {
                 let want_dom =
                     !dom_found && !state.bypass_applied && dom_wanted.contains(p.as_str());
                 self.fetch_reflection(param, p, waf_streak, want_dom)
@@ -1463,10 +1499,19 @@ impl ScanWorkerCtx {
                     inline_blocked,
                     inert_echo,
                 ),
-            ) in reflection_payloads[i..end].iter().zip(fetched)
+            ) in picked.zip(fetched)
             {
                 self.inc_progress(1);
                 self.watch_for_block(param, status, state, waf_streak).await;
+                self.observe_answer(
+                    param,
+                    reflection_payload,
+                    status,
+                    reflection_body.as_ref().map(|body| body.text.as_str()),
+                    reflected_kind.is_some()
+                        || inert_echo == Some(check_reflection::InertEcho::Escaped),
+                    state,
+                );
                 // Keep the verdict only for an application answer (2xx/3xx). A
                 // 4xx/5xx may be a WAF or rate-limit hiccup that a later send of
                 // the same request gets past, so the DOM phase re-sends those.
@@ -1533,7 +1578,11 @@ impl ScanWorkerCtx {
                 )
                 .await;
             }
-            i = end;
+            i = batch.end;
+            if self.restore_left_out(param, &mut reflection_payloads, i, true, state) {
+                total = reflection_payloads.len();
+                inert_echo_count = 0;
+            }
             state.escaping_disproved = !proof.holds;
             if proof.complete(&mut reflection_payloads, i) {
                 crate::dbg_log!(
@@ -1573,6 +1622,7 @@ impl ScanWorkerCtx {
                 check_redirects = false;
             }
         }
+        self.end_learning_phase(param, true, &mut state.learner);
         if self.waf_dormant() {
             reflection_payloads.truncate(i);
             state.reflection_sent = reflection_payloads;
@@ -2007,7 +2057,7 @@ impl ScanWorkerCtx {
     async fn run_dom_phase(
         &self,
         param: &Param,
-        mut dom_payloads: Vec<String>,
+        mut dom_payloads: Vec<Payload>,
         state: &mut ParamScanState,
         waf_streak: &std::sync::atomic::AtomicU32,
     ) -> PhaseFlow {
@@ -2047,7 +2097,7 @@ impl ScanWorkerCtx {
                 let (reflection, dom) = self.bypass_payloads(param);
                 self.replace_unsent(&mut dom_payloads, i, dom);
                 total = dom_payloads.len();
-                let sent: HashSet<String> = std::mem::take(&mut state.reflection_sent)
+                let sent: HashSet<Payload> = std::mem::take(&mut state.reflection_sent)
                     .into_iter()
                     .collect();
                 state.late_reflection = reflection
@@ -2090,9 +2140,27 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - done) as u64);
                 break;
             }
+            if state.learner.due() {
+                let (sent, unsent) = dom_payloads.split_at(i);
+                self.learn_refused_tokens(param, sent, unsent, state, waf_streak)
+                    .await;
+                proof.holds = false;
+            }
             let chunk = payload_chunk_size(i, concurrency);
-            let end = (i + chunk).min(proof.batch_limit(total));
-            let fetched = futures::future::join_all(dom_payloads[i..end].iter().map(|p| {
+            let limit = proof.batch_limit(total);
+            let batch = self.next_batch(
+                param,
+                &dom_payloads,
+                (i, limit),
+                chunk,
+                false,
+                &mut state.learner,
+            );
+            done += batch.skipped;
+            inert_echo_count += batch.inert;
+            let picked = batch.picked.iter().map(|&at| &dom_payloads[at]);
+            let want_body = state.learner.engaged();
+            let fetched = futures::future::join_all(picked.clone().map(|p| {
                 // A verdict the reflection phase already computed for this
                 // exact request (#1661) replaces the fetch; it is folded into
                 // the budgets below exactly like a fresh response.
@@ -2100,18 +2168,29 @@ impl ScanWorkerCtx {
                 let body_dropped = &body_dropped;
                 async move {
                     match reused {
-                        Some(outcome) => outcome,
-                        None => self.fetch_dom(param, p, waf_streak, body_dropped).await,
+                        Some(outcome) => (outcome, None),
+                        None => {
+                            self.fetch_dom(param, p, waf_streak, body_dropped, want_body)
+                                .await
+                        }
                     }
                 }
             }))
             .await;
             let mut early_exit = None;
-            for (dom_payload, outcome) in dom_payloads[i..end].iter().zip(fetched) {
+            for (dom_payload, (outcome, body)) in picked.zip(fetched) {
                 done += 1;
                 self.inc_progress(1);
                 self.watch_for_block(param, outcome.outcome.status, state, waf_streak)
                     .await;
+                self.observe_answer(
+                    param,
+                    dom_payload,
+                    outcome.outcome.status,
+                    body.as_ref().map(|body| body.text.as_str()),
+                    outcome.outcome.reflected,
+                    state,
+                );
                 // A hit earlier in this same chunk already recorded the V; the
                 // rest were speculatively fetched (bounded overshoot).
                 if state.dom_found_locally {
@@ -2263,7 +2342,12 @@ impl ScanWorkerCtx {
                     early_exit = Some((inert_echo_count, blocked_streak, redirect_streak));
                 }
             }
-            i = end;
+            i = batch.end;
+            if self.restore_left_out(param, &mut dom_payloads, i, false, state) {
+                total = dom_payloads.len();
+                inert_echo_count = 0;
+                early_exit = None;
+            }
             if self.waf_engaged() && !state.bypass_applied {
                 // The first block may be what tripped the exit. The variants
                 // are still owed, on fresh budgets: back to the top for them.
@@ -2289,6 +2373,7 @@ impl ScanWorkerCtx {
                 break;
             }
         }
+        self.end_learning_phase(param, false, &mut state.learner);
         PhaseFlow::Continue
     }
 
@@ -2590,6 +2675,7 @@ pub async fn run_scanning(
             target: arc_target.clone(),
             strategy,
             shared_payloads: shared_payloads.clone(),
+            lists: PayloadLists::default(),
         }));
     }
 
@@ -2625,6 +2711,7 @@ pub async fn run_scanning(
         req_budget: req_budget.clone(),
         params_done: params_done.clone(),
         waf_switch,
+        refused_tokens: Default::default(),
     };
 
     // === Stage 5 & 6: spawn one worker per parameter (Reflection + DOM) ===

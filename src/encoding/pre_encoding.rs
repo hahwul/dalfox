@@ -1,5 +1,5 @@
 //! Centralized pre-encoding logic for parameters that require encoding
-//! before injection (e.g., base64, double-base64, double/triple URL encoding).
+//! before injection (e.g., base64, double-base64, repeated URL encoding).
 //!
 //! All pre-encoding application and probe generation lives here so that
 //! discovery, active probing, reflection checking, and DOM verification
@@ -33,6 +33,7 @@ pub(crate) enum PreEncodingType {
     DoubleBase64,
     DoubleUrl,
     TripleUrl,
+    QuadUrl,
     /// Not an encoding, but a pre-injection payload transform that rides the
     /// same "transform before sending, match reflection against the original
     /// payload" rail: prepend a benign filler prefix so the real vector lands
@@ -53,6 +54,7 @@ impl PreEncodingType {
             "2base64" => Some(Self::DoubleBase64),
             "2url" => Some(Self::DoubleUrl),
             "3url" => Some(Self::TripleUrl),
+            "4url" => Some(Self::QuadUrl),
             "wafpad" => Some(Self::WafWindowPad),
             _ => None,
         }
@@ -65,6 +67,7 @@ impl PreEncodingType {
             Self::DoubleBase64 => "2base64",
             Self::DoubleUrl => "2url",
             Self::TripleUrl => "3url",
+            Self::QuadUrl => "4url",
             Self::WafWindowPad => "wafpad",
         }
     }
@@ -76,6 +79,7 @@ impl PreEncodingType {
             Self::DoubleBase64 => base64_encode(&base64_encode(payload)),
             Self::DoubleUrl => repeat_url_encode(payload, 2),
             Self::TripleUrl => repeat_url_encode(payload, 3),
+            Self::QuadUrl => repeat_url_encode(payload, 4),
             Self::WafWindowPad => format!("{}{}", waf_window_pad(), payload),
         }
     }
@@ -109,16 +113,15 @@ pub(crate) fn apply_param_encoding(
     }
     // A path segment gets one more percent-encoding layer on the wire than the
     // multi-URL encoding itself carries: `build_injected_url` escapes every
-    // `%` in the segment to `%25`. Detection accounts for that (the path
-    // probe URL-encodes N-1 times, then escapes `%`), so a `2url` path param is
-    // one that decodes *two* layers in total. Applying the full N rounds here
-    // and letting the segment escape add another sent N+1 layers — the app
-    // then reflected `%3C…` instead of `<…`, and every payload for a param
-    // just classified as multi-decoding missed.
+    // `%` in the segment to `%25`. A `2url` path param is one that decodes *two*
+    // layers in total, so the full N rounds here plus the segment escape would
+    // send N+1 layers — the app then reflects `%3C…` instead of `<…`, and every
+    // payload for a param just classified as multi-decoding misses.
     if param.location == crate::parameter_analysis::Location::Path
         && let Some(rounds) = match pre_encoding_type(&param.pre_encoding) {
             Some(PreEncodingType::DoubleUrl) => Some(1),
             Some(PreEncodingType::TripleUrl) => Some(2),
+            Some(PreEncodingType::QuadUrl) => Some(3),
             _ => None,
         }
     {
@@ -136,24 +139,10 @@ fn pre_encoding_type(pre_encoding: &Option<String>) -> Option<PreEncodingType> {
 ///
 /// The URL variants are not here: percent-encoding leaves an alphanumeric
 /// marker unchanged, so their probes repeated the plain one byte for byte.
-/// Multi-URL decoding needs a special character to show, which
-/// [`multi_url_decode_probes`] sends during active probing.
+/// Multi-URL decoding needs a special character to show, which active probing
+/// sends (`parameter_analysis::spelling_probe`).
 pub(crate) fn encoding_probes() -> &'static [PreEncodingType] {
     &[PreEncodingType::Base64, PreEncodingType::DoubleBase64]
-}
-
-/// Multi-URL-decode probes used during active probing when `<` is invalid.
-/// Returns (encoding type, number of extra URL-encode rounds needed).
-///
-/// For Query params: `append_pair()` adds one URL-encoding layer automatically,
-/// so we encode (N-1) times for N-decode detection.
-/// For Path params: `selective_path_segment_encode()` encodes `%` to `%25`
-/// (one layer), so we also encode (N-1) extra times.
-pub(crate) fn multi_url_decode_probes() -> &'static [(PreEncodingType, u8)] {
-    &[
-        (PreEncodingType::DoubleUrl, 1),
-        (PreEncodingType::TripleUrl, 2),
-    ]
 }
 
 #[cfg(test)]

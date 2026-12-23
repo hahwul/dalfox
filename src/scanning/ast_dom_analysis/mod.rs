@@ -19,6 +19,7 @@
 //! - `bound_calls` — `bind` / `call` / `apply` / `Reflect` argument re-indexing
 //! - `summaries` — which parameter of a helper reaches which sink
 //! - `bindings` — what a `let`/`const` name now stands for
+//! - `encoder_aliases` — variables that stand for `encodeURIComponent`
 //! - `walk` — the traversal that reaches all of the above
 //! - `events` — handler parameters as entry points
 //! - `sinks` — where a tainted value finally lands
@@ -45,7 +46,9 @@ mod async_flow;
 mod bindings;
 mod bound_calls;
 mod carried;
+mod encoder_aliases;
 pub(crate) use carried::CarriedGlobals;
+use encoder_aliases::EncoderAlias;
 mod events;
 mod guards;
 mod reflected_markup;
@@ -625,6 +628,8 @@ struct DomXssVisitor<'a> {
     /// Built-in method names the script defines itself (see
     /// [`taint::page_defined_methods`]), which #1663's inert-result rule skips.
     page_defined_methods: HashSet<&'static str>,
+    /// Variables that only ever hold a URI encoder (see [`encoder_aliases`]).
+    uri_encoder_aliases: HashMap<String, EncoderAlias>,
     /// Built-in collection constructors shadowed by script-level bindings.
     /// These names must not make custom `.size` values look numeric.
     shadowed_builtin_class_names: HashSet<String>,
@@ -640,6 +645,10 @@ struct DomXssVisitor<'a> {
     /// top-level declarations), so a local `location` is not mistaken for the
     /// global `Location` object.
     local_names: ScopedSet<String>,
+    /// Names the enclosing blocks bind (`{ const window = cfg; … }`). Not in
+    /// `local_names`, whose readers would drop `{ const { location } = window;
+    /// … }` as a source; only `is_local_name` asks.
+    block_names: ScopedSet<String>,
     /// The `this` that `this.*` paths currently resolve against, and how many
     /// have been handed out — see `with_own_this`.
     this_scope: usize,
@@ -1074,6 +1083,13 @@ const DOM_SANITIZERS: &[&str] = &[
     "btoa",
 ];
 
+/// Sanitizer entries that are browser functions encoding URL text.
+const URI_ENCODERS: &[&str] = &["encodeURIComponent", "encodeURI"];
+
+/// Globals behind sanitizer entries that `window.` may prefix, as long as the
+/// script does not write the name itself (see `page_defined_methods`).
+const GLOBAL_SANITIZERS: &[&str] = &["encodeURIComponent", "encodeURI", "DOMPurify"];
+
 /// Sanitizer entries that are built-ins whose result cannot carry markup: a
 /// number (or NaN), a boolean, or — for `btoa` — base64 text, so
 /// `innerHTML = 'Page ' + parseInt(p)` is inert. Unlike an `escapeHtml` helper
@@ -1161,6 +1177,7 @@ impl<'a> DomXssVisitor<'a> {
             url_lead_write_epoch: 0,
             return_url_lead: None,
             page_defined_methods: taint::page_defined_methods(source_code),
+            uri_encoder_aliases: HashMap::new(),
             shadowed_builtin_class_names: HashSet::new(),
             source_code,
             line_starts,
@@ -1171,6 +1188,7 @@ impl<'a> DomXssVisitor<'a> {
             url_leads: Default::default(),
             url_lead_kills: Vec::new(),
             local_names: Default::default(),
+            block_names: Default::default(),
             this_scope: 0,
             this_scopes: 0,
             named_this: HashMap::new(),
@@ -1414,6 +1432,7 @@ impl AstDomAnalyzer {
             script_element_ids: Arc::clone(&self.script_element_ids),
             reflected_markup: Arc::clone(&self.reflected_markup),
             trusted_types_enforced: self.trusted_types_enforced,
+            uri_encoder_aliases: encoder_aliases::collect(source_code, &ret.program),
             ..DomXssVisitor::new(source_code)
         };
         DomXssVisitor::collect_declared_names(
@@ -1464,6 +1483,7 @@ impl AstDomAnalyzer {
                     | "parent"
                     | "$"
                     | "jQuery"
+                    | "addEventListener"
             )
         });
         visitor.walk_script_after(&ret.program.body, globals);

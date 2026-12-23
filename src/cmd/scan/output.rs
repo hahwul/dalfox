@@ -833,6 +833,10 @@ pub(crate) async fn render_results(
                             "requests_blocked".to_string(),
                             serde_json::json!(snap.bypass_blocks),
                         );
+                        obj.insert(
+                            "requests_skipped".to_string(),
+                            serde_json::json!(snap.skipped),
+                        );
                     }
                 }
                 entry["waf"] = waf_entry;

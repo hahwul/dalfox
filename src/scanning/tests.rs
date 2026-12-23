@@ -3,7 +3,9 @@ use crate::parameter_analysis::{InjectionContext, Location, Param};
 use crate::target_parser::parse_target;
 
 mod escaper_proof;
+mod payload_lists;
 mod request_efficiency;
+mod waf_learning;
 mod waf_switch;
 
 /// EngineOptions preset for run_scanning integration tests below. Keeps
@@ -586,7 +588,7 @@ fn test_get_dom_payloads_javascript_context_returns_breakout_payloads() {
         "JS context should now produce script breakout payloads"
     );
     assert!(
-        payloads.iter().any(|p| p.contains("</script>")),
+        payloads.iter().any(|p| p.contains("</scRipt>")),
         "should contain script breakout"
     );
 }
@@ -631,7 +633,7 @@ fn test_get_dom_payloads_javascript_context_carries_string_breakouts() {
         }
         // The expression breakouts come before the `</script>` tag breakouts,
         // and the whole catalog stays far below the per-param safety cap.
-        let first_tag = payloads.iter().position(|p| p.contains("</script>"));
+        let first_tag = payloads.iter().position(|p| p.contains("</scRipt>"));
         let last_expr = payloads.iter().rposition(|p| wants.contains(&p.as_str()));
         assert!(last_expr < first_tag, "expression breakouts must lead");
         assert!(payloads.len() < crate::cmd::scan::DEFAULT_PAYLOAD_SAFETY_CAP / 2);
@@ -663,22 +665,22 @@ fn test_get_dom_payloads_javascript_string_breakouts_are_raw_and_bounded_ahead_o
         crate::encoding::apply_encoders_to_payloads(&get_js_breakout_payloads(), &args.encoders);
     assert_eq!(
         payloads.len(),
-        get_jsonp_callback_payloads().len() + expression.len() + tags.len(),
+        get_jsonp_callback_payloads(false).len() + expression.len() + tags.len(),
         "only the tag breakouts go through the encoders"
     );
 
     // A `</script>`-exploitable string must reach the tag breakouts after at
     // most one form per joiner (the JSONP verifiers lead the whole list).
-    let jsonp = get_jsonp_callback_payloads().len();
+    let jsonp = get_jsonp_callback_payloads(false).len();
     let first_tag = payloads
         .iter()
-        .position(|p| p.contains("</script>"))
+        .position(|p| p.contains("</scRipt>"))
         .expect("tag breakouts present");
     assert!(first_tag <= jsonp + 5, "tag breakouts start at {first_tag}");
 
     // A JS-escaped delimiter quote defeats every raw-quote breakout.
     let payloads = dom(Some(vec!['"']));
-    assert!(payloads[jsonp].contains("</script>"));
+    assert!(payloads[jsonp].contains("</scRipt>"));
 }
 
 #[test]
@@ -1099,6 +1101,52 @@ fn test_prune_keeps_positional_pad_bypass_despite_blocked_angles() {
         !pruned.iter().any(|p| p == "<svg onload=alert(1)>"),
         "ordinary raw-angle payloads must still be dropped"
     );
+}
+
+#[test]
+fn whole_tag_filter_bypasses_survive_the_prune_and_lead() {
+    // `<[^>]*>` eats the probe's `<>`, so angles read as blocked although an
+    // unterminated tag passes.
+    let param = |invalid: &[char]| Param {
+        injection_context: Some(InjectionContext::Html(None)),
+        invalid_specials: Some(invalid.to_vec()),
+        ..Param::new("q".to_string(), "seed".to_string(), Location::Query)
+    };
+    let args = default_scan_args();
+    let is_bypass = crate::payload::synthesis::is_tag_filter_bypass;
+
+    let blocked = param(&['<', '>']);
+    let dom = get_dom_payloads(&blocked, &args).unwrap();
+    assert_eq!(dom.iter().filter(|p| is_bypass(p)).count(), 3);
+    let kept = hoist_angle_free_payloads(prune_blocked_raw_angles(dom, &['<', '>']), &['<', '>']);
+    let last = kept.iter().rposition(|p| is_bypass(p)).unwrap();
+    assert_eq!(kept.iter().filter(|p| is_bypass(p)).count(), 3);
+    assert!(
+        kept[..last].iter().all(|p| p.contains('<')),
+        "only the other raw-angle bypasses may come before them"
+    );
+
+    // An open parameter still leads with the plain shape.
+    let dom = get_dom_payloads(&param(&[]), &args).unwrap();
+    assert!(!is_bypass(&dom[0]));
+}
+
+#[test]
+fn jsonp_payloads_avoid_parentheses_only_when_they_are_blocked() {
+    let param = |invalid: &[char]| Param {
+        injection_context: Some(InjectionContext::Javascript(None)),
+        invalid_specials: Some(invalid.to_vec()),
+        ..Param::new("callback".to_string(), "cb".to_string(), Location::Query)
+    };
+    let args = default_scan_args();
+    let tagged = |invalid: &[char]| {
+        get_dom_payloads(&param(invalid), &args)
+            .unwrap()
+            .iter()
+            .any(|p| p == "alert`1`//")
+    };
+    assert!(tagged(&['(', ')']));
+    assert!(!tagged(&['"']));
 }
 
 #[test]
@@ -3826,6 +3874,24 @@ fn compute_waf_strategy_detected_waf_returns_strategy() {
 
 // generate_param_jobs: per-parameter work-unit assembly
 
+type StringJob = (Param, Vec<String>, Vec<String>);
+
+/// [`super::generate_param_jobs`] with the lists as plain strings.
+fn generate_param_jobs(
+    target: &Target,
+    args: &crate::engine_options::EngineOptions,
+    waf_strategy: Option<&crate::waf::bypass::BypassStrategy>,
+    shared_payloads: &[String],
+) -> (Vec<StringJob>, u64) {
+    let (jobs, total) = super::generate_param_jobs(target, args, waf_strategy, shared_payloads);
+    let strings = |list: &PayloadList| list.iter().map(|p| p.to_string()).collect();
+    let jobs = jobs
+        .into_iter()
+        .map(|(param, reflection, dom)| (param, strings(&reflection), strings(&dom)))
+        .collect();
+    (jobs, total)
+}
+
 fn target_with_params(params: Vec<Param>) -> Target {
     Target {
         reflection_params: params,
@@ -3841,7 +3907,7 @@ fn generate_param_jobs_skips_fragment_params() {
         req_param("a", "1", Location::Query),
     ]);
     let args = integration_scan_args(true);
-    let (jobs, _total) = super::generate_param_jobs(&target, &args, None, &[]);
+    let (jobs, _total) = generate_param_jobs(&target, &args, None, &[]);
     assert_eq!(jobs.len(), 1, "only the query param should yield a job");
     assert_eq!(jobs[0].0.name, "a");
 }
@@ -3892,7 +3958,7 @@ fn generate_param_jobs_total_tasks_matches_payload_counts() {
     // jobs — that count drives the progress bar length and ETA.
     let target = target_with_params(vec![req_param("a", "1", Location::Query)]);
     let args = integration_scan_args(true);
-    let (jobs, total) = super::generate_param_jobs(&target, &args, None, &[]);
+    let (jobs, total) = generate_param_jobs(&target, &args, None, &[]);
     let summed: u64 = jobs
         .iter()
         .map(|(_, refl, dom)| (refl.len() + dom.len()) as u64)
@@ -3912,7 +3978,7 @@ fn xml_namespace_payloads_are_scoped_small_and_keep_verifiers_ahead_of_caps() {
     let mut args = integration_scan_args(true);
     args.max_payloads_per_param = 1;
     let shared = vec!["<shared-csp-payload>".to_string()];
-    let (jobs, _) = super::generate_param_jobs(&target, &args, None, &shared);
+    let (jobs, _) = generate_param_jobs(&target, &args, None, &shared);
     let (_, reflection, dom) = &jobs[0];
     let marker = crate::scanning::markers::class_marker();
 
@@ -3938,7 +4004,7 @@ fn xml_namespace_payloads_are_scoped_small_and_keep_verifiers_ahead_of_caps() {
     let mut html_param = req_param("q", "seed", Location::Query);
     html_param.injection_context = Some(InjectionContext::Html(None));
     let html_target = target_with_params(vec![html_param]);
-    let (html_jobs, _) = super::generate_param_jobs(&html_target, &args, None, &[]);
+    let (html_jobs, _) = generate_param_jobs(&html_target, &args, None, &[]);
     assert_ne!(
         html_jobs[0].1,
         crate::scanning::payload_families::get_xml_namespace_payloads("image/svg+xml"),
@@ -3951,7 +4017,7 @@ fn generate_param_jobs_respects_max_payloads_per_param() {
     let target = target_with_params(vec![req_param("a", "1", Location::Query)]);
     let mut args = integration_scan_args(true);
     args.max_payloads_per_param = 2;
-    let (jobs, _total) = super::generate_param_jobs(&target, &args, None, &[]);
+    let (jobs, _total) = generate_param_jobs(&target, &args, None, &[]);
     for (_, refl, dom) in &jobs {
         assert!(refl.len() <= 2, "reflection set over cap: {}", refl.len());
         assert!(dom.len() <= 2, "dom set over cap: {}", dom.len());
@@ -3965,7 +4031,7 @@ fn generate_param_jobs_appends_shared_payloads() {
     let target = target_with_params(vec![req_param("a", "1", Location::Query)]);
     let args = integration_scan_args(true);
     let shared = vec!["<shared-marker>".to_string()];
-    let (jobs, _total) = super::generate_param_jobs(&target, &args, None, &shared);
+    let (jobs, _total) = generate_param_jobs(&target, &args, None, &shared);
     let (_, refl, dom) = &jobs[0];
     assert!(
         refl.iter().any(|p| p == "<shared-marker>"),
@@ -4004,7 +4070,7 @@ fn generate_param_jobs_only_custom_excludes_generated_and_shared_payloads() {
     args.encoders = vec!["none".to_string()];
 
     let shared = vec!["<shared-builtin-payload>".to_string()];
-    let (jobs, _) = super::generate_param_jobs(&target, &args, None, &shared);
+    let (jobs, _) = generate_param_jobs(&target, &args, None, &shared);
     std::fs::remove_file(path).expect("remove custom payload fixture");
 
     assert_eq!(jobs.len(), 1);
@@ -4019,9 +4085,9 @@ fn generate_param_jobs_waf_expansion_never_drops_originals() {
     // the expanded count is at least the un-expanded count.
     let target = target_with_params(vec![req_param("a", "1", Location::Query)]);
     let args = integration_scan_args(true);
-    let (plain_jobs, _) = super::generate_param_jobs(&target, &args, None, &[]);
+    let (plain_jobs, _) = generate_param_jobs(&target, &args, None, &[]);
     let strategy = crate::waf::bypass::merge_strategies(&[&crate::waf::WafType::Cloudflare]);
-    let (waf_jobs, _) = super::generate_param_jobs(&target, &args, Some(&strategy), &[]);
+    let (waf_jobs, _) = generate_param_jobs(&target, &args, Some(&strategy), &[]);
     assert!(
         waf_jobs[0].1.len() >= plain_jobs[0].1.len(),
         "WAF expansion must not shrink the reflection set ({} < {})",
@@ -4061,7 +4127,7 @@ fn test_generate_param_jobs_applies_builtin_safety_cap() {
     let mut args = integration_scan_args(true);
     args.max_payloads_per_param = 0;
     args.deep_scan = false;
-    let (default_jobs, _) = super::generate_param_jobs(&target, &args, None, &[]);
+    let (default_jobs, _) = generate_param_jobs(&target, &args, None, &[]);
     for (_, refl, dom) in &default_jobs {
         assert!(
             refl.len() <= safety && dom.len() <= safety,
@@ -4075,7 +4141,7 @@ fn test_generate_param_jobs_applies_builtin_safety_cap() {
     let mut explicit = integration_scan_args(true);
     explicit.max_payloads_per_param = safety;
     explicit.deep_scan = false;
-    let (explicit_jobs, _) = super::generate_param_jobs(&target, &explicit, None, &[]);
+    let (explicit_jobs, _) = generate_param_jobs(&target, &explicit, None, &[]);
     assert_eq!(default_jobs.len(), explicit_jobs.len());
     for (d, e) in default_jobs.iter().zip(&explicit_jobs) {
         assert_eq!(
@@ -4087,7 +4153,7 @@ fn test_generate_param_jobs_applies_builtin_safety_cap() {
 
     // --deep-scan lifts the bound (never shrinks below the capped run).
     args.deep_scan = true;
-    let (deep_jobs, _) = super::generate_param_jobs(&target, &args, None, &[]);
+    let (deep_jobs, _) = generate_param_jobs(&target, &args, None, &[]);
     assert!(
         deep_jobs[0].1.len() >= default_jobs[0].1.len()
             && deep_jobs[0].2.len() >= default_jobs[0].2.len(),
@@ -4112,7 +4178,7 @@ fn generate_param_jobs_default_cap_preserves_waf_variants() {
     let safety = crate::cmd::scan::DEFAULT_PAYLOAD_SAFETY_CAP;
 
     // The capped base set (no WAF), used as the "originals" reference.
-    let (base_jobs, _) = super::generate_param_jobs(&target, &args, None, &[]);
+    let (base_jobs, _) = generate_param_jobs(&target, &args, None, &[]);
     let base_set: std::collections::HashSet<&String> = base_jobs[0].1.iter().collect();
     assert!(
         base_jobs[0].1.len() <= safety,
@@ -4121,7 +4187,7 @@ fn generate_param_jobs_default_cap_preserves_waf_variants() {
 
     // Same param + same cap, now with a bypass strategy active.
     let strategy = crate::waf::bypass::merge_strategies(&[&crate::waf::WafType::Cloudflare]);
-    let (waf_jobs, _) = super::generate_param_jobs(&target, &args, Some(&strategy), &[]);
+    let (waf_jobs, _) = generate_param_jobs(&target, &args, Some(&strategy), &[]);
     let refl = &waf_jobs[0].1;
     let waf_variants = refl.iter().filter(|p| !base_set.contains(*p)).count();
     let base_portion = refl.iter().filter(|p| base_set.contains(*p)).count();
@@ -4155,7 +4221,7 @@ fn generate_param_jobs_shared_payloads_appended_after_cap() {
         "zz-angle-free-shared".to_string(),
         "<svg/onload=alert(1)>".to_string(), // angle-bearing -> pruned
     ];
-    let (jobs, _) = super::generate_param_jobs(&target, &args, None, &shared);
+    let (jobs, _) = generate_param_jobs(&target, &args, None, &shared);
     let refl = &jobs[0].1;
     assert!(
         refl.iter().any(|p| p == "zz-angle-free-shared"),

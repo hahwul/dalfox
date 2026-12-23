@@ -31,6 +31,16 @@ use url::Url;
 /// and origin defaults. Existing URLs can already consume most of this budget,
 /// so `initial_buckets` also cuts a bucket early on long candidate names.
 const MAX_QUERY_PROBE_URL_BYTES: usize = 8 * 1024;
+/// Buckets refused in a row before a harmless request checks whether the names
+/// are the reason at all.
+const REFUSED_BUCKET_STREAK: u32 = 8;
+/// Pauses before that check is repeated, for a limit that lifts by itself.
+#[cfg(not(test))]
+const REFUSED_RECHECK_MS: [u64; 3] = [1000, 2000, 4000];
+#[cfg(test)]
+const REFUSED_RECHECK_MS: [u64; 3] = [50, 100, 200];
+/// Limits waited out in one run before names are taken as they come.
+const MAX_RECOVERIES: u32 = 3;
 const CANARY_ID_LEN: usize = 17; // `m` + 16 lower-case hex characters
 
 static NEXT_MINING_CANARY: AtomicU64 = AtomicU64::new(1);
@@ -96,17 +106,22 @@ struct BucketProbe {
     non_reflected_names: usize,
     discovered: Vec<Param>,
     children: Vec<Vec<String>>,
+    /// The request was refused or failed, and the names given up for it.
+    refused: bool,
+    dropped: Vec<String>,
 }
 
 impl BucketProbe {
-    fn failed(names: usize) -> Self {
+    fn failed(names: Vec<String>) -> Self {
         Self {
-            resolved_names: names,
+            resolved_names: names.len(),
             response_received: false,
             reflected_names: 0,
             non_reflected_names: 0,
             discovered: Vec::new(),
             children: Vec::new(),
+            refused: true,
+            dropped: names,
         }
     }
 
@@ -124,6 +139,8 @@ impl BucketProbe {
             non_reflected_names: 0,
             discovered: Vec::new(),
             children: split_bucket(names, MINING_BISECT_WAYS),
+            refused: true,
+            dropped: Vec::new(),
         }
     }
 }
@@ -228,6 +245,13 @@ pub(super) async fn probe_query_candidates(
     let mut stats = MiningSampleStats::new();
     let parallel = ctx.args.workers.clamp(1, 64);
     let mut active = JoinSet::new();
+    // Buckets refused or failed since the last one that was answered, and the
+    // names given up for that.
+    let mut refused_streak = 0;
+    let mut dropped: Vec<String> = Vec::new();
+    let mut recoveries = 0;
+    // Set once the target refuses harmless requests as well: names not tested.
+    let mut untested: Option<usize> = None;
 
     // A single queue is shared by initial buckets and bisection children. This
     // keeps independent buckets from waiting for a whole level to finish and
@@ -285,7 +309,56 @@ pub(super) async fn probe_query_candidates(
             guard.extend(result.discovered);
         }
 
+        if let Some(untested) = &mut untested {
+            *untested += result.dropped.len() + result.children.iter().map(Vec::len).sum::<usize>();
+            continue;
+        }
         pending.extend(result.children);
+
+        if !result.refused {
+            refused_streak = 0;
+            dropped.clear();
+            continue;
+        }
+        refused_streak += 1;
+        dropped.extend(result.dropped);
+        // Without a baseline the target never answered: nothing to wait for.
+        if refused_streak < REFUSED_BUCKET_STREAK
+            || recoveries >= MAX_RECOVERIES
+            || baseline.is_none()
+        {
+            continue;
+        }
+        // Names are bisected because one of them may be what is refused. When a
+        // request without any is refused too, that finds nothing out.
+        refused_streak = 0;
+        let mut dropped = std::mem::take(&mut dropped);
+        match harmless_request_passes(
+            &target,
+            &ctx.client,
+            &ctx.semaphore,
+            &method,
+            delay,
+            baseline,
+        )
+        .await
+        {
+            Some(false) => {}
+            // These names were never judged: once more for them.
+            Some(true) => {
+                recoveries += 1;
+                pending.extend(dropped.drain(..).map(|name| vec![name]));
+            }
+            None => {
+                untested = Some(dropped.len() + pending.drain(..).map(|b| b.len()).sum::<usize>());
+            }
+        }
+    }
+    if let Some(untested) = untested.filter(|&n| n > 0 && !silence) {
+        crate::ceprintln!(
+            "[mining] the target refuses harmless requests too: stopped \
+             {stage_label} mining with {untested} names untested"
+        );
     }
 
     let collapsed = stats.should_collapse();
@@ -385,7 +458,7 @@ async fn probe_bucket(
     baseline: Option<QueryBaseline>,
 ) -> BucketProbe {
     if names.is_empty() {
-        return BucketProbe::failed(0);
+        return BucketProbe::failed(names);
     }
 
     let canaries: Vec<MiningCanary> = names.iter().map(|_| fresh_canary()).collect();
@@ -409,7 +482,7 @@ async fn probe_bucket(
         return if names.len() > 1 && baseline.is_some() {
             BucketProbe::retry_split(names)
         } else {
-            BucketProbe::failed(names.len())
+            BucketProbe::failed(names)
         };
     };
 
@@ -428,6 +501,7 @@ async fn probe_bucket(
     // redirect sink. Those names are confirmed in smaller groups instead.
     let location_attributable = location_ids.len() == 1;
     let mut reflected_count = 0usize;
+    let mut refused = false;
     let mut discovered = Vec::new();
     let mut ambiguous = Vec::new();
     let mut remaining = Vec::new();
@@ -462,6 +536,7 @@ async fn probe_bucket(
     }
 
     let mut children = Vec::new();
+    let mut dropped = Vec::new();
     let mut non_reflected_names = 0usize;
     if !ambiguous.is_empty() {
         children.extend(split_bucket(ambiguous, MINING_BISECT_WAYS));
@@ -503,10 +578,12 @@ async fn probe_bucket(
             // No control can turn this into evidence. The other names in the
             // bucket were not heard yet: split down to the blocked ones and
             // drop only those.
+            refused = true;
             if remaining.len() > 1 {
                 children.extend(split_bucket(remaining, MINING_BISECT_WAYS));
             } else {
                 non_reflected_names = 1;
+                dropped = remaining;
             }
         } else {
             // The control carries the SAME width as the candidate request,
@@ -574,6 +651,35 @@ async fn probe_bucket(
         non_reflected_names,
         discovered,
         children,
+        refused,
+        dropped,
+    }
+}
+
+/// Ask with the untouched request whether the target still answers anyone,
+/// giving a limit that lifts by itself a few seconds to do so. `None` when it
+/// does not; otherwise whether that time was needed.
+async fn harmless_request_passes(
+    target: &Arc<Target>,
+    client: &Client,
+    semaphore: &Arc<Semaphore>,
+    method: &reqwest::Method,
+    delay: u64,
+    baseline: Option<QueryBaseline>,
+) -> Option<bool> {
+    let mut pauses = REFUSED_RECHECK_MS.iter();
+    let mut paused = false;
+    loop {
+        let url = target.url.clone();
+        let answer = send_query_request(target, client, semaphore, method.clone(), delay, url);
+        if let Some(status) = answer.await.map(|r| r.fingerprint.status)
+            && (!is_block_status(status)
+                || baseline.is_some_and(|b| b.fingerprint.status == status))
+        {
+            return Some(paused);
+        }
+        sleep(Duration::from_millis(*pauses.next()?)).await;
+        paused = true;
     }
 }
 

@@ -88,11 +88,15 @@ impl std::fmt::Display for MutationType {
 /// returned a WAF block status (403/406/429/503). The ratio gives a
 /// rough "did the bypass help" signal that surfaces alongside the
 /// detected WAF in `target_summary.waf.bypass`.
+///
+/// `skipped` counts the payload requests left out because the WAF is known
+/// to refuse them (`scanning::block_learner`).
 #[derive(Debug, Default)]
 pub struct MutationStats {
     pub variants_generated: std::sync::Mutex<std::collections::HashMap<MutationType, u64>>,
     pub bypass_requests: std::sync::atomic::AtomicU64,
     pub bypass_blocks: std::sync::atomic::AtomicU64,
+    pub skipped: std::sync::atomic::AtomicU64,
 }
 
 impl MutationStats {
@@ -109,6 +113,15 @@ impl MutationStats {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
+    pub(crate) fn record_skipped(&self, n: u64) {
+        self.skipped
+            .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// `n` payloads counted as skipped are sent after all.
+    pub(crate) fn record_restored(&self, n: u64) {
+        self.skipped
+            .fetch_sub(n, std::sync::atomic::Ordering::Relaxed);
+    }
     pub(crate) fn snapshot(&self) -> MutationStatsSnapshot {
         let variants = self
             .variants_generated
@@ -124,6 +137,7 @@ impl MutationStats {
             bypass_blocks: self
                 .bypass_blocks
                 .load(std::sync::atomic::Ordering::Relaxed),
+            skipped: self.skipped.load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 }
@@ -134,6 +148,7 @@ pub(crate) struct MutationStatsSnapshot {
     pub variants: std::collections::HashMap<MutationType, u64>,
     pub bypass_requests: u64,
     pub bypass_blocks: u64,
+    pub skipped: u64,
 }
 
 /// A bypass strategy composed of extra encoders and payload mutations.
