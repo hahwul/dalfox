@@ -464,7 +464,7 @@ pub async fn blind_scan_forms_with(
                 if name.is_empty() {
                     continue;
                 }
-                let value = input.value().attr("value").unwrap_or("").to_string();
+                let value = crate::parameter_analysis::discovery::control_value(&input);
                 let injectable = is_injectable_input(&input) && !args.ignore_param.contains(&name);
                 fields.push(FormField {
                     name,

@@ -1948,3 +1948,135 @@ async fn a_checked_form_field_is_discovered() {
     );
     assert_eq!(params[0].location, Location::Body);
 }
+
+/// A page with `form` at `/`, and a handler at `/do` that shows `q` only if
+/// `accepts` likes the submitted fields. Returns what discovery finds and the
+/// number of requests to the handler.
+async fn discover_behind(
+    form: &str,
+    accepts: fn(&std::collections::HashMap<String, String>) -> bool,
+) -> (Vec<Param>, usize) {
+    let page = format!("<html><body>{form}</body></html>");
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = hits.clone();
+    let app = Router::new()
+        .route(
+            "/",
+            axum::routing::get(move || async move { axum::response::Html(page) }),
+        )
+        .route(
+            "/do",
+            any(move |uri: Uri, body: String| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    let sent = if body.starts_with("--") {
+                        crate::target_parser::raw_multipart_parts(&body)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|part| (part.name, part.value))
+                            .collect()
+                    } else {
+                        let sent = if body.is_empty() {
+                            uri.query().unwrap_or("").to_string()
+                        } else {
+                            body
+                        };
+                        url::form_urlencoded::parse(sent.as_bytes())
+                            .into_owned()
+                            .collect()
+                    };
+                    axum::response::Html(if accepts(&sent) {
+                        format!("<p>{}</p>", sent.get("q").map_or("", |q| q))
+                    } else {
+                        "<p>incomplete</p>".to_string()
+                    })
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let params = discover_form_params(addr).await;
+    (params, hits.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// What the scan sends afterwards has to be accepted like the discovery probe.
+#[tokio::test]
+async fn a_form_field_is_sent_with_the_rest_of_its_form() {
+    let inputs = r#"<input type=hidden name=act value="find it"><input name=q>
+        <select name=cat><option value="">-</option><option>Books</option></select>
+        <textarea name=t>a &amp; b</textarea><input name=who required>
+        <button name=go value=1>Go</button><button name=delete value=1>Delete</button>"#;
+    for (attrs, location) in [
+        ("", Location::Query),
+        ("method=post", Location::Body),
+        (
+            "method=post enctype=multipart/form-data",
+            Location::MultipartBody,
+        ),
+    ] {
+        let form = format!("<form action=/do {attrs}>{inputs}</form>");
+        let (params, _) = discover_behind(&form, |sent| {
+            let is = |name: &str, value: &str| sent.get(name).is_some_and(|v| v == value);
+            is("act", "find it")
+                && is("cat", "Books")
+                && is("t", "a & b")
+                && is("who", "a")
+                && is("go", "1")
+                && !sent.contains_key("delete")
+        })
+        .await;
+        let [q] = &params[..] else {
+            panic!("{location:?}: {params:?}")
+        };
+        assert_eq!((q.name.as_str(), &q.location), ("q", &location));
+
+        // The finding shows the request that was sent.
+        let target = parse_target("http://127.0.0.1:1/").unwrap();
+        let q = Param {
+            form_action_url: Some("http://127.0.0.1:1/do".into()),
+            ..q.clone()
+        };
+        let poc = crate::scanning::build_request_text(&target, &q, "<svg>");
+        for part in ["Books", "who", "go"] {
+            assert!(poc.contains(part), "{location:?}: {poc}");
+        }
+        assert!(!poc.contains("delete"), "{poc}");
+    }
+}
+
+#[tokio::test]
+async fn a_handler_that_wants_every_field_is_reached() {
+    let all = |sent: &std::collections::HashMap<String, String>| {
+        ["name", "email", "q"]
+            .iter()
+            .all(|name| sent.get(*name).is_some_and(|v| !v.is_empty()))
+            && sent["email"].contains('@')
+    };
+    let fields = "<input name=name><input name=email><input name=q>";
+    let form = format!("<form action=/do method=post>{fields}</form>");
+    let (params, _) = discover_behind(&form, all).await;
+    assert_eq!(params.len(), 1);
+    assert_eq!(
+        params[0].form_fields.as_deref(),
+        Some("name=a&email=a%40example.com&q=a")
+    );
+
+    // Filling in this one could open an account.
+    let form = format!("<form action=/do method=post>{fields}<input type=password name=p></form>");
+    assert!(discover_behind(&form, all).await.0.is_empty());
+
+    // One request says that nothing here comes back.
+    let count = async |fields: &str| {
+        let form = format!("<form action=/do method=post>{fields}</form>");
+        discover_behind(&form, |_| false).await.1
+    };
+    let extra = "<input type=hidden name=c><input type=hidden name=d>";
+    assert_eq!(count(&format!("<input name=a>{extra}")).await, 4);
+    assert_eq!(
+        count(&format!("<input name=a><input name=b>{extra}")).await,
+        5
+    );
+}

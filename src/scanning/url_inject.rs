@@ -140,9 +140,33 @@ pub(crate) fn effective_query_base(target_url: &url::Url, param: &Param) -> url:
         && let Ok(parsed) = url::Url::parse(action)
         && crate::utils::http::same_origin_or_tls_upgrade(target_url, &parsed)
     {
-        return parsed;
+        return match &param.form_fields {
+            Some(fields) if param.location == Location::Query => with_form_fields(parsed, fields),
+            _ => parsed,
+        };
     }
     target_url.clone()
+}
+
+/// `action` with the fields of its GET form in the query. A browser replaces the
+/// query; unrelated parameters of the action (`mode=search`) stay here. One with
+/// the name of a field gets the field's value at every occurrence, so that an
+/// earlier value cannot hide it from a server that reads the first.
+fn with_form_fields(mut action: url::Url, fields: &str) -> url::Url {
+    let mut pairs: Vec<(String, String)> = action.query_pairs().into_owned().collect();
+    let own = pairs.len();
+    for (name, value) in url::form_urlencoded::parse(fields.as_bytes()).into_owned() {
+        let mut found = false;
+        for pair in pairs[..own].iter_mut().filter(|pair| pair.0 == name) {
+            pair.1.clone_from(&value);
+            found = true;
+        }
+        if !found {
+            pairs.push((name, value));
+        }
+    }
+    action.query_pairs_mut().clear().extend_pairs(&pairs);
+    action
 }
 
 /// Method used when mining/injecting against the target's own request body
@@ -881,7 +905,7 @@ pub(crate) fn build_json_body_request(
     param: &Param,
     value: &str,
 ) -> reqwest::RequestBuilder {
-    let body = json_body(target.data.as_deref(), &param.name, &param.value, value);
+    let body = json_body(param.body_data(target), &param.name, &param.value, value);
     typed_body_request(client, target, param, body, "application/json".to_string())
 }
 
@@ -898,7 +922,7 @@ pub(crate) fn build_multipart_request(
     value: &str,
 ) -> reqwest::RequestBuilder {
     let parsed_url = resolve_form_action_url(param, target);
-    let form = multipart_form(target.data.as_deref(), &param.name, value);
+    let form = multipart_form(param.body_data(target), &param.name, value);
     let method = body_location_method_for_param(&target.method, param);
     crate::utils::build_body_request_base(client, target, method, parsed_url, None).multipart(form)
 }
@@ -944,7 +968,7 @@ pub(crate) fn build_inject_request(
             client,
             target,
             param,
-            urlencoded_body(target.data.as_deref(), &param.name, value),
+            urlencoded_body(param.body_data(target), &param.name, value),
             "application/x-www-form-urlencoded".to_string(),
         ),
         Location::JsonBody => build_json_body_request(client, target, param, value),

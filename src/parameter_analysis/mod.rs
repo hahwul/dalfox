@@ -146,6 +146,12 @@ pub struct Param {
     /// Page URL where the form was discovered (for stored XSS verification).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form_origin_url: Option<String>,
+    /// Every field of the form (or the JSON object) this parameter was found
+    /// in, with the values a browser would submit: urlencoded, or JSON for a
+    /// JSON body. A handler that looks for its submit button or a hidden
+    /// `action` field answers a lone parameter with an error page.
+    #[serde(default, skip)]
+    pub form_fields: Option<Arc<str>>,
     /// Framework-specific innerHTML-style sink the marker landed inside
     /// during discovery: `"v-html"`, `"x-html"`, `"data-bind"`, `"ng-bind-html"`,
     /// `"dangerouslySetInnerHTML"`. When set, the reflection is rendered
@@ -379,6 +385,7 @@ impl Param {
             wire_name: None,
             form_action_url: None,
             form_origin_url: None,
+            form_fields: None,
             framework_sink: None,
             escaped_specials: None,
             js_breakout: None,
@@ -463,6 +470,12 @@ impl Param {
             detect_framework_html_sink(body, crate::scanning::markers::bracketed_marker())
                 .map(ToString::to_string);
         self
+    }
+
+    /// The body to put this parameter's payload into: its form's, or the one the
+    /// target came with.
+    pub(crate) fn body_data<'a>(&'a self, target: &'a Target) -> Option<&'a str> {
+        self.form_fields.as_deref().or(target.data.as_deref())
     }
 
     /// HTTP-level parameter name (parent param when this is a nested-field
@@ -1412,7 +1425,7 @@ async fn active_probe_param_shared(
                 &client, target, &mut param, &semaphore, refused,
             )
             .await;
-        } else if !refused {
+        } else if !refused && batched.actionable {
             spelling_probe::detect_allowed_tag(&client, target, &mut param, &semaphore).await;
         }
     }

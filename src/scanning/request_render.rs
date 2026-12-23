@@ -46,7 +46,7 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
     let (body, content_type): (Option<String>, Option<String>) = match param.location {
         Location::Body => {
             let body = crate::scanning::url_inject::urlencoded_body(
-                target.data.as_deref(),
+                param.body_data(target),
                 &param.name,
                 &field_value,
             );
@@ -57,7 +57,7 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
         }
         Location::JsonBody => {
             let body = crate::scanning::url_inject::json_body(
-                target.data.as_deref(),
+                param.body_data(target),
                 &param.name,
                 &param.value,
                 &field_value,
@@ -72,7 +72,7 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
             // boundary-less `multipart/form-data` type — a PoC that reproduced
             // nothing.
             let (body, content_type) = crate::scanning::url_inject::multipart_poc_body(
-                target.data.as_deref(),
+                param.body_data(target),
                 &param.name,
                 &field_value,
             );

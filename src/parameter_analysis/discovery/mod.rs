@@ -212,6 +212,7 @@ pub(crate) fn dedupe_reflection_params(params: &mut Vec<Param>, target_url: &url
             }
             if base.form_action_url.is_none() && other.form_action_url.is_some() {
                 base.form_action_url = other.form_action_url.clone();
+                base.form_fields = other.form_fields.clone();
             }
             if base.form_origin_url.is_none() && other.form_origin_url.is_some() {
                 base.form_origin_url = other.form_origin_url.clone();
@@ -260,6 +261,7 @@ mod path;
 mod query;
 
 use cookie::*;
+pub(crate) use form::control_value;
 use form::*;
 use fragment::*;
 use header::*;

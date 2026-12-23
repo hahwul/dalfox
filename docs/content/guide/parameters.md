@@ -230,6 +230,12 @@ Every discovery and mining probe sends a sandwich marker (`OPEN + INNER + CLOSE`
 
 In each case discovery records the parameter and the scan goes on. A single-token check would only catch the first row and miss endpoints that strip a prefix or suffix. The marker tokens are generated randomly each time Dalfox starts (`dlx`/`dlxmid`/`xld` plus 8 hex characters), so an accidental match in a page is very unlikely.
 
+### Forms on the page
+
+A handler often looks at the other fields first: its submit button, a hidden `action` field, a required e-mail address. Dalfox sends each field of a form together with the rest of the form, as a browser would, during discovery and with every payload: hidden values, the selected option, the text of a `<textarea>`, and the first submit button only. An empty field that is marked `required` gets a sample value. If nothing comes back and at least two fields are empty, Dalfox tries once more with all of them filled in, except in a form with a password field. Under `--sxss` it always fills them in.
+
+This submits the forms it finds. Use `--skip-discovery` or `--exclude-url` where that must not happen.
+
 ### Values the server checks
 
 Some pages reflect a value only if it looks right: it has to start with a number, begin with `http`, or be an e-mail address. A marker alone fails that check. When the page shows the value of a query or form-body parameter but no probe came back, Dalfox sends the marker again with the original value on both sides, then keeps only the side the check needs. Payloads for that parameter carry the same value:
@@ -240,7 +246,7 @@ Some pages reflect a value only if it looks right: it has to start with a number
 | `?next=https://example.com/` | `https://example.com/<payload>` |
 | `?mail=me@example.com` | `"<payload>"@example.com` |
 
-So scan a URL with a real value in it. An empty parameter gets a sample value only when its name says what belongs there (`mail`, `url`, `link`). A value the server refuses or cuts because of its length is found with a shorter marker, and the shortest payloads go first. The check costs two or three requests for each such parameter, and `--skip-discovery` turns it off.
+So scan a URL with a real value in it. An empty parameter gets a sample value only when its name says what belongs there (`mail`, `url`, `link`), or the `type` of its form field does. A value the server refuses or cuts because of its length is found with a shorter marker, and the shortest payloads go first. The check costs two or three requests for each such parameter, and `--skip-discovery` turns it off.
 
 ### Values shown more than once
 

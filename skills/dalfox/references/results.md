@@ -162,7 +162,7 @@ on reflection / DOM-verification findings; absent means no verdict, not
 
 - `inHTML` — reflected finding from the payload scan (any reflection context)
 - `sxss-inHTML` — same, under `--sxss` (stored)
-- suffixes on either: `-CSTI` (`{{…}}` template payload), `-VHtml` / `-DataBind` / `-NgBindHtml` / `-DangerouslySetInnerHTML` / `-FrameworkSink` (framework innerHTML sink)
+- suffixes on either: `-CSTI` (`{{…}}` template payload), `-VHtml` / `-XHtml` / `-DataBind` / `-NgBindHtml` / `-DangerouslySetInnerHTML` / `-FrameworkSink` (framework innerHTML sink)
 - `inHTML-HPP` — `--hpp` duplicated-parameter finding
 - `DOM-XSS` — AST source→sink finding
 - `blind-oob-<location>-<protocol>` — `--blind-oob` callback (e.g. `blind-oob-Query-http`)
