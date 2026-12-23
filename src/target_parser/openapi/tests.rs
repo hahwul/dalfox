@@ -740,3 +740,39 @@ fn cookie_params_are_charged_to_the_import_budget() {
         t.url.as_str().len() + "sess".len() + "0123456789".len()
     );
 }
+
+#[test]
+fn shared_path_item_cannot_multiply_schema_sampling() {
+    let schema = serde_json::json!({"allOf": vec![serde_json::json!({}); 990]});
+    let spec = |location: &str, paths: usize| {
+        let params: Vec<Value> = (0..1000)
+            .map(|i| {
+                serde_json::json!({"name": format!("p{i}"), "in": location,
+                "schema": {"$ref": "#/components/s"}})
+            })
+            .collect();
+        let paths: serde_json::Map<String, Value> = (0..paths)
+            .map(|i| (format!("/a{i}"), serde_json::json!({"$ref": "#/x-item"})))
+            .collect();
+        serde_json::json!({
+            "openapi": "3.0.0", "servers": [{"url": "https://h"}],
+            "components": {"s": schema}, "x-item": {"get": {}, "parameters": params},
+            "paths": paths,
+        })
+        .to_string()
+    };
+    // A location that is never sent is not sampled at all.
+    assert_eq!(parse(&spec("x", 300)).targets.len(), 300);
+    // One that is stops at the document-wide budget.
+    let out = parse(&spec("query", 100));
+    assert!(
+        (10..40).contains(&out.targets.len()),
+        "{}",
+        out.targets.len()
+    );
+    assert!(
+        out.skipped[0].contains("import size cap"),
+        "{:?}",
+        out.skipped
+    );
+}

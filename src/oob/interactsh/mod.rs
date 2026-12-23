@@ -7,7 +7,7 @@ mod wire;
 
 use std::time::Duration;
 
-use rand::Rng;
+use rand::RngExt;
 use reqwest::Client;
 
 use crate::oob::{OobConfig, OobInteraction};
@@ -87,7 +87,7 @@ pub async fn register_first(
         let client = match InteractshClient::new(server, config, keys.clone()) {
             Ok(c) => c,
             Err(e) => {
-                last_err = Some(format!("init {server}: {e}").into());
+                last_err = Some(format!("init {}: {e}", server_label(server)).into());
                 continue;
             }
         };
@@ -100,7 +100,7 @@ pub async fn register_first(
         };
         match registered {
             Ok(()) => return Ok(client),
-            Err(e) => last_err = Some(format!("register {server}: {e}").into()),
+            Err(e) => last_err = Some(format!("register {}: {e}", server_label(server)).into()),
         }
     }
     Err(last_err.unwrap_or_else(|| "no OOB servers configured".into()))
@@ -434,11 +434,19 @@ fn split_server(server: &str) -> (String, String) {
     (format!("{scheme}://{host}"), host)
 }
 
+/// How an error names `server`: by origin, not as given. The option also accepts
+/// userinfo and a path, and the text reaches logs and a job's `warnings`. One
+/// that does not parse has no origin, and no part of it is known to be safe.
+fn server_label(server: &str) -> String {
+    parse_server_host(server)
+        .map_or_else(|| "(invalid server address)".to_string(), |(base, _)| base)
+}
+
 /// Random lowercase-alphanumeric DNS label component of length `n`.
 fn rand_label(n: usize) -> String {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     (0..n)
-        .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+        .map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char)
         .collect()
 }
 

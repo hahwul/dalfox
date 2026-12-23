@@ -729,3 +729,37 @@ fn raw_multipart_parts_keep_file_name_and_type() {
         ("file".to_string(), "<svg/>".to_string())
     );
 }
+
+/// The client used when the configured one cannot be built must not carry the
+/// operator's headers to wherever the target redirects.
+#[tokio::test]
+async fn fallback_client_does_not_follow_redirects() {
+    use axum::{Router, response::Redirect, routing::any};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    crate::ensure_crypto_provider();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    let app = Router::new()
+        .route("/", any(|| async { Redirect::temporary("/next") }))
+        .route(
+            "/next",
+            any(move || {
+                let seen = seen.clone();
+                async move { seen.fetch_add(1, Ordering::SeqCst).to_string() }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let response = Target::fallback_client(5)
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .expect("server answers");
+    assert_eq!(response.status(), 307);
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}

@@ -307,8 +307,16 @@ pub(crate) fn bound_evidence_body(body: String, payload: &str) -> String {
     if body.len() <= MAX_EVIDENCE_BODY_BYTES {
         return body;
     }
-    let half = MAX_EVIDENCE_BODY_BYTES / 2;
     let center = body.find(payload).unwrap_or(0);
+    bound_evidence_around(body, center)
+}
+
+/// [`bound_evidence_body`] for a payload known to start at byte `center`.
+pub(crate) fn bound_evidence_around(body: String, center: usize) -> String {
+    if body.len() <= MAX_EVIDENCE_BODY_BYTES {
+        return body;
+    }
+    let half = MAX_EVIDENCE_BODY_BYTES / 2;
     let mut start = center.saturating_sub(half);
     while start > 0 && !body.is_char_boundary(start) {
         start -= 1;

@@ -3487,11 +3487,12 @@ fn upload_target_for_urls() -> Target {
 #[test]
 fn uploaded_file_urls_gates() {
     let t = upload_target_for_urls();
+    let args = default_scan_args();
     let file = Param::new("file".to_string(), String::new(), Location::MultipartBody);
     let resp_url = url::Url::parse("http://app.test/upload").unwrap();
     let mut headers = reqwest::header::HeaderMap::new();
     let body = r#"{"url":"\/u\/a.png"} <a href="https://evil.test/a.png">x</a> /u/xa.png /u/a.png.bak <img src='../m/a.png'>"#;
-    let urls: Vec<String> = uploaded_file_urls(&t, &file, &resp_url, &headers, body)
+    let urls: Vec<String> = uploaded_file_urls(&t, &file, &args, &resp_url, &headers, body)
         .iter()
         .map(|u| u.to_string())
         .collect();
@@ -3505,7 +3506,7 @@ fn uploaded_file_urls_gates() {
         String::new(),
         Location::MultipartBody,
     );
-    let urls = uploaded_file_urls(&t, &slot, &resp_url, &headers, body);
+    let urls = uploaded_file_urls(&t, &slot, &args, &resp_url, &headers, body);
     assert_eq!(
         urls.iter().map(|u| u.as_str()).collect::<Vec<_>>(),
         ["http://app.test/files/9"]
@@ -3513,7 +3514,34 @@ fn uploaded_file_urls_gates() {
 
     // Not a file part: nothing.
     let text = Param::new("file".to_string(), String::new(), Location::Body);
-    assert!(uploaded_file_urls(&t, &text, &resp_url, &headers, body).is_empty());
+    assert!(uploaded_file_urls(&t, &text, &args, &resp_url, &headers, body).is_empty());
+}
+
+/// The response names these URLs, so the operator's URL filters still decide
+/// whether they are requested.
+#[test]
+fn uploaded_file_urls_respect_the_url_filters() {
+    let t = upload_target_for_urls();
+    let file = Param::new("file".to_string(), String::new(), Location::MultipartBody);
+    let resp_url = url::Url::parse("http://app.test/upload").unwrap();
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(reqwest::header::LOCATION, "/logout".parse().unwrap());
+    let args = crate::engine_options::EngineOptions {
+        exclude_url: vec!["/logout".to_string()],
+        ..Default::default()
+    };
+    let urls: Vec<String> = uploaded_file_urls(
+        &t,
+        &file,
+        &args,
+        &resp_url,
+        &headers,
+        r#"{"url":"/u/a.png"}"#,
+    )
+    .iter()
+    .map(|u| u.to_string())
+    .collect();
+    assert_eq!(urls, ["http://app.test/u/a.png"]);
 }
 
 #[test]
@@ -3549,12 +3577,13 @@ fn uploaded_file_urls_bounded_on_hostile_body() {
     // A body of run-together matches with no path delimiter must not cost
     // O(n²): the backward scan is windowed and the match count is capped.
     let t = upload_target_for_urls();
+    let args = default_scan_args();
     let file = Param::new("file".to_string(), String::new(), Location::MultipartBody);
     let resp_url = url::Url::parse("http://app.test/upload").unwrap();
     let headers = reqwest::header::HeaderMap::new();
     let body = "xa.png;".repeat(300_000); // ~2.1 MiB, ~300k matches, no `/`
     let start = std::time::Instant::now();
-    let urls = uploaded_file_urls(&t, &file, &resp_url, &headers, &body);
+    let urls = uploaded_file_urls(&t, &file, &args, &resp_url, &headers, &body);
     assert!(urls.is_empty(), "no `/`-terminated segment, so no URL");
     assert!(start.elapsed().as_secs() < 5, "scan must stay bounded");
 }

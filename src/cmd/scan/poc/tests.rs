@@ -321,10 +321,11 @@ fn curl_poc_tokenizes_exactly_despite_hostile_param_names() {
             let sep = if location == "Header" { ": " } else { "=" };
             // `--data-urlencode` encodes only the content; the name part is
             // passed through, so the POC pre-encodes it.
-            let name = if location == "Body" {
-                urlencoding::encode(param).into_owned()
-            } else {
-                param.to_string()
+            let name = match location {
+                "Body" => urlencoding::encode(param).into_owned(),
+                // A line break is written the way curl would send it.
+                "MultipartBody" => one_line_name(param),
+                _ => param.to_string(),
             };
             assert_eq!(
                 argv,
@@ -357,7 +358,7 @@ fn httpie_poc_tokenizes_exactly_despite_hostile_param_names() {
                 "http://h:8899/x".to_string(),
                 // httpie's own item grammar needs its separators escaped
                 // inside the field name; the shell still delivers one word.
-                format!("{}={}", httpie_escape_name(param), r.payload),
+                httpie_item(param, '=', &r.payload).expect("expressible"),
             ],
             "param {param:?} rendered as {rendered:?}"
         );
@@ -416,15 +417,82 @@ fn synthesized_query_percent_encodes_the_param_name() {
 }
 
 #[test]
-fn httpie_escape_name_escapes_request_item_separators() {
+fn httpie_item_escapes_what_httpie_would_split_on() {
     // httpie splits each item on the first unescaped separator, so a mined
     // name carrying one has to be escaped or httpie rejects the whole item
     // ("Invalid item") and the POC reproduces nothing.
-    assert_eq!(httpie_escape_name("x=y:z@w;v"), "x\\=y\\:z\\@w\\;v");
-    assert_eq!(httpie_escape_name("a\\b"), "a\\\\b");
-    // Ordinary names are untouched.
-    assert_eq!(httpie_escape_name("q"), "q");
-    assert_eq!(httpie_escape_name("user_id"), "user_id");
+    let item = |name, value| httpie_item(name, '=', value);
+    assert_eq!(item("x=y:z@w;v", "1").as_deref(), Some(r"x\=y\:z\@w\;v=1"));
+    // Ordinary names are untouched, and so is a backslash httpie leaves alone.
+    assert_eq!(item("user_id", "1").as_deref(), Some("user_id=1"));
+    assert_eq!(item(r"a\b", r"c\d").as_deref(), Some(r"a\b=c\d"));
+    assert_eq!(item(r"a\\", "1").as_deref(), Some(r"a\\=1"));
+    // Before a separator httpie would drop it: there is no way to write these.
+    for (name, value) in [
+        (r"a\", "1"),
+        (r"a\=b", "1"),
+        ("a", r"\=1"),
+        ("a", r"x\\\@y"),
+    ] {
+        assert_eq!(item(name, value), None, "{name} {value}");
+    }
+}
+
+#[test]
+fn httpie_poc_hands_over_to_curl_when_httpie_cannot_write_the_name() {
+    // httpie would read the backslash as escaping the separator after it.
+    let r = hostile_result("Body", r"a\");
+    let out = render_httpie_poc(&r, "http://h/u");
+    let (note, command) = out.split_once('\n').expect("a note and a command");
+    assert_eq!(
+        note,
+        "# httpie cannot write this parameter; curl equivalent:"
+    );
+    assert_eq!(command, render_curl_poc(&r, "http://h/u"));
+}
+
+#[test]
+fn httpie_poc_never_takes_a_field_name_for_an_option() {
+    // `<input name="-o/some/path">`: httpie would save the response there.
+    for location in ["Header", "Body", "MultipartBody", "JsonBody"] {
+        let mut r = hostile_result(location, "-o/tmp/x");
+        r.request = None;
+        let out = render_httpie_poc(&r, "http://h/u");
+        assert!(
+            out.contains("'http://h/u' -- '-o/tmp/x"),
+            "{location}: {out}"
+        );
+    }
+    let r = hostile_result("Body", "q");
+    assert!(!render_httpie_poc(&r, "http://h/u").contains(" -- "));
+}
+
+#[test]
+fn curl_poc_turns_url_globbing_off_only_when_the_url_would_glob() {
+    for location in ["Query", "Header", "Body", "MultipartBody", "JsonBody"] {
+        let r = hostile_result(location, "q");
+        let globbed = render_curl_poc(&r, "http://h/up?x={aa,bb}&n=[1-3]");
+        assert!(globbed.contains("curl -g -X "), "{location}: {globbed}");
+        assert!(!render_curl_poc(&r, "http://h/up").contains(" -g "));
+    }
+}
+
+#[test]
+fn multipart_poc_replays_text_parts_curl_would_read_differently() {
+    // `--form-string a=b=v` is field `a`, and curl doubles a backslash.
+    for name in ["a=b", r"a\b"] {
+        let mut r = wire_finding("MultipartBody", "http://h/u", name, "<svg>");
+        let (body, content_type) =
+            crate::scanning::url_inject::multipart_poc_body(None, name, "<svg>");
+        r.request = Some(format!(
+            "POST /u HTTP/1.1\r\nContent-Type: {content_type}\r\n\r\n{body}"
+        ));
+        let out = generate_poc(&r, "curl");
+        assert!(out.contains("--data-binary @-"), "{name}: {out}");
+        assert!(!out.contains("--form-string"), "{name}: {out}");
+    }
+    let r = wire_finding("MultipartBody", "http://h/u", "ab", "<svg>");
+    assert!(generate_poc(&r, "curl").contains("--form-string 'ab=<svg>'"));
 }
 
 // Terminal control bytes — findings quote target-controlled bytes
@@ -605,7 +673,10 @@ fn curl_body_poc_urlencodes_the_field_value() {
         out.contains("--data-urlencode 'a%20b=&#x3c;x+y%41'"),
         "got: {out}"
     );
-    assert!(!out.contains("--data '"), "got: {out}");
+    assert!(
+        !out.contains("--data '") && !out.contains("--data-raw"),
+        "got: {out}"
+    );
 }
 
 #[test]
@@ -626,7 +697,7 @@ fn body_pocs_replay_the_recorded_body_with_sibling_fields() {
         ));
         let curl = generate_poc(&r, "curl");
         assert!(
-            curl.contains(&format!("--data '{body}'")),
+            curl.contains(&format!("--data-raw '{body}'")),
             "curl {location}: {curl}"
         );
         assert!(curl.contains(&format!("Content-Type: {ct}")), "{curl}");
@@ -733,4 +804,91 @@ fn multipart_upload_poc_replays_a_quoted_filename_byte_for_byte() {
         "{out}"
     );
     assert!(!out.contains(" -F "), "{out}");
+}
+
+#[test]
+fn multipart_upload_poc_never_names_a_local_file() {
+    // curl parses `-F` itself, so shell quoting cannot stop a field name or a
+    // part type from adding `@file` syntax that uploads the operator's file.
+    for part in [
+        "name=\"a=@/etc/passwd;x\"; filename=\"f\"\r\nContent-Type: image/png",
+        "name=\"a\"; filename=\"f\"\r\nContent-Type: image/png,/etc/passwd",
+    ] {
+        let mut r = Result::builder(FindingType::Verified)
+            .method("POST")
+            .param("a")
+            .payload("<svg onload=alert(1)>")
+            .build();
+        r.location = "MultipartBody".to_string();
+        r.request = Some(format!(
+            "POST /u HTTP/1.1\r\nHost: h\r\nContent-Type: multipart/form-data; boundary=B\r\n\r\n\
+             --B\r\nContent-Disposition: form-data; {part}\r\n\r\nPNG\r\n--B--\r\n"
+        ));
+        for out in [
+            render_curl_poc(&r, "http://h/u"),
+            render_httpie_poc(&r, "http://h/u"),
+        ] {
+            assert!(!out.contains(" -F "), "{out}");
+            assert!(out.contains("| curl -X 'POST'"), "{out}");
+            assert!(out.contains("--data-binary @- 'http://h/u'"), "{out}");
+        }
+    }
+}
+
+#[test]
+fn recorded_body_poc_does_not_read_a_file_for_a_leading_at_sign() {
+    let mut r = Result::builder(FindingType::Verified)
+        .method("POST")
+        .param("a")
+        .payload("x")
+        .build();
+    r.location = "Body".to_string();
+    r.request = Some(
+        "POST /u HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n@/etc/passwd"
+            .to_string(),
+    );
+    let out = render_curl_poc(&r, "http://h/u");
+    assert!(out.contains("--data-raw '@/etc/passwd'"), "{out}");
+}
+
+#[test]
+fn httpie_poc_escapes_a_value_that_would_read_a_file() {
+    for (location, cookie, item) in [
+        ("Header", false, r"'q:'\\'@/etc/passwd'"),
+        ("Body", false, r"'q='\\'@/etc/passwd'"),
+        ("MultipartBody", false, r"'q='\\'@/etc/passwd'"),
+        ("JsonBody", false, r"'q='\\'@/etc/passwd'"),
+        ("Header", true, "'Cookie:q=@/etc/passwd'"),
+    ] {
+        let mut r = Result::builder(FindingType::Verified)
+            .method("POST")
+            .param("q")
+            .payload("@/etc/passwd")
+            .build();
+        r.location = location.to_string();
+        r.cookie_param = cookie;
+        let out = render_httpie_poc(&r, "http://h/u");
+        assert!(out.contains(item), "{location}: {out}");
+    }
+    let mut r = Result::builder(FindingType::Verified)
+        .method("GET")
+        .param("@/etc/passwd")
+        .payload("v")
+        .build();
+    r.location = "Header".to_string();
+    r.cookie_param = true;
+    let out = render_httpie_poc(&r, "http://h/u");
+    assert!(out.contains(r"'Cookie:'\\'@/etc/passwd=v'"), "{out}");
+}
+
+#[test]
+fn multipart_poc_stays_on_one_line_for_a_field_name_with_line_breaks() {
+    // A saved PoC list is often run line by line. A raw line break in the name
+    // would leave the page's own text at the start of the next line.
+    let r = wire_finding("MultipartBody", "http://h/u", "a\r\nid;\n", "<svg>");
+    for poc_type in ["curl", "httpie"] {
+        let out = generate_poc(&r, poc_type);
+        assert_eq!(out.trim_end().lines().count(), 1, "{poc_type}: {out}");
+        assert!(out.contains("a%0D%0Aid"), "{poc_type}: {out}");
+    }
 }

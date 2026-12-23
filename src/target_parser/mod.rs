@@ -368,7 +368,7 @@ impl Target {
         self.method.parse().unwrap_or(reqwest::Method::GET)
     }
 
-    /// Build a reqwest Client, falling back to a default Client on error.
+    /// Build a reqwest Client, falling back to a minimal Client on error.
     /// Logs a warning in debug mode if the build fails.
     ///
     /// Returns a clone of a cached Client when one already exists for the
@@ -377,8 +377,8 @@ impl Target {
     /// checks, blind callbacks, etc.) now share a pooled connection set.
     pub(crate) fn build_client_or_default(&self) -> Client {
         self.build_client().unwrap_or_else(|e| {
-            // The default client carries no proxy, no `insecure` posture, and
-            // no timeout. Dropping the proxy silently is the one fallback that
+            // The fallback client carries no proxy and no `insecure` posture.
+            // Dropping the proxy silently is the one fallback that
             // is a scope hazard rather than a mild degradation — the operator
             // asked for their traffic to go through a proxy and it would go
             // DIRECT — so warn unconditionally in that case (not just under
@@ -391,8 +391,19 @@ impl Target {
             } else if crate::DEBUG.load(std::sync::atomic::Ordering::Relaxed) {
                 crate::ceprintln!("[warn] failed to build client: {}, using default", e);
             }
-            Client::new()
+            Self::fallback_client(self.timeout)
         })
+    }
+
+    /// Never a bare `Client::new()`: that one follows redirects to any host with
+    /// the operator's headers and reads `HTTP_PROXY`.
+    fn fallback_client(timeout: u64) -> Client {
+        Client::builder()
+            .timeout(Duration::from_secs(timeout))
+            .no_proxy()
+            .redirect(Policy::none())
+            .build()
+            .unwrap_or_default()
     }
 
     pub(crate) fn build_client(&self) -> Result<Client, Box<dyn std::error::Error>> {

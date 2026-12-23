@@ -227,7 +227,7 @@ These keys control session-loss detection during a scan. See [Session monitoring
 | `rate_limit` | int | `0` | Global request rate cap (req/sec) shared across all workers/targets; `0` = unlimited, max `100000` |
 | `retries` | int | `0` | Retry 5xx / transient transport errors this many times (`0` = off, max `100`; 429 always retried) |
 | `retry_delay` | int | `1000` | Base backoff (ms) between `retries` attempts (exponential; max `60000`) |
-| `proxy` | string |  | Proxy URL (`http`, `https`, `socks4`, `socks4a`, `socks5` or `socks5h` scheme); also used for remote payload/wordlist fetches |
+| `proxy` | string |  | Proxy URL (`http`, `https`, `socks4`, `socks4a`, `socks5` or `socks5h` scheme; `socks5h` and `socks4a` also resolve host names through the proxy); also used for remote payload/wordlist fetches |
 | `insecure` | bool | `true` | Skip TLS certificate verification; set `false` to enforce validation. Covers the scan target and an OAST server named with `--blind-oob=`; the public interactsh mesh is always verified |
 | `follow_redirects` | bool | `false` | Follow 3xx responses |
 | `ignore_return` | array | `[]` | HTTP status codes to ignore, as integers (`[302, 403]`) |

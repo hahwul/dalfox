@@ -690,7 +690,7 @@ pub struct ScanArgs {
     pub retry_delay: u64,
 
     #[clap(help_heading = "NETWORK")]
-    /// Proxy URL (e.g. http://localhost:8080, socks5://localhost:9050)
+    /// Proxy URL (e.g. http://localhost:8080, socks5h://localhost:9050)
     #[arg(long)]
     pub proxy: Option<String>,
 

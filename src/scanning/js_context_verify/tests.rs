@@ -779,6 +779,28 @@ fn script_blocks_match_the_regex_form() {
     }
 }
 
+/// CPU time this thread has used. Wall-clock time also counts the tests running
+/// beside this one, which made a coverage run on a small CI machine ten times
+/// slower than the work itself.
+#[cfg(unix)]
+fn thread_time() -> std::time::Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable timespec for the whole call.
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    assert_eq!(status, 0, "{}", std::io::Error::last_os_error());
+    std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
+/// Without a thread clock, the time since the first call.
+#[cfg(not(unix))]
+fn thread_time() -> std::time::Duration {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
+}
+
 /// A page inlining a multi-MiB bundle (or SSR hydration data) paid a
 /// capturing lazy-regex pass over the whole script on every payload response —
 /// ~30 ms each on a 3.5 MiB page in release, tens of seconds per scan.
@@ -787,11 +809,11 @@ fn large_inline_script_scan_stays_cheap() {
     let bundle = "var a=function(b){return b+1};".repeat(140_000); // ~4 MiB
     let html =
         format!("<html><head><script>{bundle}</script></head><body><p>alert(1)</p></body></html>");
-    let start = std::time::Instant::now();
+    let start = thread_time();
     for _ in 0..10 {
         assert!(!has_inline_script_context_evidence("alert(1)", &html));
     }
-    let elapsed = start.elapsed();
+    let elapsed = thread_time() - start;
     assert!(
         elapsed < std::time::Duration::from_secs(3),
         "took {elapsed:?}"
@@ -1184,4 +1206,46 @@ fn a_cdata_section_is_unwrapped_in_an_svg_script_only() {
             "{html}"
         );
     }
+}
+
+/// The search for an open `<svg` does not start over for every script.
+#[test]
+fn many_cdata_scripts_are_read_in_linear_time() {
+    let html = "<script><![CDATA[a]]></script>".repeat(100_000);
+    let start = std::time::Instant::now();
+    assert_eq!(script_blocks(&html).count(), 100_000);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    let html = "<svg><script><![CDATA[a]]></script><script><![CDATA[b]]></script></svg>\
+                <script><![CDATA[c]]></script>";
+    let bodies: Vec<_> = script_blocks(html).map(|(_, body)| body).collect();
+    assert_eq!(bodies, ["a", "b", "<![CDATA[c]]>"]);
+}
+
+#[test]
+fn unterminated_script_tags_open_no_block() {
+    // Everything after the first one is inside it.
+    assert_eq!(script_blocks(&"<script ".repeat(50_000)).count(), 0);
+    let html = "<script>a</script><script x=\"> <script>b</script>\" ";
+    let blocks: Vec<_> = script_blocks(html).map(|(_, body)| body).collect();
+    assert_eq!(blocks, ["a"]);
+}
+
+#[test]
+fn long_literal_concatenation_stops_rereading_its_prefix() {
+    // Within the budget each literal is still read as code…
+    let sink = |literals: usize| {
+        format!(
+            "<script>eval({}\"alert(1)\")</script>",
+            "\"a;\"+".repeat(literals)
+        )
+    };
+    assert!(has_js_context_evidence("alert(1)", &sink(20)));
+    // …and past it the literal is taken for a plain string.
+    let start = std::time::Instant::now();
+    assert!(!has_js_context_evidence("alert(1)", &sink(40_000)));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "took {:?}",
+        start.elapsed()
+    );
 }

@@ -271,6 +271,7 @@ responses, and `proxy` routes every request through an HTTP or SOCKS proxy
 `include_request` and `include_response` (both default `false`) attach the raw
 HTTP request text and the raw response body to each finding for forensic
 analysis. Opt in only when you need the evidence, because responses can be large.
+Each body is cut to 64 KiB around the payload.
 
 The five WAF fields mirror the CLI's WAF flags. `waf_bypass` picks the handling
 mode: `"auto"` (detect, then bypass once something is blocked; the default) or `"off"` (detect and

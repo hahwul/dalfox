@@ -20,6 +20,17 @@ pub(crate) const MAX_XML_NESTING_DEPTH: usize = 512;
 /// 262 MB (~700 MB RSS, ~10 s). Real XHTML/SVG declares few, short entities.
 pub(crate) const MAX_XML_ENTITY_EXPANSION_BYTES: usize = 8 * 1024 * 1024;
 
+/// The same bound when an entity holds markup. The scan below reads tags as
+/// they are written, so it cannot count nesting, attributes or namespaces that
+/// only appear once an entity is expanded; this keeps all of that small.
+const MAX_XML_ENTITY_MARKUP_BYTES: usize = 64 * 1024;
+
+/// Work roxmltree may do on names, in comparisons; see [`NameCost`].
+const MAX_XML_NAME_STEPS: usize = 400_000_000;
+
+/// Nodes in one parsed XML document, as for HTML.
+const MAX_XML_NODES: u32 = 3_000_000;
+
 pub(crate) enum XmlDocument<'a> {
     Parsed(roxmltree::Document<'a>),
     Recovered(RecoveredXml<'a>),
@@ -115,17 +126,26 @@ impl RecoveredSourceIndex {
 /// entities remain unresolved because no resolver is installed. Any parser
 /// error (including unknown entities) is returned as a recovery HTML tree.
 pub(crate) fn parse_xml_document(xml: &str) -> XmlDocument<'_> {
-    if let Some(cut) = nesting_overflow_offset(xml, MAX_XML_NESTING_DEPTH) {
+    let mut names = NameCost::default();
+    if let Some(cut) = nesting_overflow_offset(xml, MAX_XML_NESTING_DEPTH, &mut names) {
         crate::dbg_log!(
             "XML nesting exceeds {} levels; using bounded recovery parsing",
             MAX_XML_NESTING_DEPTH
         );
         return XmlDocument::Recovered(recover_xml(&xml[..cut], true, true));
     }
-    if entity_expansion_exceeds(xml, MAX_XML_ENTITY_EXPANSION_BYTES) {
+    let entities = internal_general_entities(xml);
+    let entity_markup = entities.values().any(|value| value.contains('<'));
+    let max_expansion = if entity_markup {
+        MAX_XML_ENTITY_MARKUP_BYTES
+    } else {
+        MAX_XML_ENTITY_EXPANSION_BYTES
+    };
+    if names.exceeds_budget(entity_markup)
+        || entity_expansion_exceeds(xml, &entities, max_expansion)
+    {
         crate::dbg_log!(
-            "XML entity expansion may exceed {} bytes; using bounded recovery parsing",
-            MAX_XML_ENTITY_EXPANSION_BYTES
+            "XML names or entities may cost too much to expand; using bounded recovery parsing"
         );
         // Same view as an unknown entity: the browser-visible markup is
         // still recovered over the complete body, just without expansion.
@@ -134,6 +154,7 @@ pub(crate) fn parse_xml_document(xml: &str) -> XmlDocument<'_> {
 
     let options = roxmltree::ParsingOptions {
         allow_dtd: true,
+        nodes_limit: MAX_XML_NODES,
         ..roxmltree::ParsingOptions::default()
     };
     match roxmltree::Document::parse_with_options(xml, options) {
@@ -147,7 +168,11 @@ pub(crate) fn parse_xml_document(xml: &str) -> XmlDocument<'_> {
             // complete body instead of dropping the suffix at the error.
             let recover_complete_body = matches!(
                 error,
-                roxmltree::Error::UnknownEntityReference(_, _) | roxmltree::Error::DtdDetected
+                roxmltree::Error::UnknownEntityReference(_, _)
+                    | roxmltree::Error::DtdDetected
+                    | roxmltree::Error::NodesLimitReached
+                    | roxmltree::Error::AttributesLimitReached
+                    | roxmltree::Error::NamespacesLimitReached
             );
             let recovery_source = if recover_complete_body {
                 xml
@@ -213,15 +238,14 @@ fn recover_xml(
 /// produce more than `budget` bytes. An over-estimate: every `&` in the
 /// document is charged the largest entity expansion, so a document that
 /// passes cannot make roxmltree build more than `budget` bytes of entity text.
-fn entity_expansion_exceeds(xml: &str, budget: usize) -> bool {
-    let entities = internal_general_entities(xml);
+fn entity_expansion_exceeds(xml: &str, entities: &HashMap<&str, &str>, budget: usize) -> bool {
     if entities.is_empty() {
         return false;
     }
     let mut memo = HashMap::new();
     let largest = entities
         .keys()
-        .map(|name| expanded_entity_len(name, &entities, &mut memo, 0))
+        .map(|name| expanded_entity_len(name, entities, &mut memo, 0))
         .max()
         .unwrap_or(0);
     let references = xml.bytes().filter(|&b| b == b'&').count();
@@ -553,11 +577,83 @@ fn first_xml_element_name(xml: &str) -> Option<&str> {
     None
 }
 
+/// What roxmltree's name handling will cost, counted from the tags before it
+/// runs. An element with an `xmlns` of its own copies every binding it
+/// inherits: 24 000 prefixes on the root and as many children took 1.1 GB from
+/// 733 KB. Each attribute is compared with the earlier ones of its tag, and
+/// each prefix is looked up among the bindings in scope.
+#[derive(Default)]
+struct NameCost {
+    steps: usize,
+    /// Bindings in scope inside each open element.
+    in_scope: Vec<usize>,
+    widest_scope: usize,
+}
+
+impl NameCost {
+    /// Steps charged for copying one binding. Copies cost memory, not only
+    /// time: the budget leaves room for about 50 MB of them.
+    const COPY: usize = 16;
+
+    /// `tag` is the start tag after its name.
+    fn open(&mut self, tag: &[u8], self_closing: bool) {
+        let (mut attributes, mut declarations) = (0usize, 0usize);
+        let mut quote = None;
+        for (i, &byte) in tag.iter().enumerate() {
+            match quote {
+                Some(q) if byte == q => quote = None,
+                Some(_) => {}
+                None if matches!(byte, b'\'' | b'"') => {
+                    quote = Some(byte);
+                    attributes += 1;
+                }
+                None if byte.is_ascii_whitespace() && tag[i + 1..].starts_with(b"xmlns") => {
+                    declarations += 1;
+                }
+                None => {}
+            }
+        }
+        let inherited = self.in_scope.last().copied().unwrap_or(0);
+        let scope = inherited + declarations;
+        self.steps = self
+            .steps
+            .saturating_add(attributes.saturating_mul(attributes) / 2)
+            .saturating_add(scope.saturating_mul(1 + attributes));
+        if declarations > 0 {
+            self.steps = self
+                .steps
+                .saturating_add(scope.saturating_mul(Self::COPY))
+                .saturating_add(inherited.saturating_mul(declarations));
+        }
+        self.widest_scope = self.widest_scope.max(scope);
+        if !self_closing {
+            self.in_scope.push(scope);
+        }
+    }
+
+    fn close(&mut self) {
+        self.in_scope.pop();
+    }
+
+    /// With `entity_markup`, the elements that expanding entities can add are
+    /// charged too: each takes at least nine bytes to declare a namespace.
+    fn exceeds_budget(&self, entity_markup: bool) -> bool {
+        let expanded = if entity_markup {
+            (MAX_XML_ENTITY_MARKUP_BYTES / 9)
+                .saturating_mul(self.widest_scope)
+                .saturating_mul(Self::COPY)
+        } else {
+            0
+        };
+        self.steps.saturating_add(expanded) > MAX_XML_NAME_STEPS
+    }
+}
+
 /// Byte offset of the first open tag that would exceed `limit`, or `None` if
-/// nesting stays within the bound. This is intentionally lexical and linear:
+/// nesting stays within the bound. Adds what the tags cost to `names`. This is intentionally lexical and linear:
 /// mismatched tags may make it overestimate depth, which only selects the safe
 /// recovery path; it must never underestimate valid nested XML.
-fn nesting_overflow_offset(xml: &str, limit: usize) -> Option<usize> {
+fn nesting_overflow_offset(xml: &str, limit: usize, names: &mut NameCost) -> Option<usize> {
     let bytes = xml.as_bytes();
     let mut i = 0usize;
     let mut depth = 0usize;
@@ -580,6 +676,7 @@ fn nesting_overflow_offset(xml: &str, limit: usize) -> Option<usize> {
             b'/' => {
                 i = skip_tag(bytes, i + 2);
                 depth = depth.saturating_sub(1);
+                names.close();
             }
             b if is_name_start(b) => {
                 let mut name_end = i + 1;
@@ -591,6 +688,7 @@ fn nesting_overflow_offset(xml: &str, limit: usize) -> Option<usize> {
                     .iter()
                     .rposition(|byte| !byte.is_ascii_whitespace() && *byte != b'>')
                     .is_some_and(|relative| bytes[i + relative] == b'/');
+                names.open(&bytes[name_end..end], self_closing);
                 i = end;
                 if !self_closing {
                     depth += 1;
@@ -669,8 +767,9 @@ mod tests {
             "<!-- <comment> --><?pi <fake>?>",
             "<root attr=\"<fake>\"><![CDATA[<cdata>]]><a/></root>"
         );
-        assert_eq!(nesting_overflow_offset(xml, 2), None);
-        assert!(nesting_overflow_offset("<a><b><c/></b></a>", 1).is_some());
+        let names = &mut NameCost::default();
+        assert_eq!(nesting_overflow_offset(xml, 2, names), None);
+        assert!(nesting_overflow_offset("<a><b><c/></b></a>", 1, names).is_some());
     }
 
     #[test]
@@ -729,6 +828,61 @@ mod tests {
         );
         // The content-type gate reaches the same parser.
         let _ = crate::utils::http::response_has_markup_document("application/xml", &xml);
+    }
+
+    #[test]
+    fn costly_names_take_the_recovery_path() {
+        let recovers = |xml: &str| matches!(parse_xml_document(xml), XmlDocument::Recovered(_));
+        let prefixes =
+            |n: usize| -> String { (0..n).map(|i| format!(" xmlns:a{i}='u'")).collect() };
+        // Each child copies every binding of its parent.
+        let copies = |n: usize| format!("<r{}>{}</r>", prefixes(n), "<b xmlns='x'/>".repeat(n));
+        assert!(recovers(&copies(12_000)));
+        assert!(!recovers(&copies(200)));
+        // The children can also come from an entity, where the scan of the tags
+        // does not see them.
+        let entity = format!(
+            "<!DOCTYPE r [<!ENTITY e \"{}\">]><r{}>&e;</r>",
+            "<b xmlns='x'/>".repeat(4_000),
+            prefixes(12_000)
+        );
+        assert!(recovers(&entity));
+        let attributes = |n: usize| -> String {
+            let list: String = (0..n).map(|i| format!(" a{i}=''")).collect();
+            format!("<r{list}/>")
+        };
+        assert!(recovers(&attributes(40_000)));
+        assert!(!recovers(&attributes(2_000)));
+    }
+
+    #[test]
+    fn markup_in_entities_is_parsed_only_while_it_stays_small() {
+        let xml = |depth: usize| {
+            format!(
+                "<!DOCTYPE svg [<!ENTITY a \"{}x{}\">]><svg>&a;</svg>",
+                "<g>".repeat(depth),
+                "</g>".repeat(depth)
+            )
+        };
+        assert!(matches!(
+            parse_xml_document(&xml(10)),
+            XmlDocument::Parsed(_)
+        ));
+        assert!(matches!(
+            parse_xml_document(&xml(10_000)),
+            XmlDocument::Recovered(_)
+        ));
+    }
+
+    #[test]
+    fn ordinary_namespace_use_stays_on_the_strict_parser() {
+        // SOAP serializers repeat `xmlns` on every element.
+        let rows = "<row xmlns=\"urn:x\" xmlns:i=\"urn:i\" i:nil=\"true\"><id>1</id></row>";
+        let xml = format!(
+            "<s:Envelope xmlns:s=\"urn:s\" xmlns:a=\"urn:a\"><s:Body>{}</s:Body></s:Envelope>",
+            rows.repeat(50_000)
+        );
+        assert!(matches!(parse_xml_document(&xml), XmlDocument::Parsed(_)));
     }
 
     #[test]

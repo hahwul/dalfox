@@ -329,6 +329,9 @@ pub(crate) async fn get_scan_handler(
     if let Some(refused) = r.authorize("/scan").await {
         return refused;
     }
+    if let Err(denied) = check_scan_navigation(&state, &headers) {
+        return r.deny(&denied, "/scan");
+    }
 
     // Trim once and use the trimmed value throughout, so whitespace variants
     // of the same URL validate, hash to the same scan_id, and store the same

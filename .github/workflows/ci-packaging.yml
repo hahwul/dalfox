@@ -47,6 +47,9 @@ on:
   workflow_dispatch:
 # A new push to a PR cancels the run of the previous one. Every other run
 # (push to main, schedule, manual) gets a group of its own and always finishes.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-packaging-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
@@ -69,7 +72,7 @@ jobs:
     steps:
       - name: Install toolchain
         run: pacman -Syu --noconfirm --needed base-devel rust git lld
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build like the AUR PKGBUILD
         run: |
           cargo fetch --locked
@@ -84,9 +87,10 @@ jobs:
     # static build is a cheap canary that the dependency graph stays
     # pure-Rust / musl-friendly.
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: x86_64-unknown-linux-musl
       - name: Install musl tools
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -103,9 +107,9 @@ jobs:
     # entries in snapcraft.yaml build only on a matching host, so they are
     # covered separately via `snapcraft remote-build` at release time.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build snap
-        uses: snapcore/action-build@v1
+        uses: snapcore/action-build@3bdaa03e1ba6bf59a65f84a751d943d549a54e79 # v1.3.0
 
   nix:
     name: Nix flake build
@@ -121,8 +125,8 @@ jobs:
     # `just nix build` — keep the three in sync when you change one.
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes

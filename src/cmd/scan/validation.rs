@@ -225,7 +225,7 @@ pub(crate) fn check_routable_proxy(value: &str, name: &str) -> Result<(), String
 
 fn proxy_shape_hint(name: &str) -> String {
     format!(
-        "{name} is not a usable proxy URL (expected e.g. http://127.0.0.1:8080 or socks5://127.0.0.1:9050)"
+        "{name} is not a usable proxy URL (expected e.g. http://127.0.0.1:8080 or socks5h://127.0.0.1:9050)"
     )
 }
 

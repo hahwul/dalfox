@@ -21,6 +21,7 @@
 
 use crate::parameter_analysis::Param;
 use crate::target_parser::Target;
+use crate::utils::html::own_text;
 use crate::utils::search::find_str;
 use reqwest::Client;
 use tokio::time::{Duration, sleep};
@@ -138,7 +139,7 @@ fn has_marker_evidence_in_doc(payload: &str, document: &scraper::Html) -> bool {
     if carries_all {
         return marked
             .iter()
-            .any(|node| code.runs_on(&Element::html(*node), || node.text().collect()));
+            .any(|node| code.runs_on(&Element::html(*node), || own_text(*node)));
     }
     // `<input class="field" value="HERE">`: the parser keeps the first `class`
     // and drops the payload's, so the handler alone shows it arrived.
@@ -195,9 +196,7 @@ fn has_html_structural_evidence_in_doc(payload: &str, document: &scraper::Html) 
 
     elements_with_code(document).any(|node| {
         let element = Element::html(node);
-        has_payload_structural_sink(&element, payload, &decoded_payload, || {
-            node.text().collect()
-        })
+        has_payload_structural_sink(&element, payload, &decoded_payload, || own_text(node))
     })
 }
 
@@ -559,8 +558,9 @@ fn xml_node_is_marker(node: roxmltree::Node<'_, '_>, flags: &MarkerFlags) -> boo
         || (flags.legacy_id && id_is("dalfox"))
 }
 
+/// The XML counterpart of [`own_text`](crate::utils::html::own_text).
 fn xml_node_text(node: roxmltree::Node<'_, '_>) -> String {
-    node.descendants()
+    node.children()
         .filter(|child| child.is_text())
         .filter_map(|child| child.text())
         .collect()
@@ -1097,6 +1097,7 @@ pub(crate) async fn check_dom_verification_with_evidence(
                 upload_urls = crate::scanning::check_reflection::uploaded_file_urls(
                     target,
                     param,
+                    args,
                     &response_url,
                     &headers,
                     &text,

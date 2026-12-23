@@ -224,7 +224,7 @@ Use `--poc-type curl` (or httpie) when the user wants something they can copy-pa
 
 Never turn them on "just in case" during automated scans. Only enable when the user explicitly needs forensic evidence.
 
-In MCP: `include_request` / `include_response` default to `false` and must be set explicitly.
+In MCP: `include_request` / `include_response` default to `false` and must be set explicitly. A server or MCP scan cuts each request and response body to 64 KiB around the payload.
 
 ## Dry-run warnings (CLI)
 

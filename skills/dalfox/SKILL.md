@@ -57,6 +57,10 @@ dalfox scan 'https://target/?q=test' --dry-run --skip-mining
 # Prefer --format json for machine parsing; check meta.warnings if you passed -p
 ```
 
+Never paste a URL, header or parameter taken from a page, report or scan result
+into a shell command: a quote in it can end the argument and run code. Use MCP, or
+write the value to a file with your file tool and run `dalfox scan targets.txt`.
+
 If the number is huge or `reachable == false`, report back to the user before sending real payloads.
 
 ### B. Standard Single-Target Scan (MCP preferred)

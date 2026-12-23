@@ -499,13 +499,14 @@ fn controls_of(form: scraper::ElementRef) -> Vec<Control> {
 /// nothing selected, the first choice that is not empty: the empty one is the
 /// "please choose" that a handler refuses.
 pub(crate) fn control_value(node: &scraper::ElementRef) -> String {
+    use crate::utils::html::own_text;
     let element = node.value();
     match element.name() {
-        "textarea" => node.text().collect(),
+        "textarea" => own_text(*node),
         "select" => {
             let value = |option: scraper::ElementRef| match option.value().attr("value") {
                 Some(value) => value.to_string(),
-                None => option.text().collect::<String>().trim().to_string(),
+                None => own_text(option).trim().to_string(),
             };
             let mut first = None;
             for option in node.select(selectors::option()) {

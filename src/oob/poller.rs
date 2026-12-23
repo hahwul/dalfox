@@ -21,8 +21,8 @@ const POLL_INTERVAL_SECS: u64 = 5;
 /// The correlation id is embedded in every injected URL, so anyone who can read
 /// a stored payload can mint `<corr-id><any 13 chars>.<server>` hosts at will;
 /// each distinct suffix is otherwise a new Verified/High finding plus a `seen`
-/// entry. Registered nonces are bounded by the payloads we injected and stay
-/// uncapped.
+/// entry. Registered nonces need no cap: [`dedup_key`] allows one finding per
+/// injected payload and known protocol.
 pub(crate) const MAX_UNATTRIBUTED_FINDINGS: usize = 1000;
 
 type Results = Arc<TokioMutex<Vec<ScanResult>>>;
@@ -229,6 +229,10 @@ impl PollerHandle {
 /// address + protocol) — keying it on the empty nonce alone would collapse every
 /// distinct uncorrelated hit of a protocol into a single finding, dropping real
 /// out-of-band evidence.
+///
+/// The protocol of a correlated hit is reduced to the names interactsh uses. It
+/// is a free-form string from the OAST server, which would otherwise mint a new
+/// finding for one nonce with every value it makes up.
 fn dedup_key(nonce: &str, it: &OobInteraction) -> String {
     if nonce.is_empty() {
         format!(
@@ -236,8 +240,27 @@ fn dedup_key(nonce: &str, it: &OobInteraction) -> String {
             it.full_id, it.remote_address, it.protocol
         )
     } else {
-        format!("{}:{}", nonce, it.protocol)
+        format!("{}:{}", nonce, known_protocol(&it.protocol))
     }
+}
+
+fn known_protocol(protocol: &str) -> &'static str {
+    const KNOWN: &[&str] = &[
+        "dns",
+        "http",
+        "https",
+        "smtp",
+        "smtps",
+        "ftp",
+        "ldap",
+        "smb",
+        "responder",
+    ];
+    KNOWN
+        .iter()
+        .find(|k| k.eq_ignore_ascii_case(protocol))
+        .copied()
+        .unwrap_or("other")
 }
 
 /// Poll once and merge any new, correlated callbacks into `results`.
@@ -485,6 +508,20 @@ mod tests {
         let mut dns = it.clone();
         dns.protocol = "dns".to_string();
         assert_ne!(dedup_key("abc123", &it), dedup_key("abc123", &dns));
+    }
+
+    #[test]
+    fn dedup_key_bounds_made_up_protocols_of_one_nonce() {
+        let keys: HashSet<String> = (0..1000)
+            .map(|i| {
+                let it = OobInteraction {
+                    protocol: format!("proto{i}"),
+                    ..Default::default()
+                };
+                dedup_key("abc123", &it)
+            })
+            .collect();
+        assert_eq!(keys.len(), 1);
     }
 
     #[test]

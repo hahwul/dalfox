@@ -61,7 +61,7 @@ Every format except `plain` auto-silences the banner.
 | `--user-agent` | Set a custom `User-Agent` header (e.g. `--user-agent 'Mozilla/5.0'`); unset uses the built-in default |
 | `-p, --param` | Restrict to specific params. Prefer `name:location` (`query`, `body`, `json`, `multipart`, `header`, `cookie`, `graphql`, `xml`; `path` / `fragment` only filter discovered params — they cannot be synthesized). Bare `-p name` still works: if discovery did not seed it, dalfox synthesizes it (infers location from the request, defaults to `query`) so `--skip-discovery -p q` is not a silent no-op |
 | `--include-url` | Regex whitelist (multiple); also gates discovered form actions and external scripts |
-| `--exclude-url` | Regex blacklist (multiple); also gates discovered form actions and external scripts |
+| `--exclude-url` | Regex blacklist (multiple); also gates discovered form actions, external scripts and uploaded-file URLs, but not redirects followed with `-F` |
 | `--ignore-param` | Skip these parameter names entirely |
 | `--out-of-scope` | Domain pattern to exclude (e.g. `*.dev.example.com`). Repeat the flag per pattern — a comma is not a separator. `*` matches any run of characters (`127.0.0.*`, `*.example.*`); a leading `*.` also matches the apex (`*.example.com` covers `example.com`) |
 | `--out-of-scope-file` | File containing one pattern per line. Unreadable path = fatal `FILE_READ_ERROR` (never a warning: continuing would scan the excluded hosts) |
@@ -97,7 +97,7 @@ Mining packs candidate names into bounded canary buckets (~64 names per request)
 | `--retry-delay` | 1000 ms | Base delay for the `--retries` exponential backoff |
 | `--insecure[=bool]` | true | TLS posture. Default skips certificate validation (scanner-friendly); `--insecure=false` enforces validation |
 | `-F, --follow-redirects` | false | |
-| `--proxy` | — | `http(s)://` or `socks4/5(h)://` only; unroutable schemes rejected up front |
+| `--proxy` | — | `http(s)://` or `socks4(a)/5(h)://` only; unroutable schemes rejected up front. `socks5://` resolves host names locally; use `socks5h://` for Tor |
 | `--ignore-return` | (none) | Comma-separated status codes to drop before analysis (e.g. `302,403,404`) |
 | `--workers` | 50 | Concurrent workers |
 | `--max-concurrent-targets` | 50 | For file/pipe input |

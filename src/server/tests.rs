@@ -6268,24 +6268,122 @@ async fn test_non_browser_client_is_unaffected_by_the_gate() {
 }
 
 #[tokio::test]
-async fn test_same_origin_and_direct_navigation_pass_the_gate() {
+async fn test_same_origin_and_extension_requests_pass_the_gate() {
     let state = make_state(None, None, false, false, "callback");
 
-    for site in ["same-origin", "none"] {
+    for headers in [
+        header_map(&[("Sec-Fetch-Site", "same-origin")]),
+        // A browser extension's fetch; no page or redirect can produce it.
+        header_map(&[
+            ("Sec-Fetch-Site", "none"),
+            ("Sec-Fetch-Mode", "cors"),
+            ("User-Agent", BROWSER_UA),
+        ]),
+    ] {
+        let resp = get_scan_handler(State(state.clone()), headers.clone(), Query(scan_query()))
+            .await
+            .into_response();
+        assert_eq!(resp.status(), StatusCode::OK, "{headers:?} must be allowed");
+    }
+}
+
+const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0";
+
+/// `Sec-Fetch-Site: none` survives a redirect, and browsers send no fetch
+/// metadata at all to a plain-http address that is not loopback. Either way a
+/// page the operator opens could start a scan and have the findings POSTed to
+/// it, so `GET /scan` takes no browser navigation.
+#[tokio::test]
+async fn test_browser_navigation_cannot_start_a_scan() {
+    let state = make_state(None, None, false, false, "callback");
+    for headers in [
+        header_map(&[
+            ("Host", "127.0.0.1:6664"),
+            ("Sec-Fetch-Site", "none"),
+            ("Sec-Fetch-Mode", "navigate"),
+        ]),
+        header_map(&[("Sec-Fetch-Site", "none")]),
+        header_map(&[
+            ("Host", "192.168.0.2:6664"),
+            ("Upgrade-Insecure-Requests", "1"),
+        ]),
+        // An `<img>` on the same hosts carries only the browser's User-Agent.
+        header_map(&[("Host", "192.168.0.2:6664"), ("User-Agent", BROWSER_UA)]),
+    ] {
+        let resp = get_scan_handler(State(state.clone()), headers.clone(), Query(scan_query()))
+            .await
+            .into_response();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{headers:?}");
+    }
+    assert!(state.jobs.lock().await.is_empty(), "no scan may be queued");
+
+    // Reading is harmless: no page can see the response.
+    let resp = list_scans_handler(
+        State(state.clone()),
+        header_map(&[("Sec-Fetch-Site", "none"), ("Sec-Fetch-Mode", "navigate")]),
+        Query(Map::new()),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Not browsers, whatever the User-Agent starts with.
+    let powershell = "Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1";
+    for agent in ["curl/8.9.1", powershell] {
         let resp = get_scan_handler(
             State(state.clone()),
-            header_map(&[("Sec-Fetch-Site", site)]),
+            header_map(&[("User-Agent", agent)]),
             Query(scan_query()),
         )
         .await
         .into_response();
+        assert_eq!(resp.status(), StatusCode::OK, "{agent}");
+    }
+}
+
+/// These literals reach a loopback listener, but browsers treat them as
+/// untrustworthy and send no fetch metadata, so a page could use them to hide.
+#[tokio::test]
+async fn test_host_literals_that_alias_loopback_are_refused_unless_bound() {
+    let mut state = make_state(None, None, false, false, "callback");
+    let status = |state: AppState, host: &'static str| async move {
+        health_handler(
+            State(state),
+            header_map(&[("Host", host)]),
+            Query(Map::new()),
+        )
+        .await
+        .into_response()
+        .status()
+    };
+    for host in [
+        "0.0.0.0:6664",
+        "[::]:6664",
+        "[::ffff:127.0.0.1]:6664",
+        "[::ffff:7f00:1]:6664",
+    ] {
         assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "Sec-Fetch-Site: {} must be allowed",
-            site
+            status(state.clone(), host).await,
+            StatusCode::FORBIDDEN,
+            "{host}"
         );
     }
+    // `run_server` lists the address the operator bound to.
+    for (bound, host) in [
+        ("0.0.0.0", "0.0.0.0:6664"),
+        ("::", "[::]:6664"),
+        ("[::]", "[::]:6664"),
+        ("0:0:0:0:0:0:0:0", "[::]:6664"),
+        ("::", "[0:0:0:0:0:0:0:0]:6664"),
+    ] {
+        state.allowed_hosts = vec![bound.to_string()];
+        assert_eq!(
+            status(state.clone(), host).await,
+            StatusCode::OK,
+            "{bound} {host}"
+        );
+    }
+    assert_eq!(status(state, "0.0.0.0:6664").await, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

@@ -1288,6 +1288,7 @@ fn test_static_module_imports_resolve_only_url_like_same_origin_edges() {
     let skipped = push_same_origin_module_dependencies(
         js,
         &base,
+        &base,
         &ModuleImportMap::default(),
         &mut seen,
         &mut urls,
@@ -1325,6 +1326,7 @@ fn test_static_module_imports_respect_the_remaining_file_budget() {
     let skipped = push_same_origin_module_dependencies(
         js,
         &base,
+        &base,
         &ModuleImportMap::default(),
         &mut seen,
         &mut urls,
@@ -1353,6 +1355,7 @@ fn test_static_module_imports_count_over_budget_urls_once_across_scripts() {
     let first = push_same_origin_module_dependencies(
         "import './over.js';",
         &base,
+        &base,
         &ModuleImportMap::default(),
         &mut seen,
         &mut urls,
@@ -1361,6 +1364,7 @@ fn test_static_module_imports_count_over_budget_urls_once_across_scripts() {
     );
     let second = push_same_origin_module_dependencies(
         "import './over.js';",
+        &base,
         &base,
         &ModuleImportMap::default(),
         &mut seen,
@@ -1416,8 +1420,16 @@ fn test_external_js_urls_resolve_against_the_document_base() {
 fn test_external_js_urls_keep_the_page_origin_with_a_cross_origin_base() {
     let response_url = url::Url::parse("https://example.com/docs/page.html").unwrap();
     let html = r#"<base href="https://cdn.example.net/assets/">
-        <script type="module" src="entry.js"></script>"#;
-    assert!(extract_same_origin_external_js_urls(html, &response_url).is_empty());
+        <script type="module" src="entry.js"></script>
+        <script type="importmap">{"imports":{"lib":"./lib.js"}}</script>
+        <script type="module">
+            import "./inline.js";
+            import "lib";
+            import "https://example.com/own.js";
+        </script>"#;
+    let urls = extract_same_origin_external_js_urls(html, &response_url);
+    let urls: Vec<&str> = urls.iter().map(url::Url::as_str).collect();
+    assert_eq!(urls, ["https://example.com/own.js"]);
 }
 
 #[test]
@@ -1504,6 +1516,7 @@ fn test_url_like_import_map_keys_are_normalized_per_referrer() {
     push_same_origin_module_dependencies(
         "import './module.js';",
         &document_url,
+        &document_url,
         &import_map,
         &mut seen,
         &mut mapped,
@@ -1517,6 +1530,7 @@ fn test_url_like_import_map_keys_are_normalized_per_referrer() {
     let mut local = Vec::new();
     push_same_origin_module_dependencies(
         "import './module.js';",
+        &referrer,
         &referrer,
         &import_map,
         &mut seen,
@@ -1558,6 +1572,7 @@ fn test_import_map_scopes_override_global_aliases_by_specificity() {
         push_same_origin_module_dependencies(
             "import 'pkg/widget.js';",
             &base,
+            &base,
             &import_map,
             &mut seen,
             &mut urls,
@@ -1581,6 +1596,7 @@ fn test_import_map_null_entries_block_global_fallback() {
     push_same_origin_module_dependencies(
         "import 'pkg/widget.js';",
         &scoped_referrer,
+        &scoped_referrer,
         &import_map,
         &mut seen,
         &mut blocked,
@@ -1597,6 +1613,7 @@ fn test_import_map_null_entries_block_global_fallback() {
     let mut global = Vec::new();
     push_same_origin_module_dependencies(
         "import 'pkg/widget.js';",
+        &other_referrer,
         &other_referrer,
         &import_map,
         &mut seen,
@@ -1617,6 +1634,7 @@ fn test_import_map_aliases_share_fetch_cap_slots() {
     let mut urls = Vec::new();
     let skipped = push_same_origin_module_dependencies(
         "import 'first'; import 'second';",
+        &base,
         &base,
         &import_map,
         &mut seen,
@@ -2506,4 +2524,35 @@ fn initial_pass_follows_a_global_across_script_blocks() {
         ),
         1
     );
+}
+
+#[test]
+fn nested_scripts_hold_only_their_own_text() {
+    let levels = 200;
+    let nested: String = (0..levels).map(|i| format!("<script>{i};")).collect();
+    let tail = "a;".repeat(1_000);
+    let html = format!("<svg>{nested}{tail}");
+    let blocks = js_blocks_from_document(&crate::utils::html::parse_document_bounded(&html));
+    assert_eq!(blocks.len(), levels);
+    assert_eq!(blocks[0], "0;");
+    assert_eq!(blocks[levels - 1], format!("{};{tail}", levels - 1));
+
+    let xml = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\">{nested}{tail}{}</svg>",
+        "</script>".repeat(levels)
+    );
+    assert_eq!(extract_js_and_script_ids_from_xml(&xml).0, blocks);
+}
+
+#[test]
+fn a_marked_text_is_found_from_every_element_above_it() {
+    let marker = crate::scanning::markers::class_marker();
+    let html = format!(
+        "<div id=outer><p id=inner><b>x {marker}</b></p><i id=beside>y</i></div><u id=second>{marker}</u>"
+    );
+    let document = crate::utils::html::parse_document_bounded(&html);
+    let markup = reflected_markup_from_document(&document, &html);
+    let mut ids: Vec<_> = markup.text.iter().map(String::as_str).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["inner", "outer", "second"]);
 }

@@ -72,7 +72,7 @@ Under `--sxss`, Dalfox also follows the upload's own response to the stored file
 
 If the server renames uploads (a hash or ID instead of your filename), Dalfox cannot find the file from the response; pass its URL with `--sxss-url` if it is predictable.
 
-The curl PoC for an upload pipes the file content through stdin (`printf '%s' … | curl -F 'field=@-;filename=…'`), since `--form-string` cannot send a file. When the filename holds a `"` or `\`, which curl `-F` would rewrite (`"` becomes `%22`), the PoC sends the recorded body as is with `--data-binary` instead. httpie names an upload after its local path, so an httpie PoC prints the curl command instead.
+The curl PoC for an upload pipes the file content through stdin (`printf '%s' … | curl -F 'field=@-;filename=…'`), since `--form-string` cannot send a file. When the filename holds a `"` or `\`, which curl `-F` would rewrite (`"` becomes `%22`), the PoC sends the recorded body as is with `--data-binary` instead. The same applies when a field name or type holds a character that `-F` treats as syntax, such as `=` or `,`. httpie names an upload after its local path, so an httpie PoC prints the curl command instead.
 
 ## Retrieval method
 

@@ -99,6 +99,8 @@ fn script_blocks(html: &str) -> impl Iterator<Item = (&str, &str)> {
     use crate::utils::html::{find_ascii_case_insensitive, open_tag_end};
     let bytes = html.as_bytes();
     let mut from = 0;
+    let mut in_svg = false;
+    let mut svg_read_to = 0;
     std::iter::from_fn(move || {
         loop {
             let lt = find_ascii_case_insensitive(bytes, from, b"<script")?;
@@ -110,9 +112,9 @@ fn script_blocks(html: &str) -> impl Iterator<Item = (&str, &str)> {
             {
                 continue;
             }
-            let Some(body_start) = open_tag_end(html, lt) else {
-                continue;
-            };
+            // A tag that never ends swallows the rest of the document, so no
+            // later `<script` opens a block either.
+            let body_start = open_tag_end(html, lt)?;
             // `</script\s*>`
             let mut close = body_start;
             let body_end = loop {
@@ -128,24 +130,40 @@ fn script_blocks(html: &str) -> impl Iterator<Item = (&str, &str)> {
                 close = at + 1;
             };
             let body = &html[body_start..body_end];
-            let body = cdata_text(&html[..lt], body).unwrap_or(body);
+            // The code of an SVG `<script>` can be written as one CDATA section.
+            // An HTML one has none; there the same text is a syntax error.
+            let cdata = body
+                .trim()
+                .strip_prefix("<![CDATA[")
+                .and_then(|code| code.strip_suffix("]]>"));
+            let body = match cdata {
+                Some(code) => {
+                    in_svg = svg_is_open(&bytes[svg_read_to..lt], in_svg);
+                    svg_read_to = lt;
+                    if in_svg { code } else { body }
+                }
+                None => body,
+            };
             return Some((&html[lt..body_start], body));
         }
     })
 }
 
-/// The code of an SVG `<script>` that is written as one CDATA section. An HTML
-/// `<script>` has no CDATA; there the same text is a syntax error.
-fn cdata_text<'a>(before: &str, body: &'a str) -> Option<&'a str> {
-    let code = body.trim().strip_prefix("<![CDATA[")?.strip_suffix("]]>")?;
-    let last = |tag: &[u8]| {
-        before
-            .as_bytes()
-            .windows(tag.len())
-            .rposition(|w| w.eq_ignore_ascii_case(tag))
-    };
-    let svg = last(b"<svg")?;
-    last(b"</svg").is_none_or(|end| end < svg).then_some(code)
+/// Whether an `<svg` is open after `html`, given whether one was before it.
+fn svg_is_open(html: &[u8], before: bool) -> bool {
+    html.iter()
+        .enumerate()
+        .rev()
+        .filter(|&(_, &byte)| byte == b'<')
+        .find_map(|(at, _)| {
+            let is = |tag: &[u8]| {
+                html[at..]
+                    .get(..tag.len())
+                    .is_some_and(|w| w.eq_ignore_ascii_case(tag))
+            };
+            (is(b"<svg") || is(b"</svg")).then(|| is(b"<svg"))
+        })
+        .unwrap_or(before)
 }
 
 /// Apply HTML's script-type rules to a raw `<script …>` open tag: false for
@@ -162,7 +180,7 @@ pub(crate) fn open_tag_is_javascript(open_tag: &str) -> bool {
     {
         return true;
     }
-    let fragment = scraper::Html::parse_fragment(&format!("{open_tag}</script>"));
+    let fragment = crate::utils::html::parse_fragment_bounded(&format!("{open_tag}</script>"));
     fragment
         .select(crate::scanning::selectors::script())
         .next()
@@ -600,11 +618,19 @@ fn try_parse_exec_sink_code(
     true
 }
 
+/// Prefix bytes one concatenation may have re-read by [`prefix_is_code`]. The
+/// prefix is read from its start for every literal, so `eval("a;"+"a;"+…)`
+/// costs the square of its length.
+const MAX_PREFIX_RESCAN_BYTES: usize = 256 * 1024;
+
 /// The concatenated literals before this one leave the code at a position
 /// where the next literal is parsed as code: not inside a string, and not
-/// inside a comment (`eval("/*" + "…" + "*/")`).
-fn prefix_is_code(accumulated: &str) -> bool {
-    crate::payload::js_breakout::ends_in_js_code(accumulated)
+/// inside a comment (`eval("/*" + "…" + "*/")`). Past the rescan budget the
+/// answer is "no", which only leaves the literal read as a plain string.
+fn prefix_is_code(accumulated: &str, rescanned: &mut usize) -> bool {
+    *rescanned += accumulated.len();
+    *rescanned <= MAX_PREFIX_RESCAN_BYTES
+        && crate::payload::js_breakout::ends_in_js_code(accumulated)
 }
 
 fn process_exec_sink_expression(
@@ -618,6 +644,7 @@ fn process_exec_sink_expression(
     collect_addition_leaves(expr, &mut leaves);
 
     let mut accumulated = String::new();
+    let mut rescanned = 0usize;
     let mut saw_js_protocol = !is_javascript_url;
 
     for leaf in leaves {
@@ -661,7 +688,7 @@ fn process_exec_sink_expression(
                             accumulated.push_str(lit_val);
                         }
                     } else {
-                        if prefix_is_code(&accumulated) {
+                        if prefix_is_code(&accumulated, &mut rescanned) {
                             let code_offset = lit_start + 1;
                             let inner_code_end = lit_end - 1;
                             if inner_code_end > code_offset {
@@ -674,7 +701,7 @@ fn process_exec_sink_expression(
                         accumulated.push_str(lit_val);
                     }
                 } else {
-                    if prefix_is_code(&accumulated) {
+                    if prefix_is_code(&accumulated, &mut rescanned) {
                         let code_offset = lit_start + 1;
                         let inner_code_end = lit_end - 1;
                         if inner_code_end > code_offset {
@@ -1590,6 +1617,7 @@ fn check_exec_sink_candidate_for_marker(
     collect_addition_leaves(expr, &mut leaves);
 
     let mut accumulated = String::new();
+    let mut rescanned = 0usize;
     let mut saw_js_protocol = !is_javascript_url;
 
     for leaf in leaves {
@@ -1620,7 +1648,7 @@ fn check_exec_sink_candidate_for_marker(
                             let after_colon = &lit_val[colon_pos + 1..];
                             if let Some(marker_idx) = after_colon.find(marker) {
                                 let prefix = &after_colon[..marker_idx];
-                                if prefix_is_code(prefix) {
+                                if prefix_is_code(prefix, &mut rescanned) {
                                     return true;
                                 }
                             }
@@ -1634,7 +1662,7 @@ fn check_exec_sink_candidate_for_marker(
                 } else {
                     if let Some(marker_idx) = leaf_content.find(marker) {
                         let prefix = format!("{}{}", accumulated, &leaf_content[..marker_idx]);
-                        if prefix_is_code(&prefix) {
+                        if prefix_is_code(&prefix, &mut rescanned) {
                             return true;
                         }
                     }
@@ -1643,7 +1671,7 @@ fn check_exec_sink_candidate_for_marker(
             } else {
                 if let Some(marker_idx) = leaf_content.find(marker) {
                     let prefix = format!("{}{}", accumulated, &leaf_content[..marker_idx]);
-                    if prefix_is_code(&prefix) {
+                    if prefix_is_code(&prefix, &mut rescanned) {
                         return true;
                     }
                 }

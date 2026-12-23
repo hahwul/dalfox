@@ -2508,6 +2508,32 @@ async fn test_run_ast_dom_analysis_poc_url_uses_param_pre_encoding() {
 }
 
 #[tokio::test]
+async fn external_js_stays_on_the_target_origin_with_a_foreign_base_href() {
+    // Every script fetch carries the operator's headers and cookies. The page
+    // picks `<base href>`, so an inline module import resolved against it must
+    // still be compared with the target's own origin.
+    let (page_addr, page_hits) = spawn_counting_page("var own = 1;".to_string()).await;
+    let (other_addr, other_hits) = spawn_counting_page("var other = 1;".to_string()).await;
+    let target = parse_target(&format!("http://{page_addr}/")).expect("parse_target");
+    let page = format!(
+        r#"<base href="http://{other_addr}/">
+        <script type="importmap">{{"imports":{{"lib":"./?lib"}}}}</script>
+        <script type="module">
+            import "./?leak"; import "lib"; import("./?late");
+            import "http://{page_addr}/?own";
+        </script>"#
+    );
+    let on = EngineOptions {
+        analyze_external_js: true,
+        ..Default::default()
+    };
+    let client = target.build_client_or_default();
+    fetch_and_analyze_external_js(&client, &target, &page, &on).await;
+    assert_eq!(other_hits.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(page_hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn test_run_ast_dom_analysis_reads_a_reflected_script_src_with_external_js() {
     // The server writes the parameter into a same-origin `<script src>` and
     // the script reads it back through `document.currentScript.src`
@@ -6946,3 +6972,47 @@ async fn test_fetch_ext_js_caps_stored_bundle_names() {
 }
 
 mod confidence_model;
+
+/// A REST/MCP job copies the submitter's body into every finding, so the copy
+/// is capped there, around the payload as the body encodes it. The CLI keeps it
+/// whole: its PoC formats replay it.
+#[test]
+fn request_evidence_is_bounded_for_jobs_only() {
+    use crate::parameter_analysis::Location;
+    let pad = "A".repeat(400_000);
+    let payload = "<svg onload=\"alert(1)\">";
+    for (location, data, sent) in [
+        (
+            Location::Body,
+            format!("pad={pad}&q=1&end={pad}"),
+            "q=%3Csvg+onload%3D%22alert%281%29%22%3E",
+        ),
+        (
+            Location::JsonBody,
+            format!(r#"{{"pad":"{pad}","q":"1","zend":"{pad}"}}"#),
+            r#""q":"<svg onload=\"alert(1)\">""#,
+        ),
+    ] {
+        let mut target = parse_target("https://example.com/submit").unwrap();
+        target.method = "POST".to_string();
+        target.data = Some(data);
+        let param = Param::new("q", "1", location);
+        let whole = build_request_text(&target, &param, payload);
+        assert!(whole.contains(sent), "{sent}");
+        let args = |bound| EngineOptions {
+            bound_request_evidence: bound,
+            ..Default::default()
+        };
+        let text = |bound| evidence_request_text(&target, &param, payload, &args(bound));
+        assert_eq!(text(false), whole);
+        let bounded = text(true);
+        assert!(bounded.len() < 140_000, "{} bytes", bounded.len());
+        assert!(bounded.starts_with("POST /submit HTTP/1.1\r\n"));
+        assert!(bounded.contains(sent), "{sent}");
+        assert!(bounded.ends_with("…[truncated]…"));
+        // The as-sent copy, a whole document for GraphQL and XML, is CLI-only.
+        let wire = |bound| kept_wire_payload("wire".to_string(), payload, &args(bound));
+        assert_eq!(wire(false).as_deref(), Some("wire"));
+        assert_eq!(wire(true), None);
+    }
+}

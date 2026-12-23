@@ -22,6 +22,7 @@
 
 use super::{ImportedHeaders, MAX_IMPORT_REQUEST_BYTES, SpecImport, Target};
 use serde_json::{Map, Value};
+use std::cell::Cell;
 use url::Url;
 
 /// Operation keys of a Path Item that become requests. `trace` is left out
@@ -33,6 +34,10 @@ const METHODS: &[&str] = &[
 const MAX_SCHEMA_DEPTH: usize = 12;
 /// Schema nodes one sample value may visit; bounds wide-and-deep schemas.
 const MAX_SCHEMA_NODES: usize = 1000;
+/// Schema nodes the whole document may visit. The byte budget only sees what
+/// ends up in a request: paths sharing one path item by `$ref` can sample its
+/// 1024 parameters again and again without adding a byte.
+const MAX_IMPORT_SCHEMA_NODES: usize = 20_000_000;
 /// Properties sampled per object schema.
 const MAX_OBJECT_PROPS: usize = 64;
 /// `$ref` hops followed when resolving a parameter / body / path item.
@@ -82,6 +87,7 @@ pub fn parse_openapi(
 
     let mut out = SpecImport::default();
     let mut budget = crate::utils::fs::MAX_FILE_READ_BYTES as usize;
+    let sampled = Cell::new(0);
     // `x-…` keys are specification extensions, not paths.
     'paths: for (path, item) in paths.iter().filter(|(p, _)| !p.starts_with("x-")) {
         let Some(item) = resolve(&doc, item) else {
@@ -97,7 +103,10 @@ pub fn parse_openapi(
                 continue;
             }
             let label = format!("{} {}", method.to_ascii_uppercase(), path);
-            if out.targets.len() >= super::MAX_IMPORT_TARGETS || budget == 0 {
+            if out.targets.len() >= super::MAX_IMPORT_TARGETS
+                || budget == 0
+                || sampled.get() > MAX_IMPORT_SCHEMA_NODES
+            {
                 out.skip(format!(
                     "{label}: stopped — spec expands past the import size cap"
                 ));
@@ -110,6 +119,7 @@ pub fn parse_openapi(
                 method,
                 item,
                 op,
+                sampled: &sampled,
             };
             match op_ctx.build(base_url) {
                 Ok(t) => {
@@ -373,9 +383,18 @@ struct Op<'a> {
     method: &'a str,
     item: &'a Value,
     op: &'a Value,
+    /// Schema nodes visited for the document so far.
+    sampled: &'a Cell<usize>,
 }
 
 impl<'a> Op<'a> {
+    fn sample(&self, schema: &'a Value) -> Value {
+        let mut sampler = Sampler::new(self.doc);
+        let value = sampler.sample(schema, 0);
+        self.sampled.set(self.sampled.get() + sampler.nodes);
+        value
+    }
+
     fn build(&self, base_override: Option<&Url>) -> Result<Target, String> {
         let base = self.base_url(base_override)?;
 
@@ -448,6 +467,10 @@ impl<'a> Op<'a> {
                 body_schema = p.get("schema");
                 continue;
             }
+            // `path` was filled in above; anything else unknown is not sent.
+            if !matches!(location, Some("query" | "header" | "cookie" | "formData")) {
+                continue;
+            }
             let value = self.param_value(p);
             size += name.len() + value.len();
             if size > MAX_IMPORT_REQUEST_BYTES {
@@ -512,7 +535,7 @@ impl<'a> Op<'a> {
                     Some((k, mt)) => (k, Some(mt)),
                     None => (BodyKind::Json, None),
                 };
-                let value = Sampler::new(self.doc).sample(schema, 0);
+                let value = self.sample(schema);
                 Some((kind, mt, value, xml_root(self.doc, schema)))
             } else {
                 None
@@ -679,7 +702,7 @@ impl<'a> Op<'a> {
                     .collect(),
             ),
             Some(v) => v,
-            None => Sampler::new(self.doc).sample(schema?, 0),
+            None => self.sample(schema?),
         };
         Some((
             kind,
@@ -706,7 +729,7 @@ impl<'a> Op<'a> {
             return wire_string(v);
         }
         let schema = p.get("schema").unwrap_or(p);
-        wire_string(&Sampler::new(self.doc).sample(schema, 0))
+        wire_string(&self.sample(schema))
     }
 }
 

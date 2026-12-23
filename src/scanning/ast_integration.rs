@@ -143,7 +143,7 @@ fn reflected_markup_from_document(
             marker_css_custom_properties(style, &mut markup.css_custom_properties);
         }
         if el.name() == "style" {
-            let css: String = element.text().collect();
+            let css = crate::utils::html::own_text(element);
             marker_css_custom_properties(&css, &mut markup.css_custom_properties);
         }
         let Some(id) = el.attr("id").map(str::trim).filter(|s| !s.is_empty()) else {
@@ -158,8 +158,22 @@ fn reflected_markup_from_document(
                     .insert(name.to_ascii_lowercase());
             }
         }
-        if carries_scan_marker(&element.text().collect::<String>()) {
-            markup.text.insert(id.to_string());
+    }
+    // Every element above a marked text node has it in its `textContent`. An
+    // element reached twice has had its ancestors done already.
+    let mut seen = HashSet::new();
+    for text in document.tree.nodes().filter(|node| {
+        node.value()
+            .as_text()
+            .is_some_and(|t| carries_scan_marker(t))
+    }) {
+        for ancestor in text.ancestors().take_while(|node| seen.insert(node.id())) {
+            if let Some(id) = ancestor.value().as_element().and_then(|el| el.attr("id")) {
+                let id = id.trim();
+                if !id.is_empty() {
+                    markup.text.insert(id.to_string());
+                }
+            }
         }
     }
     markup
@@ -215,7 +229,7 @@ fn extract_js_and_script_ids_from_xml_document(
                     let script_type = node.attribute("type").unwrap_or("");
                     if !has_external_source && xml_script_type_is_javascript(script_type) {
                         push_js(
-                            node.descendants()
+                            node.children()
                                 .filter(|child| child.is_text())
                                 .filter_map(|child| child.text())
                                 .collect(),
@@ -253,7 +267,7 @@ fn extract_js_and_script_ids_from_xml_document(
                         }
                     }
                     if element.attr("src").is_none() && script_type_is_javascript(element) {
-                        push_js(node.text().collect());
+                        push_js(crate::utils::html::own_text(node));
                     }
                 }
 
@@ -394,10 +408,7 @@ pub(crate) fn js_blocks_with_scope(document: &Html) -> Vec<JsBlock> {
             {
                 continue;
             }
-            let text = element.text().fold(String::new(), |mut acc, t| {
-                acc.push_str(t);
-                acc
-            });
+            let text = crate::utils::html::own_text(element);
             if text.trim().is_empty() {
                 continue;
             }
@@ -587,11 +598,12 @@ pub(crate) fn extract_same_origin_external_js_urls_with_module_info(
         if !script_type_is_module(value) || value.attr("src").is_some() {
             continue;
         }
-        let source: String = element.text().collect();
+        let source = crate::utils::html::own_text(element);
         let mut imports = Vec::new();
         push_same_origin_module_dependencies(
             &source,
             &document_base,
+            base,
             &import_map,
             &mut seen,
             &mut imports,
@@ -623,7 +635,7 @@ fn parse_module_import_map(document: &Html, document_base: &url::Url) -> ModuleI
         {
             continue;
         }
-        let source: String = element.text().collect();
+        let source = crate::utils::html::own_text(element);
         let Ok(import_map) = serde_json::from_str::<serde_json::Value>(&source) else {
             continue;
         };
@@ -754,9 +766,15 @@ fn resolve_import_map_entry(
 /// Append same-origin URLs referenced by module imports and re-exports.
 /// Literal dynamic imports are followed too. URL-like specifiers resolve
 /// against the referring module; bare specifiers use the document import map.
+///
+/// The origin is compared with `page_url`, the scanned page, never with `base`:
+/// `<base href>` lets the page pick that one, and each fetch carries the
+/// operator's headers and cookies.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_same_origin_module_dependencies(
     source_code: &str,
     base: &url::Url,
+    page_url: &url::Url,
     import_map: &ModuleImportMap,
     seen: &mut HashSet<String>,
     out: &mut Vec<url::Url>,
@@ -769,7 +787,7 @@ pub(crate) fn push_same_origin_module_dependencies(
         let Some(resolved) = resolve_module_specifier(&specifier, base, import_map) else {
             continue;
         };
-        if !crate::utils::http::is_same_origin(&resolved, base) {
+        if !crate::utils::http::is_same_origin(&resolved, page_url) {
             continue;
         }
         let url = resolved.as_str();
@@ -834,7 +852,7 @@ fn push_same_origin_script_srcs(
 }
 
 /// Resolve `raw` against `base` and push it when it is non-empty, parses,
-/// is same-origin with `base` and has not been seen yet.
+/// is same-origin with `page_url` and has not been seen yet.
 fn push_same_origin_url(
     raw: &str,
     base: &url::Url,

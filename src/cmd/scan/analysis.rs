@@ -45,11 +45,7 @@ async fn record_session_baseline(
 ) {
     if let Some(reason) = super::session::baseline_warning(&baseline) {
         if !args.silence {
-            super::session::report_loss(
-                &format!("{} {}", target.method, target.url),
-                &reason,
-                super::session::aborts_on_loss(args),
-            );
+            super::session::report_loss(target, &reason, super::session::aborts_on_loss(args));
         }
         session_lost.lock().await.insert(target.state_key(), reason);
     } else if let Some(note) = super::session::baseline_advisory(&baseline)
@@ -58,7 +54,7 @@ async fn record_session_baseline(
         // Print-only: the baseline is ambiguous, not condemned. See
         // `session::baseline_advisory` for why this one does not become a
         // `SESSION_LOST` entry.
-        super::session::report_baseline_advisory(target.url.as_str(), &note);
+        super::session::report_baseline_advisory(target, &note);
     }
     session_baselines
         .lock()

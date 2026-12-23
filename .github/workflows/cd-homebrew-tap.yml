@@ -3,13 +3,16 @@ name: Homebrew tap Publish
 on:
   release:
     types: [published]
+permissions:
+  contents: read
+
 jobs:
   homebrew-releaser:
     runs-on: ubuntu-latest
     name: homebrew-releaser
     steps:
       - name: Release dalfox to Homebrew tap
-        uses: Justintime50/homebrew-releaser@v4
+        uses: Justintime50/homebrew-releaser@454cc0d45a99949c9ea0bd9f03e6309df1617628 # v4.0.0
         with:
           homebrew_owner: hahwul
           homebrew_tap: homebrew-dalfox
@@ -26,7 +29,7 @@ jobs:
           # passes the shell as a positional argument by default, which is
           # exactly the `dalfox completion <shell>` form.
           install: |
-            system "cargo build --release"
+            system "cargo build --release --locked"
             (buildpath/"dalfox.1").write Utils.safe_popen_read("#{buildpath}/target/release/dalfox", "man")
             bin.install "target/release/dalfox"
             man1.install "dalfox.1"

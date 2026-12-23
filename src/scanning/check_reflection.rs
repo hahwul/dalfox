@@ -2575,10 +2575,12 @@ const MAX_UPLOADED_FILE_URLS: usize = 4;
 /// ends in the uploaded filename (an HTML link, a JSON `"url"`). Empty unless
 /// `param` targets a file part (see [`url_inject::multipart_file_target`]).
 /// Same destination gate as `form_action_url`: these come from the target's
-/// response and are fetched with the operator's credentials.
+/// response and are fetched with the operator's credentials. `--include-url` /
+/// `--exclude-url` apply too, so a response cannot name `/logout` as the file.
 pub(crate) fn uploaded_file_urls(
     target: &Target,
     param: &Param,
+    args: &crate::engine_options::EngineOptions,
     response_url: &url::Url,
     headers: &reqwest::header::HeaderMap,
     body: &str,
@@ -2642,6 +2644,7 @@ pub(crate) fn uploaded_file_urls(
         if u != *response_url
             && u != target.url
             && crate::utils::http::same_origin_or_tls_upgrade(&target.url, &u)
+            && args.url_in_scope(u.as_str())
             && !urls.contains(&u)
         {
             urls.push(u);
@@ -3111,7 +3114,8 @@ pub(crate) async fn sxss_store_probe(
                         synchronous: true,
                     };
                 }
-                upload_urls = uploaded_file_urls(target, param, &response_url, &headers, &text);
+                upload_urls =
+                    uploaded_file_urls(target, param, args, &response_url, &headers, &text);
             }
         }
         let check_urls = with_extra_urls(check_urls.clone(), upload_urls);
@@ -3314,7 +3318,7 @@ async fn fetch_injection_response(
                 match crate::utils::http::read_body_counted(resp).await {
                     Ok(text) => {
                         upload_urls =
-                            uploaded_file_urls(target, param, &response_url, &headers, &text);
+                            uploaded_file_urls(target, param, args, &response_url, &headers, &text);
                         if injection_response_suppressed(status_code, &headers, param, args) {
                             None
                         } else {

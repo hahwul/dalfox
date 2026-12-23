@@ -2,19 +2,14 @@
 //! `/register` endpoint expects, RSA-OAEP(SHA-256) unwrap of the per-poll AES
 //! key, and AES-256-CTR decryption of each interaction blob.
 //!
-//! `rsa` 0.9 is built against the `digest`/`sha2` 0.10 line, so the OAEP digest
-//! comes from the aliased `sha2_oaep` crate (`sha2` 0.10). The rest of dalfox
-//! keeps using `sha2` 0.11 for response fingerprinting; the two coexist.
-//!
 //! AES/CTR use the 0.9/0.10 releases (cipher 0.5+); construction via Ctr128BE +
 //! new_from_slices continues to work (verified in roundtrip + e2e mock tests).
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use rand::rngs::OsRng;
 use rsa::pkcs8::{EncodePublicKey, LineEnding};
-use rsa::{Oaep, RsaPrivateKey, RsaPublicKey};
-use sha2_oaep::Sha256;
+use rsa::{Oaep, PrivateKey, PublicKey};
+use sha2::Sha256;
 
 type CryptoResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -22,7 +17,7 @@ type CryptoResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send +
 /// generated once per session and reused across server-fallback attempts.
 #[derive(Clone)]
 pub(crate) struct SessionKeys {
-    private: RsaPrivateKey,
+    private: PrivateKey,
     /// base64(PEM(SPKI)) of the public key — the exact form interactsh sends in
     /// `/register`. interactsh wraps the SPKI DER in a PEM block and ignores the
     /// block label on the server side, so the standard `PUBLIC KEY` label is fine.
@@ -32,9 +27,8 @@ pub(crate) struct SessionKeys {
 impl SessionKeys {
     /// Generate a fresh RSA-2048 keypair and pre-compute the base64 PEM public key.
     pub(crate) fn generate() -> CryptoResult<SessionKeys> {
-        let mut rng = OsRng;
-        let private = RsaPrivateKey::new(&mut rng, 2048)?;
-        let public = RsaPublicKey::from(&private);
+        let private = PrivateKey::new(&mut rand::rng(), 2048)?;
+        let public = PublicKey::from(&private);
         let pem = public.to_public_key_pem(LineEnding::LF)?;
         let public_key_b64 = B64.encode(pem.as_bytes());
         Ok(SessionKeys {
@@ -46,7 +40,7 @@ impl SessionKeys {
     /// Decrypt the RSA-OAEP(SHA-256) wrapped AES key from a poll response.
     pub(crate) fn decrypt_aes_key(&self, wrapped_b64: &str) -> CryptoResult<Vec<u8>> {
         let ct = B64.decode(wrapped_b64.trim())?;
-        let key = self.private.decrypt(Oaep::new::<Sha256>(), &ct)?;
+        let key = self.private.decrypt(Oaep::<Sha256>::new(), &ct)?;
         Ok(key)
     }
 }
@@ -87,11 +81,10 @@ mod tests {
 
         let pem_bytes = B64.decode(public_key_pem_b64).unwrap();
         let pem = String::from_utf8(pem_bytes).unwrap();
-        let pubkey = RsaPublicKey::from_public_key_pem(&pem).unwrap();
+        let pubkey = PublicKey::from_public_key_pem(&pem).unwrap();
 
-        let mut rng = OsRng;
         let wrapped = pubkey
-            .encrypt(&mut rng, Oaep::new::<Sha256>(), aes_key)
+            .encrypt(&mut rand::rng(), Oaep::<Sha256>::new(), aes_key)
             .unwrap();
         let aes_key_b64 = B64.encode(&wrapped);
 

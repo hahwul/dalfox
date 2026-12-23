@@ -40,11 +40,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # install-crystal apt-installs its build deps without refreshing the
       # index; a stale runner image then 404s on superseded .debs.
       - run: sudo apt-get update -q
-      - uses: crystal-lang/install-crystal@v1
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
       - name: Docs lint
         run: |
           crystal spec scripts/spec/docs_lint_spec.cr

@@ -341,7 +341,7 @@ impl PayloadCode {
             }
         }
         if element.tag_is(&["script"]) {
-            let text: String = node.text().collect();
+            let text = crate::utils::html::own_text(node);
             if !text.trim().is_empty() {
                 self.scripts.push(text.trim().to_string());
             }

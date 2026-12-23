@@ -217,6 +217,17 @@ fn poc_wire_value(result: &crate::scanning::result::Result) -> &str {
     result.wire_payload.as_deref().unwrap_or(&result.payload)
 }
 
+/// `curl`, with its URL globbing off when `url` would trigger it. The path and
+/// query can come from a form action on the scanned page, and curl expands
+/// `{a,b}` and `[1-9]` itself: `?n=[1-100000000]` would send that many requests.
+fn curl_for(url: &str) -> &'static str {
+    if url.contains(['{', '}', '[', ']']) {
+        "curl -g"
+    } else {
+        "curl"
+    }
+}
+
 /// Render a runnable `curl` invocation that reproduces the finding.
 /// For header / cookie / body locations we emit the matching side-channel
 /// flag so copy-pasting actually exercises the same wire request — a plain
@@ -225,20 +236,22 @@ fn poc_wire_value(result: &crate::scanning::result::Result) -> &str {
 /// Every interpolated value goes through [`shell_single_quote`]; nothing is
 /// pasted into the command unquoted.
 fn render_curl_poc(result: &crate::scanning::result::Result, attack_url: &str) -> String {
+    let curl = curl_for(attack_url);
     let method = shell_single_quote(&result.method.to_uppercase());
     let url = shell_single_quote(attack_url);
     let field = |name: &str, value: &str| shell_single_quote(&format!("{}={}", name, value));
     let value = poc_wire_value(result);
     if let Some((ct, body)) = recorded_wire_body(result) {
+        // `--data-raw`: `--data` reads a file when the body starts with `@`.
         return format!(
-            "curl -X {} -H {} --data {} {}\n",
+            "{curl} -X {} -H {} --data-raw {} {}\n",
             method,
             shell_single_quote(&format!("Content-Type: {}", ct)),
             shell_single_quote(body),
             url
         );
     }
-    if let Some(cmd) = curl_upload_poc(result, &method, &url) {
+    if let Some(cmd) = curl_multipart_poc(result, attack_url) {
         return cmd;
     }
     match result.location.as_str() {
@@ -248,13 +261,13 @@ fn render_curl_poc(result: &crate::scanning::result::Result, attack_url: &str) -
         // rendered by the plain `-H` arm below — `-b 'Cookie=<value>'` would
         // send a cookie named `Cookie` instead.
         "Header" if result.cookie_param => format!(
-            "curl -X {} -b {} {}\n",
+            "{curl} -X {} -b {} {}\n",
             method,
             field(&result.param, value),
             url
         ),
         "Header" => format!(
-            "curl -X {} -H {} {}\n",
+            "{curl} -X {} -H {} {}\n",
             method,
             shell_single_quote(&format!("{}: {}", result.param, value)),
             url
@@ -266,7 +279,7 @@ fn render_curl_poc(result: &crate::scanning::result::Result, attack_url: &str) -
         // `--data-urlencode name=content` encodes the content; the name part
         // is taken as already encoded, so encode it here.
         "Body" => format!(
-            "curl -X {} --data-urlencode {} {}\n",
+            "{curl} -X {} --data-urlencode {} {}\n",
             method,
             field(&urlencoding::encode(&result.param), value),
             url
@@ -279,9 +292,9 @@ fn render_curl_poc(result: &crate::scanning::result::Result, attack_url: &str) -
         // `@` means "read the field from this file" — and every HTML payload
         // starts with `<`, so `-F` would try to open a bogus file.
         "MultipartBody" => format!(
-            "curl -X {} --form-string {} {}\n",
+            "{curl} -X {} --form-string {} {}\n",
             method,
-            field(&result.param, value),
+            field(&one_line_name(&result.param), value),
             url
         ),
         // Built with `serde_json` rather than hand-spliced into a `{"k":"v"}`
@@ -289,43 +302,88 @@ fn render_curl_poc(result: &crate::scanning::result::Result, attack_url: &str) -
         // used to produce a body that wasn't valid JSON at all, so the POC
         // reproduced nothing.
         "JsonBody" => format!(
-            "curl -X {} -H 'Content-Type: application/json' --data {} {}\n",
+            "{curl} -X {} -H 'Content-Type: application/json' --data {} {}\n",
             method,
             shell_single_quote(&json_object_body(&result.param, value)),
             url
         ),
-        _ => format!("curl -X {} {}\n", method, url),
+        _ => format!("{curl} -X {} {}\n", method, url),
     }
 }
 
-/// Build a curl command for a recorded multipart upload. The form variant
-/// streams one file part through stdin, sends other files empty, and replays
-/// text fields from the request. Returns `None` when there is no file part.
-fn curl_upload_poc(
+/// Whether `--form-string` (text) or `-F` (file) can carry `part` unchanged.
+///
+/// Shell quoting does not help here: curl parses the argument itself, and the
+/// part can be target-derived. A `=` in the name ends the name early, so
+/// `a=@/etc/passwd` names a local file to upload under `-F`, and a `,` in the
+/// type starts another file name. curl also percent-encodes `"`/CR/LF in a
+/// filename (`%22`) and sends `\` raw, where the scan sent `\"` / `\\`, so a
+/// breakout filename would not reproduce either.
+/// A line break in the content would spread the command over several lines.
+fn fits_curl_form_syntax(part: &crate::target_parser::MultipartPart) -> bool {
+    if part.name.contains(['=', '"', '\r', '\n']) || part.value.contains(['\r', '\n']) {
+        return false;
+    }
+    let Some(filename) = &part.filename else {
+        return true;
+    };
+    let mime_token = |c: char| c.is_ascii_alphanumeric() || "/!#$&^_.+-".contains(c);
+    !filename.contains(['"', '\\', '\r', '\n'])
+        && part
+            .content_type
+            .as_deref()
+            .is_none_or(|ct| bare_mime(ct).chars().all(mime_token))
+}
+
+/// `ct` without its parameters: a `;` would start another curl modifier.
+fn bare_mime(ct: &str) -> &str {
+    ct.split(';').next().unwrap_or_default().trim()
+}
+
+/// Keep a multipart field name on one line, written the way curl and browsers
+/// send a line break in it. curl encodes a quote itself.
+fn one_line_name(name: &str) -> String {
+    name.replace('\r', "%0D").replace('\n', "%0A")
+}
+
+/// The parts of a recorded multipart request, with its `Content-Type` and body.
+fn recorded_multipart(
     result: &crate::scanning::result::Result,
-    method: &str,
-    url: &str,
-) -> Option<String> {
+) -> Option<(String, &str, Vec<crate::target_parser::MultipartPart>)> {
     if result.location != "MultipartBody" {
         return None;
     }
     let (content_type, body) = request_content_type_and_body(result.request.as_deref())?;
     let parts = crate::target_parser::raw_multipart_parts(body)?;
-    // curl -F percent-encodes `"`/CR/LF in a filename (`%22`) and sends `\` raw,
-    // where the scan sent `\"` / `\\`: a breakout filename would not reproduce.
-    // Replay the recorded body byte for byte instead (`%b` decodes only the
-    // `\\`, `\r`, `\n` written here).
-    if parts
-        .iter()
-        .filter_map(|p| p.filename.as_deref())
-        .any(|f| f.contains(['"', '\\', '\r', '\n']))
-    {
+    Some((content_type, body, parts))
+}
+
+/// Build a curl command for a recorded multipart request that a single
+/// `--form-string` cannot reproduce: one with a file part, or with a part curl
+/// would read differently. The form variant streams one file part through
+/// stdin, sends other files empty, and replays text fields from the request.
+/// Returns `None` for a plain text form.
+fn curl_multipart_poc(
+    result: &crate::scanning::result::Result,
+    attack_url: &str,
+) -> Option<String> {
+    let (content_type, body, parts) = recorded_multipart(result)?;
+    let curl = curl_for(attack_url);
+    let method = shell_single_quote(&result.method.to_uppercase());
+    let url = shell_single_quote(attack_url);
+    // Replay the recorded body byte for byte when a part cannot be written as a
+    // form argument (`%b` decodes only the `\\`, `\r`, `\n` written here).
+    // Backslashes are looked for in the header itself: reading a name back
+    // drops them.
+    let has_backslash =
+        |line: &str| line.starts_with("Content-Disposition:") && line.contains('\\');
+    if parts.iter().any(|p| !fits_curl_form_syntax(p)) || body.lines().any(has_backslash) {
         let escaped = body
             .replace('\\', "\\\\")
             .replace('\r', "\\r")
             .replace('\n', "\\n");
         return Some(format!(
-            "printf '%b' {} | curl -X {} -H {} --data-binary @- {}\n",
+            "printf '%b' {} | {curl} -X {} -H {} --data-binary @- {}\n",
             shell_single_quote(&escaped),
             method,
             shell_single_quote(&format!("Content-Type: {content_type}")),
@@ -341,7 +399,7 @@ fn curl_upload_poc(
         .position(|p| p.name == base && p.filename.is_some())
         .or_else(|| parts.iter().position(|p| p.filename.is_some()))?;
     let mut cmd = format!(
-        "printf '%s' {} | curl -X {}",
+        "printf '%s' {} | {curl} -X {}",
         shell_single_quote(&parts[stdin_part].value),
         method
     );
@@ -357,20 +415,15 @@ fn curl_upload_poc(
         let source = if i == stdin_part { "-" } else { "/dev/null" };
         // Quote- and backslash-free here (those take the replay path above).
         let mut spec = format!("{}=@{source};filename=\"{filename}\"", part.name);
-        // A `;` would start another curl modifier, so drop MIME parameters.
-        if let Some(mime) = part
-            .content_type
-            .as_deref()
-            .and_then(|c| c.split(';').next())
-        {
+        if let Some(ct) = part.content_type.as_deref() {
             spec.push_str(";type=");
-            spec.push_str(mime.trim());
+            spec.push_str(bare_mime(ct));
         }
         cmd.push_str(" -F ");
         cmd.push_str(&shell_single_quote(&spec));
     }
     cmd.push(' ');
-    cmd.push_str(url);
+    cmd.push_str(&url);
     cmd.push('\n');
     Some(cmd)
 }
@@ -427,22 +480,46 @@ fn request_content_type_and_body(request: Option<&str>) -> Option<(String, &str)
     Some((ct, body))
 }
 
-/// Escape httpie's own request-item separators inside a field/header *name*.
+/// One httpie request item, or `None` when httpie has no way to write it.
 ///
 /// Shell quoting only gets the string to httpie in one piece; httpie then
-/// splits each item on the first unescaped `:` / `=` / `@` / `;`, so a mined
-/// parameter name containing one of those was rejected outright ("Invalid
-/// item") and the POC reproduced nothing. A backslash makes httpie take the
-/// character literally.
-fn httpie_escape_name(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if matches!(ch, '\\' | ':' | '=' | '@' | ';') {
-            out.push('\\');
+/// splits it on the first `:` / `=` / `@` / `;` without a backslash. In the
+/// name each of those is escaped, or a mined name carrying one is rejected
+/// ("Invalid item"). In the value only a leading one matters, where it would
+/// extend the separator: `name=@f` and `Header:@f` read the local file `f`,
+/// `name==v` is a query parameter and `Header:=v` raw JSON.
+///
+/// A backslash is an escape only before one of those four, and `\\` is two
+/// plain backslashes. So one that must stay, right before a separator, cannot
+/// be expressed.
+fn httpie_item(name: &str, separator: char, value: &str) -> Option<String> {
+    const SEPARATORS: [char; 4] = [':', '=', '@', ';'];
+    let backslash_meets_separator = |text: &str, end_is_separator: bool| {
+        let mut odd = false;
+        for ch in text.chars() {
+            if odd && SEPARATORS.contains(&ch) {
+                return true;
+            }
+            odd = ch == '\\' && !odd;
         }
-        out.push(ch);
+        odd && end_is_separator
+    };
+    if backslash_meets_separator(name, true) || backslash_meets_separator(value, false) {
+        return None;
     }
-    out
+    let mut item = String::with_capacity(name.len() + value.len() + 2);
+    for ch in name.chars() {
+        if SEPARATORS.contains(&ch) {
+            item.push('\\');
+        }
+        item.push(ch);
+    }
+    item.push(separator);
+    if value.starts_with(['@', '=']) {
+        item.push('\\');
+    }
+    item.push_str(value);
+    Some(item)
 }
 
 /// `httpie` mirror of [`render_curl_poc`]. Same quoting rule: every
@@ -450,12 +527,13 @@ fn httpie_escape_name(name: &str) -> String {
 fn render_httpie_poc(result: &crate::scanning::result::Result, attack_url: &str) -> String {
     // httpie names an uploaded file after its local path, so it cannot replay
     // an upload's filename: fall back to the curl form, which can.
-    if let Some(cmd) = curl_upload_poc(
-        result,
-        &shell_single_quote(&result.method.to_uppercase()),
-        &shell_single_quote(attack_url),
-    ) {
-        return format!("# httpie cannot set an upload filename; curl equivalent:\n{cmd}");
+    if recorded_multipart(result)
+        .is_some_and(|(_, _, parts)| parts.iter().any(|p| p.filename.is_some()))
+    {
+        return format!(
+            "# httpie cannot set an upload filename; curl equivalent:\n{}",
+            render_curl_poc(result, attack_url)
+        );
     }
     let method = shell_single_quote(&result.method.to_lowercase());
     let url = shell_single_quote(attack_url);
@@ -473,42 +551,36 @@ fn render_httpie_poc(result: &crate::scanning::result::Result, attack_url: &str)
             shell_single_quote(&format!("Content-Type:{}", ct))
         );
     }
-    match result.location.as_str() {
-        "Header" if result.cookie_param => format!(
-            "http {} {} {}\n",
-            method,
-            url,
-            shell_single_quote(&format!("Cookie:{}={}", result.param, value))
+    let (flags, item) = match result.location.as_str() {
+        "Header" if result.cookie_param => (
+            "",
+            httpie_item("Cookie", ':', &format!("{}={}", result.param, value)),
         ),
-        "Header" => format!(
-            "http {} {} {}\n",
-            method,
-            url,
-            shell_single_quote(&format!("{}:{}", httpie_escape_name(&result.param), value))
-        ),
-        "Body" => format!(
-            "http -f {} {} {}\n",
-            method,
-            url,
-            shell_single_quote(&format!("{}={}", httpie_escape_name(&result.param), value))
-        ),
+        "Header" => ("", httpie_item(&result.param, ':', value)),
+        "Body" => ("-f ", httpie_item(&result.param, '=', value)),
         // httpie's `-f`/`--form` sends urlencoded unless a file field is
         // present; `--multipart` forces the multipart/form-data request a
         // multipart finding needs to reproduce.
-        "MultipartBody" => format!(
-            "http --multipart {} {} {}\n",
-            method,
-            url,
-            shell_single_quote(&format!("{}={}", httpie_escape_name(&result.param), value))
+        "MultipartBody" => (
+            "--multipart ",
+            httpie_item(&one_line_name(&result.param), '=', value),
         ),
-        "JsonBody" => format!(
-            "http {} {} {}\n",
-            method,
-            url,
-            shell_single_quote(&format!("{}={}", httpie_escape_name(&result.param), value))
-        ),
-        _ => format!("http {} {}\n", method, url),
-    }
+        "JsonBody" => ("", httpie_item(&result.param, '=', value)),
+        _ => return format!("http {} {}\n", method, url),
+    };
+    let Some(item) = item else {
+        return format!(
+            "# httpie cannot write this parameter; curl equivalent:\n{}",
+            render_curl_poc(result, attack_url)
+        );
+    };
+    // A page can name a field `-o/some/path`, which httpie would take as its
+    // option to save the response there.
+    let end_of_options = if item.starts_with('-') { "-- " } else { "" };
+    format!(
+        "http {flags}{method} {url} {end_of_options}{}\n",
+        shell_single_quote(&item)
+    )
 }
 
 /// Render a single finding as the user-visible "plain" block — POC header

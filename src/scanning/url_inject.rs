@@ -16,6 +16,7 @@ use crate::parameter_analysis::{Location, Param};
 use crate::target_parser::Target;
 use reqwest::Client;
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 /// Encode a decoded query component: RFC 3986 unreserved bytes pass through,
 /// everything else becomes uppercase `%XX`. Existing URL components come from
@@ -151,20 +152,23 @@ pub(crate) fn effective_query_base(target_url: &url::Url, param: &Param) -> url:
 /// `action` with the fields of its GET form in the query. A browser replaces the
 /// query; unrelated parameters of the action (`mode=search`) stay here. One with
 /// the name of a field gets the field's value at every occurrence, so that an
-/// earlier value cannot hide it from a server that reads the first.
+/// earlier value cannot hide it from a server that reads the first. One pass
+/// over each list: the page chooses the length of both.
 fn with_form_fields(mut action: url::Url, fields: &str) -> url::Url {
+    let fields: Vec<(String, String)> = url::form_urlencoded::parse(fields.as_bytes())
+        .into_owned()
+        .collect();
+    let by_name: HashMap<&str, &str> = fields.iter().map(|(n, v)| (&**n, &**v)).collect();
+    let mut taken = HashSet::new();
     let mut pairs: Vec<(String, String)> = action.query_pairs().into_owned().collect();
-    let own = pairs.len();
-    for (name, value) in url::form_urlencoded::parse(fields.as_bytes()).into_owned() {
-        let mut found = false;
-        for pair in pairs[..own].iter_mut().filter(|pair| pair.0 == name) {
-            pair.1.clone_from(&value);
-            found = true;
-        }
-        if !found {
-            pairs.push((name, value));
+    for (name, value) in &mut pairs {
+        if let Some((&name, &own)) = by_name.get_key_value(&**name) {
+            taken.insert(name);
+            own.clone_into(value);
         }
     }
+    let new = fields.iter().filter(|(name, _)| !taken.contains(&**name));
+    pairs.extend(new.cloned());
     action.query_pairs_mut().clear().extend_pairs(&pairs);
     action
 }
@@ -775,10 +779,11 @@ pub(crate) fn multipart_form(
     name: &str,
     value: &str,
 ) -> reqwest::multipart::Form {
-    let mut form = reqwest::multipart::Form::new();
+    let mut form = empty_multipart_form();
     for part in multipart_fields(data, name, value) {
+        let field = escape_multipart_name(&part.name);
         let Some(filename) = part.filename else {
-            form = form.text(part.name, part.value);
+            form = form.text(field, part.value);
             continue;
         };
         let untyped =
@@ -789,7 +794,7 @@ pub(crate) fn multipart_form(
             .as_deref()
             .and_then(|ct| untyped().mime_str(ct).ok())
             .unwrap_or_else(untyped);
-        form = form.part(part.name, file);
+        form = form.part(field, file);
     }
     form
 }
@@ -799,6 +804,25 @@ pub(crate) fn multipart_form(
 /// the displayed body and its `Content-Type` agree and the request is
 /// copy-pasteable.
 const MULTIPART_POC_BOUNDARY: &str = "----DalfoxBoundary7MA4YWxkTrZu0gW";
+
+/// An empty form that sends field names as given. By default reqwest writes a
+/// name with a space, a quote or a `%` as `name*=utf-8''…`, which RFC 7578
+/// forbids in form data and servers ignore: the field never arrives. Names must
+/// go through [`escape_multipart_name`] instead.
+pub(crate) fn empty_multipart_form() -> reqwest::multipart::Form {
+    reqwest::multipart::Form::new().percent_encode_noop()
+}
+
+/// Escape a field name for a `Content-Disposition` header the way browsers do.
+///
+/// The name comes from the scanned page. Left raw, a quote or a line break in
+/// it adds a `filename`, a `Content-Type` or a whole part to the request and to
+/// the PoC body, and the curl PoC is built by parsing that body back.
+pub(crate) fn escape_multipart_name(name: &str) -> String {
+    name.replace('"', "%22")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
 
 /// Render a faithful `multipart/form-data` body (and matching `Content-Type`)
 /// for the PoC. Serializes the exact fields [`multipart_form`] sends — both draw
@@ -810,7 +834,7 @@ pub(crate) fn multipart_poc_body(data: Option<&str>, name: &str, value: &str) ->
         body.push_str("--");
         body.push_str(MULTIPART_POC_BOUNDARY);
         body.push_str("\r\nContent-Disposition: form-data; name=\"");
-        body.push_str(&part.name);
+        body.push_str(&escape_multipart_name(&part.name));
         body.push('"');
         if let Some(filename) = &part.filename {
             // Escaped exactly as reqwest frames it on the wire.

@@ -2115,3 +2115,60 @@ async fn a_handler_that_wants_every_field_is_reached() {
         5
     );
 }
+
+/// A field name with a space or a quote reaches the server as a plain `name`,
+/// the way a browser sends it, for the probed field and its siblings alike.
+#[tokio::test]
+async fn multipart_form_discovery_sends_field_names_as_a_browser_does() {
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = bodies.clone();
+    let app = Router::new()
+        .route(
+            "/",
+            any(|| async {
+                axum::response::Html(
+                    r#"<form action="/up" method="post" enctype="multipart/form-data">
+                    <input name='x y"z' value="1"><input name="csrf" value="t"></form>"#,
+                )
+            }),
+        )
+        .route(
+            "/up",
+            any(move |body: String| {
+                let seen = seen.clone();
+                async move {
+                    seen.lock().await.push(body.clone());
+                    axum::response::Html(body)
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind form listener");
+    let addr = listener.local_addr().expect("local addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let target = parse_target(&format!("http://{addr}/")).expect("target parses");
+    let found = Arc::new(Mutex::new(Vec::<Param>::new()));
+    check_form_discovery(&target, found.clone(), Arc::new(Semaphore::new(2))).await;
+
+    // The form's fields are also tried once as JSON.
+    let mut bodies = bodies.lock().await.clone();
+    bodies.retain(|body| body.starts_with("--"));
+    assert_eq!(bodies.len(), 2, "one multipart probe per field");
+    for body in bodies.iter() {
+        assert!(body.contains("form-data; name=\"x y%22z\"\r\n"), "{body}");
+        assert!(body.contains("form-data; name=\"csrf\"\r\n"), "{body}");
+        assert!(!body.contains("name*="), "{body}");
+    }
+    // The finding keeps the name the page used.
+    assert!(
+        found
+            .lock()
+            .await
+            .iter()
+            .any(|p| p.name == "x y\"z" && p.location == Location::MultipartBody)
+    );
+}
