@@ -72,7 +72,7 @@ dalfox scan -i raw-http upload.req --sxss \
 
 서버가 파일명을 바꿔 저장하면(해시나 ID) 응답에서 파일을 찾을 수 없습니다. 경로를 예측할 수 있다면 `--sxss-url`로 지정하세요.
 
-업로드의 curl PoC는 파일 내용을 stdin으로 넘깁니다(`printf '%s' … | curl -F 'field=@-;filename=…'`). `--form-string`으로는 파일을 보낼 수 없기 때문입니다. 파일명에 `"`나 `\`가 있으면 curl `-F`가 이를 바꿔 보내므로(`"`는 `%22`), PoC는 기록된 본문을 `--data-binary`로 그대로 보냅니다. httpie는 업로드 파일명을 로컬 경로에서만 정하므로, httpie PoC에는 curl 명령이 대신 출력됩니다.
+업로드의 curl PoC는 파일 내용을 stdin으로 넘깁니다(`printf '%s' … | curl -F 'field=@-;filename=…'`). `--form-string`으로는 파일을 보낼 수 없기 때문입니다. 파일명에 `"`나 `\`가 있으면 curl `-F`가 이를 바꿔 보내므로(`"`는 `%22`), PoC는 기록된 본문을 `--data-binary`로 그대로 보냅니다. 필드 이름이나 타입에 `=`, `,`처럼 `-F`가 문법으로 읽는 문자가 있을 때도 마찬가지입니다. httpie는 업로드 파일명을 로컬 경로에서만 정하므로, httpie PoC에는 curl 명령이 대신 출력됩니다.
 
 ## 조회 메서드
 

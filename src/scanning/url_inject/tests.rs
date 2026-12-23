@@ -1342,3 +1342,17 @@ fn query_wire_value_matches_per_char_encoding() {
         query_wire_value(&crate::encoding::url_encode("<svg onload=alert(1)>"))
     );
 }
+
+#[test]
+fn multipart_poc_body_keeps_a_hostile_field_name_inside_its_header() {
+    // The name comes from the scanned page. Left raw it would add a filename
+    // and a type here, and the curl PoC would treat the field as an upload.
+    let name = "f\"; filename=\"x\"\r\nContent-Type: image/png,/etc/passwd\r\nX: \"";
+    let (body, _) = multipart_poc_body(None, name, "PAY");
+    let parts = crate::target_parser::raw_multipart_parts(&body).unwrap();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].filename, None);
+    assert_eq!(parts[0].content_type, None);
+    assert_eq!(parts[0].value, "PAY");
+    assert_eq!(body.matches("Content-Disposition").count(), 1);
+}

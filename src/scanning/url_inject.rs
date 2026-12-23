@@ -776,6 +776,17 @@ pub(crate) fn multipart_form(
 /// copy-pasteable.
 const MULTIPART_POC_BOUNDARY: &str = "----DalfoxBoundary7MA4YWxkTrZu0gW";
 
+/// Escape a field name for a `Content-Disposition` header the way browsers do.
+///
+/// The name comes from the scanned page. Left raw, a quote or a line break in
+/// it adds a `filename`, a `Content-Type` or a whole part to the PoC body, and
+/// the curl PoC is built by parsing that body back.
+fn escape_multipart_name(name: &str) -> String {
+    name.replace('"', "%22")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
 /// Render a faithful `multipart/form-data` body (and matching `Content-Type`)
 /// for the PoC. Serializes the exact fields [`multipart_form`] sends — both draw
 /// from [`multipart_fields`], so they cannot disagree on which fields exist —
@@ -786,7 +797,7 @@ pub(crate) fn multipart_poc_body(data: Option<&str>, name: &str, value: &str) ->
         body.push_str("--");
         body.push_str(MULTIPART_POC_BOUNDARY);
         body.push_str("\r\nContent-Disposition: form-data; name=\"");
-        body.push_str(&part.name);
+        body.push_str(&escape_multipart_name(&part.name));
         body.push('"');
         if let Some(filename) = &part.filename {
             // Escaped exactly as reqwest frames it on the wire.
