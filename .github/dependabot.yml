@@ -45,8 +45,3 @@ updates:
       cargo:
         patterns: ["*"]
         update-types: [minor, patch]
-    ignore:
-      # rand is intentionally pinned at 0.8 because rsa 0.9 (for interactsh OOB)
-      # binds rand_core 0.6. aes/ctr are now on modern lines (0.9/0.10) after
-      # migrating the CTR construction to the current cipher::KeyIvInit API.
-      - dependency-name: "rand"

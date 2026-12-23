@@ -7,7 +7,7 @@ mod wire;
 
 use std::time::Duration;
 
-use rand::Rng;
+use rand::RngExt;
 use reqwest::Client;
 
 use crate::oob::{OobConfig, OobInteraction};
@@ -438,9 +438,9 @@ fn split_server(server: &str) -> (String, String) {
 
 /// Random lowercase-alphanumeric DNS label component of length `n`.
 fn rand_label(n: usize) -> String {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     (0..n)
-        .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+        .map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char)
         .collect()
 }
 

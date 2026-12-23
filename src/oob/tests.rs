@@ -163,19 +163,17 @@ fn aes_blob(plaintext: &[u8]) -> String {
 /// `base64(IV ‖ ciphertext)`. Returns `(data, aes_key)`.
 fn server_encrypt(public_key_pem_b64: &str, plaintext: &[u8]) -> (String, String) {
     use ctr::cipher::{KeyIvInit, StreamCipher};
-    use rand::rngs::OsRng;
     use rsa::pkcs8::DecodePublicKey;
-    use rsa::{Oaep, RsaPublicKey};
-    use sha2_oaep::Sha256;
+    use rsa::{Oaep, PublicKey};
+    use sha2::Sha256;
     type Aes256Ctr = ctr::Ctr128BE<aes::Aes256>;
 
     let pem = String::from_utf8(B64.decode(public_key_pem_b64).unwrap()).unwrap();
-    let pubkey = RsaPublicKey::from_public_key_pem(&pem).unwrap();
+    let pubkey = PublicKey::from_public_key_pem(&pem).unwrap();
 
     let aes_key = [0x11u8; 32];
-    let mut rng = OsRng;
     let wrapped = pubkey
-        .encrypt(&mut rng, Oaep::new::<Sha256>(), &aes_key)
+        .encrypt(&mut rand::rng(), Oaep::<Sha256>::new(), &aes_key)
         .unwrap();
     let aes_key_b64 = B64.encode(&wrapped);
 
