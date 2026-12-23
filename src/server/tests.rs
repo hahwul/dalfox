@@ -6316,6 +6316,10 @@ async fn test_browser_navigation_cannot_start_a_scan() {
         assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{headers:?}");
     }
     assert!(state.jobs.lock().await.is_empty(), "no scan may be queued");
+    // An address bar cannot send a key, so setting one would not help there.
+    let advice = Denied::BrowserNavigation.api_response().msg;
+    assert!(advice.contains("POST /scan"), "{advice}");
+    assert!(!advice.contains("--api-key"), "{advice}");
 
     // Reading is harmless: no page can see the response.
     let resp = list_scans_handler(

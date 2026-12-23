@@ -215,5 +215,26 @@ pub async fn init_remote_resources_with_options(
     }
 }
 
+/// CPU time this thread has used. Wall-clock time also counts the tests running
+/// beside this one, which makes a limit fail on a busy CI machine.
+#[cfg(all(test, unix))]
+pub(crate) fn thread_time() -> std::time::Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable timespec for the whole call.
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    assert_eq!(status, 0, "{}", std::io::Error::last_os_error());
+    std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
+/// Without a thread clock, the time since the first call.
+#[cfg(all(test, not(unix)))]
+pub(crate) fn thread_time() -> std::time::Duration {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
+}
+
 #[cfg(test)]
 mod tests;
