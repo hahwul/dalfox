@@ -127,9 +127,25 @@ fn script_blocks(html: &str) -> impl Iterator<Item = (&str, &str)> {
                 }
                 close = at + 1;
             };
-            return Some((&html[lt..body_start], &html[body_start..body_end]));
+            let body = &html[body_start..body_end];
+            let body = cdata_text(&html[..lt], body).unwrap_or(body);
+            return Some((&html[lt..body_start], body));
         }
     })
+}
+
+/// The code of an SVG `<script>` that is written as one CDATA section. An HTML
+/// `<script>` has no CDATA; there the same text is a syntax error.
+fn cdata_text<'a>(before: &str, body: &'a str) -> Option<&'a str> {
+    let code = body.trim().strip_prefix("<![CDATA[")?.strip_suffix("]]>")?;
+    let last = |tag: &[u8]| {
+        before
+            .as_bytes()
+            .windows(tag.len())
+            .rposition(|w| w.eq_ignore_ascii_case(tag))
+    };
+    let svg = last(b"<svg")?;
+    last(b"</svg").is_none_or(|end| end < svg).then_some(code)
 }
 
 /// Apply HTML's script-type rules to a raw `<script …>` open tag: false for

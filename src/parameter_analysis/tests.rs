@@ -1236,7 +1236,26 @@ async fn active_probe_marks_reflected_unnamespaced_xml_for_small_namespace_famil
         )
     }
 
-    let app = Router::new().route("/xml", get(xml_echo));
+    async fn cdata_echo(Query(p): Query<HashMap<String, String>>) -> impl IntoResponse {
+        let value = p.get("x").cloned().unwrap_or_default();
+        (
+            [("content-type", "text/xml")],
+            format!("<root><![CDATA[{value}]]></root>"),
+        )
+    }
+
+    async fn feed_echo(Query(p): Query<HashMap<String, String>>) -> impl IntoResponse {
+        let value = p.get("x").cloned().unwrap_or_default();
+        (
+            [("content-type", "application/rss+xml")],
+            format!("<rss>{value}</rss>"),
+        )
+    }
+
+    let app = Router::new()
+        .route("/xml", get(xml_echo))
+        .route("/cdata", get(cdata_echo))
+        .route("/feed", get(feed_echo));
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .expect("bind test listener");
@@ -1260,6 +1279,20 @@ async fn active_probe_marks_reflected_unnamespaced_xml_for_small_namespace_famil
         Some("text/xml; charset=utf-8"),
         "retain the echoed parameter for the small namespace-activating payload family"
     );
+    assert!(!res.in_cdata);
+
+    let target = parse_target(&format!("http://{addr}/cdata?x=1")).unwrap();
+    let mut param = probe_param("x", Location::Query);
+    param.injection_context = Some(InjectionContext::Html(Some(DelimiterType::Comment)));
+    let res = active_probe_param(&target, param, Arc::new(Semaphore::new(8))).await;
+    assert!(res.in_cdata);
+    assert!(res.xml_namespace_candidate.is_some());
+
+    // A browser shows a feed as text.
+    let target = parse_target(&format!("http://{addr}/feed?x=1")).unwrap();
+    let param = probe_param("x", Location::Query);
+    let res = active_probe_param(&target, param, Arc::new(Semaphore::new(8))).await;
+    assert!(res.xml_namespace_candidate.is_none());
 }
 
 /// Path parameters keep their Stage-0 probe: the path suppressions
@@ -2694,4 +2727,22 @@ async fn active_probe_sees_letters_change_case() {
         v
     };
     assert!(!probe_edited(capitalize).await.case_folded);
+}
+
+#[test]
+fn a_probe_in_a_cdata_section_is_seen() {
+    let open = crate::scanning::markers::open_marker();
+    for (body, expected) in [
+        (format!("<r><![CDATA[for {open}]]></r>"), true),
+        (
+            format!("<r><t>{open}</t><![CDATA[a]]><d><![CDATA[{open}]]></d></r>"),
+            true,
+        ),
+        // The server upper-cases what it reflects.
+        (format!("<r><![CDATA[{}]]></r>", open.to_uppercase()), true),
+        (format!("<r><![CDATA[a]]>{open}<![CDATA[b]]></r>"), false),
+        (format!("<r>{open}</r>"), false),
+    ] {
+        assert_eq!(in_cdata(&body), expected, "{body}");
+    }
 }

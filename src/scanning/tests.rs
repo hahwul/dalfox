@@ -3977,13 +3977,57 @@ fn xml_namespace_payloads_are_scoped_small_and_keep_verifiers_ahead_of_caps() {
 
     let mut html_param = req_param("q", "seed", Location::Query);
     html_param.injection_context = Some(InjectionContext::Html(None));
-    let html_target = target_with_params(vec![html_param]);
+    let html_target = target_with_params(vec![html_param.clone()]);
     let (html_jobs, _) = generate_param_jobs(&html_target, &args, None, &[]);
     assert_ne!(
         html_jobs[0].1,
-        crate::scanning::payload_families::get_xml_namespace_payloads("image/svg+xml"),
+        crate::scanning::payload_families::get_xml_namespace_payloads(&html_param, "image/svg+xml"),
         "XML namespace payloads must not replace or bloat the normal HTML family"
     );
+}
+
+#[test]
+fn xml_payloads_lead_out_of_where_the_value_is() {
+    use crate::parameter_analysis::DelimiterType;
+    let leads = |context, in_cdata| -> Vec<String> {
+        let mut param = req_param("q", "seed", Location::Query);
+        param.injection_context = context;
+        param.in_cdata = in_cdata;
+        let payloads = get_xml_namespace_payloads(&param, "text/xml");
+        let lead = |p: &String| p[..p.find("<s").unwrap()].to_string();
+        assert!(payloads.chunks(2).all(|two| lead(&two[0]) == lead(&two[1])));
+        payloads.iter().step_by(2).map(lead).collect()
+    };
+    let comment = Some(InjectionContext::Html(Some(DelimiterType::Comment)));
+    let quoted = |quote| Some(InjectionContext::Attribute(Some(quote)));
+    assert_eq!(leads(None, false), [""]);
+    assert_eq!(leads(Some(InjectionContext::Html(None)), true), ["", "]]>"]);
+    assert_eq!(leads(comment.clone(), false), ["-->"]);
+    // An HTML parser calls a CDATA section a comment.
+    assert_eq!(leads(comment, true), ["]]>"]);
+    assert_eq!(leads(quoted(DelimiterType::DoubleQuote), false), ["\"/>"]);
+    assert_eq!(
+        leads(quoted(DelimiterType::SingleQuote), true),
+        ["'/>", "]]>"]
+    );
+}
+
+#[test]
+fn a_cdata_section_is_closed_first_unless_it_holds_script() {
+    let first = |context, blocked: &[char]| {
+        let mut param = req_param("q", "seed", Location::Query);
+        param.injection_context = Some(context);
+        param.in_cdata = true;
+        param.invalid_specials = Some(blocked.to_vec());
+        let target = target_with_params(vec![param]);
+        let (jobs, _) = generate_param_jobs(&target, &integration_scan_args(true), None, &[]);
+        let closes = |list: &[String]| list[0].starts_with("]]><svg xmlns=");
+        assert_eq!(closes(&jobs[0].1), closes(&jobs[0].2));
+        closes(&jobs[0].1)
+    };
+    assert!(first(InjectionContext::Html(None), &[]));
+    assert!(!first(InjectionContext::Html(None), &['>']));
+    assert!(!first(InjectionContext::Javascript(None), &[]));
 }
 
 #[test]

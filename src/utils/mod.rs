@@ -53,6 +53,7 @@ pub(crate) use http::{
     build_request_with_cookie, compose_cookie_header_excluding, content_type_is_never_markup,
     content_type_primary, is_htmlish_content_type, is_javascript_content_type, is_xml_content_type,
     is_xss_scannable_content_type, response_has_markup_document, send_with_retry,
+    xml_content_type_runs_script,
 };
 
 // Re-export remote payload/wordlist getters at `crate::utils::*`

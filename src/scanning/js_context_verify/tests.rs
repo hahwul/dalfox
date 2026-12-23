@@ -1161,3 +1161,27 @@ fn a_throw_into_the_error_handler_is_a_call() {
         assert_eq!(handler_runs(handler, [handler]), runs, "{handler}");
     }
 }
+
+/// Checked in Chrome 159: `alert(1)` runs in the first two pages.
+#[test]
+fn a_cdata_section_is_unwrapped_in_an_svg_script_only() {
+    for (html, expected) in [
+        ("<svg><script><![CDATA[alert(1)]]></script></svg>", true),
+        (
+            "<SVG><g><script>\n<![CDATA[ alert(1) ]]>\n</script></g></SVG>",
+            true,
+        ),
+        ("<script><![CDATA[alert(1)]]></script>", false),
+        ("<svg></svg><script><![CDATA[alert(1)]]></script>", false),
+        (
+            "<svg><script><![CDATA[a]]>alert(1)<![CDATA[]]></script></svg>",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            has_inline_script_context_evidence("alert(1)", html),
+            expected,
+            "{html}"
+        );
+    }
+}

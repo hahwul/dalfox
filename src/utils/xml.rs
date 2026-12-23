@@ -175,7 +175,7 @@ pub(crate) fn document_has_markup_for_content_type(
             xml_root_is(document, xml, "http://www.w3.org/1999/xhtml", "html")
         }
         "image/svg+xml" => xml_root_is(document, xml, "http://www.w3.org/2000/svg", "svg"),
-        _ if crate::utils::is_xml_content_type(&primary) => match document {
+        _ if crate::utils::xml_content_type_runs_script(&primary) => match document {
             XmlDocument::Parsed(document) => parsed_xml_has_active_markup(document),
             XmlDocument::Recovered(document) => recovered_xml_has_markup(document),
         },

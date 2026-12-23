@@ -252,6 +252,10 @@ pub struct Param {
     /// Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
     pub allowed_tag: Option<&'static str>,
+    /// A copy of the value is inside `<![CDATA[ … ]]>`, where markup is text
+    /// until a `]]>`. Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub in_cdata: bool,
 }
 
 /// How a parameter treated each probed special character, read from the
@@ -398,6 +402,7 @@ impl Param {
             case_folded: false,
             length_limited: false,
             allowed_tag: None,
+            in_cdata: false,
         }
     }
 
@@ -651,6 +656,14 @@ fn joined_reflected_segments(body: &str) -> String {
     segments.join("\0")
 }
 
+/// Whether a copy of the probe is inside a CDATA section.
+fn in_cdata(body: &str) -> bool {
+    body.split("<![CDATA[")
+        .skip(1)
+        .filter_map(|rest| rest.split("]]>").next())
+        .any(|section| find_ascii_ci(section, crate::scanning::markers::open_marker()).is_some())
+}
+
 /// Split the probe characters of an echo that was cut off: the open marker came
 /// back, the close marker did not. The characters come back in the order they
 /// were sent, so one that is missing in front of another that arrived was
@@ -809,7 +822,7 @@ async fn send_probe_request_detailed(
         && markup_document;
     let xml_candidate_response = !matches!(param.location, Location::Path)
         && !(300..400).contains(&status_code)
-        && crate::utils::is_xml_content_type(&content_type);
+        && crate::utils::xml_content_type_runs_script(&content_type);
     ProbeResponse {
         text: Some(match (redirect_text, body_text) {
             (Some(loc), Some(body)) => format!("{}{}", loc, body),
@@ -1140,9 +1153,10 @@ async fn active_probe_param_shared(
             .and_then(crate::scanning::ast_integration::reflected_markup_from_html)
             .map(std::sync::Arc::new);
     }
-    let xml_text_context = matches!(
+    param.in_cdata = batched.text.as_deref().is_some_and(in_cdata);
+    let xml_text_context = !matches!(
         param.injection_context.as_ref(),
-        None | Some(InjectionContext::Html(None))
+        Some(InjectionContext::Javascript(_) | InjectionContext::Css(_))
     );
     param.xml_namespace_candidate = (xml_text_context
         && batched.xml_candidate_response

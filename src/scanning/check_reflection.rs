@@ -328,6 +328,24 @@ fn reportable_kind(echo: &Echo, html_document: bool) -> Option<ReflectionKind> {
         .filter(|_| !reflection_is_inert(echo, html_document))
 }
 
+/// [`reportable_kind`] for a response that is XML if `xml`. `<title>` or
+/// `<style>` is an element like any other there, so what an XML parser finds
+/// alive is not inert.
+fn reportable_kind_as(echo: &Echo, html_document: bool, xml: bool) -> Option<ReflectionKind> {
+    reportable_kind(echo, html_document).or_else(|| {
+        let runs = || {
+            crate::scanning::check_dom_verification::classify_dom_evidence_for_reflection_body(
+                echo.payload,
+                echo.body,
+                false,
+                true,
+            )
+            .is_some()
+        };
+        echo.kind().filter(|_| xml && runs())
+    })
+}
+
 /// HTML attributes that carry URL values. Reflections that land *only*
 /// inside one of these are noise: browsers parse them as URLs, so an
 /// injected `<` doesn't open a tag and the payload can't escape into a
@@ -3561,7 +3579,7 @@ async fn fetch_injection_response(
                     let kind = if suppressed {
                         None
                     } else {
-                        reportable_kind(&echo, html_document)
+                        reportable_kind_as(&echo, html_document, xml_content_type)
                     };
                     let inert_echo = if suppressed
                         || kind.is_some()
@@ -3709,7 +3727,11 @@ pub(crate) async fn check_reflection_with_dom_outcome(
     if let Some(body) = body {
         let kind = kind.unwrap_or_else(|| {
             let html_document = body.renderable && !body.js_content_type && !xml_content_type;
-            reportable_kind(&Echo::new(&body.text, payload), html_document)
+            reportable_kind_as(
+                &Echo::new(&body.text, payload),
+                html_document,
+                xml_content_type,
+            )
         });
         let kind = match kind {
             // Under `--sxss` a body only counts when this parameter's injection

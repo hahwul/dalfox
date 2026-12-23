@@ -457,7 +457,7 @@ pub(crate) fn classify_dom_evidence_for_response(
         Some("image/svg+xml") => {
             classify_xml_response(payload, text, "http://www.w3.org/2000/svg", "svg")
         }
-        Some(primary) if crate::utils::is_xml_content_type(primary) => {
+        Some(primary) if crate::utils::xml_content_type_runs_script(primary) => {
             classify_xml_response_with_active_namespaces(payload, text)
         }
         _ if crate::utils::response_has_markup_document(content_type, text) => {

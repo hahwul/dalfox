@@ -3,6 +3,7 @@
 //! Extracted from the scanning hub; see `mod.rs` for the pipeline overview.
 
 use super::*;
+use crate::parameter_analysis::InjectionContext;
 
 /// Requests one parameter will cost the scan, mirroring `run_scanning`'s own
 /// fan-out: it builds a reflection payload set and a DOM payload set, truncates
@@ -189,6 +190,7 @@ fn payload_shape(param: &Param) -> Param {
         case_folded: param.case_folded,
         length_limited: param.length_limited,
         allowed_tag: param.allowed_tag,
+        in_cdata: param.in_cdata,
         framework_sink: param.framework_sink.clone(),
         xml_namespace_candidate: param.xml_namespace_candidate.clone(),
         ..Param::new(String::new(), String::new(), param.location.clone())
@@ -278,7 +280,7 @@ impl PayloadLists {
         let xml_namespace_payloads = param
             .xml_namespace_candidate
             .as_deref()
-            .map(get_xml_namespace_payloads);
+            .map(|content_type| get_xml_namespace_payloads(param, content_type));
         let xml_namespace_probe_only =
             xml_namespace_payloads.is_some() && !args.deep_scan && !args.only_custom_payload;
         let mut reflection_payloads = if xml_namespace_probe_only {
@@ -460,6 +462,24 @@ impl PayloadLists {
             };
             if param.framework_sink.is_some() {
                 first.push(crate::payload::synthesis::inner_html_payload());
+            }
+            // Script code there needs no `]]>`.
+            let blocked = |c| {
+                param
+                    .invalid_specials
+                    .as_ref()
+                    .is_some_and(|i| i.contains(c))
+            };
+            if param.in_cdata
+                && xml_namespace_payloads.is_none()
+                && !blocked(&'<')
+                && !blocked(&'>')
+                && !matches!(
+                    param.injection_context,
+                    Some(InjectionContext::Javascript(_) | InjectionContext::Css(_))
+                )
+            {
+                first.extend(cdata_payloads());
             }
             reflection_payloads.splice(0..0, first.iter().cloned());
             dom_payloads.splice(0..0, first);
