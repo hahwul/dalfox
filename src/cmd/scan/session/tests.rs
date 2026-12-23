@@ -576,3 +576,22 @@ fn session_log_label_names_only_the_origin() {
     .unwrap();
     assert_eq!(log_label(&target), "GET https://app.test:8443");
 }
+
+/// The reason is also stored in the report and a job's `error_message`.
+#[test]
+fn session_reasons_keep_the_path_but_no_query_or_userinfo() {
+    let b = baseline(200, "https://u:PASS@app.test/home?sid=BASETOKEN", false);
+    let p = probe(302, "https://app.test/login?next=PROBETOKEN#FRAG", "");
+    let state = verdict(&b, &p);
+    let reason = lost_reason(&state);
+    assert!(reason.contains("https://app.test/login)"), "{reason}");
+    assert!(reason.contains("https://app.test/home"), "{reason}");
+    for secret in ["PASS", "BASETOKEN", "PROBETOKEN", "FRAG"] {
+        assert!(!reason.contains(secret), "{secret} leaked: {reason}");
+    }
+
+    let mut b = baseline(302, "https://app.test/login?next=TOKEN", false);
+    assert!(!baseline_warning(&b).unwrap().contains("TOKEN"));
+    b.check_marker_present = Some(false);
+    assert!(!baseline_warning(&b).unwrap().contains("TOKEN"));
+}

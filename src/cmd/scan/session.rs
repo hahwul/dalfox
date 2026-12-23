@@ -256,7 +256,9 @@ pub(crate) fn baseline_warning(baseline: &SessionBaseline) -> Option<String> {
     if baseline.body_complete && baseline.check_marker_present == Some(false) {
         return Some(format!(
             "--session-check pattern did not match the baseline response (HTTP {}, {} bytes from {}) — the marker is wrong, is on a different page, or the credentials are already invalid",
-            baseline.status, baseline.body_len, baseline.landing
+            baseline.status,
+            baseline.body_len,
+            landing_label(&baseline.landing)
         ));
     }
     // A *redirect* onto an unambiguous login URL, not merely living at one, and
@@ -281,7 +283,8 @@ pub(crate) fn baseline_warning(baseline: &SessionBaseline) -> Option<String> {
     if baseline.status == 401 || baseline.has_login_form || redirected_to_login {
         return Some(format!(
             "preflight response already looks unauthenticated (HTTP {}, landed on {}) — no later probe can detect a change from this baseline, so check the supplied credentials",
-            baseline.status, baseline.landing
+            baseline.status,
+            landing_label(&baseline.landing)
         ));
     }
     None
@@ -312,7 +315,7 @@ pub(crate) fn baseline_advisory(baseline: &SessionBaseline) -> Option<String> {
     ambiguous_redirect.then(|| {
         format!(
             "preflight redirects to an auth-shaped URL ({}) — normal for an app whose authenticated home lives there, but it is also what an expired SSO session looks like, and dalfox cannot tell the two apart. If the credentials are stale this run cannot detect it; pass --session-check '<marker>' to make the check exact",
-            baseline.landing
+            landing_label(&baseline.landing)
         )
     })
 }
@@ -444,7 +447,7 @@ pub(crate) fn classify(
         if waf_detected {
             crate::dbg_log!(
                 "session: ignoring HTTP 403 on {} — a WAF is fingerprinted on this target, so a block is the likelier cause than an expired session",
-                probe.landing
+                landing_label(&probe.landing)
             );
         } else {
             return SessionState::Lost(format!(
@@ -460,7 +463,8 @@ pub(crate) fn classify(
     {
         return SessionState::Lost(format!(
             "request now lands on a login URL ({}); baseline landed on {}",
-            probe.landing, baseline.landing
+            landing_label(&probe.landing),
+            landing_label(&baseline.landing)
         ));
     }
 
@@ -679,6 +683,25 @@ pub(crate) async fn capture_baseline(target: &Target, args: &ScanArgs) -> Option
         check_re.as_ref(),
     )
     .await
+}
+
+/// A landing URL as a session message shows it: the path is the evidence, while
+/// userinfo, query and fragment (`?token=`, `?next=`, `#access_token=`) can hold
+/// credentials. The message reaches stderr, the report and a job's
+/// `error_message`.
+fn landing_label(landing: &str) -> String {
+    let Ok(mut url) = url::Url::parse(landing) else {
+        return landing
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .to_string();
+    };
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.to_string()
 }
 
 /// How a session diagnostic names its target: method and origin, like every
