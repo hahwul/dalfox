@@ -3435,6 +3435,10 @@ The `--found-action` option lets you define a command to execute when a vulnerab
 | `@@target@@` | The target site (e.g., `https://www.hahwul.com`)             |
 | `@@type@@`   | The type of proof of concept (POC) (values: `WEAK` / `VULN`) |
 
+The value reaches the command through an environment variable, so shell syntax in a scanned URL does not run. A placeholder works with or without quotes around it. A script can also read `DALFOX_QUERY`, `DALFOX_TARGET` and `DALFOX_TYPE` directly.
+
+If your command passes the value to another shell, for example with `eval` or `bash -c`, that shell parses it again. Have the inner command read the environment variable instead. `--found-action-shell` must be a Unix shell such as `sh`, `bash`, `zsh` or `fish`.
+
 ### Example Command
 
 ```bash

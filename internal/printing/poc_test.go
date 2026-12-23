@@ -4,6 +4,7 @@ import (
 	"io"
 	"io/ioutil"
 	"net/http"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -51,7 +52,7 @@ func TestMakePoC(t *testing.T) {
 					PoCType: "curl",
 				},
 			},
-			want: "curl -i -k -X POST http://example.com -d \"test body\"",
+			want: "curl -i -k -X 'POST' 'http://example.com' --data-raw 'test body'",
 		},
 		{
 			name: "httpie with body",
@@ -69,7 +70,7 @@ func TestMakePoC(t *testing.T) {
 					PoCType: "httpie",
 				},
 			},
-			want: "http POST http://example.com \"test body\" --verify=false -f",
+			want: "printf '%s' 'test body' | http 'POST' 'http://example.com' 'Content-Type:application/x-www-form-urlencoded' --verify=false",
 		},
 		{
 			name: "curl without body",
@@ -83,7 +84,7 @@ func TestMakePoC(t *testing.T) {
 					PoCType: "curl",
 				},
 			},
-			want: "curl -i -k http://example.com",
+			want: "curl -i -k 'http://example.com'",
 		},
 		{
 			name: "httpie without body",
@@ -97,7 +98,7 @@ func TestMakePoC(t *testing.T) {
 					PoCType: "httpie",
 				},
 			},
-			want: "http http://example.com --verify=false",
+			want: "http 'http://example.com' --verify=false",
 		},
 		{
 			name: "default without body",
@@ -118,6 +119,50 @@ func TestMakePoC(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := MakePoC(tt.args.poc, tt.args.req, tt.args.options); got != tt.want {
 				t.Errorf("MakePoC() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// The scanned site can choose parts of the URL and the body. Let a real shell
+// split the command and check that each of them stays one literal argument.
+func TestMakePoCKeepsHostileTextLiteral(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("needs a POSIX shell")
+	}
+	// Stand-ins that print what they were given, one item per line.
+	const stubs = `show() { for a in "$@"; do printf '<%s>\n' "$a"; done; }
+curl() { show "$@"; }
+http() { show "$@"; if [ "$1" = POST ]; then printf '<stdin:%s>\n' "$(cat)"; fi; }
+`
+	const target = "http://h/$(echo${IFS}ran)/`echo ran`/a'b\\c;echo ran?a=1&b=[1-3]"
+	const body = "-oout=$(echo ran)&q=`echo ran`'\\\"!;x"
+	const form = "Content-Type:application/x-www-form-urlencoded"
+
+	tests := []struct {
+		name, pocType, body string
+		want                []string
+	}{
+		{"curl", "curl", "", []string{"-g", "-i", "-k", target}},
+		{"curl with body", "curl", body, []string{"-g", "-i", "-k", "-X", "POST", target, "--data-raw", body}},
+		{"httpie", "httpie", "", []string{target, "--verify=false"}},
+		{"httpie with body", "httpie", body, []string{"POST", target, form, "--verify=false", "stdin:" + body}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodGet, "http://h/", nil)
+			if tt.body != "" {
+				req, _ = http.NewRequest(http.MethodPost, "http://h/", strings.NewReader(tt.body))
+			}
+			command := MakePoC(target, req, model.Options{PoCType: tt.pocType})
+			out, err := exec.Command(sh, "-c", stubs+command).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s: %v\n%s", command, err, out)
+			}
+			want := "<" + strings.Join(tt.want, ">\n<") + ">\n"
+			if string(out) != want {
+				t.Errorf("%s\n got %q\nwant %q", command, out, want)
 			}
 		})
 	}
