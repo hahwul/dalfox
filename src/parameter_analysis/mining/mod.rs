@@ -27,7 +27,7 @@
 
 use crate::engine_options::EngineOptions;
 use crate::parameter_analysis::{
-    DelimiterType, InjectionContext, Location, Param, extend_with_joined,
+    DelimiterType, InjectionContext, Location, Param, extend_with_joined, join_full_chunk,
 };
 use crate::target_parser::Target;
 use crate::utils::shimmer::ShimmerSpinner;

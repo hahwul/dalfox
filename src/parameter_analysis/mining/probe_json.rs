@@ -163,6 +163,7 @@ pub async fn probe_json_body_params(
         ));
 
         handles.push(handle);
+        join_full_chunk(&reflection_params, &mut handles).await;
     }
 
     extend_with_joined(&reflection_params, handles).await;
