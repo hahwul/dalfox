@@ -2142,6 +2142,33 @@ fn settle_note_fills_empty_message_and_appends_only_when_asked() {
     }
 }
 
+/// On a multi-threaded runtime an aborted worker can push once more after the
+/// job settled. That raw finding must not stay on the job record.
+#[tokio::test]
+async fn settle_detaches_the_raw_findings_from_the_job_record() {
+    let mut job = Job::new_queued("http://t/".into());
+    let live = job.progress.live_results.clone();
+    let run = runner::ScanRun {
+        results: live.clone(),
+        reachability_failed: false,
+        timed_out: true,
+        was_cancelled: true,
+        panicked: false,
+        worker_panics: 0,
+        session_lost: None,
+        findings_capped: false,
+        warnings: Vec::new(),
+        min_confidence: None,
+        tier_model: None,
+    };
+    run.settle(&mut job, Arc::new(Vec::new()), 5, false);
+    live.lock().await.push(
+        crate::scanning::result::Result::builder(crate::scanning::result::FindingType::Reflected)
+            .build(),
+    );
+    assert!(job.progress.live_results.lock().await.is_empty());
+}
+
 /// A session found dead before a cancel / `scan_timeout` keeps the
 /// `cancelled` status but must not vanish: it was the reason nothing reflected.
 #[test]
@@ -2533,7 +2560,7 @@ async fn cancel_stops_blind_injection_mid_pass() {
 /// #1664: a cancel during the pre-scan phases (preflight GET, discovery,
 /// mining) used to wait out every in-flight and queued probe — nothing there
 /// polled the flag, and with `scan_timeout = 0` the budget is a plain `.await`.
-/// Runs the job on its own current-thread runtime, like `spawn_scan_task`, so
+/// Runs the job on its own runtime, like `spawn_scan_task`, so
 /// "the runner returned" is "the worker lease dropped", and dropping that
 /// runtime is what kills the probes discovery had already spawned.
 #[test]

@@ -29,7 +29,7 @@ pub(crate) fn spawn_scan_task(
     tokio::task::spawn_blocking(move || {
         // Held for the whole task; dropping it releases the job to retention.
         let _lease = lease;
-        let rt = match JobRuntime::new() {
+        let rt = match JobRuntime::for_scan() {
             Ok(r) => r,
             Err(e) => {
                 let msg = format!("scan runtime build failed: {}", e);
@@ -125,10 +125,15 @@ pub(crate) async fn mark_job_error(
 ) {
     let reason = msg.clone();
     let (transitioned, progress) = match state.jobs.lock().await.get_mut(job_id) {
-        Some(job) => (
-            job.fail(msg).then(|| job.callback_url.clone()),
-            Some(job.progress.clone()),
-        ),
+        Some(job) => {
+            let progress = job.progress.clone();
+            // As in `ScanRun::settle`: a worker still mid-poll may push again.
+            job.progress.live_results = Arc::default();
+            (
+                job.fail(msg).then(|| job.callback_url.clone()),
+                Some(progress),
+            )
+        }
         None => (None, None),
     };
     // Every error exit comes through here, a worker panic included, and none

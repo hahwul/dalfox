@@ -1,10 +1,11 @@
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use axum::{Router, routing::get};
-use tokio::runtime::Handle;
+use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::Semaphore;
 
 use super::*;
@@ -156,4 +157,109 @@ fn private_clients_are_released_when_the_job_panics() {
     }))
     .unwrap_err();
     assert!(!has_private_clients(id.unwrap()));
+}
+
+#[test]
+fn scan_workers_shrink_as_jobs_share_the_cores() {
+    for (cores, live, workers) in [
+        (14, 1, 4),
+        (14, 3, 4),
+        (14, 4, 3),
+        (14, 7, 2),
+        (14, 8, 1),
+        (14, 100, 1),
+        (4, 1, 4),
+        (2, 1, 2),
+        (1, 1, 1),
+        (4, 0, 4),
+    ] {
+        assert_eq!(
+            scan_workers(cores, live),
+            workers,
+            "{cores} cores, {live} live"
+        );
+    }
+}
+
+#[test]
+fn build_counts_live_runtimes_and_goes_multi_threaded_above_one_worker() {
+    let flavor = |rt: &JobRuntime| rt.runtime.handle().runtime_flavor();
+    let first = JobRuntime::new().unwrap();
+    let mut live = 0;
+    let second = JobRuntime::build(|n| {
+        live = n;
+        3
+    })
+    .unwrap();
+    // Other tests run job runtimes too.
+    assert!(live >= 2, "{live}");
+    assert_eq!(flavor(&first), RuntimeFlavor::CurrentThread);
+    assert_eq!(flavor(&second), RuntimeFlavor::MultiThread);
+    assert_eq!(second.runtime.metrics().num_workers(), 3);
+}
+
+/// Discovery spawns its probes detached, so after a cancel only the end of the
+/// runtime stops them, and here other threads are still driving them.
+#[test]
+fn a_cancelled_job_sends_nothing_once_its_multi_threaded_runtime_ends() {
+    use crate::job::{JobProgress, runner::execute_scan};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let (addr_tx, addr_rx) = mpsc::channel();
+    let server_hits = hits.clone();
+    std::thread::spawn(move || {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let app = Router::new().fallback(move || async move {
+                server_hits.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                "<html><body>ok</body></html>"
+            });
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            addr_tx.send(listener.local_addr().unwrap()).unwrap();
+            axum::serve(listener, app).await.unwrap();
+        });
+    });
+    let query: Vec<String> = (0..400).map(|i| format!("p{i}=v")).collect();
+    let mut target = parse_target(&format!(
+        "http://{}/?{}",
+        addr_rx.recv().unwrap(),
+        query.join("&")
+    ))
+    .unwrap();
+    target.workers = 4;
+    let args = Arc::new(crate::cmd::scan::ScanArgs {
+        skip_waf_probe: true,
+        silence: true,
+        ..Default::default()
+    });
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let trip = cancel.clone();
+    let seen = hits.clone();
+    std::thread::spawn(move || {
+        while seen.load(Ordering::Relaxed) < 40 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        trip.store(true, Ordering::Relaxed);
+    });
+    let rt = JobRuntime::build(|_| 4).unwrap();
+    let progress = JobProgress::default();
+    let run = rt.block_on(execute_scan(
+        &mut target,
+        &args,
+        &progress,
+        &cancel,
+        &|_| {},
+    ));
+    assert!(run.was_cancelled);
+    drop(rt);
+
+    // Let the server count what was already on the wire.
+    std::thread::sleep(Duration::from_millis(200));
+    let settled = hits.load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(hits.load(Ordering::Relaxed), settled);
 }

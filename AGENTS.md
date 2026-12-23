@@ -109,7 +109,7 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 - Both server and MCP support real cancellation via `AtomicBool` flags checked in scan loops.
 - REST result polls and MCP scan status report `settled` separately from terminal status and keep a nonzero polling interval until the worker releases its lease.
 - Both include progress tracking (params_total/tested, requests_sent, findings_so_far).
-- Every server/MCP job and preflight runs on its own `JobRuntime`: a local, built and dropped inside `spawn_blocking`, never kept in a `thread_local!` (deadlocks Windows). While it lives, `Target::build_client` returns HTTP clients private to it. A pooled connection is driven by the runtime that opened it, so never share a client between jobs.
+- Every server/MCP job and preflight runs on its own `JobRuntime`: a local, built and dropped inside `spawn_blocking`, never kept in a `thread_local!` (deadlocks Windows). While it lives, `Target::build_client` returns HTTP clients private to it. A pooled connection is driven by the runtime that opened it, so never share a client between jobs. A scan starts with 1 to 4 worker threads, from the core count and the number of live job runtimes; a preflight has one.
 - Use shared error codes from `cmd::error_codes` for application-level errors.
 - A daemon outlives its log reader: outside `src/cmd/` nothing calls `println!`/`eprintln!` directly (guarded by `job_reachable_modules_never_print_directly`). Use `cprintln!`/`ceprintln!`, which go through `utils::term::emit`: in daemon mode that is a bounded queue to a writer thread, so a closed or stalled stdout/stderr neither panics nor blocks a job.
 

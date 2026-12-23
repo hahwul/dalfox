@@ -4049,6 +4049,11 @@ async fn test_mark_job_error_drops_the_raw_findings() {
         "an error must release the raw result buffer"
     );
     drop(raw);
+    // Nor may a worker that was still mid-poll put one back.
+    assert!(!Arc::ptr_eq(
+        &live,
+        &state.jobs.lock().await["boom"].progress.live_results
+    ));
 
     // A job purged in the meantime is simply not there to mark.
     mark_job_error(&state, "gone", "http://t/", "late".to_string(), None).await;

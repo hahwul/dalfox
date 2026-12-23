@@ -1,16 +1,19 @@
 //! MCP job-runtime helpers: job runtime bridge and sync error marking.
 
 use super::*;
-use crate::job::runtime::JobRuntime;
 
-/// Run `f` on a fresh [`JobRuntime`] and return its result. Returns `None` if
-/// runtime construction fails — extremely rare; `tag` is logged to identify the
-/// call site.
-pub(super) fn run_on_scan_runtime<F, R>(tag: &str, f: F) -> Option<R>
+/// Run `f` on a freshly built `rt` and return its result. Returns `None` if
+/// runtime construction failed — extremely rare; `tag` is logged to identify
+/// the call site.
+pub(super) fn run_on_scan_runtime<F, R>(
+    rt: std::io::Result<JobRuntime>,
+    tag: &str,
+    f: F,
+) -> Option<R>
 where
     F: FnOnce(&JobRuntime) -> R,
 {
-    match JobRuntime::new() {
+    match rt {
         Ok(rt) => Some(f(&rt)),
         Err(e) => {
             DalfoxMcp::log(
