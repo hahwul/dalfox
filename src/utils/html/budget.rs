@@ -91,6 +91,13 @@ fn drive(tree: TreeBuilder<Handle, HtmlTreeSink>, opts: TokenizerOpts, html: &st
         tag: Cell::new(None),
         raw_text: RefCell::new(None),
     };
+    // The tokenizer drops a byte order mark at the start of every piece, which
+    // would read `<\u{feff}svg` as `<svg`. Only one at the start of the page goes.
+    let opts = TokenizerOpts {
+        discard_bom: false,
+        ..opts
+    };
+    let html = html.strip_prefix('\u{feff}').unwrap_or(html);
     let tokenizer = Tokenizer::new(sink, opts);
     let whole = StrTendril::from(html);
     let input = BufferQueue::default();

@@ -39,6 +39,7 @@ fn ordinary_and_broken_markup_gives_the_unbudgeted_tree() {
         "<a b=\"<c d='e'>\" f=<g h=i/j k = 'l<m' n>o</a p=\"<\">\r\n\0é<é>",
         "<select><option>a<option>b<optgroup><option>c</select><template><b>x</template>",
         "\u{feff}<b>bom</b>",
+        "\u{feff}\u{feff}<b>\u{feff}x</b><\u{feff}svg onload=x><a <\u{feff}b>",
         "<div a=1 a=2 A=3>",
     ] {
         assert_same_tree(html);
@@ -77,6 +78,9 @@ fn random_token_soup_gives_the_unbudgeted_tree() {
         "x",
         "é",
         "\0",
+        // Not a lone mark: html5ever also drops one after `</script>`, where a
+        // browser and this driver keep it.
+        "<\u{feff}",
         "<b",
         "<b>",
         "</b>",
