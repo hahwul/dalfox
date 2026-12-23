@@ -19,6 +19,7 @@ use crate::scanning::result::SanitizedResult;
 use crate::target_parser::Target;
 
 pub(crate) mod runner;
+pub(crate) mod runtime;
 pub(crate) mod spec;
 
 /// Status of an asynchronous scan job (used by both REST server and MCP).

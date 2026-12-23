@@ -37,7 +37,7 @@ Primary modules:
 - `src/waf/`: WAF fingerprinting + bypass strategies. `bypass/` splits into `types.rs`, `strategy.rs`, and per-family mutators in `mutate.rs`
 - `src/utils/`: shared CLI helpers (banner, color, logging)
 - `src/server/`: async scan API server, split into focused submodules — `mod.rs` (router + `ServerArgs`), `types.rs` (`ScanOptions` + request/response bodies), `handlers.rs` (route handlers), `job_runner.rs` (`run_scan_job`), `auth.rs` (API key), `cors.rs`, `response.rs` (JSON/JSONP rendering), `serve.rs` (accept loop: connection timeouts + connection cap), `util.rs` (option validation + logging)
-- `src/job/`: shared job model — `JobStatus` enum, `Job` record, progress counters, retention/cap purging, and bounds helpers (`effective_rate_limit`, `effective_scan_timeout`) used by server + MCP
+- `src/job/`: shared job model — `JobStatus` enum, `Job` record, progress counters, retention/cap purging, and bounds helpers (`effective_rate_limit`, `effective_scan_timeout`) used by server + MCP. `runtime.rs` holds `JobRuntime`, the tokio runtime each job and preflight runs on
 - `src/mcp/`: MCP stdio tool server — `mod.rs` keeps the `#[tool_router]` impl with the six tool handlers (`scan_with_dalfox`, `get_results_dalfox`, `list_scans_dalfox`, `cancel_scan_dalfox`, `delete_scan_dalfox`, `preflight_dalfox`); `params.rs` holds the `*Params` input structs + serde defaults, `outputs.rs` the published `outputSchema` mirror types, `job_runtime.rs` / `pagination.rs` the helpers
 
 Outside `src/`, distribution recipes live under `packaging/` (`aur/`, `chocolatey/`, `docker/`).
@@ -109,6 +109,7 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 - Both server and MCP support real cancellation via `AtomicBool` flags checked in scan loops.
 - REST result polls and MCP scan status report `settled` separately from terminal status and keep a nonzero polling interval until the worker releases its lease.
 - Both include progress tracking (params_total/tested, requests_sent, findings_so_far).
+- Every server/MCP job and preflight runs on its own `JobRuntime`: a local, built and dropped inside `spawn_blocking`, never kept in a `thread_local!` (deadlocks Windows). While it lives, `Target::build_client` returns HTTP clients private to it. A pooled connection is driven by the runtime that opened it, so never share a client between jobs.
 - Use shared error codes from `cmd::error_codes` for application-level errors.
 - A daemon outlives its log reader: outside `src/cmd/` nothing calls `println!`/`eprintln!` directly (guarded by `job_reachable_modules_never_print_directly`). Use `cprintln!`/`ceprintln!`, which go through `utils::term::emit`: in daemon mode that is a bounded queue to a writer thread, so a closed or stalled stdout/stderr neither panics nor blocks a job.
 
