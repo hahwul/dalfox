@@ -230,6 +230,22 @@ Every discovery and mining probe sends a sandwich marker (`OPEN + INNER + CLOSE`
 
 In each case discovery records the parameter and the scan goes on. A single-token check would only catch the first row and miss endpoints that strip a prefix or suffix. The marker tokens are generated randomly each time Dalfox starts (`dlx`/`dlxmid`/`xld` plus 8 hex characters), so an accidental match in a page is very unlikely.
 
+### Values the server checks
+
+Some pages reflect a value only if it looks right: it has to start with a number, begin with `http`, or be an e-mail address. A marker alone fails that check. When the page shows the value of a query or form-body parameter but no probe came back, Dalfox sends the marker again with the original value on both sides, then keeps only the side the check needs. Payloads for that parameter carry the same value:
+
+| Original request | Payloads are sent as |
+|------------------|----------------------|
+| `?id=12` | `12<payload>` or `<payload>12` |
+| `?next=https://example.com/` | `https://example.com/<payload>` |
+| `?mail=me@example.com` | `"<payload>"@example.com` |
+
+So scan a URL with a real value in it. An empty parameter gets a sample value only when its name says what belongs there (`mail`, `url`, `link`). A value the server refuses or cuts because of its length is found with a shorter marker, and the shortest payloads go first. The check costs two or three requests for each such parameter, and `--skip-discovery` turns it off.
+
+### Values shown more than once
+
+A page often repeats a value: in `<title>`, in a script, in the search box. Each copy may be escaped differently. Dalfox reads every copy of the active probe and builds its payloads for one that a payload can break out of, instead of for the first one.
+
 ## What makes a finding "verified"
 
 | Result | How it's confirmed |

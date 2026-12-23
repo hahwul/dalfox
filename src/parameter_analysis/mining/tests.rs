@@ -2324,3 +2324,32 @@ async fn test_dom_mining_short_list_folds_into_an_existing_any() {
     probe_response_id_params(&target, &args, reflection_params.clone(), semaphore, None).await;
     assert_eq!(names(&reflection_params.lock().await), vec!["any"]);
 }
+
+/// The quote that counts is the one around the value, not the nearest one and
+/// not one around another copy of the value.
+#[test]
+fn test_attribute_delimiter_is_the_quote_around_the_value() {
+    let m = crate::scanning::markers::open_marker();
+    let (single, double) = (
+        Some(DelimiterType::SingleQuote),
+        Some(DelimiterType::DoubleQuote),
+    );
+    for (html, delim) in [
+        (
+            format!(r#"<div data-props='{{"q":"{m}","n":1}}'>x</div>"#),
+            &single,
+        ),
+        (format!(r#"<div x-data="{{ q: '{m}' }}">x</div>"#), &double),
+        (format!(r#"<title>{m}</title><input value="{m}">"#), &double),
+        (format!(r#"<p title="a > b" data-q='{m}'>x</p>"#), &single),
+        (format!("<title>\"{m}</title><input value={m}>"), &None),
+        // Past what the segmenter follows: the count of open quotes decides.
+        (format!(r#"<svg></p><input value="{m}">"#), &double),
+    ] {
+        assert_eq!(
+            detect_injection_context(&html),
+            InjectionContext::Attribute(delim.clone()),
+            "{html}"
+        );
+    }
+}

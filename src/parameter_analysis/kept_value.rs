@@ -31,7 +31,7 @@ pub(super) async fn probe_checked_params(
     if args.skip_discovery || args.sxss {
         return;
     }
-    let candidates = candidates(target, args, &*params.lock().await);
+    let candidates = candidates(target, args, &params.lock().await);
     if candidates.is_empty() {
         return;
     }

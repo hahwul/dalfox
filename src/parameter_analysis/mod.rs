@@ -23,6 +23,7 @@
 //! likely WAF tripwire on the dense payload that per-char probes can sidestep.
 //! All work runs under `target.workers` semaphore gating.
 
+mod copies;
 pub mod discovery;
 mod kept_value;
 pub mod mining;
@@ -1148,10 +1149,28 @@ async fn active_probe_param_shared(
     let mut refused = false;
     let mut echoes = true;
 
-    match batched_response
-        .as_deref()
-        .and_then(extract_reflected_segment)
+    let copy = match (&batched_response, &param.injection_context) {
+        (Some(body), Some(context)) => copies::best_copy(body, context),
+        _ => None,
+    };
+    if let Some(copy) = &copy
+        && param.injection_context.as_ref() != Some(&copy.context)
     {
+        crate::dbg_log!(
+            "param {}: context {:?} instead of {:?}, which nothing gets out of",
+            param.name,
+            copy.context,
+            param.injection_context
+        );
+        param.injection_context = Some(copy.context.clone());
+        param.js_breakout = copy.js_breakout.clone();
+    }
+
+    match copy.map(|copy| copy.segment).or_else(|| {
+        batched_response
+            .as_deref()
+            .and_then(extract_reflected_segment)
+    }) {
         Some(segment) => {
             let all = batched_response
                 .as_deref()

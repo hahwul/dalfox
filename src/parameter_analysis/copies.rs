@@ -1,0 +1,187 @@
+//! Which copy of a value to attack when a page shows it more than once.
+//!
+//! A search page often has its term in `<title>`, in a script and in the input,
+//! each written by other code: the script gets a JSON string with `<` as
+//! `\u003c`, the input gets the raw value. Discovery names one context for the
+//! parameter, and a script wins over markup there. When the active probe shows
+//! that nothing gets out of that copy, but out of another one, the other one is
+//! the context to scan.
+
+use super::*;
+use crate::utils::html::segments::{Segment, SegmentKind, segments};
+
+/// More copies than this are lists that repeat one template.
+const MAX_COPIES: usize = 64;
+
+/// One copy of the active probe in a page.
+#[derive(Debug, PartialEq)]
+pub(super) struct ProbeCopy<'a> {
+    pub(super) context: InjectionContext,
+    /// What came back between the markers.
+    pub(super) segment: &'a str,
+    /// See [`Param::js_breakout`].
+    pub(super) js_breakout: Option<String>,
+}
+
+/// The copy of the probe in `body` that a payload can get out of: one in the
+/// `current` context if there is any, else the most direct one. `None` if there
+/// is none, or if the page holds a single copy.
+pub(super) fn best_copy<'a>(body: &'a str, current: &InjectionContext) -> Option<ProbeCopy<'a>> {
+    let (open, close) = (
+        crate::scanning::markers::open_marker(),
+        crate::scanning::markers::close_marker(),
+    );
+    // A filter may change the case of letters, those of the markers too.
+    let find = |from: usize, to: usize, marker: &str| {
+        find_ascii_ci(&body[from..to], marker).map(|at| from + at)
+    };
+    let first = find(0, body.len(), open)?;
+    find(first + open.len(), body.len(), open)?;
+    let mut best: Option<(u8, ProbeCopy)> = None;
+    let mut copies = 0;
+    for html in segments(body) {
+        let mut from = html.start;
+        while let Some(at) = find(from, html.end, open) {
+            copies += 1;
+            from = at + open.len();
+            if copies > MAX_COPIES || html.kind == SegmentKind::Unparsed {
+                return best.map(|(_, copy)| copy);
+            }
+            let Some(end) = find(from, body.len(), close) else {
+                return best.map(|(_, copy)| copy);
+            };
+            // Cut off before its own close marker.
+            if find(from, end, open).is_some() {
+                continue;
+            }
+            let segment = &body[from..end];
+            let Some((rank, context)) = open_context(body, &html, at, segment) else {
+                continue;
+            };
+            let rank = if context == *current { 0 } else { rank };
+            if best.as_ref().is_none_or(|(r, _)| rank < *r) {
+                let js_breakout = match &html.kind {
+                    SegmentKind::RawText { open_tag, .. }
+                        if matches!(context, InjectionContext::Javascript(_))
+                            && find(html.start, at, open).is_none() =>
+                    {
+                        let tag = open_tag.as_ptr() as usize - body.as_ptr() as usize;
+                        mining::detect_js_breakout_with_marker(&body[tag..], &body[at..from])
+                    }
+                    _ => None,
+                };
+                let copy = ProbeCopy {
+                    context,
+                    segment,
+                    js_breakout,
+                };
+                best = Some((rank, copy));
+            }
+        }
+    }
+    best.map(|(_, copy)| copy)
+}
+
+/// The context of the copy at `at`, if the characters that lead out of it came
+/// back unchanged in `segment`, with a rank (lower is more direct).
+fn open_context(
+    body: &str,
+    html: &Segment,
+    at: usize,
+    segment: &str,
+) -> Option<(u8, InjectionContext)> {
+    let end_tag = segment.contains('<') && raw_slash(segment);
+    let quote_of = |delim: &DelimiterType| match delim {
+        DelimiterType::SingleQuote => '\'',
+        DelimiterType::DoubleQuote => '"',
+        _ => '`',
+    };
+    let (rank, context, open) = match &html.kind {
+        SegmentKind::Text => (3, InjectionContext::Html(None), segment.contains('<')),
+        SegmentKind::Comment => (
+            3,
+            InjectionContext::Html(Some(DelimiterType::Comment)),
+            ['<', '>', '-'].iter().all(|c| segment.contains(*c)),
+        ),
+        SegmentKind::RawText {
+            element, open_tag, ..
+        } => {
+            let (before, after) = (&body[html.start..at], &body[at..html.end]);
+            if element.eq_ignore_ascii_case("script") {
+                let delim = mining::quote_around(before, after);
+                let runs = crate::scanning::js_context_verify::open_tag_is_javascript(open_tag);
+                let out = runs
+                    && delim
+                        .as_ref()
+                        .is_none_or(|d| closes_js_string(segment, quote_of(d)));
+                (1, InjectionContext::Javascript(delim), out || end_tag)
+            } else if element.eq_ignore_ascii_case("style") {
+                let delim = mining::quote_around(before, after);
+                (1, InjectionContext::Css(delim), end_tag)
+            } else {
+                (3, InjectionContext::Html(None), end_tag)
+            }
+        }
+        SegmentKind::AttrValue { name, .. } => {
+            let quote = match body.as_bytes().get(html.start.checked_sub(1)?) {
+                Some(b'"') => Some(DelimiterType::DoubleQuote),
+                Some(b'\'') => Some(DelimiterType::SingleQuote),
+                _ => None,
+            };
+            let ends_value = quote.as_ref().is_none_or(|q| segment.contains(quote_of(q)));
+            if mining::is_event_handler_attribute(name) {
+                // The browser decodes the attribute before it compiles it.
+                let decode = crate::scanning::check_reflection::decode_html_entities;
+                let value_end = html.end.max(at);
+                let delim = mining::quote_around(
+                    &decode(&body[html.start..at]),
+                    &decode(&body[at..value_end]),
+                );
+                let out = delim
+                    .as_ref()
+                    .is_none_or(|d| closes_js_string(&decode(segment), quote_of(d)));
+                (2, InjectionContext::Javascript(delim), out || ends_value)
+            } else if mining::is_url_like_attribute(name) {
+                let whole = body[html.start..at].trim().is_empty();
+                (
+                    2,
+                    InjectionContext::AttributeUrl(quote),
+                    whole || ends_value,
+                )
+            } else {
+                (2, InjectionContext::Attribute(quote), ends_value)
+            }
+        }
+        SegmentKind::Unparsed => return None,
+    };
+    open.then_some((rank, context))
+}
+
+/// A `/` that is not written `\/`.
+fn raw_slash(segment: &str) -> bool {
+    segment
+        .match_indices('/')
+        .any(|(at, _)| !segment[..at].ends_with('\\'))
+}
+
+/// Whether `quote`, or `\` and `quote`, ends a JS string for the server that
+/// turned the probe into `segment`. The probe has a `\` in front of its `'`.
+fn closes_js_string(segment: &str, quote: char) -> bool {
+    let Some(at) = segment.find(quote) else {
+        return false;
+    };
+    let slashes = segment[..at]
+        .bytes()
+        .rev()
+        .take_while(|b| *b == b'\\')
+        .count();
+    match quote {
+        // `\'` as sent, `\\'` with one of the two escaped, `\\\'` with both.
+        '\'' => slashes < 3,
+        // Escaped, which `\"` undoes unless the backslash is escaped as well.
+        _ => slashes % 2 == 0 || !segment.contains("\\\\"),
+    }
+}
+
+#[cfg(test)]
+mod tests;

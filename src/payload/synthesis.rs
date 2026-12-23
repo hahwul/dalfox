@@ -635,7 +635,10 @@ pub(crate) fn constrained_payloads(
                 out.extend(["", "</title>", "</textarea>"].map(|closer| format!("{closer}{SVG}")))
             }
             Ctx::Css(_) => out.push(format!("</stYle>{SVG}")),
-            Ctx::Javascript(_) => out.push(format!("</scRipt>{SVG}")),
+            // The cut also hides whether another copy of the value is easier.
+            Ctx::Javascript(_) => {
+                out.extend(["</scRipt>", "", "\">", "'>"].map(|lead| format!("{lead}{SVG}")));
+            }
             Ctx::Attribute(_) | Ctx::AttributeUrl(_) => {
                 // The closing quote of the page ends the handler.
                 let handler = |name: &str| format!("x{quote} {name}={quote}alert(1)");

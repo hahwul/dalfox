@@ -1,0 +1,154 @@
+use super::*;
+
+const SENT: &str = "/\\'{`<>\"();=|}[.:]+,$-";
+
+fn probe(value: &str) -> String {
+    use crate::scanning::markers::{close_marker, open_marker};
+    format!("{}{value}{}", open_marker(), close_marker())
+}
+
+fn html_escaped() -> String {
+    probe(
+        &SENT
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;"),
+    )
+}
+
+/// `json_encode` with `<` as `\u003c`.
+fn json() -> String {
+    probe(
+        &SENT
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e"),
+    )
+}
+
+fn best(body: &str, current: InjectionContext) -> Option<InjectionContext> {
+    best_copy(body, &current).map(|copy| copy.context)
+}
+
+#[test]
+fn a_dead_copy_gives_way_to_a_live_one() {
+    use DelimiterType::{Comment, DoubleQuote, SingleQuote};
+    use InjectionContext::{Attribute, AttributeUrl, Css, Html, Javascript};
+    let (raw, esc, json) = (probe(SENT), html_escaped(), json());
+    let script = || Javascript(Some(DoubleQuote));
+    for (body, live) in [
+        (
+            format!("<script>var q=\"{json}\"</script><input value=\"{raw}\">"),
+            Some(Attribute(Some(DoubleQuote))),
+        ),
+        (
+            format!("<script>var q=\"{json}\"</script><p>{raw}</p>"),
+            Some(Html(None)),
+        ),
+        (
+            format!("<script>var q=\"{json}\"</script><!-- {raw} -->"),
+            Some(Html(Some(Comment))),
+        ),
+        (
+            format!("<script>var q=\"{json}\"</script><a href='{raw}'>x</a>"),
+            Some(AttributeUrl(Some(SingleQuote))),
+        ),
+        // `javascript:` needs no way out.
+        (
+            format!("<script>var q=\"{json}\"</script><a href=\"{esc}\">x</a>"),
+            Some(AttributeUrl(Some(DoubleQuote))),
+        ),
+        (
+            format!("<script>var q=\"{json}\"</script><style>a{{b:{raw}}}</style>"),
+            Some(Css(None)),
+        ),
+        (
+            format!("<p>{esc}</p><script>var q='{raw}'</script>"),
+            Some(Javascript(Some(SingleQuote))),
+        ),
+        // Data, whatever its quotes do.
+        (
+            format!(
+                "<script type=application/json>{{\"q\":\"{}\"}}</script><p>{raw}</p>",
+                probe("/\\'{`\"();")
+            ),
+            Some(Html(None)),
+        ),
+        // The handler is decoded first, so the escaped quote ends its string.
+        (
+            format!("<p>{esc}</p><b onclick=\"go('{esc}')\">x</b>"),
+            Some(Javascript(Some(SingleQuote))),
+        ),
+        // The current one is as good as any.
+        (
+            format!("<script>var q=\"{raw}\"</script><p>{raw}</p>"),
+            Some(script()),
+        ),
+        // Nothing gets out anywhere, or there is only one.
+        (
+            format!("<script>var q=\"{json}\"</script><p>{esc}</p><b title=\"{esc}\">x</b>"),
+            None,
+        ),
+        (format!("<p>{raw}</p>"), None),
+    ] {
+        assert_eq!(best(&body, script()), live, "{body}");
+    }
+}
+
+#[test]
+fn the_segment_is_that_of_the_chosen_copy() {
+    let body = format!("<title>{}</title><p>{}</p>", json(), probe(SENT));
+    let copy = best_copy(&body, &InjectionContext::Html(None)).unwrap();
+    assert_eq!(copy.segment, SENT);
+}
+
+#[test]
+fn markers_in_other_letters_count() {
+    let body = format!("<p>{}</p><p>{}</p>", html_escaped(), probe(SENT)).to_uppercase();
+    assert!(best(&body, InjectionContext::Html(None)).is_some());
+}
+
+#[test]
+fn a_new_script_context_brings_its_nesting() {
+    let body = format!(
+        "<p>{}</p><script>go({{a:[\"{}\"]}})</script>",
+        html_escaped(),
+        probe(SENT)
+    );
+    let copy = best_copy(&body, &InjectionContext::Html(None)).unwrap();
+    assert_eq!(
+        copy.context,
+        InjectionContext::Javascript(Some(DelimiterType::DoubleQuote))
+    );
+    assert_eq!(copy.js_breakout.as_deref(), Some("\"]})"));
+}
+
+#[test]
+fn a_string_ends_unless_quote_and_backslash_are_escaped() {
+    for (segment, quote, ends) in [
+        (r#"/\'{`<>"("#, '\'', true),
+        (r#"/\'{`<>"("#, '"', true),
+        // Only the quotes.
+        (r#"/\\'{`<>\"("#, '\'', true),
+        (r#"/\'{`<>\"("#, '"', true),
+        // Both.
+        (r#"/\\\'{`<>\"("#, '\'', false),
+        (r#"/\\\'{`<>\"("#, '"', false),
+        (r#"/\\'{`<>\"("#, '"', false),
+        (r"/\{`<>(", '"', false),
+    ] {
+        assert_eq!(closes_js_string(segment, quote), ends, "{segment} {quote}");
+    }
+}
+
+/// Lists repeat one value a thousand times.
+#[test]
+fn many_copies_stay_cheap() {
+    let item = format!("<li>{}</li>", html_escaped());
+    let body = item.repeat(20_000);
+    let start = std::time::Instant::now();
+    assert_eq!(best(&body, InjectionContext::Html(None)), None);
+    assert!(start.elapsed().as_secs() < 2);
+}
