@@ -617,17 +617,13 @@ impl SessionMonitor {
         let waf_detected = target.waf_info.as_ref().is_some_and(|w| !w.is_empty());
         match classify(&baseline, &probe, self.check_re.as_ref(), waf_detected) {
             SessionState::Alive => {
-                crate::dbg_log!("session alive ({:?}): {}", phase, target.url);
+                crate::dbg_log!("session alive ({:?}): {}", phase, log_label(target));
                 None
             }
             SessionState::Lost(reason) => {
                 self.lost.lock().await.insert(key.clone(), reason.clone());
                 if !self.silence {
-                    report_loss(
-                        &format!("{} {}", target.method, target.url),
-                        &reason,
-                        self.abort_on_loss,
-                    );
+                    report_loss(target, &reason, self.abort_on_loss);
                 }
                 Some(reason)
             }
@@ -685,14 +681,26 @@ pub(crate) async fn capture_baseline(target: &Target, args: &ScanArgs) -> Option
     .await
 }
 
+/// How a session diagnostic names its target: method and origin, like every
+/// other stderr diagnostic. The path and query can carry tokens, and stderr
+/// ends up in CI logs; the report on stdout has the full URL.
+fn log_label(target: &Target) -> String {
+    crate::utils::log::sanitize_log_message(&format!(
+        "{} {}",
+        target.method,
+        target.url.origin().ascii_serialization()
+    ))
+    .to_string()
+}
+
 /// The single `SESSION LOST` stderr line, shared by the mid-scan probes and the
 /// preflight baseline check so both read identically.
 ///
 /// stderr, not stdout, so the warning reaches the operator without corrupting
 /// the JSON/JSONL/SARIF payload a script is parsing. Both interpolations are
 /// sanitized: `reason` embeds a `Location` header the origin controls, and the
-/// URL can come from a target list of arbitrary provenance.
-pub(crate) fn report_loss(target_url: &str, reason: &str, abort_on_loss: bool) {
+/// method can come from a target list of arbitrary provenance.
+pub(crate) fn report_loss(target: &Target, reason: &str, abort_on_loss: bool) {
     let action = if abort_on_loss {
         "aborting this target and the rest of this host (--on-session-loss abort)"
     } else {
@@ -701,7 +709,7 @@ pub(crate) fn report_loss(target_url: &str, reason: &str, abort_on_loss: bool) {
     crate::ceprintln!(
         "{} {} — {}; {}",
         crate::utils::log::log_prefix("31", "SESSION LOST"),
-        crate::utils::log::sanitize_log_message(target_url),
+        log_label(target),
         crate::utils::log::sanitize_log_message(reason),
         action
     );
@@ -710,11 +718,11 @@ pub(crate) fn report_loss(target_url: &str, reason: &str, abort_on_loss: bool) {
 /// The advisory counterpart of [`report_loss`]: same stream and sanitizing,
 /// deliberately not the same word. `SESSION LOST` is a verdict that costs an
 /// exit code; this one is `SESSION?` — a thing to look at, not a failure.
-pub(crate) fn report_baseline_advisory(target_url: &str, note: &str) {
+pub(crate) fn report_baseline_advisory(target: &Target, note: &str) {
     crate::ceprintln!(
         "{} {} — {}",
         crate::utils::log::log_prefix("33", "SESSION?"),
-        crate::utils::log::sanitize_log_message(target_url),
+        log_label(target),
         crate::utils::log::sanitize_log_message(note)
     );
 }

@@ -565,3 +565,14 @@ fn baseline_from_preflight_records_whether_the_check_marker_matched() {
     let miss = baseline_from_preflight(&req, &req, 200, &headers, "Welcome", Some(&re));
     assert_eq!(miss.check_marker_present, Some(false));
 }
+
+/// stderr ends up in CI logs, so a session line must not carry the target
+/// URL's userinfo, path or query.
+#[test]
+fn session_log_label_names_only_the_origin() {
+    let target = crate::target_parser::parse_target(
+        "https://user:hunter2@app.test:8443/reset/PATHTOKEN?sid=QUERYTOKEN",
+    )
+    .unwrap();
+    assert_eq!(log_label(&target), "GET https://app.test:8443");
+}
