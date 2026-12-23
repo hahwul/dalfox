@@ -130,6 +130,31 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 5. Result aggregation
 6. Format-specific output rendering
 
+### Forms and session state
+
+- Every phase that judges an injected response sends through
+  `url_inject::send_injection`. It submits the parameter's whole form
+  (`Param::form`), renews the anti-CSRF token, and attaches the cookies the
+  target set. A phase that builds and sends on its own gets the server's
+  "invalid token" page and reads it as clean. Discovery probes carrying the
+  operator's body go through `parameter_analysis::send_with_body` for the same
+  reason.
+- A `CookieJar` belongs to one parameter (`separate_sessions`), never to the
+  target. With a shared one, a payload stored in the session through one
+  parameter was reported as verified on parameters that reflect nothing.
+- A token is reused only when the page shows the same one after a submission
+  (`FormContext::renew`), or for the framework fields in `MASKED_TOKENS`. Do not
+  infer it from two answers looking alike: a validation error, a redirect or a
+  non-English page looks the same whether the token was taken or not.
+- Kept cookies go out only with a form or operator body that has a token, and
+  with every request under `--sxss` / `--follow-redirects`. Other scans stay
+  cookie-less: a PHP-style session lock would serialize them. The operator's
+  cookies and a payload in a cookie win.
+- Never write a renewed token to `Target::data`: `state_key()` and the
+  `--state-file` hash read it. Send `Target::request_body()` instead.
+- Futures on this path that rarely run are boxed. Inlining them overflowed the
+  worker stack in debug builds.
+
 ### AST summary safety
 
 - Selector-helper suppressions require stable callable/constructor bindings and
@@ -211,7 +236,7 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   - `skills/dalfox/references/results.md` carries a curated "common ones" list
     that points back to `src/cmd/mod.rs` as the canonical list; add the new code
     there only if consumers will commonly surface it, not mechanically for every code.
-  - Existing codes: `NO_TARGETS`, `NO_FILE`, `INVALID_INPUT_TYPE`, `PARSE_ERROR`, `FILE_READ_ERROR`, `STDIN_ERROR`, `STDIN_NOT_PIPED`, `INPUT_TOO_LARGE`, `CONNECTION_FAILED`, `DNS_RESOLUTION_FAILED`, `TLS_HANDSHAKE_FAILED`, `REQUEST_TIMEOUT`, `CONTENT_TYPE_MISMATCH`, `TRUNCATED_PER_HOST_CAP`, `TRUNCATED_PARAM_CAP`, `INJECT_MARKER_NOT_FOUND`, `SESSION_LOST`, `INTERNAL_ERROR`, `SCAN_TIMEOUT`, `SERVER_SHUTDOWN`
+  - Existing codes: `NO_TARGETS`, `NO_FILE`, `INVALID_INPUT_TYPE`, `PARSE_ERROR`, `FILE_READ_ERROR`, `STDIN_ERROR`, `STDIN_NOT_PIPED`, `INPUT_TOO_LARGE`, `CONNECTION_FAILED`, `DNS_RESOLUTION_FAILED`, `TLS_HANDSHAKE_FAILED`, `REQUEST_TIMEOUT`, `CONTENT_TYPE_MISMATCH`, `TRUNCATED_PER_HOST_CAP`, `TRUNCATED_PARAM_CAP`, `SUBMISSION_REJECTED`, `INJECT_MARKER_NOT_FOUND`, `SESSION_LOST`, `INTERNAL_ERROR`, `SCAN_TIMEOUT`, `SERVER_SHUTDOWN`
 
 ---
 

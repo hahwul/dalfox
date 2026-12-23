@@ -892,3 +892,31 @@ fn multipart_poc_stays_on_one_line_for_a_field_name_with_line_breaks() {
         assert!(out.contains("a%0D%0Aid"), "{poc_type}: {out}");
     }
 }
+
+#[test]
+fn multipart_poc_carries_the_other_fields_of_the_form() {
+    // Without `kind` the server answers "missing field" and the PoC shows
+    // nothing.
+    let mut result = Result::builder(FindingType::Verified)
+        .inject_type("inHTML")
+        .method("POST")
+        .param("nick")
+        .payload("<svg>")
+        .message_str("x")
+        .build();
+    result.location = "MultipartBody".to_string();
+    result.request = Some(
+        "POST /u HTTP/1.1\r\nHost: h\r\nContent-Type: multipart/form-data; boundary=B\r\n\r\n\
+         --B\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\nprofile\r\n\
+         --B\r\nContent-Disposition: form-data; name=\"nick\"\r\n\r\n<svg>\r\n--B--\r\n"
+            .to_string(),
+    );
+    assert_eq!(
+        render_curl_poc(&result, "http://h/u"),
+        "curl -X 'POST' --form-string 'kind=profile' --form-string 'nick=<svg>' 'http://h/u'\n"
+    );
+    assert_eq!(
+        render_httpie_poc(&result, "http://h/u"),
+        "http --multipart 'post' 'http://h/u' -- 'kind=profile' 'nick=<svg>'\n"
+    );
+}

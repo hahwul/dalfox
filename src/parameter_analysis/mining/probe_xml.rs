@@ -81,25 +81,27 @@ pub async fn probe_xml_body_params(
         let target_clone = arc_target.clone();
         let ct = content_type.clone();
         let original_value = point.value.clone();
-        let pipeline_for_request = pipeline.clone();
+        let Ok(body) = pipeline.apply(marker) else {
+            continue;
+        };
 
         let handle = crate::parameter_analysis::spawn_reflection_probe(
+            arc_target.clone(),
             semaphore.clone(),
             target.delay,
             pb.clone(),
             move || {
-                let body = pipeline_for_request.apply(marker).ok()?;
                 let base = crate::utils::build_body_request_base(
                     &client_clone,
                     &target_clone,
                     crate::scanning::url_inject::body_location_method(&target_clone.method),
-                    url,
-                    Some(body),
+                    url.clone(),
+                    Some(body.clone()),
                 );
-                Some(crate::utils::apply_header_overrides(
+                crate::utils::apply_header_overrides(
                     base,
-                    &[("Content-Type".to_string(), ct)],
-                ))
+                    &[("Content-Type".to_string(), ct.clone())],
+                )
             },
             move |text| {
                 if !silence {

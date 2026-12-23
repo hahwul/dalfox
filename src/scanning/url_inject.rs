@@ -14,6 +14,7 @@
 
 use crate::parameter_analysis::{Location, Param};
 use crate::target_parser::Target;
+use crate::target_parser::session::CookieJar;
 use reqwest::Client;
 use std::borrow::Cow;
 
@@ -539,12 +540,12 @@ pub(crate) fn build_header_request(
             target,
             method,
             parsed_url,
-            target.data.clone(),
+            unchanged_body(target, param),
             Some(cookie_header),
         )
     } else {
-        let base =
-            crate::utils::build_request(client, target, method, parsed_url, target.data.clone());
+        let body = unchanged_body(target, param);
+        let base = crate::utils::build_request(client, target, method, parsed_url, body);
         crate::utils::apply_header_overrides(base, &[(param.name.clone(), value.to_string())])
     }
 }
@@ -918,7 +919,7 @@ pub(crate) fn build_multipart_request(
     value: &str,
 ) -> reqwest::RequestBuilder {
     let parsed_url = resolve_form_action_url(param, target);
-    let form = multipart_form(target.data.as_deref(), &param.name, value);
+    let form = multipart_form(injection_body(target, param).as_deref(), &param.name, value);
     let method = body_location_method_for_param(&target.method, param);
     crate::utils::build_body_request_base(client, target, method, parsed_url, None).multipart(form)
 }
@@ -939,7 +940,83 @@ pub(crate) fn build_url_inject_request(
     let base_url = effective_query_base(&target.url, param);
     let inject_url_str = build_injected_url(&base_url, param, value);
     let inject_url = url::Url::parse(&inject_url_str).unwrap_or_else(|_| base_url.clone());
-    crate::utils::build_request(client, target, method, inject_url, target.data.clone())
+    let body = unchanged_body(target, param);
+    crate::utils::build_request(client, target, method, inject_url, body)
+}
+
+/// The body `param` is injected into: its form's, or the operator's.
+pub(crate) fn injection_body<'a>(target: &'a Target, param: &'a Param) -> Option<Cow<'a, str>> {
+    match &param.form {
+        Some(form) => Some(form.body().into()),
+        None => target.data.as_deref().map(Cow::Borrowed),
+    }
+}
+
+/// The body that goes along with an injection outside it. A field of some other
+/// form does not take that form's body to the target's own URL.
+pub(crate) fn unchanged_body(target: &Target, param: &Param) -> Option<String> {
+    match param.form_action_url {
+        Some(_) => target.data.clone(),
+        None => injection_body(target, param).map(Cow::into_owned),
+    }
+}
+
+/// The cookies `param`'s requests share (see
+/// [`crate::parameter_analysis::separate_sessions`]).
+pub(crate) fn cookie_jar(param: &Param) -> Option<&CookieJar> {
+    match &param.form {
+        Some(form) => form.cookies.as_ref(),
+        None => param.cookies.as_deref(),
+    }
+}
+
+/// Send `value` at `param`'s location, with what the server needs around it: a
+/// valid form token and the session it belongs to. `retry` is as for
+/// [`crate::target_parser::session::send`], and the caller counts the request.
+///
+/// Every stage that judges an injected response goes through here. A stage that
+/// builds and sends on its own gets a 403 page from a protected form and reads
+/// it as "not vulnerable".
+pub(crate) async fn send_injection(
+    client: &Client,
+    target: &Target,
+    param: &Param,
+    value: &str,
+    retry: Option<(u32, u64)>,
+) -> Result<reqwest::Response, reqwest::Error> {
+    send_for(client, target, param, retry, || {
+        build_inject_request(client, target, param, value)
+    })
+    .await
+}
+
+/// [`send_injection`] to a URL that already carries the payload (`--hpp`).
+pub(crate) async fn send_injected_url(
+    client: &Client,
+    target: &Target,
+    param: &Param,
+    url: url::Url,
+    retry: Option<(u32, u64)>,
+) -> Result<reqwest::Response, reqwest::Error> {
+    send_for(client, target, param, retry, || {
+        let body = unchanged_body(target, param);
+        crate::utils::build_request(client, target, target.parse_method(), url.clone(), body)
+    })
+    .await
+}
+
+async fn send_for(
+    client: &Client,
+    target: &Target,
+    param: &Param,
+    retry: Option<(u32, u64)>,
+    build: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, reqwest::Error> {
+    if let Some(form) = &param.form {
+        return Box::pin(form.submit(client, target, &param.name, retry, build)).await;
+    }
+    let _aside = target.session.stand_aside().await;
+    crate::target_parser::session::send(target, cookie_jar(param), build(), retry).await
 }
 
 /// Build the injection request for `value` at `param`'s location.
@@ -964,7 +1041,7 @@ pub(crate) fn build_inject_request(
             client,
             target,
             param,
-            urlencoded_body(target.data.as_deref(), &param.name, value),
+            urlencoded_body(injection_body(target, param).as_deref(), &param.name, value),
             "application/x-www-form-urlencoded".to_string(),
         ),
         Location::JsonBody => build_json_body_request(client, target, param, value),

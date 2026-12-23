@@ -1,6 +1,8 @@
 //! Mining: probe body. See module docs in `mod.rs`.
 
 use super::*;
+use crate::parameter_analysis::{read_submission, send_with_body};
+use std::borrow::Cow;
 
 pub async fn probe_body_params(
     target: &Target,
@@ -87,40 +89,41 @@ pub async fn probe_body_params(
                         .acquire()
                         .await
                         .expect("acquire semaphore permit");
-                    // Build mutated body with this param set to marker
-                    let new_data = form_urlencoded::parse(data_clone.as_bytes())
-                        .map(|(k, v)| {
-                            if k == param_name_cloned {
-                                (k, crate::scanning::markers::bracketed_marker().to_string())
-                            } else {
-                                (k, v.to_string())
-                            }
-                        })
-                        .collect::<Vec<_>>();
-                    let body = form_urlencoded::Serializer::new(String::new())
-                        .extend_pairs(new_data)
-                        .finish();
-                    let m = parsed_method;
-                    let base = crate::utils::build_body_request_base(
-                        &client_clone,
-                        &target_clone,
-                        m,
-                        url,
-                        Some(body),
-                    );
-                    let overrides = vec![(
-                        "Content-Type".to_string(),
-                        "application/x-www-form-urlencoded".to_string(),
-                    )];
-                    let request = crate::utils::apply_header_overrides(base, &overrides);
-
-                    crate::record_outbound_request().await;
-                    let resp = crate::utils::http::send_counted(request).await;
+                    let build = || {
+                        let data: Cow<'_, str> = match target_clone.session.data_form() {
+                            Some(form) => form.body().into(),
+                            None => data_clone.as_ref().into(),
+                        };
+                        // Build mutated body with this param set to marker
+                        let new_data = form_urlencoded::parse(data.as_bytes())
+                            .map(|(k, v)| {
+                                if k == param_name_cloned {
+                                    (k, crate::scanning::markers::bracketed_marker().to_string())
+                                } else {
+                                    (k, v.to_string())
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        let body = form_urlencoded::Serializer::new(String::new())
+                            .extend_pairs(new_data)
+                            .finish();
+                        let base = crate::utils::build_body_request_base(
+                            &client_clone,
+                            &target_clone,
+                            parsed_method.clone(),
+                            url.clone(),
+                            Some(body),
+                        );
+                        let overrides = vec![(
+                            "Content-Type".to_string(),
+                            "application/x-www-form-urlencoded".to_string(),
+                        )];
+                        crate::utils::apply_header_overrides(base, &overrides)
+                    };
+                    let resp = send_with_body(&target_clone, build).await;
 
                     let mut discovered: Option<Param> = None;
-                    if let Ok(r) = resp
-                        && let Ok(text) = crate::utils::http::read_body_counted(r).await
-                    {
+                    if let Some(text) = read_submission(&target_clone, resp).await {
                         let mut st = stats_clone.lock().await;
                         st.record_attempt();
                         if crate::scanning::markers::probe_reflected(&text) {

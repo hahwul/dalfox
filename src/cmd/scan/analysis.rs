@@ -467,12 +467,26 @@ pub(crate) async fn preflight_and_analyze_target(
         // Custom injection marker mode: skip normal discovery/mining
         // and create params from marker positions in URL/headers/body
         target.reflection_params = inject_marker_params(&target, marker);
+        crate::parameter_analysis::find_body_form(&target, &__analysis_args).await;
+        let mut params = std::mem::take(&mut target.reflection_params);
+        crate::parameter_analysis::separate_sessions(&target, &__analysis_args, &mut params);
+        target.reflection_params = params;
     } else {
         analyze_parameters(&mut target, &__analysis_args, multi_pb_clone).await;
     }
     if let Some((tx, done_rx)) = __analyze_spinner {
         let _ = tx.send(());
         let _ = done_rx.await;
+    }
+    // Here rather than in the scan loop, which `--only-discovery` and
+    // `--dry-run` never reach.
+    let refused = target.session.refused_submissions();
+    if !refused.is_empty() && !args_clone.silence {
+        crate::ceprintln!(
+            "{}: every submission was refused, so nothing was tested at: {}",
+            log_prefix("33", "WARN"),
+            crate::utils::term::sanitize_display(&refused.join(", "))
+        );
     }
 
     detect_outdated_libs(

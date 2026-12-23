@@ -84,12 +84,13 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
     };
 
     let method = crate::scanning::url_inject::effective_method(&target.method, param);
+    let form_body = crate::scanning::url_inject::injection_body(target, param);
     // Body-bearing locations always send a body; synthesize one when the
     // target has no original `data`, so the displayed PoC isn't an empty POST.
     let (body, content_type): (Option<String>, Option<String>) = match param.location {
         Location::Body => {
             let body = crate::scanning::url_inject::urlencoded_body(
-                target.data.as_deref(),
+                form_body.as_deref(),
                 &param.name,
                 &field_value,
             );
@@ -115,7 +116,7 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
             // boundary-less `multipart/form-data` type — a PoC that reproduced
             // nothing.
             let (body, content_type) = crate::scanning::url_inject::multipart_poc_body(
-                target.data.as_deref(),
+                form_body.as_deref(),
                 &param.name,
                 &field_value,
             );
@@ -136,7 +137,10 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
                 target,
             )),
         ),
-        _ => (target.data.clone(), None),
+        _ => (
+            crate::scanning::url_inject::unchanged_body(target, param),
+            None,
+        ),
     };
 
     let mut buf = String::with_capacity(512);
@@ -162,6 +166,11 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
     let header_param = matches!(param.location, Location::Header);
     let cookie_param = header_param && crate::scanning::url_inject::param_is_cookie(target, param);
     let injected_header = header_param && !cookie_param;
+    // Cookies the target set during the scan went out in the same header as the
+    // `own` ones.
+    let kept_cookies = |own: &str| {
+        crate::scanning::url_inject::cookie_jar(param)?.cookies_for(&target.url, &url, own)
+    };
 
     for (k, v) in &target.headers {
         // `apply_header_overrides` replaces rather than appends, so a
@@ -180,9 +189,27 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
             continue;
         }
         let _ = write!(buf, "\r\n{k}: {v}");
+        if k.eq_ignore_ascii_case("cookie")
+            && let Some(kept) = kept_cookies(v)
+        {
+            let _ = write!(buf, "; {kept}");
+        }
     }
+    if let Some(form) = &param.form {
+        for (name, value) in form.source_headers() {
+            let own = |k: &str| k.eq_ignore_ascii_case(name);
+            if !target.headers.iter().any(|(k, _)| own(k)) && !(injected_header && own(&param.name))
+            {
+                let _ = write!(buf, "\r\n{name}: {value}");
+            }
+        }
+    }
+    let injects_cookie_header = injected_header && param.name.eq_ignore_ascii_case("cookie");
     if injected_header {
         let _ = write!(buf, "\r\n{}: {}", param.name, field_value);
+        if injects_cookie_header && let Some(kept) = kept_cookies(&field_value) {
+            let _ = write!(buf, "; {kept}");
+        }
     }
     // Body injectors always set their own `Content-Type` on the wire; a
     // Query/Path injector re-sends the original body verbatim and passes
@@ -194,24 +221,40 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
     // Cookies. For a cookie param the injected value is written first and the
     // target's other cookies follow, matching `build_header_request` — those
     // neighbours often carry the session state the sink needs to render at all.
-    if cookie_param {
-        let _ = write!(buf, "\r\nCookie: {}={}", param.name, field_value);
-        if let Some(rest) =
-            crate::utils::compose_cookie_header_excluding(&target.cookies, Some(&param.name))
-            && !rest.is_empty()
-        {
-            let _ = write!(buf, "; {rest}");
-        }
-    } else if !target
-        .headers
-        .iter()
-        .any(|(k, _)| k.eq_ignore_ascii_case("cookie"))
-        && let Some(cookies) = crate::utils::compose_cookie_header_excluding(&target.cookies, None)
+    let own = if cookie_param {
+        let rest =
+            crate::utils::compose_cookie_header_excluding(&target.cookies, Some(&param.name));
+        let injected = format!("{}={}", param.name, field_value);
+        Some(match rest {
+            Some(rest) => format!("{injected}; {rest}"),
+            None => injected,
+        })
+    } else if injects_cookie_header
+        || target
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("cookie"))
     {
         // Mirrors `apply_headers_ua_cookies`: `target.cookies` are auto-attached
         // only when the target does not already carry its own Cookie header
         // (already emitted above), never as a second Cookie line.
-        let _ = write!(buf, "\r\nCookie: {cookies}");
+        None
+    } else {
+        Some(
+            crate::utils::compose_cookie_header_excluding(&target.cookies, None)
+                .unwrap_or_default(),
+        )
+    };
+    if let Some(mut own) = own {
+        if let Some(kept) = kept_cookies(&own) {
+            if !own.is_empty() {
+                own.push_str("; ");
+            }
+            own.push_str(&kept);
+        }
+        if !own.is_empty() {
+            let _ = write!(buf, "\r\nCookie: {own}");
+        }
     }
 
     if let Some(data) = &body {

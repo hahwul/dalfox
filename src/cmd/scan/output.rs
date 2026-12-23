@@ -1230,8 +1230,9 @@ pub(crate) async fn derive_outcome(
         return ScanOutcome::Error;
     }
 
-    // The per-target parameter cap is a deliberate resource bound, but when
-    // it drops coverage a no-findings report cannot be called clean. Keep a
+    // The per-target parameter cap is a deliberate resource bound, and a form
+    // that refuses every submission is the target's choice, but with either
+    // dropping coverage a no-findings report cannot be called clean. Keep a
     // useful warning/summary for machine readers and return the error exit
     // code so automation will not treat the partial scan as a pass.
     if !failing
@@ -1240,7 +1241,14 @@ pub(crate) async fn derive_outcome(
             .lock()
             .await
             .values()
-            .any(|code| *code == Some(crate::cmd::error_codes::TRUNCATED_PARAM_CAP))
+            .flatten()
+            .any(|code| {
+                [
+                    crate::cmd::error_codes::TRUNCATED_PARAM_CAP,
+                    crate::cmd::error_codes::SUBMISSION_REJECTED,
+                ]
+                .contains(code)
+            })
     {
         return ScanOutcome::Error;
     }

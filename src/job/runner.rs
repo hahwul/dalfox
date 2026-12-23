@@ -903,6 +903,14 @@ pub(crate) async fn execute_scan(
                     // payloads) workers. Truncate with a warning past the cap.
                     let dropped = cap_reflection_params(target);
                     warn_if_param_cap_reached(dropped, &warn);
+                    let refused = target.session.refused_submissions();
+                    if !refused.is_empty() {
+                        warn(&format!(
+                            "{}: every submission was refused, so nothing was tested at: {}",
+                            crate::cmd::error_codes::SUBMISSION_REJECTED,
+                            refused.join(", ")
+                        ));
+                    }
 
                     // Count only the params the HTTP scan phase will actually
                     // test (Fragment params are client-side only and spawn no

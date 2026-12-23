@@ -185,6 +185,7 @@ pub async fn blind_scanning_with(
     source: CallbackSource<'_>,
     args: &crate::engine_options::EngineOptions,
 ) {
+    crate::parameter_analysis::find_body_form(target, args).await;
     let templates = build_blind_templates(args.custom_blind_xss_payload.as_deref());
     let method = target.parse_method().to_string();
     let record_url = target.url.as_str();
@@ -265,7 +266,7 @@ async fn send_blind_request(target: &Target, param_name: &str, payload: &str, pa
     // out as `User-Agent: <payload>` *followed by* `User-Agent: X`. A
     // `-H "Cookie: …"` likewise travelled next to a second Cookie header
     // composed from `--cookies`.
-    let request = match param_type {
+    let build = || match param_type {
         "query" => {
             let mut pairs: Vec<(String, String)> = target
                 .url
@@ -288,25 +289,25 @@ async fn send_blind_request(target: &Target, param_name: &str, payload: &str, pa
                 .finish();
             let mut url = target.url.clone();
             url.set_query(Some(&query));
-            crate::utils::build_request(&client, target, method, url, target.data.clone())
+            crate::utils::build_request(&client, target, method.clone(), url, target.request_body())
         }
         "body" => {
             // Replace only the exact-name match's value and re-serialize. The
             // old `str::replace("{name}=", "{name}={payload}&")` never removed
             // the original value (`a=1&b=2` -> `a=PAY&1&b=2`) and matched
             // substring-colliding names (`id` also rewrote `userid`).
-            let body = target.data.as_deref().map(|data| {
+            let body = target.request_body().as_deref().map(|data| {
                 crate::scanning::url_inject::urlencoded_body(Some(data), param_name, payload)
             });
-            crate::utils::build_request(&client, target, method, target.url.clone(), body)
+            crate::utils::build_request(&client, target, method.clone(), target.url.clone(), body)
         }
         "header" => {
             let base = crate::utils::build_request(
                 &client,
                 target,
-                method,
+                method.clone(),
                 target.url.clone(),
-                target.data.clone(),
+                target.request_body(),
             );
             crate::utils::apply_header_overrides(
                 base,
@@ -324,26 +325,25 @@ async fn send_blind_request(target: &Target, param_name: &str, payload: &str, pa
             crate::utils::build_request_with_cookie(
                 &client,
                 target,
-                method,
+                method.clone(),
                 target.url.clone(),
-                target.data.clone(),
+                target.request_body(),
                 Some(cookie_header),
             )
         }
         _ => crate::utils::build_request(
             &client,
             target,
-            method,
+            method.clone(),
             target.url.clone(),
-            target.data.clone(),
+            target.request_body(),
         ),
     };
 
     // Send the request. We don't inspect the response (blind payloads report
     // out-of-band), but surface transport errors at DEBUG so users can tell a
     // delivery failure apart from a target that simply never calls back.
-    crate::record_outbound_request().await;
-    if let Err(e) = request.send().await {
+    if let Err(e) = crate::parameter_analysis::send_with_body(target, build).await {
         crate::dbg_log!(
             "blind request failed param={} type={}: {}",
             param_name,
@@ -375,8 +375,9 @@ pub async fn blind_scan_forms_with(
     source: CallbackSource<'_>,
     args: &crate::engine_options::EngineOptions,
 ) {
+    use crate::parameter_analysis::form_context::{FormContext, default_value, is_token_field};
+    use crate::parameter_analysis::{Location, Param};
     use tokio::time::{Duration, sleep};
-    use url::form_urlencoded;
 
     let templates = build_blind_templates(args.custom_blind_xss_payload.as_deref());
     // For form-discovery blast we keep the first template — the form
@@ -404,12 +405,12 @@ pub async fn blind_scan_forms_with(
         None,
     );
     crate::record_outbound_request().await;
-    let html = match fetch.send().await {
-        Ok(resp) => match crate::utils::http::read_body(resp).await {
-            Ok(text) => text,
-            Err(_) => return,
-        },
-        Err(_) => return,
+    let Ok(resp) = crate::target_parser::session::send(target, None, fetch, None).await else {
+        return;
+    };
+    let page_headers = resp.headers().clone();
+    let Ok(html) = crate::utils::http::read_body(resp).await else {
+        return;
     };
 
     // Parse forms in a tight scope so `scraper::Html` (which is !Send) never
@@ -422,6 +423,7 @@ pub async fn blind_scan_forms_with(
     struct FormInfo {
         action: url::Url,
         fields: Vec<FormField>,
+        tokens: Vec<String>,
     }
     // Bounds matching form discovery (`discovery/form.rs`): each injectable
     // field is a POST whose body re-serializes every field, so one hostile
@@ -459,13 +461,21 @@ pub async fn blind_scan_forms_with(
             };
 
             let mut fields: Vec<FormField> = Vec::new();
+            let mut tokens: Vec<String> = Vec::new();
             for input in form.select(input_sel) {
                 let name = input.value().attr("name").unwrap_or("").to_string();
                 if name.is_empty() {
                     continue;
                 }
-                let value = input.value().attr("value").unwrap_or("").to_string();
+                let value = default_value(&input);
                 let injectable = is_injectable_input(&input) && !args.ignore_param.contains(&name);
+                let hidden = input
+                    .value()
+                    .attr("type")
+                    .is_some_and(|t| t.eq_ignore_ascii_case("hidden"));
+                if hidden && is_token_field(&name, &value) {
+                    tokens.push(name.clone());
+                }
                 fields.push(FormField {
                     name,
                     value,
@@ -486,26 +496,37 @@ pub async fn blind_scan_forms_with(
             out.push(FormInfo {
                 action: action_url,
                 fields,
+                tokens,
             });
         }
         out
     };
 
-    for FormInfo { action, fields } in forms {
+    for FormInfo {
+        action,
+        fields,
+        tokens,
+    } in forms
+    {
         let action_str = action.as_str().to_string();
-        // Encode the untouched fields once per form, not once per request.
-        let encoded: Vec<(String, String)> = fields
-            .iter()
-            .map(|f| {
-                (
-                    form_urlencoded::byte_serialize(f.name.as_bytes()).collect(),
-                    form_urlencoded::byte_serialize(f.value.as_bytes()).collect(),
-                )
-            })
-            .collect();
+        // Submitted the way the scan submits a discovered form: whole, in the
+        // page's session, with a token the server still takes.
+        let form = std::sync::Arc::new(FormContext::discovered(
+            target,
+            action,
+            fields
+                .iter()
+                .map(|f| (f.name.clone(), f.value.clone()))
+                .collect(),
+            tokens,
+            crate::parameter_analysis::is_stateful(target, args),
+        ));
+        form.join_session(page_headers.get_all(reqwest::header::SET_COOKIE));
         // Every field is still submitted; only the injected ones are capped.
+        // A payload goes into all fields of its name, so each name is sent once.
+        let mut names = std::collections::HashSet::new();
         let injectable_fields: Vec<usize> = (0..fields.len())
-            .filter(|&i| fields[i].injectable)
+            .filter(|&i| fields[i].injectable && names.insert(&fields[i].name))
             .take(MAX_FORM_FIELDS)
             .collect();
         for field_idx in injectable_fields {
@@ -521,45 +542,21 @@ pub async fn blind_scan_forms_with(
                 "Body",
                 "POST",
             );
+            let param = Param {
+                form_action_url: Some(action_str.clone()),
+                form: Some(form.clone()),
+                ..Param::new(field_name.clone(), "", Location::Body)
+            };
             for payload in &payloads {
-                let encoded_payload: String =
-                    form_urlencoded::byte_serialize(payload.as_bytes()).collect();
-                let body = encoded
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (enc_n, enc_v))| {
-                        let enc_v = if i == field_idx {
-                            &encoded_payload
-                        } else {
-                            enc_v
-                        };
-                        format!("{enc_n}={enc_v}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join("&");
-
-                // The body-injector base drops a caller-supplied Content-Type so
-                // the urlencoded one below is the only value on the wire.
-                let request = crate::utils::build_body_request_base(
-                    &client,
-                    target,
-                    reqwest::Method::POST,
-                    action.clone(),
-                    Some(body),
-                );
-                let request = crate::utils::apply_header_overrides(
-                    request,
-                    &[(
-                        "Content-Type".to_string(),
-                        "application/x-www-form-urlencoded".to_string(),
-                    )],
-                );
-
                 crate::record_outbound_request().await;
-                if let Err(e) = request.send().await {
+                let sent = crate::scanning::url_inject::send_injection(
+                    &client, target, &param, payload, None,
+                )
+                .await;
+                if let Err(e) = sent {
                     crate::dbg_log!(
                         "blind form request failed action={} field_idx={}: {}",
-                        action,
+                        action_str,
                         field_idx,
                         e
                     );

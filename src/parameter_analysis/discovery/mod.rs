@@ -216,6 +216,9 @@ pub(crate) fn dedupe_reflection_params(params: &mut Vec<Param>, target_url: &url
             if base.form_origin_url.is_none() && other.form_origin_url.is_some() {
                 base.form_origin_url = other.form_origin_url.clone();
             }
+            if base.form.is_none() {
+                base.form.clone_from(&other.form);
+            }
             // Union the special-char sets: a char marked valid by
             // either probe should stay valid; a char marked invalid by
             // both stays invalid. The discovery probes are noisy so

@@ -1,6 +1,7 @@
 //! Discovery surface: form. See the module docs in `mod.rs`.
 
 use super::*;
+use crate::parameter_analysis::form_context::{FormContext, default_value, is_token_field};
 use std::collections::{HashMap, HashSet};
 
 /// Discover POST form parameters by parsing HTML forms from the GET response,
@@ -36,11 +37,13 @@ pub(crate) async fn check_form_discovery_with(
     // miners that follow.
     let shared;
     let fetched;
+    let mut page_cookies: &[reqwest::header::HeaderValue] = &[];
     let html: &str = if target.parse_method() == reqwest::Method::GET {
         let Some(base) = crate::parameter_analysis::base_response(target).await else {
             return;
         };
         shared = base;
+        page_cookies = &shared.set_cookies;
         &shared.body
     } else {
         let request = crate::utils::build_request(
@@ -50,7 +53,7 @@ pub(crate) async fn check_form_discovery_with(
             target.url.clone(),
             None,
         );
-        let Some(text) = crate::parameter_analysis::fetch_text(request).await else {
+        let Some(text) = crate::parameter_analysis::fetch_text(target, request).await else {
             return;
         };
         fetched = text;
@@ -79,6 +82,8 @@ pub(crate) async fn check_form_discovery_with(
         is_post: bool,
         is_multipart: bool,
         fields: Vec<(String, String)>,
+        /// Names of the hidden fields carrying a server-issued token.
+        tokens: Vec<String>,
     }
 
     // Parse forms in a tight scope so `scraper::Html` (which is !Send) never
@@ -116,12 +121,20 @@ pub(crate) async fn check_form_discovery_with(
             };
 
             let mut fields: Vec<(String, String)> = Vec::new();
+            let mut tokens: Vec<String> = Vec::new();
             for input in form.select(input_sel) {
                 let name = input.value().attr("name").unwrap_or("").to_string();
                 if name.is_empty() {
                     continue;
                 }
-                let value = input.value().attr("value").unwrap_or("").to_string();
+                let value = default_value(&input);
+                let hidden = input
+                    .value()
+                    .attr("type")
+                    .is_some_and(|t| t.eq_ignore_ascii_case("hidden"));
+                if hidden && is_token_field(&name, &value) {
+                    tokens.push(name.clone());
+                }
                 fields.push((name, value));
             }
             if fields.is_empty() {
@@ -168,126 +181,75 @@ pub(crate) async fn check_form_discovery_with(
                 is_post,
                 is_multipart,
                 fields,
+                tokens,
             });
         }
         out
     };
 
     let mut batch: Vec<Param> = Vec::new();
+    let mut session_used = false;
 
     for FormInfo {
         url: form_url,
         is_post,
         is_multipart,
         fields,
+        tokens,
     } in forms
     {
-        if is_post && is_multipart {
-            // Multipart form: test each field via multipart/form-data POST
-            for (field_idx, (field_name, field_value)) in
-                fields.iter().enumerate().take(MAX_FORM_FIELDS)
-            {
-                let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
-                let mut form = crate::scanning::url_inject::empty_multipart_form();
-                for (i, (n, v)) in fields.iter().enumerate() {
-                    let value = if i == field_idx { test_value } else { v };
-                    form = form.text(
-                        crate::scanning::url_inject::escape_multipart_name(n),
-                        value.to_string(),
-                    );
-                }
-                let rb = crate::utils::build_body_request_base(
-                    &client,
-                    target,
-                    reqwest::Method::POST,
-                    form_url.clone(),
-                    None,
-                )
-                .multipart(form);
-                if let Some(param) = form_field_param(
-                    crate::parameter_analysis::fetch_text(rb).await,
-                    keep_unreflected,
-                    Param {
-                        form_action_url: Some(form_url.to_string()),
-                        form_origin_url: Some(target.url.to_string()),
-                        ..Param::new(
-                            field_name.clone(),
-                            field_value.clone(),
-                            crate::parameter_analysis::Location::MultipartBody,
-                        )
-                    },
-                ) {
-                    batch.push(param);
-                }
-                if target.delay > 0 {
-                    sleep(Duration::from_millis(target.delay)).await;
-                }
+        if is_post {
+            let location = if is_multipart {
+                crate::parameter_analysis::Location::MultipartBody
+            } else {
+                crate::parameter_analysis::Location::Body
+            };
+            let form = Arc::new(FormContext::discovered(
+                target,
+                form_url.clone(),
+                fields.clone(),
+                tokens,
+                crate::parameter_analysis::is_stateful(target, args),
+            ));
+            // The session of the base page is good for one form. In the next
+            // one's answers it would show what the probes stored through this one.
+            if !std::mem::replace(&mut session_used, true) {
+                form.join_session(page_cookies);
             }
-        } else if is_post {
-            // Pre-encode field names and values once for form body construction
-            let encoded_fields: Vec<(String, String)> = fields
-                .iter()
-                .map(|(n, v)| {
-                    let enc_n =
-                        url::form_urlencoded::byte_serialize(n.as_bytes()).collect::<String>();
-                    let enc_v =
-                        url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>();
-                    (enc_n, enc_v)
-                })
-                .collect();
-            let encoded_test_value: String =
-                url::form_urlencoded::byte_serialize(test_value.as_bytes()).collect();
-
-            // Test each field for reflection via POST
-            for (field_idx, (field_name, field_value)) in
-                fields.iter().enumerate().take(MAX_FORM_FIELDS)
-            {
+            let mut probed: HashSet<&str> = HashSet::new();
+            for (field_name, field_value) in fields.iter().take(MAX_FORM_FIELDS) {
+                // A probe fills every field of that name at once.
+                if !probed.insert(field_name) {
+                    continue;
+                }
                 let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
-                // Build body by joining pre-encoded pairs, substituting the target field
-                let body = encoded_fields.iter().enumerate().fold(
-                    String::new(),
-                    |mut acc, (i, (enc_n, enc_v))| {
-                        if !acc.is_empty() {
-                            acc.push('&');
-                        }
-                        acc.push_str(enc_n);
-                        acc.push('=');
-                        if i == field_idx {
-                            acc.push_str(&encoded_test_value);
-                        } else {
-                            acc.push_str(enc_v);
-                        }
-                        acc
-                    },
-                );
-                let m = reqwest::Method::POST;
-                let rb = crate::utils::build_body_request_base(
-                    &client,
-                    target,
-                    m,
-                    form_url.clone(),
-                    Some(body),
-                );
-                let rb = crate::utils::apply_header_overrides(
-                    rb,
-                    &[(
-                        "Content-Type".to_string(),
-                        "application/x-www-form-urlencoded".to_string(),
-                    )],
-                );
-                if let Some(param) = form_field_param(
-                    crate::parameter_analysis::fetch_text(rb).await,
-                    keep_unreflected,
-                    Param {
-                        form_action_url: Some(form_url.to_string()),
-                        form_origin_url: Some(target.url.to_string()),
-                        ..Param::new(
-                            field_name.clone(),
-                            field_value.clone(),
-                            crate::parameter_analysis::Location::Body,
-                        )
-                    },
-                ) {
+                let param = Param {
+                    form_action_url: Some(form_url.to_string()),
+                    form_origin_url: Some(target.url.to_string()),
+                    form: Some(form.clone()),
+                    ..Param::new(field_name.clone(), field_value.clone(), location.clone())
+                };
+                let build = || {
+                    crate::scanning::url_inject::build_inject_request(
+                        &client, target, &param, test_value,
+                    )
+                };
+                crate::parameter_analysis::forget_base_response();
+                crate::record_outbound_request().await;
+                let sent = Box::pin(form.submit(&client, target, field_name, None, build)).await;
+                let mut answer = None;
+                if let Ok(response) = sent {
+                    let status = response.status().as_u16();
+                    answer = crate::utils::http::read_body_counted(response).await.ok();
+                    if let Some(text) = &answer
+                        && !form.is_token(field_name)
+                    {
+                        let names = fields.iter().map(|(name, _)| name.as_str());
+                        let session = &target.session;
+                        session.record_submission(&form_url, names, status, text);
+                    }
+                }
+                if let Some(param) = form_field_param(answer, keep_unreflected, param) {
                     batch.push(param);
                 }
                 if target.delay > 0 {
@@ -318,7 +280,7 @@ pub(crate) async fn check_form_discovery_with(
                 let m = reqwest::Method::GET;
                 let rb = crate::utils::build_request(&client, target, m, test_url.clone(), None);
                 if let Some(param) = form_field_param(
-                    crate::parameter_analysis::fetch_text(rb).await,
+                    crate::parameter_analysis::fetch_text(target, rb).await,
                     keep_unreflected,
                     Param {
                         form_action_url: Some(form_url.to_string()),
@@ -360,7 +322,7 @@ pub(crate) async fn check_form_discovery_with(
                 rb,
                 &[("Content-Type".to_string(), "application/json".to_string())],
             );
-            if let Some(text) = crate::parameter_analysis::fetch_text(rb).await
+            if let Some(text) = crate::parameter_analysis::fetch_text(target, rb).await
                 && crate::scanning::markers::probe_reflected(&text)
             {
                 let analysis = ReflectionAnalysis::of(&text);
@@ -452,7 +414,7 @@ pub(crate) async fn check_form_discovery_with(
                         rb,
                         &[("Content-Type".to_string(), "application/json".to_string())],
                     );
-                    if let Some(text) = crate::parameter_analysis::fetch_text(rb).await
+                    if let Some(text) = crate::parameter_analysis::fetch_text(target, rb).await
                         && crate::scanning::markers::probe_reflected(&text)
                     {
                         batch.push(
@@ -529,7 +491,7 @@ pub(crate) async fn check_form_discovery_with(
                         rb,
                         &[("Content-Type".to_string(), "application/json".to_string())],
                     );
-                    if let Some(text) = crate::parameter_analysis::fetch_text(rb).await
+                    if let Some(text) = crate::parameter_analysis::fetch_text(target, rb).await
                         && crate::scanning::markers::probe_reflected(&text)
                     {
                         batch.push(

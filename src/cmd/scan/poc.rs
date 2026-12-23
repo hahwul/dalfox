@@ -6,6 +6,7 @@ use super::GLOBAL_ENCODERS;
 use super::postprocess::extract_context;
 use crate::scanning::result::FindingType;
 use crate::utils::term::{sanitize_display, sanitize_display_block};
+use std::fmt::Write as _;
 
 /// Short label used in the plain POC line so a reader can tell at a glance
 /// whether the param lived in the URL, an HTTP header (or cookie jar),
@@ -359,10 +360,10 @@ fn recorded_multipart(
 }
 
 /// Build a curl command for a recorded multipart request that a single
-/// `--form-string` cannot reproduce: one with a file part, or with a part curl
-/// would read differently. The form variant streams one file part through
+/// `--form-string` cannot reproduce: one with more than one part, or with a part
+/// curl would read differently. The form variant streams one file part through
 /// stdin, sends other files empty, and replays text fields from the request.
-/// Returns `None` for a plain text form.
+/// Returns `None` for a form of one text field.
 fn curl_multipart_poc(
     result: &crate::scanning::result::Result,
     attack_url: &str,
@@ -397,12 +398,13 @@ fn curl_multipart_poc(
     let stdin_part = parts
         .iter()
         .position(|p| p.name == base && p.filename.is_some())
-        .or_else(|| parts.iter().position(|p| p.filename.is_some()))?;
-    let mut cmd = format!(
-        "printf '%s' {} | {curl} -X {}",
-        shell_single_quote(&parts[stdin_part].value),
-        method
-    );
+        .or_else(|| parts.iter().position(|p| p.filename.is_some()));
+    let mut cmd = match stdin_part {
+        Some(i) => format!("printf '%s' {} | ", shell_single_quote(&parts[i].value)),
+        None if parts.len() < 2 => return None,
+        None => String::new(),
+    };
+    let _ = write!(cmd, "{curl} -X {method}");
     for (i, part) in parts.iter().enumerate() {
         let Some(filename) = &part.filename else {
             cmd.push_str(" --form-string ");
@@ -412,7 +414,11 @@ fn curl_multipart_poc(
             )));
             continue;
         };
-        let source = if i == stdin_part { "-" } else { "/dev/null" };
+        let source = if Some(i) == stdin_part {
+            "-"
+        } else {
+            "/dev/null"
+        };
         // Quote- and backslash-free here (those take the replay path above).
         let mut spec = format!("{}=@{source};filename=\"{filename}\"", part.name);
         if let Some(ct) = part.content_type.as_deref() {
@@ -538,6 +544,24 @@ fn render_httpie_poc(result: &crate::scanning::result::Result, attack_url: &str)
     let method = shell_single_quote(&result.method.to_lowercase());
     let url = shell_single_quote(attack_url);
     let value = poc_wire_value(result);
+    // The other fields of a multipart form, which one item cannot carry.
+    if let Some((_, _, parts)) = recorded_multipart(result)
+        && parts.len() > 1
+    {
+        let items: Option<Vec<String>> = parts
+            .iter()
+            .map(|part| httpie_item(&one_line_name(&part.name), '=', &part.value))
+            .collect();
+        if let Some(items) = items {
+            let items: Vec<String> = items.iter().map(|i| shell_single_quote(i)).collect();
+            // `--`: a page can name a field `-o/some/path`.
+            return format!("http --multipart {method} {url} -- {}\n", items.join(" "));
+        }
+        return format!(
+            "# httpie cannot write this parameter; curl equivalent:\n{}",
+            render_curl_poc(result, attack_url)
+        );
+    }
     // Feed the exact recorded body to httpie via stdin — its `key=value` field
     // syntax can't express a full GraphQL/XML document or the sibling fields.
     // `printf '%s'`, not a `<<<` here-string: that appends a newline, which
