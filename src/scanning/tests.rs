@@ -6864,29 +6864,45 @@ async fn test_fetch_ext_js_caps_stored_bundle_names() {
 mod confidence_model;
 
 /// A REST/MCP job copies the submitter's body into every finding, so the copy
-/// is capped there. The CLI keeps it whole: its PoC formats replay it.
+/// is capped there, around the payload as the body encodes it. The CLI keeps it
+/// whole: its PoC formats replay it.
 #[test]
 fn request_evidence_is_bounded_for_jobs_only() {
-    let mut target = parse_target("https://example.com/submit").unwrap();
-    target.method = "POST".to_string();
-    target.data = Some(format!("q=1&pad={}", "A".repeat(900_000)));
-    let param = Param::new("q", "1", crate::parameter_analysis::Location::Body);
-    let whole = build_request_text(&target, &param, "PAYLOAD");
-    let text = |bound| {
-        evidence_request_text(
-            &target,
-            &param,
-            "PAYLOAD",
-            &EngineOptions {
-                bound_request_evidence: bound,
-                ..Default::default()
-            },
-        )
-    };
-    assert_eq!(text(false), whole);
-    let bounded = text(true);
-    assert!(bounded.len() < 140_000, "{} bytes", bounded.len());
-    assert!(bounded.starts_with("POST /submit HTTP/1.1\r\n"));
-    assert!(bounded.contains("q=PAYLOAD"));
-    assert!(bounded.ends_with("…[truncated]…"));
+    use crate::parameter_analysis::Location;
+    let pad = "A".repeat(400_000);
+    let payload = "<svg onload=\"alert(1)\">";
+    for (location, data, sent) in [
+        (
+            Location::Body,
+            format!("pad={pad}&q=1&end={pad}"),
+            "q=%3Csvg+onload%3D%22alert%281%29%22%3E",
+        ),
+        (
+            Location::JsonBody,
+            format!(r#"{{"pad":"{pad}","q":"1","zend":"{pad}"}}"#),
+            r#""q":"<svg onload=\"alert(1)\">""#,
+        ),
+    ] {
+        let mut target = parse_target("https://example.com/submit").unwrap();
+        target.method = "POST".to_string();
+        target.data = Some(data);
+        let param = Param::new("q", "1", location);
+        let whole = build_request_text(&target, &param, payload);
+        assert!(whole.contains(sent), "{sent}");
+        let args = |bound| EngineOptions {
+            bound_request_evidence: bound,
+            ..Default::default()
+        };
+        let text = |bound| evidence_request_text(&target, &param, payload, &args(bound));
+        assert_eq!(text(false), whole);
+        let bounded = text(true);
+        assert!(bounded.len() < 140_000, "{} bytes", bounded.len());
+        assert!(bounded.starts_with("POST /submit HTTP/1.1\r\n"));
+        assert!(bounded.contains(sent), "{sent}");
+        assert!(bounded.ends_with("…[truncated]…"));
+        // The as-sent copy, a whole document for GraphQL and XML, is CLI-only.
+        let wire = |bound| kept_wire_payload("wire".to_string(), payload, &args(bound));
+        assert_eq!(wire(false).as_deref(), Some("wire"));
+        assert_eq!(wire(true), None);
+    }
 }

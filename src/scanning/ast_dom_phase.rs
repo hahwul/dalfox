@@ -240,7 +240,7 @@ pub(crate) async fn run_ast_dom_analysis(
             if !source_uses_url_surface {
                 ast_result.request =
                     Some(evidence_request_text(target, param, &payload, scan_args));
-                ast_result.wire_payload = (wire_payload != payload).then_some(wire_payload);
+                ast_result.wire_payload = kept_wire_payload(wire_payload, &payload, scan_args);
             }
             // Lightweight runtime verification (non-headless), once per
             // distinct payload and only up to the per-call cap / until cancel.

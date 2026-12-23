@@ -1975,7 +1975,7 @@ impl ScanWorkerCtx {
                     result.set_injection_point(&self.target, param);
                     result.filter = param.filter.clone();
                     result.wire_payload =
-                        (poc_payload != reflection_payload).then_some(poc_payload);
+                        kept_wire_payload(poc_payload, reflection_payload, &self.args);
                     result.request = Some(evidence_request_text(
                         &self.target,
                         param,
@@ -2211,7 +2211,8 @@ impl ScanWorkerCtx {
                                 .build();
                         result.set_injection_point(&self.target, param);
                         result.filter = param.filter.clone();
-                        result.wire_payload = (poc_payload != *dom_payload).then_some(poc_payload);
+                        result.wire_payload =
+                            kept_wire_payload(poc_payload, dom_payload, &self.args);
                         result.request = Some(evidence_request_text(
                             &self.target,
                             param,
