@@ -524,6 +524,21 @@ fn interaction_reads_null_and_missing_fields_as_empty() {
     assert!(it.remote_address.is_empty() && it.timestamp.is_empty());
 }
 
+#[test]
+fn interaction_fields_are_bounded() {
+    let long = "é".repeat(100_000);
+    let it: crate::oob::OobInteraction = serde_json::from_value(serde_json::json!({
+        "protocol": long,
+        "full-id": long,
+        "remote-address": long,
+        "timestamp": long,
+    }))
+    .expect("oversized interaction parse");
+    for field in [&it.protocol, &it.full_id, &it.remote_address, &it.timestamp] {
+        assert!(!field.is_empty() && field.capacity() <= 512);
+    }
+}
+
 /// Start the mock and a session registered against it.
 async fn mock_session() -> (Shared, OobSession) {
     let state: Shared = Arc::new(StdMutex::new(MockState::default()));
