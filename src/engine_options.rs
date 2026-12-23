@@ -68,6 +68,8 @@ pub struct EngineOptions {
     pub exclude_url: Vec<String>,
     pub min_confidence: Option<String>,
     pub discard_below_min_confidence: bool,
+    /// Cap the request text kept on each finding, as the response already is.
+    pub bound_request_evidence: bool,
 }
 
 impl From<&ScanArgs> for EngineOptions {
@@ -122,6 +124,10 @@ impl From<&ScanArgs> for EngineOptions {
             exclude_url: args.exclude_url.clone(),
             min_confidence: args.min_confidence.clone(),
             discard_below_min_confidence: args.discard_below_min_confidence,
+            // The same job-only switch: a REST/MCP submitter picks the body
+            // that every finding would copy. The CLI keeps it whole, because
+            // its PoC formats replay it.
+            bound_request_evidence: args.discard_below_min_confidence,
         }
     }
 }

@@ -6862,3 +6862,31 @@ async fn test_fetch_ext_js_caps_stored_bundle_names() {
 }
 
 mod confidence_model;
+
+/// A REST/MCP job copies the submitter's body into every finding, so the copy
+/// is capped there. The CLI keeps it whole: its PoC formats replay it.
+#[test]
+fn request_evidence_is_bounded_for_jobs_only() {
+    let mut target = parse_target("https://example.com/submit").unwrap();
+    target.method = "POST".to_string();
+    target.data = Some(format!("q=1&pad={}", "A".repeat(900_000)));
+    let param = Param::new("q", "1", crate::parameter_analysis::Location::Body);
+    let whole = build_request_text(&target, &param, "PAYLOAD");
+    let text = |bound| {
+        evidence_request_text(
+            &target,
+            &param,
+            "PAYLOAD",
+            &EngineOptions {
+                bound_request_evidence: bound,
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(text(false), whole);
+    let bounded = text(true);
+    assert!(bounded.len() < 140_000, "{} bytes", bounded.len());
+    assert!(bounded.starts_with("POST /submit HTTP/1.1\r\n"));
+    assert!(bounded.contains("q=PAYLOAD"));
+    assert!(bounded.ends_with("…[truncated]…"));
+}

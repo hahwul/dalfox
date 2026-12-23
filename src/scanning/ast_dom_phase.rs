@@ -238,7 +238,8 @@ pub(crate) async fn run_ast_dom_analysis(
             // of that would emit a double-injection POC.
             ast_result.poc_url_complete = source_uses_url_surface;
             if !source_uses_url_surface {
-                ast_result.request = Some(build_request_text(target, param, &payload));
+                ast_result.request =
+                    Some(evidence_request_text(target, param, &payload, scan_args));
                 ast_result.wire_payload = (wire_payload != payload).then_some(wire_payload);
             }
             // Lightweight runtime verification (non-headless), once per

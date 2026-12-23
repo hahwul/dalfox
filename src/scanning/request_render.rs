@@ -4,6 +4,29 @@
 
 use super::*;
 
+/// [`build_request_text`] as kept on a finding: whole for the CLI, and with
+/// head and body each capped for a REST/MCP job.
+pub(crate) fn evidence_request_text(
+    target: &Target,
+    param: &Param,
+    payload: &str,
+    args: &EngineOptions,
+) -> String {
+    use crate::scanning::result::{MAX_EVIDENCE_BODY_BYTES, bound_evidence_body};
+    let text = build_request_text(target, param, payload);
+    if !args.bound_request_evidence || text.len() <= MAX_EVIDENCE_BODY_BYTES {
+        return text;
+    }
+    match text.split_once("\r\n\r\n") {
+        Some((head, body)) => format!(
+            "{}\r\n\r\n{}",
+            bound_evidence_body(head.to_string(), payload),
+            bound_evidence_body(body.to_string(), payload)
+        ),
+        None => bound_evidence_body(text, payload),
+    }
+}
+
 pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) -> String {
     use crate::parameter_analysis::Location;
     use std::fmt::Write as _;
