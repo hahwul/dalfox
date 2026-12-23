@@ -232,7 +232,7 @@ In each case discovery records the parameter and the scan goes on. A single-toke
 
 ### Forms on the page
 
-A handler often looks at the other fields first: its submit button, a hidden `action` field, a required e-mail address. Dalfox sends each field of a form together with the rest of the form, as a browser would, during discovery and with every payload: hidden values, the selected option, the text of a `<textarea>`, and the first submit button only. An empty field that is marked `required` gets a sample value. If nothing comes back and at least two fields are empty, Dalfox tries once more with all of them filled in, except in a form with a password field. Under `--sxss` it always fills them in.
+A handler often looks at the other fields first: its submit button, a hidden `action` field, a required e-mail address. Dalfox sends each field of a form together with the rest of the form, as a browser would, during discovery and with every payload: hidden values, the selected option, ticked checkboxes, the text of a `<textarea>`, and the first submit button only. An empty field that is marked `required` gets a sample value, and a `required` checkbox is ticked. If nothing comes back and other fields are still empty or unticked, Dalfox tries once more with all of them filled in. It does neither in a form with a password field, which could open an account. Under `--sxss` it always fills everything in.
 
 This submits the forms it finds. Use `--skip-discovery` or `--exclude-url` where that must not happen.
 

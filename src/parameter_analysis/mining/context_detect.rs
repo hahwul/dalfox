@@ -349,11 +349,41 @@ pub(crate) fn detect_framework_html_sink(text: &str, marker: &str) -> Option<&'s
     // cannot match. Skips a full parse on the per-payload gate path, which
     // calls this for every decoded view that holds the payload. One regex
     // because its literal search is vectorized; this is a whole-body scan.
-    static SINK_NAMES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-        regex::bytes::Regex::new("(?i-u)v-html|x-html|ng-bind-html|innerhtml|data-bind")
+    static SINK_NAMES: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new("(?i-u)v-html|x-html|ng-bind-html|innerhtml|data-bind")
             .expect("valid sink name regex")
     });
-    if marker.is_empty() || !SINK_NAMES.is_match(text.as_bytes()) || !text.contains(marker) {
+    // Scripts are full of `el.innerHTML = …`, so the name alone says little: the
+    // marker has to be in what follows the name as an attribute value.
+    let mut bare_to = 0;
+    let holds_marker = |hit: regex::Match| {
+        let before = &text[..hit.start()];
+        let before = before.strip_suffix('[').unwrap_or(before);
+        if !before.ends_with(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '/')) {
+            return false;
+        }
+        let after = &text[hit.end()..];
+        let after = after.strip_prefix(']').unwrap_or(after).trim_ascii_start();
+        let Some(value) = after.strip_prefix('=').map(str::trim_ascii_start) else {
+            return false;
+        };
+        for quote in ['"', '\''] {
+            if let Some(value) = value.strip_prefix(quote) {
+                let end = value.find(quote).unwrap_or(value.len());
+                return value[..end].contains(marker);
+            }
+        }
+        // The rest of an unquoted value that was already looked at.
+        let start = text.len() - value.len();
+        if start < bare_to {
+            return false;
+        }
+        let end = value.find(|c: char| c.is_ascii_whitespace() || c == '>');
+        let value = &value[..end.unwrap_or(value.len())];
+        bare_to = start + value.len();
+        value.contains(marker)
+    };
+    if marker.is_empty() || !SINK_NAMES.find_iter(text).any(holds_marker) {
         return None;
     }
     let document = crate::utils::html::parse_document_bounded(text);

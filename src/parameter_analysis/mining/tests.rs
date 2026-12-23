@@ -390,6 +390,24 @@ fn test_framework_html_sink_recognises_vue_v_html() {
     assert_eq!(detect_framework_html_sink(&body, marker), Some("v-html"));
 }
 
+/// The check in front of the parser must not lose a spelling the parser accepts.
+#[test]
+fn test_framework_html_sink_spellings() {
+    for (body, sink) in [
+        ("<p V-HTML = 'a M b'>", Some("v-html")),
+        ("<p id=\"x\"v-html=M>", Some("v-html")),
+        ("<p/x-html\n=\n\"M", None),
+        ("<p/x-html\n=\n\"M\">", Some("x-html")),
+        ("<p [innerHTML]=M>", Some("ng-bind-html")),
+        ("<script>a.innerHTML = 'M'</script>", None),
+        ("<p v-html=a title=M>", None),
+        ("<p v-html='a'>M</p>", None),
+        ("<p title='v-html=' v-html=/v-html=/M>", Some("v-html")),
+    ] {
+        assert_eq!(detect_framework_html_sink(body, "M"), sink, "{body}");
+    }
+}
+
 #[test]
 fn test_framework_html_sink_rejects_quoted_html_substring_in_data_bind() {
     // `data-bind="text: 'html: link'"` shares the `html:` substring

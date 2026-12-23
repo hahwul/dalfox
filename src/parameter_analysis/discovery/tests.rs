@@ -2103,6 +2103,20 @@ async fn a_handler_that_wants_every_field_is_reached() {
     let form = format!("<form action=/do method=post>{fields}<input type=password name=p></form>");
     assert!(discover_behind(&form, all).await.0.is_empty());
 
+    // Neither does one whose fields are all required, whichever is tried.
+    static OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let form = "<form action=/do method=post><input name=name required>
+        <input name=email type=email required><input name=p type=password required></form>";
+    discover_behind(form, |sent| {
+        let given = |name: &str| sent.get(name).is_some_and(|v| !v.is_empty());
+        if given("name") && given("email") && given("p") {
+            OPENED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        false
+    })
+    .await;
+    assert_eq!(OPENED.load(std::sync::atomic::Ordering::SeqCst), 0);
+
     // One request says that nothing here comes back.
     let count = async |fields: &str| {
         let form = format!("<form action=/do method=post>{fields}</form>");
@@ -2113,6 +2127,36 @@ async fn a_handler_that_wants_every_field_is_reached() {
     assert_eq!(
         count(&format!("<input name=a><input name=b>{extra}")).await,
         5
+    );
+}
+
+/// A browser leaves an unticked box out, and it may say "delete".
+#[tokio::test]
+async fn an_unticked_box_is_sent_only_where_the_form_needs_it() {
+    let boxes = "<input type=checkbox name=del><input type=checkbox name=on checked>
+        <input type=checkbox name=must required><button name=x>Go</button>
+        <button name=drop>Drop</button>";
+    let form = |inputs: &str| format!("<form action=/do method=post><input name=q>{inputs}</form>");
+    let (params, _) = discover_behind(&form(boxes), |sent| {
+        !sent.contains_key("del") && sent.contains_key("on") && sent.contains_key("must")
+    })
+    .await;
+    assert_eq!(params.len(), 1);
+    assert_eq!(
+        params[0].form_fields.as_deref(),
+        Some("q=&on=on&must=on&x=")
+    );
+
+    // Not required, but the handler wants it: found on the second try, which
+    // presses one button too.
+    let (params, _) = discover_behind(&form(boxes), |sent| {
+        sent.contains_key("del") && sent.contains_key("q") && !sent.contains_key("drop")
+    })
+    .await;
+    assert_eq!(params.len(), 1);
+    assert_eq!(
+        params[0].form_fields.as_deref(),
+        Some("q=a&del=on&on=on&must=on&x=")
     );
 }
 

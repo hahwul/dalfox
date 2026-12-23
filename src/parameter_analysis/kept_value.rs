@@ -81,7 +81,9 @@ pub(super) async fn probe_checked_params(
         if let Ok(Some(found)) = handle.await {
             crate::dbg_log!("param {}: reflected only next to a valid value", found.name);
             let mut params = params.lock().await;
-            params.retain(|p| !(only_digits_came_back(p) && p.name == found.name));
+            params.retain(|p| {
+                !(only_digits_came_back(p) && p.name == found.name && p.location == found.location)
+            });
             params.push(found);
         }
     }

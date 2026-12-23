@@ -192,12 +192,13 @@ pub(crate) async fn check_form_discovery_with(
         // A stored value is asked for by name (`--sxss`), and the handler that
         // stores it wants the other fields too.
         let mut fields = submitted_fields(&controls, keep_unreflected);
+        let fill_required = keep_unreflected || !has_password;
         for filled in [false, true] {
             if filled {
                 // Nothing came back: the handler may want every field. One
                 // request tells, except where it could open an account.
-                let all: Vec<_> = controls
-                    .iter()
+                let sent = || controls.iter().filter(|c| c.kind != ControlKind::Unsent);
+                let all: Vec<_> = sent()
                     .map(|c| match (&c.kind, c.typed_value()) {
                         (ControlKind::Text, None) => (c.name.as_str(), test_value),
                         (_, typed) => (c.name.as_str(), typed.unwrap_or(&c.value)),
@@ -208,14 +209,17 @@ pub(crate) async fn check_form_discovery_with(
                     .iter()
                     .filter(|c| c.filled_value() != c.value && !c.required)
                     .count();
-                if batch.len() > found_before || has_password || keep_unreflected || empty < 2 {
+                let same = empty < 2 && !controls.iter().any(|c| c.unticked && !c.required);
+                if batch.len() > found_before || has_password || keep_unreflected || same {
                     break;
                 }
                 // The first field once more, with the value it has among all.
-                let value = all[0].1;
+                let (Some(first), Some(&(_, value))) = (sent().next(), all.first()) else {
+                    break;
+                };
                 let probe = Param {
                     form_fields: shared_fields(encode_pairs(all.iter().copied())),
-                    ..param_of(&controls[0], &None)
+                    ..param_of(first, &None)
                 };
                 let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
                 let request = crate::scanning::url_inject::build_inject_request(
@@ -268,10 +272,10 @@ pub(crate) async fn check_form_discovery_with(
         // Also try JSON body if the form has a single text-like field
         if controls.len() <= 3 {
             let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
-            let json = |value: fn(&Control, &str) -> String| {
+            let json = |value: &dyn Fn(&Control) -> &str| {
                 let map: serde_json::Map<_, _> = controls
                     .iter()
-                    .map(|c| (c.name.clone(), value(c, test_value).into()))
+                    .map(|c| (c.name.clone(), value(c).into()))
                     .collect();
                 serde_json::Value::Object(map).to_string()
             };
@@ -280,7 +284,7 @@ pub(crate) async fn check_form_discovery_with(
                 location: Location::JsonBody,
                 ..param_of(control, &None)
             };
-            let probe = param_of(&controls[0], json(|_, marker| marker.to_string()));
+            let probe = param_of(&controls[0], json(&|_| test_value));
             let request = crate::scanning::url_inject::build_inject_request(
                 &client, target, &probe, test_value,
             );
@@ -290,7 +294,7 @@ pub(crate) async fn check_form_discovery_with(
                 let analysis = ReflectionAnalysis::of(&text);
                 for control in &controls {
                     batch.push(
-                        param_of(control, json(|c, _| c.filled_value().to_string()))
+                        param_of(control, json(&|c| c.value_to_send(fill_required)))
                             .with_analysis(&analysis),
                     );
                 }
@@ -422,6 +426,9 @@ struct Control {
     value: String,
     kind: ControlKind,
     required: bool,
+    /// A checkbox that the page does not tick. A browser leaves it out, and it may
+    /// well say "delete".
+    unticked: bool,
     /// What an empty field takes, where its type or name says so.
     sample: Option<&'static str>,
 }
@@ -442,6 +449,14 @@ impl Control {
                 self.sample.unwrap_or("a")
             }
             _ => &self.value,
+        }
+    }
+
+    fn value_to_send(&self, fill: bool) -> &str {
+        if fill {
+            self.filled_value()
+        } else {
+            &self.value
         }
     }
 }
@@ -478,6 +493,7 @@ fn controls_of(form: scraper::ElementRef) -> Vec<Control> {
         if let Some(&index) = index_of.get(name) {
             if element.attr("checked").is_some() {
                 out[index].value = value;
+                out[index].unticked = false;
             }
             continue;
         }
@@ -490,6 +506,7 @@ fn controls_of(form: scraper::ElementRef) -> Vec<Control> {
             value,
             kind,
             required: element.attr("required").is_some(),
+            unticked: input_type == "checkbox" && element.attr("checked").is_none(),
         });
     }
     out
@@ -543,21 +560,19 @@ fn encode_pairs<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Stri
     out
 }
 
-/// [`Param::form_fields`] for a form. An empty field gets a value where the page
-/// says that it is required, with `fill` everywhere.
+/// [`Param::form_fields`] for a form. An empty field gets a value, and an unticked
+/// box is ticked, where the page says that it is required, with `fill` everywhere.
+///
+/// Not in a form with a password, which could open an account: that one goes as
+/// it is on the page unless `fill` asks for more.
 fn submitted_fields(controls: &[Control], fill: bool) -> Option<Arc<str>> {
+    let has_password = controls.iter().any(|c| c.kind == ControlKind::Password);
+    let complete = |c: &Control| fill || (c.required && !has_password);
     shared_fields(encode_pairs(
         controls
             .iter()
-            .filter(|c| c.kind != ControlKind::Unsent)
-            .map(|c| {
-                let value = if fill || c.required {
-                    c.filled_value()
-                } else {
-                    &c.value
-                };
-                (c.name.as_str(), value)
-            }),
+            .filter(|c| c.kind != ControlKind::Unsent && (!c.unticked || complete(c)))
+            .map(|c| (c.name.as_str(), c.value_to_send(complete(c)))),
     ))
 }
 
@@ -622,7 +637,7 @@ mod tests {
         let names: Vec<&str> = controls.iter().map(|c| &*c.name).collect();
         assert_eq!(names, ["r", "box", "plain", "s", "x", "n", "one", "two"]);
         let fields = |fill| submitted_fields(&controls, fill).unwrap().to_string();
-        assert_eq!(fields(false), "r=2&box=on&s=b&x=&n=7&one=1");
+        assert_eq!(fields(false), "r=2&s=b&x=&n=7&one=1");
         assert_eq!(fields(true), "r=2&box=on&s=b&x=a%40example.com&n=7&one=1");
         assert_eq!(controls[5].typed_value(), Some("7"));
         // A page made to be large does not make every payload request large.

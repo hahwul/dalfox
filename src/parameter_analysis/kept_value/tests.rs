@@ -202,6 +202,26 @@ async fn takes_over_a_parameter_found_by_its_digits_only() {
     assert_eq!(sent(&found[0]), "X");
 }
 
+/// The same name in the query and in the body is two parameters.
+#[tokio::test]
+async fn a_body_parameter_does_not_replace_the_query_one() {
+    let digits = Param {
+        injection_context: Some(InjectionContext::Html(None)),
+        ..Param::new("q", "12", Location::Query)
+    };
+    let (mut target, hits) = start(starts_with_number, "<p>{}</p>", "form?q=12").await;
+    target.method = "POST".to_string();
+    target.data = Some("q=12".to_string());
+    target.headers.push((
+        "Content-Type".to_string(),
+        "application/x-www-form-urlencoded".to_string(),
+    ));
+    let (found, _) = run_on(&mut target, &hits, vec![digits]).await;
+    let mut places: Vec<_> = found.iter().map(|p| format!("{:?}", p.location)).collect();
+    places.sort();
+    assert_eq!(places, ["Body", "Query"]);
+}
+
 #[tokio::test]
 async fn leaves_known_parameters_alone() {
     let known = Param {
