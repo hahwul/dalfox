@@ -2850,6 +2850,16 @@ fn hpp_response_has_executable_reflection(payload: &str, content_type: &str, bod
     }
 }
 
+/// Why a payload the response hands back cannot run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InertEcho {
+    /// Whole and escaped wherever it landed ([`is_escaped_echo`]).
+    Escaped,
+    /// Verbatim, but harmless wherever it landed
+    /// ([`reflection_inert_at_every_occurrence`]).
+    Verbatim,
+}
+
 /// A fetched injection response body paired with the HTTP status it came from.
 ///
 /// Crate-private: the status is threaded out only for the reflection phase's
@@ -2867,7 +2877,7 @@ struct FetchedInjection {
     /// other verdicts of this struct (they share the decoded views).
     kind: Option<Option<ReflectionKind>>,
     /// See [`check_reflection_with_dom_outcome`].
-    inert_echo: bool,
+    inert_echo: Option<InertEcho>,
     status: u16,
     xml_content_type: bool,
     inline_blocked: bool,
@@ -3138,7 +3148,7 @@ async fn fetch_injection_response(
         return FetchedInjection {
             body: None,
             kind: None,
-            inert_echo: false,
+            inert_echo: None,
             status: 0,
             xml_content_type: false,
             inline_blocked: false,
@@ -3367,7 +3377,7 @@ async fn fetch_injection_response(
                         return FetchedInjection {
                             body: Some(body.0),
                             kind: None,
-                            inert_echo: false,
+                            inert_echo: None,
                             status: 0,
                             xml_content_type: body.1,
                             inline_blocked: body.2,
@@ -3405,7 +3415,7 @@ async fn fetch_injection_response(
             return FetchedInjection {
                 body: inject_body.map(|(body, _, _)| body),
                 kind: None,
-                inert_echo: false,
+                inert_echo: None,
                 status: 0,
                 xml_content_type,
                 inline_blocked,
@@ -3420,7 +3430,7 @@ async fn fetch_injection_response(
         FetchedInjection {
             body,
             kind: None,
-            inert_echo: false,
+            inert_echo: None,
             status: 0,
             xml_content_type,
             inline_blocked,
@@ -3473,7 +3483,7 @@ async fn fetch_injection_response(
                 return FetchedInjection {
                     body: None,
                     kind: None,
-                    inert_echo: false,
+                    inert_echo: None,
                     status: status_code,
                     xml_content_type: false,
                     inline_blocked: false,
@@ -3508,7 +3518,7 @@ async fn fetch_injection_response(
                 return FetchedInjection {
                     body: Some(ReflectionBody::redirect_location(status_code, location)),
                     kind: None,
-                    inert_echo: false,
+                    inert_echo: None,
                     status: status_code,
                     xml_content_type: false,
                     inline_blocked: false,
@@ -3552,13 +3562,20 @@ async fn fetch_injection_response(
                     } else {
                         reportable_kind(&echo, html_document)
                     };
-                    let inert_echo = !suppressed
-                        && kind.is_none()
-                        && !followed_redirect
-                        && !args.deep_scan
-                        && !(400..500).contains(&status_code)
-                        && (is_escaped_echo(&echo)
-                            || (html_document && echo.is_inert_everywhere()));
+                    let inert_echo = if suppressed
+                        || kind.is_some()
+                        || followed_redirect
+                        || args.deep_scan
+                        || (400..500).contains(&status_code)
+                    {
+                        None
+                    } else if is_escaped_echo(&echo) {
+                        Some(InertEcho::Escaped)
+                    } else if html_document && echo.is_inert_everywhere() {
+                        Some(InertEcho::Verbatim)
+                    } else {
+                        None
+                    };
                     let dom = if dom_status_only {
                         status_only_dom()
                     } else {
@@ -3575,7 +3592,7 @@ async fn fetch_injection_response(
                         return FetchedInjection {
                             body: None,
                             kind: None,
-                            inert_echo: false,
+                            inert_echo: None,
                             status: status_code,
                             xml_content_type: false,
                             inline_blocked: false,
@@ -3604,7 +3621,7 @@ async fn fetch_injection_response(
                     FetchedInjection {
                         body: None,
                         kind: None,
-                        inert_echo: false,
+                        inert_echo: None,
                         status: status_code,
                         xml_content_type: false,
                         inline_blocked: false,
@@ -3617,7 +3634,7 @@ async fn fetch_injection_response(
             FetchedInjection {
                 body: None,
                 kind: None,
-                inert_echo: false,
+                inert_echo: None,
                 status: 0,
                 xml_content_type: false,
                 inline_blocked: false,
@@ -3658,12 +3675,10 @@ pub async fn check_reflection_with_response(
 /// `FetchedInjection::dom`), so the scan worker's DOM phase can skip a request
 /// it would otherwise send byte-for-byte again (issue #1661).
 ///
-/// The last value is whether the response hands the payload back inert:
-/// escaped ([`is_escaped_echo`]), or verbatim but harmless wherever it landed
-/// ([`reflection_inert_at_every_occurrence`]). It is what the reflection phase
-/// counts toward its inert-echo budget, so it is decided, and can be `true`,
-/// only for a rendered non-4xx body without a reported reflection, outside
-/// `--sxss` and `--deep-scan`.
+/// The last value says whether the response hands the payload back inert. It is
+/// what the reflection phase counts toward its early-exit budgets, so it is
+/// decided, and can be `Some`, only for a rendered non-4xx body without a
+/// reported reflection, outside `--sxss` and `--deep-scan`.
 pub(crate) async fn check_reflection_with_dom_outcome(
     client: &Client,
     target: &Target,
@@ -3679,7 +3694,7 @@ pub(crate) async fn check_reflection_with_dom_outcome(
     bool,
     Option<crate::scanning::check_dom_verification::DomVerifyEvidenceOutcome>,
     bool,
-    bool,
+    Option<InertEcho>,
 ) {
     let FetchedInjection {
         body,

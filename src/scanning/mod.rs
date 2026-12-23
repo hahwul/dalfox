@@ -26,7 +26,9 @@
 //!   probe (1–2)
 //! + reflection phase: short-circuits on the first detected reflection, so ~1
 //!     request on a reflecting param; up to `min(reflection_set, cap)` on a
-//!     non-reflecting / safe-context one
+//!     non-reflecting / safe-context one, less on one that escapes every
+//!     payload or redirects every value (`EscaperProof`,
+//!     `REDIRECT_STREAK_LIMIT`)
 //! + DOM phase: 1 request per DOM payload until a payload verifies (`V`) OR the
 //!     recall-preserving early exit fires (see `INERT_ECHO_BUDGET` /
 //!     `BLOCKED_STREAK_LIMIT` / `REDIRECT_STREAK_LIMIT`) OR the per-param cap is
@@ -391,6 +393,98 @@ const INERT_ECHO_BUDGET: u32 = 256;
 /// payloads; nothing about reporting classification changes.
 const REFLECTION_INERT_ECHO_BUDGET: u32 = 256;
 
+/// How many payloads carrying a raw `<`, `>`, `"` or `'` must come back whole and
+/// escaped before [`EscaperProof`] ends a phase, instead of the 256 echoes of
+/// [`INERT_ECHO_BUDGET`] / [`REFLECTION_INERT_ECHO_BUDGET`]. Counting raw
+/// payloads only keeps the sampled shapes the same whatever encoder variants
+/// (`--encoders`, parameter location) sit between them.
+const ESCAPED_PAYLOAD_BUDGET: u32 = 48;
+
+/// Decides, for one phase, that a parameter escapes whatever it is sent, so the
+/// rest of the catalog cannot fire.
+///
+/// The bulk probe reading `<>"'` as encoded ([`Param::filter`]) only makes a
+/// parameter a candidate: a tag-aware sanitizer encodes a lone `<>` too and
+/// still passes an allowed tag. The proof therefore holds only while **every**
+/// payload that needs one of the four characters comes back whole and escaped.
+/// Once [`ESCAPED_PAYLOAD_BUDGET`] have, one payload per tag not tried yet is
+/// sent next, wherever it sat in the catalog; the phase ends if those come back
+/// escaped as well. One exception at any point (a block, a removed tag, a raw
+/// echo) and the phase is back on the normal budget with nothing skipped.
+struct EscaperProof {
+    holds: bool,
+    escaped: u32,
+    tags: HashSet<String>,
+    /// End of the per-tag samples, once they are queued.
+    samples_end: Option<usize>,
+}
+
+impl EscaperProof {
+    fn new(candidate: bool) -> Self {
+        Self {
+            holds: candidate,
+            escaped: 0,
+            tags: HashSet::new(),
+            samples_end: None,
+        }
+    }
+
+    /// Names of the tags `payload` opens or closes, `/` included.
+    fn tags_in(payload: &str) -> impl Iterator<Item = String> {
+        static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"<[/!?]?[A-Za-z][\w:-]*").expect("static regex")
+        });
+        TAG.find_iter(payload)
+            .map(|m| m.as_str().to_ascii_lowercase())
+    }
+
+    /// Fold in one response: `escaped` when `payload` came back whole and
+    /// escaped everywhere it landed.
+    fn observe(&mut self, payload: &str, escaped: bool) {
+        if !self.holds || !payload.contains(['<', '>', '"', '\'']) {
+            return;
+        }
+        if escaped {
+            self.escaped += 1;
+            self.tags.extend(Self::tags_in(payload));
+        } else {
+            self.holds = false;
+        }
+    }
+
+    /// The samples are taken out of catalog order, so they do not count toward
+    /// the normal budget: if the proof fails, that budget still covers the same
+    /// payloads.
+    fn sampling(&self) -> bool {
+        self.holds && self.samples_end.is_some()
+    }
+
+    /// Where the next batch must stop at the latest.
+    fn batch_limit(&self, total: usize) -> usize {
+        self.samples_end.filter(|_| self.holds).unwrap_or(total)
+    }
+
+    /// Called between batches with `sent` payloads done. Queues the per-tag
+    /// samples when they are due, and returns `true` when the phase can end.
+    fn complete(&mut self, payloads: &mut Vec<String>, sent: usize) -> bool {
+        if !self.holds {
+            return false;
+        }
+        if self.samples_end.is_none() && self.escaped >= ESCAPED_PAYLOAD_BUDGET {
+            let (samples, rest): (Vec<String>, Vec<String>) =
+                payloads.drain(sent..).partition(|p| {
+                    let before = self.tags.len();
+                    self.tags.extend(Self::tags_in(p));
+                    self.tags.len() > before
+                });
+            self.samples_end = Some(sent + samples.len());
+            payloads.extend(samples);
+            payloads.extend(rest);
+        }
+        self.samples_end.is_some_and(|end| sent >= end)
+    }
+}
+
 /// Issue #1156 — *consecutive* dead-server responses that end the DOM phase.
 ///
 /// Scoped to **server errors (`status >= 500`) only**, deliberately *excluding*
@@ -522,6 +616,8 @@ struct ParamScanState {
     ast_analysis_done: bool,
     /// See [`ScanWorkerCtx::harmless_status`].
     harmless_status: Option<u16>,
+    /// The reflection phase saw a payload this parameter does not escape.
+    escaping_disproved: bool,
     /// Reflection already confirmed for this param locally — skip the
     /// remaining reflection payloads.
     reflection_found_locally: bool,
@@ -655,7 +751,7 @@ impl ScanWorkerCtx {
         bool,
         Option<crate::scanning::check_dom_verification::DomVerifyEvidenceOutcome>,
         bool,
-        bool,
+        Option<check_reflection::InertEcho>,
     ) {
         let _permit = self.req_budget.acquire().await;
         check_reflection::check_reflection_with_dom_outcome(
@@ -686,6 +782,31 @@ impl ScanWorkerCtx {
             &self.args,
         )
         .await
+    }
+
+    /// Whether [`EscaperProof`] may be tried on `param`. Only for plain HTML text
+    /// and attribute values: an escaped echo in a JS, URL, CSS, comment or
+    /// framework-HTML sink, or behind an extra decoding step, can still fire.
+    fn escaper_candidate(&self, param: &Param) -> bool {
+        use crate::parameter_analysis::InjectionContext;
+        let waf_detected = self.target.waf_info.as_ref().is_some_and(|w| !w.is_empty());
+        !self.args.deep_scan
+            && !self.args.sxss
+            && !self.args.only_custom_payload
+            && !waf_detected
+            && matches!(
+                param.injection_context,
+                Some(InjectionContext::Html(None) | InjectionContext::Attribute(_))
+            )
+            && param.framework_sink.is_none()
+            && !param.in_js_exec_sink
+            && param.pre_encoding.is_none()
+            && param.pre_encoding_pipeline.is_none()
+            && param.xml_namespace_candidate.is_none()
+            && param
+                .filter
+                .as_ref()
+                .is_some_and(|f| ['<', '>', '"', '\''].iter().all(|c| f.encoded.contains(c)))
     }
 
     /// The status `param` answers to a harmless value, asked at most once. `0`
@@ -1086,7 +1207,7 @@ impl ScanWorkerCtx {
     async fn run_reflection_phase(
         &self,
         param: &Param,
-        reflection_payloads: Vec<String>,
+        mut reflection_payloads: Vec<String>,
         dom_payloads: &[String],
         state: &mut ParamScanState,
         waf_streak: &std::sync::atomic::AtomicU32,
@@ -1126,6 +1247,7 @@ impl ScanWorkerCtx {
         // Consecutive 3xx whose `Location:` did not echo the payload.
         let mut redirect_streak: u32 = 0;
         let mut check_redirects = !self.args.deep_scan && !self.args.sxss;
+        let mut proof = EscaperProof::new(self.escaper_candidate(param));
         let mut i = 0usize;
         while i < total {
             if self.cancelled() {
@@ -1149,7 +1271,7 @@ impl ScanWorkerCtx {
                 break;
             }
             let chunk = payload_chunk_size(i, concurrency);
-            let end = (i + chunk).min(total);
+            let end = (i + chunk).min(proof.batch_limit(total));
             let dom_found = state.dom_found_locally;
             let fetched = futures::future::join_all(reflection_payloads[i..end].iter().map(|p| {
                 let want_dom = !dom_found && dom_wanted.contains(p.as_str());
@@ -1206,14 +1328,21 @@ impl ScanWorkerCtx {
                 // every payload and an escaped echo on one retrieval page says
                 // nothing about the rest. Without this the budget it was meant
                 // to stay out of would retire a stored run after 256 payloads.
+                let sampling = proof.sampling();
                 if !self.args.deep_scan
                     && !self.args.sxss
                     && reflected_kind.is_none()
                     && !(400..500).contains(&status)
-                    && inert_echo
+                    && inert_echo.is_some()
+                    && !sampling
                 {
                     inert_echo_count += 1;
                 }
+                proof.observe(
+                    reflection_payload,
+                    inert_echo == Some(check_reflection::InertEcho::Escaped),
+                );
+                proof.holds &= reflected_kind.is_none();
                 redirect_streak = if reflected_kind.is_some() {
                     0
                 } else {
@@ -1230,6 +1359,15 @@ impl ScanWorkerCtx {
                 .await;
             }
             i = end;
+            state.escaping_disproved = !proof.holds;
+            if proof.complete(&mut reflection_payloads, i) {
+                crate::dbg_log!(
+                    "reflection phase early-exit (param={}): every payload came back escaped, one per tag included — skipping remaining payloads",
+                    param.name,
+                );
+                self.inc_progress((total - i) as u64);
+                break;
+            }
             // Stop launching once the endpoint has shown overwhelming evidence it
             // will only ever escape our payloads. Checked after the whole chunk is
             // processed (like the DOM phase's early exit) so an in-flight batch is
@@ -1681,7 +1819,7 @@ impl ScanWorkerCtx {
     async fn run_dom_phase(
         &self,
         param: &Param,
-        dom_payloads: Vec<String>,
+        mut dom_payloads: Vec<String>,
         state: &mut ParamScanState,
     ) -> PhaseFlow {
         // Issue #1156 — recall-preserving early-exit signals. `inert_echo_count`
@@ -1702,6 +1840,8 @@ impl ScanWorkerCtx {
         // Consecutive 3xx redirects — a redirecting response can never
         // DOM-verify (see `REDIRECT_STREAK_LIMIT`).
         let mut redirect_streak: u32 = 0;
+        let mut proof =
+            EscaperProof::new(!state.escaping_disproved && self.escaper_candidate(param));
         let total = dom_payloads.len();
         let concurrency = self.request_concurrency();
         // How many payloads have been folded into the progress bar / budgets so
@@ -1737,7 +1877,7 @@ impl ScanWorkerCtx {
                 break;
             }
             let chunk = payload_chunk_size(i, concurrency);
-            let end = (i + chunk).min(total);
+            let end = (i + chunk).min(proof.batch_limit(total));
             let fetched = futures::future::join_all(dom_payloads[i..end].iter().map(|p| {
                 // A verdict the reflection phase already computed for this
                 // exact request (#1661) replaces the fetch; it is folded into
@@ -1876,8 +2016,11 @@ impl ScanWorkerCtx {
                 // Only non-verifying responses feed the signals: a `dom_verified`
                 // response that did not record above (another worker got there
                 // first, `should_add == false`) must not be miscounted.
+                let sampling = proof.sampling();
+                proof.observe(dom_payload, reflected && !live_reflection && !dom_verified);
                 if !dom_verified {
-                    inert_echo_count = next_inert_echo_count(inert_echo_count, reflected);
+                    inert_echo_count =
+                        next_inert_echo_count(inert_echo_count, reflected && !sampling);
                     // The strict, byte-exact signal — not the widened
                     // `reflected` that also counts escaped echoes. See
                     // `DomVerifyOutcome::live_reflection`.
@@ -1909,6 +2052,14 @@ impl ScanWorkerCtx {
                 break;
             }
             i = end;
+            if proof.complete(&mut dom_payloads, i) {
+                crate::dbg_log!(
+                    "dom phase early-exit (param={}): every payload came back escaped, one per tag included — skipping remaining payloads",
+                    param.name,
+                );
+                self.inc_progress((total - done) as u64);
+                break;
+            }
         }
         PhaseFlow::Continue
     }

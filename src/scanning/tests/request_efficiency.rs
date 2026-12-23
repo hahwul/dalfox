@@ -9,7 +9,7 @@ const LOCATION_ECHO: &str = "<svg onload=alert(2)>";
 
 // Exercise the actual HTTP/verification pipeline with a fixed catalog so
 // payload-generator changes cannot silently weaken the request-count checks.
-async fn worker(
+pub(super) async fn worker(
     redirects: bool,
 ) -> (
     ScanWorkerCtx,

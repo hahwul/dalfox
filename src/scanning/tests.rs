@@ -2,6 +2,7 @@ use super::*;
 use crate::parameter_analysis::{InjectionContext, Location, Param};
 use crate::target_parser::parse_target;
 
+mod escaper_proof;
 mod request_efficiency;
 
 /// EngineOptions preset for run_scanning integration tests below. Keeps
