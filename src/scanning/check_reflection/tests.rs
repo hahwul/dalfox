@@ -2370,8 +2370,10 @@ fn test_url_value_backwalk_is_bounded_and_keeps_the_finding() {
         reflection_is_inert(&html, payload, true),
         "the forward pass places the echo inside the quoted value"
     );
+    // A walk without its floor fails the first assertion above. This one is for
+    // a gross slowdown: a coverage build on a CI runner needs about 2 s.
     assert!(
-        start.elapsed() < std::time::Duration::from_secs(2),
+        start.elapsed() < std::time::Duration::from_secs(10),
         "backwalk took {:?}",
         start.elapsed()
     );
