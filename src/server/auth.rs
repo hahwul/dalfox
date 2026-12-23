@@ -91,6 +91,9 @@ pub(crate) enum Denied {
     /// Keep only a fixed reason. The same text goes to the client and the
     /// operator log, so neither should contain untrusted header values.
     CrossSite(&'static str),
+    /// `GET /scan` from a browser that cannot prove who asked for it. See
+    /// [`check_scan_navigation`].
+    BrowserNavigation,
     /// A present `Host` header did not contain one valid authority.
     MalformedHost,
     /// The `Host` header names something that isn't this server, which is what
@@ -103,7 +106,9 @@ impl Denied {
         match self {
             Denied::Unauthorized => StatusCode::UNAUTHORIZED,
             Denied::MalformedHost => StatusCode::BAD_REQUEST,
-            Denied::CrossSite(_) | Denied::UntrustedHost => StatusCode::FORBIDDEN,
+            Denied::CrossSite(_) | Denied::BrowserNavigation | Denied::UntrustedHost => {
+                StatusCode::FORBIDDEN
+            }
         }
     }
 
@@ -121,6 +126,10 @@ impl Denied {
                  rejected. Allow a specific web UI with --allowed-origins.",
                 signal
             ),
+            Denied::BrowserNavigation => "refused: a scan cannot be started by opening a URL in \
+                 a browser, because any page can redirect or link there. Use a non-browser client, \
+                 send POST /scan, or set --api-key."
+                .to_string(),
             Denied::UntrustedHost => "refused: untrusted Host header. This blocks DNS rebinding, \
                  where a hostname the attacker controls resolves to this machine. Add the \
                  hostname with --allowed-hosts if you front this server with a proxy."
@@ -145,6 +154,9 @@ impl Denied {
                     "blocked cross-site browser request to {} ({})",
                     route, signal
                 )
+            }
+            Denied::BrowserNavigation => {
+                format!("blocked browser navigation to {}", route)
             }
             Denied::UntrustedHost => {
                 format!("blocked request to {} with untrusted Host", route)
@@ -186,7 +198,8 @@ fn check_cross_site(state: &AppState, headers: &HeaderMap) -> Result<(), Denied>
     // No `Origin` (a `<img>` / `<script>` / form GET sends none), so fall back
     // to fetch metadata. `same-origin` is a page served by us — we serve no
     // HTML, but it costs nothing to allow. `none` is a user-initiated
-    // navigation, i.e. the operator typing the URL or opening a bookmark.
+    // navigation, which is fine for a read (no page can see the response) but
+    // not for `GET /scan`: see `check_scan_navigation`.
     let sites = headers.get_all("Sec-Fetch-Site");
     let mut sites = sites.iter();
     if let Some(site) = sites.next() {
@@ -202,6 +215,49 @@ fn check_cross_site(state: &AppState, headers: &HeaderMap) -> Result<(), Denied>
     }
 
     Ok(())
+}
+
+/// The extra gate on `GET /scan`, the one GET that changes state.
+///
+/// [`check_cross_site`] trusts what a browser says about the request's origin,
+/// and two navigations get past it:
+///
+/// - `Sec-Fetch-Site: none` survives redirects. The operator opens an ordinary
+///   link, the site answers `302 -> http://127.0.0.1:6664/scan?...`, and the
+///   request still reads as typed by the operator.
+/// - Browsers send no fetch metadata to an origin they do not consider
+///   trustworthy, which is every plain-http address except loopback.
+///
+/// So a browser may only start a scan here with an allowed `Origin`, as
+/// `same-origin`, or as an extension's `fetch` (`none` with mode `cors`, which
+/// no page or redirect can produce). A page cannot change the `User-Agent` of a
+/// request it sends without an `Origin`, and every browser's starts with
+/// `Mozilla/`. So does Windows PowerShell's, which is not a browser.
+///
+/// With an API key the request already proved itself: no page can attach one.
+pub(crate) fn check_scan_navigation(state: &AppState, headers: &HeaderMap) -> Result<(), Denied> {
+    if state.jsonp_enabled
+        || state.allow_all_origins
+        || state.api_key.as_deref().is_some_and(|key| !key.is_empty())
+        || headers.contains_key(axum::http::header::ORIGIN)
+    {
+        return Ok(());
+    }
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let allowed = match header("Sec-Fetch-Site").map(str::trim) {
+        Some(site) if site.eq_ignore_ascii_case("same-origin") => true,
+        Some(_) => header("Sec-Fetch-Mode").is_some_and(|m| m.trim().eq_ignore_ascii_case("cors")),
+        None => {
+            let agent = header("User-Agent").unwrap_or_default();
+            !headers.contains_key("Upgrade-Insecure-Requests")
+                && (!agent.starts_with("Mozilla/") || agent.contains("PowerShell/"))
+        }
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(Denied::BrowserNavigation)
+    }
 }
 
 /// Extract the host portion of an authority, dropping the port and the
@@ -235,7 +291,13 @@ fn host_name_of(authority: &axum::http::uri::Authority) -> Option<&str> {
 /// *name* the attacker controls (evil.com re-resolved to 127.0.0.1) — after
 /// which the browser considers the request same-origin and sends no `Origin`,
 /// slipping past [`check_cross_site`]. An IP-literal `Host` cannot be rebound,
-/// so it is always accepted; a name must be `localhost` or explicitly allowed.
+/// so it is accepted; a name must be `localhost` or explicitly allowed.
+///
+/// The exceptions are the literals that reach a loopback listener without
+/// looking like loopback: `0.0.0.0`, `[::]` and `[::ffff:127.0.0.1]`. Browsers
+/// send no fetch metadata to them, so a page could use one to hide from
+/// [`check_cross_site`]. Nobody needs them unless they bound to one, and then
+/// `allowed_hosts` has it.
 fn check_host(state: &AppState, headers: &HeaderMap) -> Result<(), Denied> {
     let all_hosts = headers.get_all(axum::http::header::HOST);
     let mut hosts = all_hosts.iter();
@@ -253,7 +315,9 @@ fn check_host(state: &AppState, headers: &HeaderMap) -> Result<(), Denied> {
         .and_then(|value| value.parse().ok())
         .ok_or(Denied::MalformedHost)?;
     let name = host_name_of(&authority).ok_or(Denied::MalformedHost)?;
-    if name.parse::<std::net::IpAddr>().is_ok()
+    if name
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| !ip.is_unspecified() && ip.to_canonical() == ip)
         || name.eq_ignore_ascii_case("localhost")
         || state
             .allowed_hosts

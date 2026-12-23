@@ -71,10 +71,16 @@ The server therefore refuses requests that a browser identifies as cross-site:
 Both are answered with `403`. Non-browser clients (curl, the CLI, agents, your
 CI job) send neither header and are unaffected.
 
+Without an API key, `GET /scan` also refuses a browser that opens the URL
+directly, typed or bookmarked, because a site can redirect an ordinary link
+there and the browser still reports it as typed. Start the scan with curl or
+`POST /scan` instead. Opening the read-only routes in a browser still works.
+
 The `Host` header is checked the same way, which is what blocks DNS rebinding
 (a hostname the attacker controls, re-resolved to your machine, which the
-browser then treats as same-origin). IP literals, `localhost` and the `--host`
-you bound to are always accepted; any other hostname must be listed:
+browser then treats as same-origin). `localhost`, the `--host` you bound to and
+IP literals are accepted, except `0.0.0.0`, `[::]` and IPv4-mapped IPv6
+addresses. Any other hostname must be listed:
 
 ```bash
 # only needed when a proxy forwards a public hostname to dalfox
