@@ -55,7 +55,7 @@ Dictionary and DOM candidates are tested in buckets of up to 64 names per reques
 
 On a page whose body differs between identical requests (a rotating widget, a timestamp), only a status-code change counts as such a response change. A multi-name bucket that fails, or that the server rejects for its size (a query-length limit), is split and retried rather than dropped.
 
-A name that is answered with 403, 406, or 429 when the plain page is not, and whose canary does not reflect, was refused by a WAF or rate limiter. It is not reported as a parameter; the other names in its bucket are still tested.
+A name that is answered with 403, 406, or 429 when the plain page is not, and whose canary does not reflect, was refused by a WAF or rate limiter. It is not reported as a parameter; the other names in its bucket are still tested. If requests without any name are refused too, and still are after a few seconds, mining stops and says how many names were not tested.
 
 With no `-W` or remote wordlist, Dalfox uses its built-in list: XSS-oriented names plus a broader set taken from gori's Param Miner wordlist (API, authentication, pagination, feature flags, media, and operational names).
 

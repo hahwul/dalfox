@@ -4,6 +4,7 @@ use crate::target_parser::parse_target;
 
 mod escaper_proof;
 mod request_efficiency;
+mod waf_learning;
 mod waf_switch;
 
 /// EngineOptions preset for run_scanning integration tests below. Keeps

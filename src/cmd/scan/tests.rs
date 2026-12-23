@@ -2942,6 +2942,8 @@ async fn test_render_results_includes_waf_summary() {
         stats.record_variant(MutationType::SlashSeparator);
         stats.record_request(false);
         stats.record_request(true);
+        stats.record_skipped(5);
+        stats.record_restored(2);
         let mut sm = state.target_mutation_stats.lock().await;
         sm.insert(url.clone(), stats);
     }
@@ -2965,6 +2967,7 @@ async fn test_render_results_includes_waf_summary() {
     assert_eq!(applied[0]["type"], "SlashSeparator");
     assert_eq!(waf["bypass"]["requests_sent"], 2);
     assert_eq!(waf["bypass"]["requests_blocked"], 1);
+    assert_eq!(waf["bypass"]["requests_skipped"], 3);
 }
 
 #[tokio::test]
