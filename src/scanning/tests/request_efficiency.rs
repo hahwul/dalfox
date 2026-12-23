@@ -73,6 +73,7 @@ pub(super) async fn worker(
             crate::cmd::scan::DEFAULT_WORKERS,
         ))),
         params_done: None,
+        waf_switch: None,
     };
     (ctx, param, requests, server)
 }

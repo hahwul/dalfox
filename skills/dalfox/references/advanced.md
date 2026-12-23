@@ -14,6 +14,8 @@
 
 `--waf-bypass force` currently behaves exactly like `auto` — the code only distinguishes `off`. `--force-waf` is what pins a profile, and it does so in any mode (under `off` the pinned WAF is reported but no bypass runs).
 
+A WAF seen only in headers (say `Server: cloudflare`) is reported but costs no extra requests: mutations, extra encoders and pacing start when the probe or a payload is blocked. They are on from the first request with `--force-waf`, `--skip-waf-probe`, `--waf-evasion`, `--deep-scan` or `--sxss`, or when the probe fails.
+
 `--waf-min-confidence 0.3` (default) drops weak signals (Google Frontend, generic "request blocked" strings). Drop to `0.0` only when you are debugging fingerprinting.
 
 The CLI reports `AlibabaCloud` in `meta.target_summary[].waf.detected` when a

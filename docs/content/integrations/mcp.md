@@ -273,7 +273,7 @@ HTTP request text and the raw response body to each finding for forensic
 analysis. Opt in only when you need the evidence, because responses can be large.
 
 The five WAF fields mirror the CLI's WAF flags. `waf_bypass` picks the handling
-mode: `"auto"` (detect then bypass, the default) or `"off"` (detect and
+mode: `"auto"` (detect, then bypass once something is blocked; the default) or `"off"` (detect and
 report only); `"force"` is accepted and behaves like `"auto"`. `skip_waf_probe`
 (default `false`) skips the active provocation probe; passive detection on the
 preflight response still runs. `force_waf` pins a specific WAF profile (e.g.

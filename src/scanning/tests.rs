@@ -4,6 +4,7 @@ use crate::target_parser::parse_target;
 
 mod escaper_proof;
 mod request_efficiency;
+mod waf_switch;
 
 /// EngineOptions preset for run_scanning integration tests below. Keeps
 /// `skip_xss_scanning` toggleable per-test so the empty/short-circuit
@@ -3786,6 +3787,7 @@ fn compute_waf_strategy_detected_waf_returns_strategy() {
             confidence: 0.9,
             evidence: "cf-ray header".to_string(),
         }],
+        ..Default::default()
     };
     let target = Target {
         waf_info: Some(waf),

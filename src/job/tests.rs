@@ -1831,6 +1831,74 @@ async fn execute_scan_derives_waf_csp_tech_and_outdated_libs_like_the_cli() {
     );
 }
 
+/// A server / MCP job holds bypass back for a WAF that blocks nothing, and
+/// switches it on when one blocks, exactly like the CLI (both go through
+/// `finish_waf_detection` and `run_scanning`).
+#[tokio::test]
+async fn a_job_bypasses_a_waf_only_once_it_blocks() {
+    use axum::{Router, extract::Query, http::StatusCode, response::IntoResponse, routing::get};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // (WAF header, keyword blocked) -> requests served, bypass requests
+    let mut runs = Vec::new();
+    for (waf, blocked) in [(false, "\0"), (true, "\0"), (true, "svg")] {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let page = move |Query(query): Query<HashMap<String, String>>| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            let mut q = query.get("q").cloned().unwrap_or_default();
+            let status = if q.to_lowercase().contains(blocked) {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::OK
+            };
+            q.retain(|c| c.is_alphanumeric());
+            let server = if waf { "cloudflare" } else { "nginx" };
+            let headers = [("server", server), ("content-type", "text/html")];
+            let body = format!("<html><body><p>{q}</p></body></html>");
+            async move { (status, headers, body).into_response() }
+        };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, Router::new().route("/", get(page))).await;
+        });
+        let mut target = crate::target_parser::parse_target(&format!("http://{addr}/?q=1"))
+            .expect("valid target");
+        let args = Arc::new(crate::cmd::scan::ScanArgs {
+            skip_mining: true,
+            skip_mining_dict: true,
+            skip_mining_dom: true,
+            max_payloads_per_param: 20,
+            silence: true,
+            ..Default::default()
+        });
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::job::runner::execute_scan(
+            &mut target,
+            &args,
+            &JobProgress::default(),
+            &cancel,
+            &|_| {},
+        )
+        .await;
+        server.abort();
+        assert_eq!(target.waf_info.is_some(), waf);
+        let bypassed = target
+            .mutation_stats
+            .map_or(0, |s| s.bypass_requests.load(Ordering::Relaxed));
+        runs.push((hits.load(Ordering::Relaxed), bypassed));
+    }
+    let [plain, passive, blocking] = runs[..] else {
+        unreachable!()
+    };
+    assert!(plain.0 > 20, "payloads were sent: {plain:?}");
+    assert_eq!(passive, (plain.0, 0));
+    assert!(blocking.0 > passive.0 && blocking.1 > 0, "{blocking:?}");
+}
+
 /// Session-loss parity with the CLI (#1273): a server/MCP job whose
 /// `--session-check` marker vanishes mid-scan must surface `SESSION_LOST`, not
 /// settle `done` with zero findings. The marker is present on the preflight
