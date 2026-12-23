@@ -1360,7 +1360,7 @@ fn multipart_poc_body_keeps_a_hostile_field_name_inside_its_header() {
 /// The name on the wire is the one the PoC shows, in the plain form every
 /// server reads, and a hostile one cannot leave its header.
 #[tokio::test]
-async fn multipart_form_sends_the_field_names_the_poc_shows() {
+async fn multipart_request_sends_the_field_names_the_poc_shows() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     for name in ["q", "x y", "a\"b", "p%q", "이름", "a\"\r\nX: \"b"] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1379,15 +1379,11 @@ async fn multipart_form_sends_the_field_names_the_poc_shows() {
                 .await;
             String::from_utf8(seen).unwrap()
         });
-        let form = multipart_form(None, name, "PAY");
-        let sent = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap()
-            .post(url)
-            .multipart(form)
-            .send();
-        sent.await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        with_multipart_field(client.post(url), None, name, "PAY")
+            .send()
+            .await
+            .unwrap();
         let wire = server.await.unwrap();
         let header = |text: &str| {
             text.lines()
@@ -1401,6 +1397,30 @@ async fn multipart_form_sends_the_field_names_the_poc_shows() {
         assert!(wire.contains("form-data; name=\""), "{name:?}: {wire}");
         assert!(!wire.contains("\r\nX:"), "{name:?}: {wire}");
     }
+}
+
+/// A reqwest `Form` nests one stream per part. 60,000 parts, a 180 KB request to
+/// the server, overflowed the stack and took every other job down with it.
+#[test]
+fn a_multipart_body_is_flat_however_many_parts_it_has() {
+    crate::ensure_crypto_provider();
+    let data = "a=&".repeat(100_000);
+    let request = with_multipart_field(
+        Client::new().post("http://127.0.0.1:1/"),
+        Some(&data),
+        "f",
+        "PAY",
+    )
+    .build()
+    .unwrap();
+    let body = request.body().and_then(|body| body.as_bytes());
+    let body = std::str::from_utf8(body.expect("not a stream")).unwrap();
+    let content_type = request.headers()["content-type"].to_str().unwrap();
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .unwrap();
+    assert_eq!(body.matches(&format!("--{boundary}\r\n")).count(), 100_001);
+    assert!(body.ends_with(&format!("name=\"f\"\r\n\r\nPAY\r\n--{boundary}--\r\n")));
 }
 
 #[test]

@@ -692,7 +692,7 @@ pub(crate) fn multipart_file_target(
 /// `name`'s value replaced by `value`, or a fresh `name=value` field appended
 /// when the param isn't already present. `<file>[filename]` replaces that file
 /// part's filename instead (see [`multipart_file_target`]). Single source of
-/// part selection for both the wire form ([`multipart_form`]) and the rendered
+/// part selection for both the wire form ([`with_multipart_field`]) and the rendered
 /// PoC ([`multipart_poc_body`]), so the request that is sent and the request
 /// that is displayed cannot disagree on which parts exist.
 fn multipart_fields(
@@ -746,7 +746,7 @@ fn multipart_fields(
     }
     // Normalize the Content-Type to exactly what the wire will carry, so the
     // rendered PoC (`multipart_poc_body`) cannot show a type the sent form
-    // (`multipart_form`) drops: only a file part carries one, and only when
+    // (`with_multipart_field`) drops: only a file part carries one, and only when
     // reqwest can parse it.
     for part in &mut fields {
         if part.filename.is_none()
@@ -767,36 +767,41 @@ fn valid_multipart_mime(ct: &str) -> bool {
     reqwest::multipart::Part::text("").mime_str(ct).is_ok()
 }
 
-/// Build a `multipart/form-data` form that carries `value` for `name`,
+/// Attach a `multipart/form-data` body that carries `value` for `name`,
 /// replacing the matching field from the captured `data` and appending it when
 /// absent so an explicit `--param` not present in an imported body still ships
 /// its payload.
 ///
 /// Single source of truth for the reflection / light-verify / DOM-verify /
 /// probe multipart builders.
-pub(crate) fn multipart_form(
+pub(crate) fn with_multipart_field(
+    request: reqwest::RequestBuilder,
     data: Option<&str>,
     name: &str,
     value: &str,
-) -> reqwest::multipart::Form {
-    let mut form = empty_multipart_form();
-    for part in multipart_fields(data, name, value) {
-        let field = escape_multipart_name(&part.name);
-        let Some(filename) = part.filename else {
-            form = form.text(field, part.value);
-            continue;
-        };
-        let untyped =
-            || reqwest::multipart::Part::text(part.value.clone()).file_name(filename.clone());
-        // An unparseable captured type is sent untyped rather than dropping the part.
-        let file = part
-            .content_type
-            .as_deref()
-            .and_then(|ct| untyped().mime_str(ct).ok())
-            .unwrap_or_else(untyped);
-        form = form.part(field, file);
-    }
-    form
+) -> reqwest::RequestBuilder {
+    with_multipart_parts(request, &multipart_fields(data, name, value))
+}
+
+/// Attach `parts` as the `multipart/form-data` body.
+///
+/// Rendered here and not with `RequestBuilder::multipart`: a reqwest `Form` is
+/// streamed as one `chain` nested per part, so polling it recurses once per
+/// part. The parts come from the request body a caller submits, and 60,000 of
+/// them (180 KB) overflowed the stack, which aborts the whole process. reqwest
+/// still picks the boundary.
+pub(crate) fn with_multipart_parts(
+    request: reqwest::RequestBuilder,
+    parts: &[crate::target_parser::MultipartPart],
+) -> reqwest::RequestBuilder {
+    let form = reqwest::multipart::Form::new();
+    let boundary = form.boundary();
+    request
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(render_multipart(parts, boundary))
 }
 
 /// Fixed, representative boundary for a rendered multipart PoC. reqwest picks a
@@ -804,14 +809,6 @@ pub(crate) fn multipart_form(
 /// the displayed body and its `Content-Type` agree and the request is
 /// copy-pasteable.
 const MULTIPART_POC_BOUNDARY: &str = "----DalfoxBoundary7MA4YWxkTrZu0gW";
-
-/// An empty form that sends field names as given. By default reqwest writes a
-/// name with a space, a quote or a `%` as `name*=utf-8''…`, which RFC 7578
-/// forbids in form data and servers ignore: the field never arrives. Names must
-/// go through [`escape_multipart_name`] instead.
-pub(crate) fn empty_multipart_form() -> reqwest::multipart::Form {
-    reqwest::multipart::Form::new().percent_encode_noop()
-}
 
 /// Escape a field name for a `Content-Disposition` header the way browsers do.
 ///
@@ -824,20 +821,26 @@ pub(crate) fn escape_multipart_name(name: &str) -> String {
         .replace('\n', "%0A")
 }
 
-/// Render a faithful `multipart/form-data` body (and matching `Content-Type`)
-/// for the PoC. Serializes the exact fields [`multipart_form`] sends — both draw
-/// from [`multipart_fields`], so they cannot disagree on which fields exist —
-/// framed here with a fixed boundary the displayed `Content-Type` declares.
+/// The PoC's `multipart/form-data` body and matching `Content-Type`: the parts
+/// [`with_multipart_field`] sends, framed with a fixed boundary.
 pub(crate) fn multipart_poc_body(data: Option<&str>, name: &str, value: &str) -> (String, String) {
+    (
+        render_multipart(&multipart_fields(data, name, value), MULTIPART_POC_BOUNDARY),
+        format!("multipart/form-data; boundary={MULTIPART_POC_BOUNDARY}"),
+    )
+}
+
+/// Frame `parts` as a `multipart/form-data` body. Shared by the request that is
+/// sent and the PoC that is shown, so the two cannot differ.
+fn render_multipart(parts: &[crate::target_parser::MultipartPart], boundary: &str) -> String {
     let mut body = String::new();
-    for part in multipart_fields(data, name, value) {
+    for part in parts {
         body.push_str("--");
-        body.push_str(MULTIPART_POC_BOUNDARY);
+        body.push_str(boundary);
         body.push_str("\r\nContent-Disposition: form-data; name=\"");
         body.push_str(&escape_multipart_name(&part.name));
         body.push('"');
         if let Some(filename) = &part.filename {
-            // Escaped exactly as reqwest frames it on the wire.
             body.push_str("; filename=\"");
             body.push_str(
                 &filename
@@ -857,11 +860,9 @@ pub(crate) fn multipart_poc_body(data: Option<&str>, name: &str, value: &str) ->
         body.push_str("\r\n");
     }
     body.push_str("--");
-    body.push_str(MULTIPART_POC_BOUNDARY);
+    body.push_str(boundary);
     body.push_str("--\r\n");
-
-    let content_type = format!("multipart/form-data; boundary={MULTIPART_POC_BOUNDARY}");
-    (body, content_type)
+    body
 }
 
 /// Resolve the URL a body-bearing injection must be sent to: the discovered
@@ -934,9 +935,9 @@ pub(crate) fn build_json_body_request(
 }
 
 /// `multipart/form-data` body injection. No explicit `Content-Type` override:
-/// reqwest derives it from the form, and it must carry the generated boundary.
+/// [`with_multipart_field`] sets it, and it must carry the generated boundary.
 /// `build_body_request_base` drops any `Content-Type` inherited from an imported
-/// target so reqwest's boundary-carrying one is the only value on the wire — a
+/// target so the boundary-carrying one is the only value on the wire — a
 /// leftover captured `multipart/...; boundary=OLD` would be the first header the
 /// server frames the body with, seeing zero parts.
 pub(crate) fn build_multipart_request(
@@ -946,9 +947,13 @@ pub(crate) fn build_multipart_request(
     value: &str,
 ) -> reqwest::RequestBuilder {
     let parsed_url = resolve_form_action_url(param, target);
-    let form = multipart_form(param.body_data(target), &param.name, value);
     let method = body_location_method_for_param(&target.method, param);
-    crate::utils::build_body_request_base(client, target, method, parsed_url, None).multipart(form)
+    with_multipart_field(
+        crate::utils::build_body_request_base(client, target, method, parsed_url, None),
+        param.body_data(target),
+        &param.name,
+        value,
+    )
 }
 
 /// Query / Path injection: the payload goes into the URL and the target's own

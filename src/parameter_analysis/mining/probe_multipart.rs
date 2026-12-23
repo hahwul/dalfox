@@ -112,41 +112,42 @@ pub async fn probe_multipart_params(
             delay,
             None,
             move || {
+                let method =
+                    crate::scanning::url_inject::body_location_method(&target_clone.method);
+                let request = crate::utils::build_body_request_base(
+                    &client_clone,
+                    &target_clone,
+                    method,
+                    url,
+                    None,
+                );
                 // Captured multipart: the shared builder the injection uses, so a
                 // file part goes out as a file (an upload endpoint rejects a
                 // text-only body) and `<field>[filename]` lands in the filename.
-                let form = if let Some(data) = raw_data.as_deref() {
-                    crate::scanning::url_inject::multipart_form(Some(data), &field, marker)
-                } else {
-                    use crate::scanning::url_inject::{
-                        empty_multipart_form, escape_multipart_name,
-                    };
-                    let mut form = empty_multipart_form();
-                    let mut placed = false;
-                    for (k, v) in pairs_clone.iter() {
-                        let probed = *k == field;
-                        placed |= probed;
-                        let value = if probed { marker } else { v };
-                        form = form.text(escape_multipart_name(k), value.to_string());
-                    }
-                    if !placed {
-                        form = form.text(escape_multipart_name(&field), marker.to_string());
-                    }
-                    form
+                if let Some(data) = raw_data.as_deref() {
+                    return Some(crate::scanning::url_inject::with_multipart_field(
+                        request,
+                        Some(data),
+                        &field,
+                        marker,
+                    ));
+                }
+                let text = |name: &str, value: &str| crate::target_parser::MultipartPart {
+                    name: name.to_string(),
+                    value: value.to_string(),
+                    filename: None,
+                    content_type: None,
                 };
-
-                let method =
-                    crate::scanning::url_inject::body_location_method(&target_clone.method);
-                Some(
-                    crate::utils::build_body_request_base(
-                        &client_clone,
-                        &target_clone,
-                        method,
-                        url,
-                        None,
-                    )
-                    .multipart(form),
-                )
+                let mut parts: Vec<_> = pairs_clone
+                    .iter()
+                    .map(|(k, v)| text(k, if *k == field { marker } else { v }))
+                    .collect();
+                if !pairs_clone.iter().any(|(k, _)| *k == field) {
+                    parts.push(text(&field, marker));
+                }
+                Some(crate::scanning::url_inject::with_multipart_parts(
+                    request, &parts,
+                ))
             },
             move |text| {
                 if !silence {
