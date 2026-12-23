@@ -693,7 +693,11 @@ pub(crate) async fn execute_scan(
                         // (record_outbound_request), so it isn't missing from the
                         // job's requests_sent tally.
                         crate::record_outbound_request().await;
-                        if let Ok(resp) = preflight.send().await {
+                        let answer = {
+                            let _aside = target.session.stand_aside(target).await;
+                            preflight.send().await
+                        };
+                        if let Ok(resp) = answer {
                             // Clone the headers before `read_body` consumes the
                             // response: the posture needs both them and the
                             // document (a page can declare its CSP with
@@ -903,6 +907,14 @@ pub(crate) async fn execute_scan(
                     // payloads) workers. Truncate with a warning past the cap.
                     let dropped = cap_reflection_params(target);
                     warn_if_param_cap_reached(dropped, &warn);
+                    let refused = target.session.refused_submissions();
+                    if !refused.is_empty() {
+                        warn(&format!(
+                            "{}: every submission was refused, so nothing was tested at: {}",
+                            crate::cmd::error_codes::SUBMISSION_REJECTED,
+                            refused.join(", ")
+                        ));
+                    }
 
                     // Count only the params the HTTP scan phase will actually
                     // test (Fragment params are client-side only and spawn no

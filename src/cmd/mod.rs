@@ -45,6 +45,12 @@ pub mod error_codes {
     /// Carried on CLI `target_summary` entries with `status: "incomplete"` (or
     /// `"findings"` when a finding was found before the report was built).
     pub(crate) const TRUNCATED_PARAM_CAP: &str = "TRUNCATED_PARAM_CAP";
+    /// A form or the target's own request body answered every harmless
+    /// submission with 401, 403 or 419 (an anti-CSRF token that could not be
+    /// renewed, a login, a block rule), so none of its parameters were tested.
+    /// Carried on CLI `target_summary` entries with `status: "incomplete"` (or
+    /// `"findings"`), and as a REST / MCP job warning.
+    pub(crate) const SUBMISSION_REJECTED: &str = "SUBMISSION_REJECTED";
     /// `--inject-marker` was set, but the marker is in no supported position
     /// of this target (a query, form or multipart body, top-level JSON string,
     /// header or cookie value), so there was nothing to inject into. Carried on `target_summary` entries with
@@ -107,6 +113,7 @@ mod tests {
             "TRUNCATED_PER_HOST_CAP"
         );
         assert_eq!(error_codes::TRUNCATED_PARAM_CAP, "TRUNCATED_PARAM_CAP");
+        assert_eq!(error_codes::SUBMISSION_REJECTED, "SUBMISSION_REJECTED");
         assert_eq!(
             error_codes::INJECT_MARKER_NOT_FOUND,
             "INJECT_MARKER_NOT_FOUND"

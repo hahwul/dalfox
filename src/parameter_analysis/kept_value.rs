@@ -145,12 +145,17 @@ fn candidates(target: &Target, args: &EngineOptions, found: &[Param]) -> Vec<Can
             .or_insert(true) &= only_digits_came_back(p);
     }
 
+    let data_form = target.session.data_form();
+    // The value it came with is spent.
+    let is_token = |name: &str| data_form.is_some_and(|form| form.is_token(name));
+
     let mut seen = HashSet::new();
     let mut out: Vec<Candidate> = Vec::new();
     for (name, value, location) in query.chain(body) {
         if (!wanted.is_empty() && !wanted.contains(&name))
             || ignored.contains(&name)
             || value.len() > MAX_VALUE_LEN
+            || location == Location::Body && is_token(&name)
             || seen.contains(&(name.clone(), location.clone()))
         {
             continue;
@@ -172,7 +177,11 @@ fn candidates(target: &Target, args: &EngineOptions, found: &[Param]) -> Vec<Can
         };
         seen.insert((name.clone(), location.clone()));
         out.push(Candidate {
-            param: Param::new(name, value, location),
+            // For the token and session that go with the operator's body.
+            param: Param {
+                form: data_form.cloned(),
+                ..Param::new(name, value, location)
+            },
             must_show,
         });
     }

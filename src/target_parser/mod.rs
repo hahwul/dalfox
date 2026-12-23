@@ -8,6 +8,7 @@ use url::Url;
 mod har;
 mod openapi;
 mod postman;
+pub(crate) mod session;
 pub use har::{is_har_content, parse_har};
 pub use openapi::parse_openapi;
 pub use postman::parse_postman;
@@ -288,6 +289,9 @@ pub struct Target {
     /// a bundle again or keeping one in memory. Empty unless that pass ran
     /// before mining.
     pub bundle_param_names: Vec<String>,
+    /// What the server handed out during the scan (cookies, form tokens).
+    /// Shared by every clone of this target.
+    pub session: Arc<session::TargetSession>,
 }
 
 impl Target {
@@ -359,7 +363,18 @@ impl Target {
             insecure: true,
             multipart: false,
             bundle_param_names: vec![],
+            session: Arc::default(),
         }
+    }
+
+    /// The body to send with a request that does not inject into it: `data`,
+    /// with the anti-CSRF token in it as the target last issued it.
+    pub(crate) fn request_body(&self) -> Option<String> {
+        let data = self.data.as_deref()?;
+        Some(match self.session.data_form() {
+            Some(form) => form.with_tokens(data),
+            None => data.to_string(),
+        })
     }
 
     /// Parse the method string into a `reqwest::Method`, defaulting to GET on failure.
@@ -407,6 +422,15 @@ impl Target {
     }
 
     pub(crate) fn build_client(&self) -> Result<Client, Box<dyn std::error::Error>> {
+        self.client_following(self.follow_redirects)
+    }
+
+    /// [`Self::build_client`] with redirects followed or not, whatever
+    /// `follow_redirects` says.
+    pub(crate) fn client_following(
+        &self,
+        follow_redirects: bool,
+    ) -> Result<Client, Box<dyn std::error::Error>> {
         // Library consumers may build clients without going through `main()`,
         // so make sure the ring crypto provider is installed first.
         crate::ensure_crypto_provider();
@@ -428,12 +452,7 @@ impl Target {
         } else {
             None
         };
-        let key = (
-            self.timeout,
-            proxy_key,
-            self.follow_redirects,
-            self.insecure,
-        );
+        let key = (self.timeout, proxy_key, follow_redirects, self.insecure);
         // Fast path: return a cached Client if one matches the key.
         let cache = current_client_cache();
         if let Ok(guard) = cache.lock()
@@ -459,7 +478,7 @@ impl Target {
             client_builder = client_builder.proxy(proxy);
         }
 
-        if self.follow_redirects {
+        if follow_redirects {
             client_builder = client_builder.redirect(same_host_redirect_policy(10));
         } else {
             client_builder = client_builder.redirect(Policy::none());

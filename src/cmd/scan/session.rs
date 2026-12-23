@@ -339,6 +339,7 @@ pub(crate) async fn probe_session(
     };
     let rb =
         crate::utils::http::apply_headers_ua_cookies(client.get(probe_url.clone()), target, None);
+    let _aside = target.session.stand_aside(target).await;
     crate::record_outbound_request().await;
     let resp = rb.send().await.ok()?;
     let status = resp.status().as_u16();

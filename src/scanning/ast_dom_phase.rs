@@ -517,6 +517,7 @@ async fn fetch_external_js(
         return None;
     }
     let rb = crate::utils::build_request(client, target, reqwest::Method::GET, url, None);
+    let _aside = target.session.stand_aside(target).await;
     let send_result =
         crate::utils::send_with_retry(rb, scan_args.retries, scan_args.retry_delay).await;
     // Count this external-JS fetch; its retries, if any, are counted inside

@@ -86,7 +86,7 @@ dalfox scan https://target.app/form --sxss \
 
 ## Authentication
 
-Stored XSS often involves two sessions: one that writes (a user) and one that reads (an admin). Dalfox sends the same headers and cookies on the write and the retrieval requests, so use credentials that can both submit the value and see it on the retrieval page.
+Stored XSS often involves two sessions: one that writes (a user) and one that reads (an admin). Dalfox sends the same headers and cookies on the write and the retrieval requests, so use credentials that can both submit the value and see it on the retrieval page. Cookies the target sets during the scan are sent on both as well.
 
 ```bash
 dalfox scan https://target.app/profile \

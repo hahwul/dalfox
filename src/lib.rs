@@ -122,15 +122,23 @@ pub(crate) fn reset_request_tally() {
 /// Add one to a process-wide request counter.
 #[inline]
 fn tick_process_counter(counter: &AtomicU64) {
+    if tallied_here() {
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Whether the process-wide counters count what this runtime does.
+#[inline]
+fn tallied_here() -> bool {
     #[cfg(test)]
     {
         let owner = *TALLY_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
         let here = tokio::runtime::Handle::try_current().ok().map(|h| h.id());
         if owner.is_some() && owner != here {
-            return;
+            return false;
         }
     }
-    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    true
 }
 
 /// Install the process-wide rustls crypto provider (ring).
@@ -348,6 +356,15 @@ pub(crate) fn tick_request_failure() {
     tick_process_counter(&REQUEST_FAILURE_COUNT);
     let _ = REQUEST_FAILURE_COUNT_JOB
         .try_with(|c| c.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+}
+
+/// Take back one [`tick_request_failure`], when its request is sent again.
+pub(crate) fn untick_request_failure() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if tallied_here() && REQUEST_FAILURE_COUNT.load(Relaxed) > 0 {
+        REQUEST_FAILURE_COUNT.fetch_sub(1, Relaxed);
+    }
+    let _ = REQUEST_FAILURE_COUNT_JOB.try_with(|c| c.fetch_sub(1, Relaxed));
 }
 
 /// Record a WAF-block response (403/406/429/503 on an injection request).

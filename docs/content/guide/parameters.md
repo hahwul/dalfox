@@ -66,6 +66,27 @@ Some pages echo every parameter you send (a search page that prints the whole qu
 - **Sentinel pre-probe:** Before the wordlist runs, Dalfox tests three made-up parameter names that no real app uses. If all three reflect, the page echoes anything. Mining is skipped and one synthetic `any` query parameter takes its place. This costs at most 3 requests and only runs when the wordlist has more than 15 entries.
 - **EWMA collapse:** After the buckets are done, Dalfox looks at the rolling reflection ratio. If it is 85% or higher after at least 15 candidate names and 5 reflections, Dalfox runs the sentinel check (for lists too small to have run it up front). If the sentinels reflect, the mined query parameters are folded into the same `any` parameter. If they don't, every reflected name is kept, so a selective page never loses coverage.
 
+## Forms, CSRF tokens and cookies
+
+Dalfox [submits a form whole](#forms-on-the-page). If a `POST` form has a hidden anti-CSRF token (`csrf_token`, `authenticity_token`, `__RequestVerificationToken`, `_wpnonce`, or a hidden value that looks generated), Dalfox loads the page again before each submission to get a fresh one, and sends the submissions of that form one at a time. It stops doing so once the page still shows the same token after an accepted submission, or when the field belongs to a framework whose tokens last for the session (Django, Rails, ASP.NET). Until then each submission costs one extra `GET`, so forms with single-use tokens scan slower.
+
+If the server later refuses a reused token, Dalfox gets a new one and sends that payload again. Submissions carry the `Referer` and `Origin` of the page, unless you set your own.
+
+The same applies to a body you pass with `-d` or a raw request, when one of its field names contains `csrf`, `xsrf`, `token` or `nonce`. Dalfox looks for the form on the page in the request's `Referer` header, then on the target URL itself:
+
+```bash
+dalfox scan https://target.app/profile/save -X POST \
+  -d 'csrf_token=old&name=a' -H 'Referer: https://target.app/profile/edit'
+```
+
+If neither page has a form with that field, the body is sent as you wrote it.
+
+When a form has a token, cookies the target sets are sent back with it, so a token tied to a session works without a login. Other requests carry them only under `--sxss` or `-F`, where the value may show up on a later page of the same session. Many servers handle one request per session at a time, so sending cookies everywhere would slow the scan down. Each parameter gets a session of its own, so a value the server keeps in the session of one is not reported on another. A cookie you pass with `--cookies` or `-H` is never replaced. It makes all requests the same visitor, so targets on one host that share it also take turns while one of them submits a form with a token.
+
+When a form or body answers every harmless submission with `401`, `403` or `419`, its parameters were not tested. (A `401` or `403` from a form with a password field is not counted: that is how a login form answers a wrong password.) Dalfox warns and reports the target as `incomplete` with `SUBMISSION_REJECTED`. The usual fix is to pass a logged-in session with `--cookies`.
+
+Tokens in a `<meta>` tag or sent as a header (`X-CSRF-Token`) are not refreshed.
+
 ## Pruning the noise
 
 Ignore specific parameters:

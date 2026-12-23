@@ -16,7 +16,8 @@
 //! tags (textarea, noscript, style, xmp, plaintext, title).
 
 use crate::parameter_analysis::{Location, Param};
-use crate::target_parser::Target;
+use crate::scanning::url_inject::cookie_jar;
+use crate::target_parser::{Target, session};
 use crate::utils::search::{find_ascii_case_insensitive, find_byte, find_str};
 use reqwest::Client;
 use tokio::time::{Duration, sleep};
@@ -3020,13 +3021,10 @@ pub(crate) async fn capture_sxss_baseline(
         let method = args.sxss_method.parse().unwrap_or(reqwest::Method::GET);
         let request = crate::utils::build_request(client, target, method, url, None);
         crate::record_outbound_request().await;
-        match request.send().await {
-            Ok(resp) => {
-                if let Ok(text) = crate::utils::http::read_body_counted(resp).await {
-                    bodies.push(text);
-                }
-            }
-            Err(_) => crate::tick_request_failure(),
+        if let Ok(resp) = session::send_aside(target, cookie_jar(param), request, None).await
+            && let Ok(text) = crate::utils::http::read_body_counted(resp).await
+        {
+            bodies.push(text);
         }
     }
     bodies
@@ -3090,10 +3088,10 @@ pub(crate) async fn sxss_store_probe(
         // payload phases use (so a body / header / cookie field is written the
         // way it will be written later).
         let encoded = crate::encoding::pre_encoding::apply_param_encoding(marker, param);
-        let inject_request =
-            crate::scanning::url_inject::build_inject_request(client, target, param, &encoded);
+        let retry = Some((args.retries, args.retry_delay));
         let inject_resp =
-            crate::utils::send_with_retry(inject_request, args.retries, args.retry_delay).await;
+            crate::scanning::url_inject::send_injection(client, target, param, &encoded, retry)
+                .await;
         crate::tick_request_count();
 
         // Inline-rendered sinks (an immediate reflection, or a write endpoint
@@ -3132,12 +3130,7 @@ pub(crate) async fn sxss_store_probe(
                 let request =
                     crate::utils::build_request(client, target, method, url.clone(), None);
                 crate::record_outbound_request().await;
-                let sent = request.send().await;
-                if sent.is_err() {
-                    crate::tick_request_failure();
-                    continue;
-                }
-                if let Ok(resp) = sent
+                if let Ok(resp) = session::send_aside(target, cookie_jar(param), request, None).await
                     // A download never renders: not a stored sink.
                     && !crate::utils::http::is_attachment(resp.headers())
                     && let Ok(text) = crate::utils::http::read_body_counted(resp).await
@@ -3188,13 +3181,13 @@ async fn fetch_injection_response(
     // Build injection request based on parameter location. Shared with the
     // light-verify and DOM-verify paths so the per-location URL, method, and
     // Content-Type rules cannot drift apart again.
-    let inject_request =
-        crate::scanning::url_inject::build_inject_request(client, target, param, &encoded_payload);
-
-    // Send the injection request. send_with_retry acquires a --rate-limit
-    // permit and applies the --retries / --retry-delay policy internally.
+    //
+    // The send acquires a --rate-limit permit and applies the --retries /
+    // --retry-delay policy internally.
+    let retry = Some((args.retries, args.retry_delay));
     let inject_resp =
-        crate::utils::send_with_retry(inject_request, args.retries, args.retry_delay).await;
+        crate::scanning::url_inject::send_injection(client, target, param, &encoded_payload, retry)
+            .await;
     crate::tick_request_count();
 
     // Adaptive inter-request pause: user --delay plus the detected WAF's
@@ -3364,14 +3357,13 @@ async fn fetch_injection_response(
                     crate::utils::build_request(client, target, method, sxss_url.clone(), None);
 
                 crate::record_outbound_request().await;
-                // This path sends directly (no `send_with_retry`), so count its
-                // transport failures here — a retrieval URL that never answers
-                // means the stored payload was never actually checked.
-                let sent = check_request.send().await;
-                if sent.is_err() {
-                    crate::tick_request_failure();
-                }
-                let Ok(resp) = sent else { continue };
+                // Counts a transport failure itself: a retrieval URL that never
+                // answers means the stored payload was never actually checked.
+                let sent =
+                    session::send_aside(target, cookie_jar(param), check_request, None).await;
+                let Ok(resp) = sent else {
+                    continue;
+                };
                 // A header-gated answer (`--ignore-return`, attachment, inert
                 // type) is final, like a body without the payload: retrying
                 // cannot change it, so it counts for the early exit below.
@@ -3785,17 +3777,10 @@ pub async fn check_reflection_with_hpp_url(
     // HPP URL already has the encoded payload injected; we only need to
     // check if the server reflects the raw payload in the response.
     let parsed_url = url::Url::parse(hpp_url).unwrap_or_else(|_| target.url.clone());
-    let default_method = target.parse_method();
-    let inject_request = crate::utils::build_request(
-        client,
-        target,
-        default_method,
-        parsed_url,
-        target.data.clone(),
-    );
-
+    let retry = Some((args.retries, args.retry_delay));
     let inject_resp =
-        crate::utils::send_with_retry(inject_request, args.retries, args.retry_delay).await;
+        crate::scanning::url_inject::send_injected_url(client, target, param, parsed_url, retry)
+            .await;
     crate::tick_request_count();
 
     let pause = crate::utils::rate_limit::inter_request_pause(

@@ -1844,8 +1844,12 @@ async fn send_reachability_probe_inner(
         // the configured headers, cookies, and User-Agent intact.
         let client = target.build_client_or_default();
         let request = crate::utils::build_preflight_request(&client, target, true, None);
+        let send = async {
+            let _aside = target.session.stand_aside(target).await;
+            request.send().await
+        };
         let response = tokio::select! {
-            response = request.send() => response,
+            response = send => response,
             _ = wait_for_cancellation(cancel_flag) => return None,
         };
         if cancelled() {

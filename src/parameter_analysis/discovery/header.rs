@@ -51,16 +51,17 @@ async fn detect_blanket_header_echo(target: &Target) -> bool {
         crate::utils::short_scan_id(&crate::utils::make_scan_id(test_value))
     );
     let parsed_method = target.parse_method();
-    let base = crate::utils::build_request(
-        &client,
-        &arc_target,
-        parsed_method,
-        target.url.clone(),
-        target.data.clone(),
-    );
-    let overrides = vec![(guard_name, test_value.to_string())];
-    let request = crate::utils::apply_header_overrides(base, &overrides);
-    crate::parameter_analysis::fetch_text(request)
+    let build = || {
+        let base = crate::utils::build_request(
+            &client,
+            &arc_target,
+            parsed_method.clone(),
+            target.url.clone(),
+            target.request_body(),
+        );
+        crate::utils::apply_header_overrides(base, &[(guard_name.clone(), test_value.to_string())])
+    };
+    crate::parameter_analysis::fetch_text_with_body(target, build)
         .await
         .is_some_and(|text| crate::scanning::markers::probe_reflected(&text))
 }
@@ -95,23 +96,26 @@ async fn sweep_common_headers(
             .iter()
             .map(|name| (name.to_string(), test_value.to_string()))
             .collect();
-        let base = crate::utils::build_request(
-            client,
-            target,
-            target.parse_method(),
-            target.url.clone(),
-            target.data.clone(),
-        );
-        let request = crate::utils::apply_header_overrides(base, &overrides);
         let semaphore = semaphore.clone();
         let delay = target.delay;
+        let target = target.clone();
+        let client = client.clone();
         let probe = tokio::spawn(crate::with_job_scopes(
             crate::JobScopes::capture(),
             async move {
                 let permit = semaphore.acquire().await.expect("acquire semaphore permit");
-                crate::record_outbound_request().await;
+                let build = || {
+                    let base = crate::utils::build_request(
+                        &client,
+                        &target,
+                        target.parse_method(),
+                        target.url.clone(),
+                        target.request_body(),
+                    );
+                    crate::utils::apply_header_overrides(base, &overrides)
+                };
                 let mut answer = None;
-                if let Ok(resp) = crate::utils::http::send_counted(request).await {
+                if let Ok(resp) = crate::parameter_analysis::send_with_body(&target, build).await {
                     let status = resp.status();
                     if let Ok(text) = crate::utils::http::read_body_counted(resp).await {
                         answer = Some((status, crate::scanning::markers::probe_reflected(&text)));
@@ -222,6 +226,7 @@ pub async fn check_header_discovery(
         let target_clone = arc_target.clone();
 
         let handle = crate::parameter_analysis::spawn_reflection_probe(
+            arc_target.clone(),
             semaphore.clone(),
             target.delay,
             None,
@@ -229,12 +234,12 @@ pub async fn check_header_discovery(
                 let base = crate::utils::build_request(
                     &client_clone,
                     &target_clone,
-                    parsed_method,
-                    url,
-                    target_clone.data.clone(),
+                    parsed_method.clone(),
+                    url.clone(),
+                    target_clone.request_body(),
                 );
-                let overrides = vec![(override_name, test_value.to_string())];
-                Some(crate::utils::apply_header_overrides(base, &overrides))
+                let overrides = vec![(override_name.clone(), test_value.to_string())];
+                crate::utils::apply_header_overrides(base, &overrides)
             },
             move |text| {
                 Param::new(

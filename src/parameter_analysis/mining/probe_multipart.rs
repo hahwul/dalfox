@@ -108,6 +108,7 @@ pub async fn probe_multipart_params(
 
         // No `pb` tick: this probe never advanced the spinner.
         let handle = crate::parameter_analysis::spawn_reflection_probe(
+            shared_target.clone(),
             semaphore.clone(),
             delay,
             None,
@@ -118,36 +119,44 @@ pub async fn probe_multipart_params(
                     &client_clone,
                     &target_clone,
                     method,
-                    url,
+                    url.clone(),
                     None,
                 );
+                // The body as the target last issued its token, when it has one.
+                let current = target_clone.request_body();
                 // Captured multipart: the shared builder the injection uses, so a
                 // file part goes out as a file (an upload endpoint rejects a
                 // text-only body) and `<field>[filename]` lands in the filename.
-                if let Some(data) = raw_data.as_deref() {
-                    return Some(crate::scanning::url_inject::with_multipart_field(
+                if let Some(data) = &raw_data {
+                    let data = current.as_ref().unwrap_or(data);
+                    return crate::scanning::url_inject::with_multipart_field(
                         request,
                         Some(data),
                         &field,
                         marker,
-                    ));
+                    );
                 }
+                let pairs = current.as_ref().map_or(pairs_clone.clone(), |body| {
+                    Arc::new(
+                        form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .collect(),
+                    )
+                });
                 let text = |name: &str, value: &str| crate::target_parser::MultipartPart {
                     name: name.to_string(),
                     value: value.to_string(),
                     filename: None,
                     content_type: None,
                 };
-                let mut parts: Vec<_> = pairs_clone
+                let mut parts: Vec<_> = pairs
                     .iter()
                     .map(|(k, v)| text(k, if *k == field { marker } else { v }))
                     .collect();
-                if !pairs_clone.iter().any(|(k, _)| *k == field) {
+                if !pairs.iter().any(|(k, _)| *k == field) {
                     parts.push(text(&field, marker));
                 }
-                Some(crate::scanning::url_inject::with_multipart_parts(
-                    request, &parts,
-                ))
+                crate::scanning::url_inject::with_multipart_parts(request, &parts)
             },
             move |text| {
                 if !silence {

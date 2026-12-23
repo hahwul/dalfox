@@ -57,27 +57,29 @@ pub async fn probe_graphql_params(
         let url = target.url.clone();
         let target_clone = arc_target.clone();
         let pipeline = nf.pipeline.clone();
-        let pipeline_for_request = pipeline.clone();
+        // The full request with the marker in this one variable.
+        let Ok(body) = pipeline.apply(marker) else {
+            continue;
+        };
         let original_value = nf.original_value.clone();
 
         let handle = crate::parameter_analysis::spawn_reflection_probe(
+            arc_target.clone(),
             semaphore.clone(),
             target.delay,
             pb.clone(),
             move || {
-                // Rebuild the full request with the marker in this one variable.
-                let body = pipeline_for_request.apply(marker).ok()?;
                 let base = crate::utils::build_body_request_base(
                     &client_clone,
                     &target_clone,
                     crate::scanning::url_inject::body_location_method(&target_clone.method),
-                    url,
-                    Some(body),
+                    url.clone(),
+                    Some(body.clone()),
                 );
-                Some(crate::utils::apply_header_overrides(
+                crate::utils::apply_header_overrides(
                     base,
                     &[("Content-Type".to_string(), "application/json".to_string())],
-                ))
+                )
             },
             move |text| {
                 if !silence {

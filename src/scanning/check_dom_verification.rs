@@ -738,7 +738,7 @@ fn has_handler_breakout(element: &Element, payload: &str) -> bool {
 // The injection request builders live in `url_inject` so the reflection,
 // light-verify, and DOM-verify paths cannot drift apart again (they had:
 // light-verify was omitting the urlencoded `Content-Type`).
-pub(crate) use crate::scanning::url_inject::build_inject_request;
+use crate::scanning::url_inject::{cookie_jar, send_injection};
 
 /// Verify DOM evidence in a stored XSS scenario by checking secondary URLs.
 async fn verify_sxss_dom(
@@ -772,14 +772,12 @@ async fn verify_sxss_dom(
                 crate::utils::build_request(client, target, method, sxss_url.clone(), None);
 
             crate::record_outbound_request().await;
-            // Direct send (no `send_with_retry`): count the transport failure
-            // here so a retrieval URL that never answers is not silently read
-            // as "the payload isn't there".
-            let sent = check_request.send().await;
-            if sent.is_err() {
-                crate::tick_request_failure();
-            }
-            if let Ok(resp) = sent {
+            // Counts a transport failure itself, so a retrieval URL that never
+            // answers is not silently read as "the payload isn't there".
+            let jar = cookie_jar(param);
+            if let Ok(resp) =
+                crate::target_parser::session::send_aside(target, jar, check_request, None).await
+            {
                 // `--ignore-return`: same gate as the reflection retrieval loop.
                 if args.ignore_return.contains(&resp.status().as_u16())
                     || crate::utils::http::is_attachment(resp.headers())
@@ -1061,13 +1059,11 @@ pub(crate) async fn check_dom_verification_with_evidence(
     // decodes the encoding and reflects the raw content.
     let encoded_payload = crate::encoding::pre_encoding::apply_param_encoding(payload, param);
 
-    let inject_request = build_inject_request(client, target, param, &encoded_payload);
-
-    // Send the injection request. send_with_retry acquires a --rate-limit
-    // permit and applies the --retries / --retry-delay policy internally.
+    // Send the injection request. The send acquires a --rate-limit permit and
+    // applies the --retries / --retry-delay policy internally.
     crate::tick_request_count();
-    let inject_resp =
-        crate::utils::send_with_retry(inject_request, args.retries, args.retry_delay).await;
+    let retry = Some((args.retries, args.retry_delay));
+    let inject_resp = send_injection(client, target, param, &encoded_payload, retry).await;
 
     let pause = crate::utils::rate_limit::inter_request_pause(
         target.delay,

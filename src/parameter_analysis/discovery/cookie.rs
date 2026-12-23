@@ -38,6 +38,7 @@ pub async fn check_cookie_discovery(
         let target_clone = arc_target.clone();
 
         let handle = crate::parameter_analysis::spawn_reflection_probe(
+            arc_target.clone(),
             semaphore.clone(),
             target.delay,
             None,
@@ -51,14 +52,14 @@ pub async fn check_cookie_discovery(
                     Some(s) => format!("{}; {}={}", s, probed_name, test_value),
                     None => format!("{}={}", probed_name, test_value),
                 };
-                Some(crate::utils::build_request_with_cookie(
+                crate::utils::build_request_with_cookie(
                     &client_clone,
                     &target_clone,
-                    parsed_method,
-                    url,
-                    target_clone.data.clone(),
+                    parsed_method.clone(),
+                    url.clone(),
+                    target_clone.request_body(),
                     Some(cookie_header),
-                ))
+                )
             },
             move |text| {
                 Param::new(

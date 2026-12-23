@@ -62,15 +62,18 @@ pub(super) async fn pre_collapse_query_probe(
     for name in SENTINEL_QUERY_NAMES.iter().take(SENTINEL_PROBE_COUNT) {
         let mut url = target.url.clone();
         url.query_pairs_mut().append_pair(name, marker);
-        let req = crate::utils::build_request(
-            client,
-            target,
-            target.parse_method(),
-            url,
-            target.data.clone(),
-        );
-        crate::record_outbound_request().await;
-        let resp = crate::utils::http::send_counted(req).await.ok()?;
+        let build = || {
+            crate::utils::build_request(
+                client,
+                target,
+                target.parse_method(),
+                url.clone(),
+                target.request_body(),
+            )
+        };
+        let resp = crate::parameter_analysis::send_with_body(target, build)
+            .await
+            .ok()?;
         let location_has_marker = resp.status().is_redirection()
             && resp
                 .headers()
