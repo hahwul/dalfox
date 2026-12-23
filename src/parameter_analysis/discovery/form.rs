@@ -1,7 +1,7 @@
 //! Discovery surface: form. See the module docs in `mod.rs`.
 
 use super::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Discover POST form parameters by parsing HTML forms from the GET response,
 /// under the scan's `args`, which can keep form fields whose submission did
@@ -306,32 +306,7 @@ pub(crate) async fn check_form_discovery_with(
                 let mut test_url = form_url.clone();
                 // Build query: set all fields, replace target field with test value
                 {
-                    let mut pairs: Vec<(String, String)> = test_url
-                        .query_pairs()
-                        .map(|(name, value)| (name.into_owned(), value.into_owned()))
-                        .collect();
-                    let action_names: HashSet<String> =
-                        pairs.iter().map(|(name, _)| name.clone()).collect();
-                    for (n, v) in &fields {
-                        let value = if n == field_name {
-                            test_value.to_string()
-                        } else {
-                            v.clone()
-                        };
-                        if action_names.contains(n) {
-                            // Like the scan sender, replace every existing
-                            // occurrence of a tested key so an earlier page
-                            // query value cannot hide the probe from
-                            // first-value servers.
-                            for (action_name, action_value) in &mut pairs {
-                                if action_name == n {
-                                    *action_value = value.clone();
-                                }
-                            }
-                        } else {
-                            pairs.push((n.clone(), value));
-                        }
-                    }
+                    let pairs = probe_query(&form_url, &fields, field_name, test_value);
                     // A browser GET form replaces the action URL's query.
                     // Dalfox crafts this probe URL directly: retain unrelated
                     // static action params such as `mode=search`, replacing
@@ -595,5 +570,90 @@ fn form_field_param(text: Option<String>, keep_unreflected: bool, param: Param) 
         Some(param.with_reflection_analysis(&text))
     } else {
         keep_unreflected.then_some(param)
+    }
+}
+
+/// The query of a GET form submitted to `action` with `probed` set to
+/// `test_value` and every other field at its own value.
+///
+/// Like the scan sender, this replaces every existing occurrence of a field's
+/// key, so an earlier page query value cannot hide the probe from first-value
+/// servers. The last field of a repeated name wins there. One pass over each
+/// list: the page chooses the length of both.
+fn probe_query(
+    action: &url::Url,
+    fields: &[(String, String)],
+    probed: &str,
+    test_value: &str,
+) -> Vec<(String, String)> {
+    let value_of = |name: &str, own: &str| {
+        let value = if name == probed { test_value } else { own };
+        value.to_string()
+    };
+    let by_name: HashMap<&str, &str> = fields
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let mut taken = HashSet::new();
+    let mut pairs: Vec<(String, String)> = action
+        .query_pairs()
+        .map(|(name, value)| match by_name.get(&*name) {
+            Some(own) => {
+                let value = value_of(&name, own);
+                taken.insert(name.to_string());
+                (name.into_owned(), value)
+            }
+            None => (name.into_owned(), value.into_owned()),
+        })
+        .collect();
+    pairs.extend(
+        fields
+            .iter()
+            .filter(|(name, _)| !taken.contains(name))
+            .map(|(name, own)| (name.clone(), value_of(name, own))),
+    );
+    pairs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn probe_query_replaces_action_keys_and_appends_the_rest() {
+        let action = url::Url::parse("http://h/s?a=1&mode=search&a=2&c=3").unwrap();
+        let fields = owned(&[("a", "x"), ("b", "y"), ("a", "z"), ("b", "w"), ("c", "v")]);
+        assert_eq!(
+            probe_query(&action, &fields, "b", "MARK"),
+            owned(&[
+                ("a", "z"),
+                ("mode", "search"),
+                ("a", "z"),
+                ("c", "v"),
+                ("b", "MARK"),
+                ("b", "MARK"),
+            ])
+        );
+        assert_eq!(
+            probe_query(&action, &fields, "a", "MARK")[..3],
+            owned(&[("a", "MARK"), ("mode", "search"), ("a", "MARK")])
+        );
+    }
+
+    #[test]
+    fn probe_query_is_linear_in_repeated_keys() {
+        let query = vec!["a"; 20_000].join("&");
+        let action = url::Url::parse(&format!("http://h/s?{query}")).unwrap();
+        let fields = vec![("a".to_string(), String::new()); 20_000];
+        let start = std::time::Instant::now();
+        assert_eq!(probe_query(&action, &fields, "a", "M").len(), 20_000);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 }
