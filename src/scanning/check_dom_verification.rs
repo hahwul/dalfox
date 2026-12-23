@@ -1557,6 +1557,7 @@ pub(crate) async fn check_dom_verification_with_evidence(
                 upload_urls = crate::scanning::check_reflection::uploaded_file_urls(
                     target,
                     param,
+                    args,
                     &response_url,
                     &headers,
                     &text,
