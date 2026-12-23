@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httputil"
+	"strings"
 
 	"github.com/hahwul/dalfox/v2/pkg/model"
 )
@@ -38,6 +39,22 @@ func LogPoC(poc *model.PoC, resbody string, req *http.Request, options model.Opt
 	}
 }
 
+// shellQuote writes s as one shell argument. The URL and the body can hold text
+// chosen by the scanned site, and single quotes turn off every expansion. A
+// backslash goes outside them, because fish reads it as an escape inside.
+func shellQuote(s string) string {
+	return "'" + strings.NewReplacer("'", `'\''`, `\`, `'\\'`).Replace(s) + "'"
+}
+
+// curlCommand starts a curl PoC. -g keeps curl from expanding {} and [] in the
+// URL into several requests.
+func curlCommand(url string) string {
+	if strings.ContainsAny(url, "{}[]") {
+		return "curl -g -i -k"
+	}
+	return "curl -i -k"
+}
+
 // MakePoC is making poc codes
 func MakePoC(poc string, req *http.Request, options model.Options) string {
 	if options.PoCType == "http-request" {
@@ -55,9 +72,16 @@ func MakePoC(poc string, req *http.Request, options model.Options) string {
 				if string(reqBody) != "" {
 					switch options.PoCType {
 					case "curl":
-						return "curl -i -k -X " + req.Method + " " + poc + " -d \"" + string(reqBody) + "\""
+						// --data-raw, because -d reads a file when the body starts with "@".
+						return curlCommand(poc) + " -X " + shellQuote(req.Method) + " " + shellQuote(poc) + " --data-raw " + shellQuote(string(reqBody))
 					case "httpie":
-						return "http " + req.Method + " " + poc + " \"" + string(reqBody) + "\" --verify=false -f"
+						// The body goes through stdin: as an argument, httpie would
+						// read a field name that starts with "-" as an option.
+						contentType := req.Header.Get("Content-Type")
+						if contentType == "" {
+							contentType = "application/x-www-form-urlencoded"
+						}
+						return "printf '%s' " + shellQuote(string(reqBody)) + " | http " + shellQuote(req.Method) + " " + shellQuote(poc) + " " + shellQuote("Content-Type:"+contentType) + " --verify=false"
 					default:
 						return poc + " -d " + string(reqBody)
 					}
@@ -67,9 +91,9 @@ func MakePoC(poc string, req *http.Request, options model.Options) string {
 	} else {
 		switch options.PoCType {
 		case "curl":
-			return "curl -i -k " + poc
+			return curlCommand(poc) + " " + shellQuote(poc)
 		case "httpie":
-			return "http " + poc + " --verify=false"
+			return "http " + shellQuote(poc) + " --verify=false"
 		default:
 			return poc
 		}
