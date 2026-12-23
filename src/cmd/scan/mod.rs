@@ -297,8 +297,7 @@ pub async fn run_scan_with_config_path(
         crate::utils::print_banner_once(env!("CARGO_PKG_VERSION"), !nc);
     }
     let __dalfox_scan_start = std::time::Instant::now();
-    crate::REQUEST_COUNT.store(0, Ordering::Relaxed);
-    crate::REQUEST_FAILURE_COUNT.store(0, Ordering::Relaxed);
+    crate::reset_request_tally();
 
     // SIGINT (Ctrl-C) handler: dogfood found that long scans ignored the
     // signal entirely, requiring SIGTERM/SIGKILL to stop. Plumb a shared
