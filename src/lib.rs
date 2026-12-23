@@ -99,6 +99,40 @@ pub static NO_COLOR: AtomicBool = AtomicBool::new(false);
 pub(crate) static REQUEST_COUNTER_TEST_LOCK: tokio::sync::Mutex<()> =
     tokio::sync::Mutex::const_new(());
 
+/// Runtime of the CLI run that owns the process-wide request tally.
+///
+/// The CLI has one scan per process, so its tally is process-wide. Unit tests
+/// share a process: requests failing in one test would make a run in another
+/// report itself incomplete, and [`REQUEST_COUNTER_TEST_LOCK`] only holds back
+/// the tests that take it. Each `#[tokio::test]` has a runtime of its own.
+#[cfg(test)]
+static TALLY_RUNTIME: std::sync::Mutex<Option<tokio::runtime::Id>> = std::sync::Mutex::new(None);
+
+/// Start the process-wide request tally of a CLI run from zero.
+pub(crate) fn reset_request_tally() {
+    #[cfg(test)]
+    {
+        *TALLY_RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(tokio::runtime::Handle::current().id());
+    }
+    REQUEST_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+    REQUEST_FAILURE_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Add one to a process-wide request counter.
+#[inline]
+fn tick_process_counter(counter: &AtomicU64) {
+    #[cfg(test)]
+    {
+        let owner = *TALLY_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+        let here = tokio::runtime::Handle::try_current().ok().map(|h| h.id());
+        if owner.is_some() && owner != here {
+            return;
+        }
+    }
+    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Install the process-wide rustls crypto provider (ring).
 ///
 /// reqwest is built with the `rustls-no-provider` feature so it bundles no
@@ -295,7 +329,7 @@ pub async fn record_outbound_request() {
 /// per-job numbers.
 #[inline]
 pub(crate) fn tick_request_count() {
-    REQUEST_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tick_process_counter(&REQUEST_COUNT);
     let _ = REQUEST_COUNT_JOB.try_with(|c| c.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
 }
 
@@ -311,7 +345,7 @@ pub(crate) fn tick_request_count() {
 /// additionally the task-local one when a per-job scope is bound.
 #[inline]
 pub(crate) fn tick_request_failure() {
-    REQUEST_FAILURE_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tick_process_counter(&REQUEST_FAILURE_COUNT);
     let _ = REQUEST_FAILURE_COUNT_JOB
         .try_with(|c| c.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
 }

@@ -1806,6 +1806,60 @@ async fn a_transport_incomplete_empty_scan_does_not_exit_clean() {
     );
 }
 
+/// Other tests run in this process at the same time, and their failed requests
+/// used to make a run here report itself incomplete.
+#[tokio::test]
+async fn a_run_counts_only_the_request_failures_of_its_own_runtime() {
+    let _serial = RUN_SCAN_LOCK.lock().await;
+    let ticked = Arc::new(std::sync::Once::new());
+    let app = Router::new().route(
+        "/",
+        get(move || {
+            let ticked = ticked.clone();
+            async move {
+                ticked.call_once(|| {
+                    // The server shares the run's runtime, so this one counts.
+                    crate::tick_request_failure();
+                    std::thread::spawn(|| {
+                        tokio::runtime::Builder::new_current_thread()
+                            .build()
+                            .expect("another test's runtime")
+                            .block_on(async {
+                                for _ in 0..1000 {
+                                    crate::tick_request_failure();
+                                }
+                            })
+                    })
+                    .join()
+                    .expect("another test");
+                });
+                ([("content-type", "text/html")], "<html>healthy</html>")
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let path = temp_out_path("foreign_request_failures");
+    let args = ScanArgs {
+        targets: vec![format!("http://{addr}/?q=1")],
+        output: Some(path.clone()),
+        skip_ast_analysis: true,
+        ..analysis_only_args(1)
+    };
+
+    let outcome = super::run_scan(&args).await;
+    server.abort();
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("report written"))
+            .expect("valid JSON");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(report["meta"]["failed_requests"], 1, "{}", report["meta"]);
+    assert_eq!(outcome, ScanOutcome::Clean);
+}
+
 #[tokio::test]
 async fn a_later_scan_does_not_inherit_request_failures_from_an_earlier_run() {
     use std::sync::atomic::Ordering;
@@ -5153,6 +5207,7 @@ fn stream_printer_skips_findings_min_confidence_drops() {
 /// server; a target that does carry the marker is still scanned.
 #[tokio::test]
 async fn inject_marker_not_found_skips_the_target_without_a_request() {
+    let _serial = RUN_SCAN_LOCK.lock().await;
     let hits = Arc::new(AtomicUsize::new(0));
     let counter = hits.clone();
     let app = Router::new().route(
