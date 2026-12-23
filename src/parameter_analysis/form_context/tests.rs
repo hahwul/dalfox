@@ -157,7 +157,7 @@ async fn a_cancelled_scan_does_not_queue_for_the_token() {
     let fields = vec![("t_token".to_string(), "a".to_string(), true)];
     let action = target.url.clone();
     let form = FormContext::discovered(&target, action, fields, false);
-    let client = Client::new();
+    let client = target.build_client_or_default();
     let first = form.turn(&client, &target, "x").await;
     assert!(matches!(first._guard, Some(Guard::Alone(_))));
     target.session.stop_on(Arc::new(AtomicBool::new(true)));
@@ -218,39 +218,48 @@ fn a_json_body_gets_the_token() {
 /// Everything sent with one login is one visitor, whichever target it is for.
 #[tokio::test]
 async fn targets_behind_one_login_wait_for_each_other() {
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = hits.clone();
+    let app = axum::Router::new().fallback(move || {
+        seen.fetch_add(1, Relaxed);
+        std::future::ready("page")
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
     let target = |url: &str, cookie: &str| {
         let mut target = crate::target_parser::parse_target(url).unwrap();
         target.cookies = vec![("sid".to_string(), cookie.to_string())];
         target
     };
-    let field = |n: &str| (n.to_string(), "a".to_string(), true);
-    // Nothing listens there, so a page load that does not wait fails at once.
-    let a = target("http://127.0.0.1:1/a", "me");
-    let form =
-        |target: &Target| FormContext::discovered(target, a.url.clone(), [field("t_token")], false);
-    let turn = form(&a).visit.clone().write_owned().await;
-    let waits = async |request: std::pin::Pin<Box<dyn Future<Output = ()> + '_>>| {
-        // Longer than the reachability probe takes, which tries twice.
-        let wait = std::time::Duration::from_millis(500);
-        tokio::time::timeout(wait, request).await.is_err()
-    };
-    let aside = |url: &str, cookie: &str| {
-        let other = target(url, cookie);
-        Box::pin(async move { drop(other.session.stand_aside(&other).await) })
-    };
-    let b = target("http://127.0.0.1:1/b", "me");
-    let form_b = form(&b);
+    let a = target(&format!("{base}/a"), "me");
+    let b = target(&format!("{base}/b"), "me");
+    let field = ("t_token".to_string(), "a".to_string(), true);
+    let form = FormContext::discovered(&b, b.url.clone(), [field], false);
     let client = b.build_client_or_default();
-    assert!(waits(Box::pin(async { drop(a.session.stand_aside(&a).await) })).await);
-    assert!(waits(aside("http://127.0.0.1:1/b", "me")).await);
-    assert!(waits(Box::pin(form_b.see_if_token_lasts(&client, &b))).await);
-    let probe = crate::job::send_reachability_probe(&b);
-    assert!(waits(Box::pin(async { assert!(!probe.await) })).await);
-    let page = crate::utils::http::fetch_full_page_after_partial(&client, &b);
-    assert!(waits(Box::pin(async { drop(page.await) })).await);
-    assert!(!waits(aside("http://127.0.0.1:1/b", "you")).await);
-    assert!(!waits(aside("http://other.test/a", "me")).await);
-    drop(turn);
-    assert!(!waits(aside("http://127.0.0.1:1/b", "me")).await);
-    assert!(!waits(Box::pin(form_b.see_if_token_lasts(&client, &b))).await);
+
+    let turn = a.session.visit(&a).write_owned().await;
+    let is_free = |target: Target| target.session.visit(&target).try_read().is_ok();
+    assert!(!is_free(b.clone()));
+    assert!(is_free(target(&format!("{base}/b"), "you")));
+    assert!(is_free(target("http://other.test/a", "me")));
+
+    let requests = async {
+        tokio::join!(
+            form.see_if_token_lasts(&client, &b),
+            crate::job::send_reachability_probe(&b),
+            crate::utils::http::fetch_full_page_after_partial(&client, &b),
+        )
+    };
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(hits.load(Relaxed), 0);
+        drop(turn);
+    };
+    let ((_, reachable, page), _) = tokio::join!(requests, release);
+    assert!(reachable);
+    assert_eq!(page.as_deref(), Some("page"));
+    assert_eq!(hits.load(Relaxed), 3);
+    assert!(is_free(b));
 }
