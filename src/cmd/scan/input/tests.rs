@@ -1413,17 +1413,27 @@ async fn auto_mode_directory_named_like_a_host_stays_a_url() {
 }
 
 #[test]
-fn stdin_is_only_skipped_for_binaries_under_a_deps_dir() {
+fn stdin_is_only_skipped_for_cargo_test_binaries() {
     use std::path::Path;
-    // cargo test binaries live in target/<profile>/deps/ and must not read the
-    // harness's stdin; a renamed or symlinked dalfox must.
-    assert!(is_test_harness_exe(Some(Path::new(
-        "/w/target/debug/deps/dalfox-1a2b3c"
-    ))));
+    // Whatever layout the cargo that built this binary uses.
+    let this = std::env::current_exe().expect("test binary path");
+    assert!(is_test_harness_exe(Some(&this)), "{}", this.display());
+    // cargo test binaries must not read the harness's stdin; a renamed or
+    // symlinked dalfox must.
+    for exe in [
+        "/w/target/debug/deps/dalfox-1a2b3c",
+        "/w/target/debug/build/dalfox/1a2b3c/out/dalfox-1a2b3c",
+        "/w/target/debug/build/dalfox/1a2b3c/out/dalfox-1a2b3c.exe",
+    ] {
+        assert!(is_test_harness_exe(Some(Path::new(exe))), "{exe}");
+    }
     for exe in [
         "/usr/local/bin/dx",
         "/w/target/debug/dalfox",
         "/opt/dalfox-linux-amd64",
+        "/w/target/debug/build/dalfox/1a2b3c/out/dalfox",
+        "/home/u/build/dalfox/3.3.0/out/dalfox",
+        "/home/u/build/dalfox/3.3.0/out/dalfox-linux",
     ] {
         assert!(!is_test_harness_exe(Some(Path::new(exe))), "{exe}");
     }

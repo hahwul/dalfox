@@ -161,10 +161,27 @@ fn spec_document_kind(content: &str) -> Option<&'static str> {
         .then_some("openapi")
 }
 
+/// True for a test binary where cargo puts it: `target/<profile>/deps/`, or
+/// `target/<profile>/build/<package>/<hash>/out/<name>-<hash>` since cargo's
+/// newer build layout.
 fn is_test_harness_exe(exe: Option<&std::path::Path>) -> bool {
-    exe.and_then(|p| p.parent())
-        .and_then(|d| d.file_name())
-        .is_some_and(|n| n == "deps")
+    let Some(exe) = exe else { return false };
+    let dir = |up: usize| {
+        exe.ancestors()
+            .nth(up)
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+    };
+    if dir(1) == Some("deps") {
+        return true;
+    }
+    let (Some("out"), Some(hash), Some("build")) = (dir(1), dir(2), dir(4)) else {
+        return false;
+    };
+    exe.file_stem()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(hash))
+        .is_some_and(|n| n.ends_with('-'))
 }
 
 pub(crate) async fn resolve_targets(
@@ -177,8 +194,8 @@ pub(crate) async fn resolve_targets(
     let mut buffered_stdin: Option<String> = None;
     // Skip stdin inside cargo's own test binaries: an idle inherited pipe
     // would block `-i pipe` / the no-target path forever. Keyed on the binary's
-    // *location* (`target/<profile>/deps/`), not its name, so a renamed or
-    // symlinked `dalfox` still reads piped stdin.
+    // *location*, not its name, so a renamed or symlinked `dalfox` still reads
+    // piped stdin.
     let stdin_is_piped = !is_test_harness_exe(std::env::current_exe().ok().as_deref())
         && !std::io::IsTerminal::is_terminal(&std::io::stdin());
 
