@@ -18,6 +18,14 @@ fn covers(token: &RefusedToken, payload: &str) -> bool {
     token.covers(&Value::new(&query(), payload).unwrap())
 }
 
+fn payload(text: impl Into<String>) -> Payload {
+    Payload::new(text.into())
+}
+
+fn skip(learner: &mut BlockLearner, param: &Param, text: &str) -> Option<Skip> {
+    learner.skip(param, &payload(text), true)
+}
+
 /// A learner past its probes that knows `tokens`.
 fn engaged(tokens: Vec<RefusedToken>) -> BlockLearner {
     BlockLearner {
@@ -65,7 +73,7 @@ fn a_value_that_is_not_text_is_never_left_out() {
     let mut learner = engaged(vec![token("alert", true)]);
     let overlong = "alert(1)%c0%bc";
     for _ in 0..3 {
-        assert_eq!(learner.skip(&query(), overlong, true), None);
+        assert_eq!(skip(&mut learner, &query(), overlong), None);
     }
 }
 
@@ -126,16 +134,16 @@ fn a_probe_changes_case_and_touches_nothing_but_letters_and_digits() {
 fn what_is_left_out_keeps_a_sample() {
     let mut learner = engaged(vec![token("alert", true)]);
     let q = query();
-    assert_eq!(learner.skip(&q, "<svg onload=alert(1)>", true), None);
+    assert_eq!(skip(&mut learner, &q, "<svg onload=alert(1)>"), None);
     assert_eq!(
-        learner.skip(&q, "<svg onload=alert(1)>", true),
+        skip(&mut learner, &q, "<svg onload=alert(1)>"),
         Some(Skip::Refused)
     );
     // Same pieces, a new neighbourhood.
-    assert_eq!(learner.skip(&q, "<svg onload= alert(1)>", true), None);
-    assert_eq!(learner.skip(&q, "<svg onload=prompt(1)>", true), None);
+    assert_eq!(skip(&mut learner, &q, "<svg onload= alert(1)>"), None);
+    assert_eq!(skip(&mut learner, &q, "<svg onload=prompt(1)>"), None);
     let sampled = (0..200)
-        .filter(|_| learner.skip(&q, "<svg onload=alert(1)>", true).is_none())
+        .filter(|_| skip(&mut learner, &q, "<svg onload=alert(1)>").is_none())
         .count();
     assert_eq!(sampled, 4);
 }
@@ -147,18 +155,18 @@ fn a_sample_that_gets_through_puts_the_payloads_back() {
     let both = "<svg onload=alert(1)>";
     let one = "<svg onload=x>";
     for payload in [both, one, both, one] {
-        learner.skip(&q, payload, true);
+        skip(&mut learner, &q, payload);
     }
-    assert_eq!(learner.left_out, [both, one]);
+    assert_eq!(learner.left_out, [payload(both), payload(one)]);
     learner.observe(&q, "<svg/onload=x>", Verdict::Refused, None, false);
     assert_eq!(learner.take_restored(&q), Default::default());
 
     learner.observe(&q, "<svg/onload=x>", Verdict::Accepted, None, false);
     let (phase, reflection) = learner.take_restored(&q);
     // `both` is still covered by the other token.
-    assert_eq!((phase, reflection.len()), (vec![one.to_string()], 0));
-    assert_eq!(learner.left_out, [both]);
-    assert_eq!(learner.skip(&q, one, true), None);
+    assert_eq!((phase, reflection.len()), (vec![payload(one)], 0));
+    assert_eq!(learner.left_out, [payload(both)]);
+    assert_eq!(skip(&mut learner, &q, one), None);
 }
 
 #[test]
@@ -304,10 +312,10 @@ fn a_family_is_left_out_after_enough_proof_and_kept_after_one_exception() {
         feed(&mut learner, "<svg onload=alert(1)>");
     }
     let repeat = encode("<svg>");
-    assert_eq!(learner.skip(&q, &repeat, true), None);
+    assert_eq!(skip(&mut learner, &q, &repeat), None);
     feed(&mut learner, "<svg onload=alert(1)>");
     assert_eq!(
-        learner.skip(&q, &repeat, true),
+        skip(&mut learner, &q, &repeat),
         Some(Skip::Undecoded { reflected: false })
     );
     // `"` was never seen to come back undecoded.
@@ -315,7 +323,11 @@ fn a_family_is_left_out_after_enough_proof_and_kept_after_one_exception() {
     assert_eq!(learner.cover(&q, &Value::new(&q, &quoted).unwrap()), None);
     // Other families, and parameters known to be decoded, are not concerned.
     assert_eq!(
-        learner.skip(&q, &crate::encoding::repeat_url_encode("<svg>", 2), true),
+        skip(
+            &mut learner,
+            &q,
+            &crate::encoding::repeat_url_encode("<svg>", 2)
+        ),
         None
     );
     let decoded = Param {
@@ -330,23 +342,23 @@ fn a_family_is_left_out_after_enough_proof_and_kept_after_one_exception() {
     let body = "<p><svg onload=confirm(1)></p>";
     let value = encode("<svg onload=confirm(1)>");
     learner.observe(&q, &value, Verdict::Accepted, Some(body), false);
-    assert_eq!(learner.take_restored(&q).0, std::slice::from_ref(&repeat));
+    assert_eq!(learner.take_restored(&q).0, [payload(repeat.clone())]);
     for _ in 0..FAMILY_PROOFS {
         feed(&mut learner, "<svg onload=alert(1)>");
     }
-    assert_eq!(learner.skip(&q, &repeat, true), None);
+    assert_eq!(skip(&mut learner, &q, &repeat), None);
 }
 
 /// Pieces that passed are not asked about, joined ones only when each half did.
 #[test]
 fn tokens_are_chosen_from_what_is_still_to_be_sent() {
     let q = query();
-    let unsent: Vec<String> = (0..40)
+    let unsent: Vec<Payload> = (0..40)
         .map(|i| {
-            format!(
+            payload(format!(
                 "<svg onload={}(1)>",
                 if i % 3 == 0 { "confirm" } else { "alert" }
-            )
+            ))
         })
         .collect();
     let choose = |learner: &BlockLearner, shared: &[RefusedToken]| -> Vec<String> {

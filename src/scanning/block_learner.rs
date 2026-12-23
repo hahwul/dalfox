@@ -487,8 +487,8 @@ pub(crate) struct BlockLearner {
     /// Payloads a token or a family covered, sent as a sample or not.
     covered: u64,
     /// Left out of the phase that is running, and of the reflection phase.
-    left_out: Vec<String>,
-    left_out_of_reflection: Vec<String>,
+    left_out: Vec<Payload>,
+    left_out_of_reflection: Vec<Payload>,
     /// A sample got through: something may have to be put back.
     disproved: bool,
     dropped: Vec<RefusedToken>,
@@ -624,7 +624,7 @@ impl BlockLearner {
     }
 
     /// Decide about the next payload of the list: `None` sends it.
-    fn skip(&mut self, param: &Param, payload: &str, reflection_phase: bool) -> Option<Skip> {
+    fn skip(&mut self, param: &Param, payload: &Payload, reflection_phase: bool) -> Option<Skip> {
         let value = Value::new(param, payload)?;
         let skip = self.cover(param, &value);
         // What an undecoded payload spells out cannot fire, but the reflection
@@ -636,18 +636,18 @@ impl BlockLearner {
         if new || self.covered.is_multiple_of(SAMPLE_EVERY) {
             return None;
         }
-        self.left_out.push(payload.to_string());
+        self.left_out.push(payload.clone());
         Some(skip)
     }
 
     /// After an answer disproved something: the payloads of this phase, and of
     /// the reflection phase before it, that no longer have a reason to be left
     /// out.
-    fn take_restored(&mut self, param: &Param) -> (Vec<String>, Vec<String>) {
+    fn take_restored(&mut self, param: &Param) -> (Vec<Payload>, Vec<Payload>) {
         if !std::mem::take(&mut self.disproved) {
             return Default::default();
         }
-        let split = |list: Vec<String>, this: &Self| -> (Vec<String>, Vec<String>) {
+        let split = |list: Vec<Payload>, this: &Self| -> (Vec<Payload>, Vec<Payload>) {
             list.into_iter().partition(|p| {
                 Value::new(param, p).is_none_or(|value| this.cover(param, &value).is_none())
             })
@@ -690,7 +690,7 @@ struct Unsent<'a> {
 }
 
 impl BlockLearner {
-    fn unsent<'a>(&self, param: &Param, payloads: &'a [String]) -> Unsent<'a> {
+    fn unsent<'a>(&self, param: &Param, payloads: &'a [Payload]) -> Unsent<'a> {
         let weight = payloads.len().div_ceil(CANDIDATE_SAMPLE).max(1);
         let values = payloads
             .iter()
@@ -722,7 +722,7 @@ impl BlockLearner {
     fn choose(
         &self,
         param: &Param,
-        unsent: &[String],
+        unsent: &[Payload],
         shared: &[RefusedToken],
         count: usize,
     ) -> (Vec<Candidate>, usize, usize) {
@@ -997,8 +997,8 @@ impl ScanWorkerCtx {
     pub(crate) async fn learn_refused_tokens(
         &self,
         param: &Param,
-        sent: &[String],
-        unsent: &[String],
+        sent: &[Payload],
+        unsent: &[Payload],
         state: &mut ParamScanState,
         waf_streak: &AtomicU32,
     ) {
@@ -1033,7 +1033,7 @@ impl ScanWorkerCtx {
     async fn learning_rounds(
         &self,
         param: &Param,
-        unsent: &[String],
+        unsent: &[Payload],
         state: &mut ParamScanState,
         waf_streak: &AtomicU32,
     ) -> bool {
@@ -1149,7 +1149,7 @@ impl ScanWorkerCtx {
     pub(crate) fn next_batch(
         &self,
         param: &Param,
-        payloads: &[String],
+        payloads: &[Payload],
         (from, limit): (usize, usize),
         size: usize,
         reflection_phase: bool,
@@ -1195,7 +1195,7 @@ impl ScanWorkerCtx {
     pub(crate) fn restore_left_out(
         &self,
         param: &Param,
-        payloads: &mut Vec<String>,
+        payloads: &mut Vec<Payload>,
         at: usize,
         reflection_phase: bool,
         state: &mut ParamScanState,
