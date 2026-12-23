@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;
 
 const VERIFIED: &str = "<svg onload=alert(1)>";
+/// Echoed raw in `Location:` by the redirecting test server.
+const LOCATION_ECHO: &str = "<svg onload=alert(2)>";
 
 // Exercise the actual HTTP/verification pipeline with a fixed catalog so
 // payload-generator changes cannot silently weaken the request-count checks.
@@ -24,15 +26,25 @@ async fn worker(
             async move {
                 count.fetch_add(1, Ordering::Relaxed);
                 let q = params.get("q").map(String::as_str).unwrap_or_default();
-                if redirects && q.starts_with("miss") {
-                    return (axum::http::StatusCode::FOUND, Html(String::new()));
+                let always = params.contains_key("always") && q == markers::bracketed_marker();
+                if redirects && (always || q.starts_with("miss") || q == LOCATION_ECHO) {
+                    let next = if q == LOCATION_ECHO { q } else { "home" };
+                    return (
+                        axum::http::StatusCode::FOUND,
+                        [(axum::http::header::LOCATION, format!("/n?next={next}"))],
+                        Html(String::new()),
+                    );
                 }
                 let body = if q == VERIFIED || q == "echo" || q == markers::bracketed_marker() {
                     format!("<html><body>{q}</body></html>")
                 } else {
                     "<html><body>filtered</body></html>".to_owned()
                 };
-                (axum::http::StatusCode::OK, Html(body))
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::LOCATION, String::new())],
+                    Html(body),
+                )
             }
         }),
     );
@@ -175,6 +187,142 @@ async fn deep_scan_keeps_the_full_unsuccessful_catalog() {
     server.abort();
     assert!(ctx.results.lock().await.is_empty());
     assert_eq!(requests.load(Ordering::Relaxed), 151);
+}
+
+/// Make the test server redirect the harmless marker too.
+fn redirect_the_marker(ctx: &mut ScanWorkerCtx, param: &mut Param) {
+    let target = Arc::make_mut(&mut ctx.target);
+    target.url.query_pairs_mut().append_pair("always", "1");
+    param.marker_echoed = true;
+}
+
+#[tokio::test]
+async fn reflection_phase_stops_on_a_redirect_streak() {
+    let (mut ctx, mut param, requests, server) = worker(true).await;
+    redirect_the_marker(&mut ctx, &mut param);
+    ctx.scan_param(param, catalog(), vec![]).await;
+    server.abort();
+    assert!(ctx.results.lock().await.is_empty());
+    // Batches of 1, 2, 4, 8, 16, 20 + 1 harmless value.
+    assert_eq!(requests.load(Ordering::Relaxed), 52);
+}
+
+/// A filter that redirects attack payloads but not harmless values is not a
+/// redirecting endpoint: a late payload may get past it.
+#[tokio::test]
+async fn a_filter_that_redirects_payloads_keeps_the_reflection_catalog() {
+    let (ctx, param, requests, server) = worker(true).await;
+    let mut payloads = catalog();
+    payloads[140] = VERIFIED.to_owned();
+    ctx.scan_param(param, payloads, vec![]).await;
+    server.abort();
+    let results = ctx.results.lock().await;
+    assert!(
+        results
+            .iter()
+            .any(|r| r.result_type == FindingType::Verified)
+    );
+    // Probe + whole catalog; the probe already told what a harmless value gets.
+    assert_eq!(requests.load(Ordering::Relaxed), 151);
+}
+
+#[tokio::test]
+async fn a_rendered_response_resets_the_reflection_redirect_streak() {
+    let (mut ctx, mut param, requests, server) = worker(true).await;
+    redirect_the_marker(&mut ctx, &mut param);
+    let mut payloads = catalog();
+    payloads[40] = "rendered".to_owned();
+    payloads[60] = VERIFIED.to_owned();
+    ctx.scan_param(param, payloads, vec![]).await;
+    server.abort();
+    let results = ctx.results.lock().await;
+    assert!(
+        results
+            .iter()
+            .any(|r| r.result_type == FindingType::Verified)
+    );
+    // Batches up to 101, no control: the streak never reached the limit.
+    assert_eq!(requests.load(Ordering::Relaxed), 101);
+}
+
+#[tokio::test]
+async fn a_location_echo_inside_the_redirect_streak_is_still_reported() {
+    let (mut ctx, param, _, server) = worker(true).await;
+    // Small batches, so the limit itself (not batch rounding) covers the echo.
+    Arc::make_mut(&mut ctx.target).workers = 1;
+    let mut payloads = catalog();
+    payloads[REDIRECT_STREAK_LIMIT as usize - 1] = LOCATION_ECHO.to_owned();
+    ctx.scan_param(param, payloads, vec![]).await;
+    server.abort();
+    let results = ctx.results.lock().await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].result_type, FindingType::Reflected);
+}
+
+#[tokio::test]
+async fn deep_scan_keeps_the_full_reflection_catalog_on_redirects() {
+    let (mut ctx, mut param, requests, server) = worker(true).await;
+    redirect_the_marker(&mut ctx, &mut param);
+    Arc::make_mut(&mut ctx.args).deep_scan = true;
+    ctx.scan_param(param, catalog(), vec![]).await;
+    server.abort();
+    // The marker probe, the numeric probe, then every payload.
+    assert_eq!(requests.load(Ordering::Relaxed), 152);
+}
+
+/// The limit may only cut payloads whose `Location:` echo an earlier payload
+/// already covers: for each redirect-side escaper, if any payload of a context
+/// survives it byte-exact, one inside the limit must too.
+#[test]
+fn redirect_streak_window_samples_every_location_echo() {
+    fn escape(p: &str, keep: &str) -> String {
+        p.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || keep.contains(c) {
+                    c.to_string()
+                } else {
+                    urlencoding::encode(&c.to_string()).into_owned()
+                }
+            })
+            .collect()
+    }
+    // JS encodeURI; WHATWG query set; HTML-ish `<>"'` only.
+    let escapers = [
+        ";,/?:@&=+$-_.!~*'()#",
+        ";,/?:@&=+$-_.!~*()[]{}|\\^`",
+        " ;,/?:@&=+$-_.!~*()[]{}|\\^`#%",
+    ];
+    let args = crate::engine_options::EngineOptions::default();
+    for location in [Location::Query, Location::Body] {
+        for context in [
+            None,
+            Some(InjectionContext::Html(None)),
+            Some(InjectionContext::AttributeUrl(None)),
+            Some(InjectionContext::Attribute(None)),
+            Some(InjectionContext::Attribute(Some(
+                crate::parameter_analysis::DelimiterType::DoubleQuote,
+            ))),
+            Some(InjectionContext::Javascript(None)),
+        ] {
+            let mut target = parse_target("http://127.0.0.1/?q=a").unwrap();
+            target.reflection_params.push(Param {
+                injection_context: context.clone(),
+                ..Param::new("q".to_owned(), "a".to_owned(), location.clone())
+            });
+            let (jobs, _) = generate_param_jobs(&target, &args, None, &[]);
+            for keep in escapers {
+                let first = jobs[0].1.iter().position(|p| {
+                    let header = format!("HTTP 302 Location: /n?next={}", escape(p, keep));
+                    header.contains(p.as_str())
+                        && check_reflection::classify_reflection(&header, p).is_some()
+                });
+                assert!(
+                    first.is_none_or(|i| i < REDIRECT_STREAK_LIMIT as usize),
+                    "{location:?} {context:?} {keep:?}: first echo at {first:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

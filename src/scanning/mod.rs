@@ -413,7 +413,9 @@ const REFLECTION_INERT_ECHO_BUDGET: u32 = 256;
 /// budget designed for "reflects everything, verifies nothing".
 const BLOCKED_STREAK_LIMIT: u32 = 64;
 
-/// *Consecutive* 3xx-redirect responses that end the DOM phase.
+/// *Consecutive* 3xx-redirect responses that end the DOM phase, or the
+/// reflection phase when none of their `Location:` headers echoed the payload
+/// and a harmless value is redirected as well.
 ///
 /// A redirect can never produce a DOM verification: browsers do not render a
 /// 3xx response body (only `Location:` drives navigation), and DOM verification
@@ -429,6 +431,11 @@ const BLOCKED_STREAK_LIMIT: u32 = 64;
 /// rule — is never abandoned: the first 200 clears the streak and the phase
 /// continues. The diverse interleave (#1156) means that non-redirecting shape,
 /// if it exists, appears well within this window. `--deep-scan` disables it.
+///
+/// In the reflection phase a `Location:` echo is a finding, so it resets the
+/// streak too. Whether the rebuilt URL can echo a payload shows within the
+/// first few of every catalog
+/// (`redirect_streak_window_samples_every_location_echo`).
 const REDIRECT_STREAK_LIMIT: u32 = 32;
 
 /// True for statuses that signal the endpoint will not yield a DOM verification
@@ -513,6 +520,8 @@ struct ParamScanState {
     ast_seen: HashSet<String>,
     /// AST DOM analysis runs at most once per param.
     ast_analysis_done: bool,
+    /// See [`ScanWorkerCtx::harmless_status`].
+    harmless_status: Option<u16>,
     /// Reflection already confirmed for this param locally — skip the
     /// remaining reflection payloads.
     reflection_found_locally: bool,
@@ -677,6 +686,25 @@ impl ScanWorkerCtx {
             &self.args,
         )
         .await
+    }
+
+    /// The status `param` answers to a harmless value, asked at most once. `0`
+    /// when that request failed.
+    async fn harmless_status(
+        &self,
+        param: &Param,
+        state: &mut ParamScanState,
+        waf_streak: &std::sync::atomic::AtomicU32,
+    ) -> u16 {
+        if let Some(status) = state.harmless_status {
+            return status;
+        }
+        let marker = crate::scanning::markers::bracketed_marker();
+        let (_, _, status, ..) = self
+            .fetch_reflection(param, marker, waf_streak, false)
+            .await;
+        state.harmless_status = Some(status);
+        status
     }
 
     /// Advance both progress bars by `n` ticks in one call (used to reconcile
@@ -957,7 +985,7 @@ impl ScanWorkerCtx {
             if self.cancelled() {
                 break;
             }
-            let (kind, response_text, _, xml_content_type) =
+            let (kind, response_text, status, xml_content_type) =
                 check_reflection::check_reflection_with_response(
                     client,
                     &self.target,
@@ -967,6 +995,7 @@ impl ScanWorkerCtx {
                     waf_streak,
                 )
                 .await;
+            state.harmless_status = Some(status);
             // Only a browser-rendered body may seed AST analysis / probe
             // classification; the 3xx `Location:` stand-in is not a document.
             let (response_text, is_javascript, is_xml) = match response_text {
@@ -1094,6 +1123,9 @@ impl ScanWorkerCtx {
         // Cumulative across the phase, in payload order, so the family-interleave
         // diversity guarantee holds exactly. Disabled under `--deep-scan`.
         let mut inert_echo_count: u32 = 0;
+        // Consecutive 3xx whose `Location:` did not echo the payload.
+        let mut redirect_streak: u32 = 0;
+        let mut check_redirects = !self.args.deep_scan && !self.args.sxss;
         let mut i = 0usize;
         while i < total {
             if self.cancelled() {
@@ -1182,6 +1214,11 @@ impl ScanWorkerCtx {
                 {
                     inert_echo_count += 1;
                 }
+                redirect_streak = if reflected_kind.is_some() {
+                    0
+                } else {
+                    next_redirect_streak(redirect_streak, status)
+                };
                 self.process_reflection_result(
                     param,
                     reflection_payload,
@@ -1206,6 +1243,21 @@ impl ScanWorkerCtx {
                 );
                 self.inc_progress((total - i) as u64);
                 break;
+            }
+            if check_redirects && redirect_streak >= REDIRECT_STREAK_LIMIT {
+                // A filter that redirects attack payloads only is not a
+                // redirecting endpoint: a later payload may get past it.
+                let harmless = self.harmless_status(param, state, waf_streak).await;
+                if is_redirect_dom_status(harmless) {
+                    crate::dbg_log!(
+                        "reflection phase early-exit (param={}): {} consecutive redirects without an echo in Location — skipping remaining payloads",
+                        param.name,
+                        redirect_streak,
+                    );
+                    self.inc_progress((total - i) as u64);
+                    break;
+                }
+                check_redirects = false;
             }
         }
         PhaseFlow::Continue
