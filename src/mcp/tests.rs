@@ -3122,6 +3122,58 @@ fn scan_tool_schema_advertises_one_spelling_and_closes_the_object() {
 
 // MCP structured-output contract (outputSchema / structuredContent / metadata)
 
+fn published_output_schema(tool: &str) -> serde_json::Value {
+    let router = DalfoxMcp::tool_router();
+    let tool = router.get(tool).expect("the tool is registered");
+    let schema = tool.output_schema.as_ref().expect("an outputSchema");
+    serde_json::Value::Object(schema.as_ref().clone())
+}
+
+/// The keys `schema` requires that `value` lacks, at any depth.
+fn missing_required(
+    value: &serde_json::Value,
+    schema: &serde_json::Value,
+    root: &serde_json::Value,
+) -> Vec<String> {
+    if let Some(reference) = schema["$ref"].as_str() {
+        let target = root
+            .pointer(reference.trim_start_matches('#'))
+            .expect("a local $ref resolves");
+        return missing_required(value, target, root);
+    }
+    if let Some(branches) = schema["anyOf"].as_array() {
+        // Only `Option<struct>` produces these: the struct, or null.
+        let branches = branches.iter().filter(|b| b["type"] != "null");
+        return branches
+            .filter(|_| !value.is_null())
+            .flat_map(|b| missing_required(value, b, root))
+            .collect();
+    }
+    match value {
+        serde_json::Value::Object(map) => {
+            let required = schema["required"].as_array().into_iter().flatten();
+            let mut missing: Vec<String> = required
+                .filter_map(|key| key.as_str())
+                .filter(|key| !map.contains_key(*key))
+                .map(str::to_string)
+                .collect();
+            for (key, value) in map {
+                missing.extend(
+                    missing_required(value, &schema["properties"][key], root)
+                        .into_iter()
+                        .map(|inner| format!("{key}.{inner}")),
+                );
+            }
+            missing
+        }
+        serde_json::Value::Array(items) => items
+            .iter()
+            .flat_map(|item| missing_required(item, &schema["items"], root))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Deserialize a tool response's `structuredContent` into its declared mirror
 /// type, which carries `deny_unknown_fields`.
 ///
@@ -3137,6 +3189,15 @@ fn assert_conforms<T: serde::de::DeserializeOwned>(result: &CallToolResult, tool
     if let Err(e) = serde_json::from_value::<T>(structured.clone()) {
         panic!("{tool} response does not match its declared outputSchema: {e}\nbody: {structured}");
     }
+    // Serde lets an absent `Option` through, but the client validates against
+    // the published schema, where the key may be `required`.
+    let name = tool.split('/').next().expect("a tool name");
+    let schema = published_output_schema(name);
+    let missing = missing_required(structured, &schema, &schema);
+    assert!(
+        missing.is_empty(),
+        "{tool} leaves out keys its published outputSchema requires: {missing:?}\nbody: {structured}"
+    );
     // The spec asks a structured-output tool to keep serving the serialized
     // JSON in a text block for clients that predate the field. Losing that
     // would silently break every consumer reading the text today.
@@ -3357,6 +3418,29 @@ async fn list_scans_result_conforms_to_its_schema() {
         }))
         .await
         .expect("list_scans_dalfox");
+    assert_conforms::<outputs::ListScansOut>(&result, "list_scans_dalfox");
+}
+
+#[tokio::test]
+async fn a_scan_list_cut_by_size_conforms_to_its_schema() {
+    let mcp = DalfoxMcp::new();
+    for id in ["a", "b"] {
+        let mut job = test_job(JobStatus::Error, None);
+        job.error_message = Some("x".repeat(1_500_000));
+        mcp.lock_jobs().insert(id.to_string(), job);
+    }
+    let result = mcp
+        .list_scans_dalfox(Parameters(ListScansDalfoxParams {
+            status: None,
+            offset: 0,
+            limit: 0,
+        }))
+        .await
+        .expect("list_scans_dalfox");
+    assert_eq!(
+        parse_result_json(&result)["pagination"]["truncated_by_size"],
+        true
+    );
     assert_conforms::<outputs::ListScansOut>(&result, "list_scans_dalfox");
 }
 
