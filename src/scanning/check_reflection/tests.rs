@@ -13,6 +13,26 @@ use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use tokio::time::{Duration, sleep};
 
+// The gates take an `Echo`; these cases are one body and one payload each.
+fn is_escaped_echo(html: &str, payload: &str) -> bool {
+    super::is_escaped_echo(&Echo::new(html, payload))
+}
+fn is_inert_encoded_reflection(html: &str, payload: &str) -> bool {
+    super::is_inert_encoded_reflection(&Echo::new(html, payload))
+}
+fn is_in_safe_context_decoded(html: &str, payload: &str) -> bool {
+    super::is_in_safe_context_decoded(&Echo::new(html, payload))
+}
+fn dangerous_scheme_reflection_is_inert(html: &str, payload: &str) -> bool {
+    super::dangerous_scheme_reflection_is_inert(&Echo::new(html, payload))
+}
+fn reflection_trapped_in_url_value(html: &str, payload: &str) -> bool {
+    super::reflection_trapped_in_url_value(&Echo::new(html, payload))
+}
+fn reflection_is_inert(html: &str, payload: &str, html_document: bool) -> bool {
+    super::reflection_is_inert(&Echo::new(html, payload), html_document)
+}
+
 #[derive(Clone)]
 struct TestState {
     stored_payload: String,

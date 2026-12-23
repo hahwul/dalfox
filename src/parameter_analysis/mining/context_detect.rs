@@ -1,6 +1,7 @@
 //! Mining: context detect. See module docs in `mod.rs`.
 
 use super::*;
+use std::sync::LazyLock;
 
 pub(crate) fn detect_injection_context(text: &str) -> InjectionContext {
     // Inner marker survives every reflection form `probe_reflected` accepts
@@ -326,19 +327,16 @@ pub(crate) fn detect_injection_context_with_marker(text: &str, marker: &str) -> 
 ///     `<script>`, `<style>`), or
 ///   * the attribute name isn't in the recognised innerHTML-sink set.
 pub(crate) fn detect_framework_html_sink(text: &str, marker: &str) -> Option<&'static str> {
-    if marker.is_empty() || !text.contains(marker) {
-        return None;
-    }
     // Every sink below is an attribute name, and html5ever only ASCII-
     // lowercases names, so a body spelling none of them (in any ASCII case)
     // cannot match. Skips a full parse on the per-payload gate path, which
-    // calls this for every decoded view of every response.
-    const SINK_NAME_NEEDLES: [&[u8]; 4] = [b"v-html", b"ng-bind-html", b"innerhtml", b"data-bind"];
-    if !SINK_NAME_NEEDLES.iter().any(|needle| {
-        text.as_bytes()
-            .windows(needle.len())
-            .any(|w| w.eq_ignore_ascii_case(needle))
-    }) {
+    // calls this for every decoded view that holds the payload. One regex
+    // because its literal search is vectorized; this is a whole-body scan.
+    static SINK_NAMES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        regex::bytes::Regex::new("(?i-u)v-html|ng-bind-html|innerhtml|data-bind")
+            .expect("valid sink name regex")
+    });
+    if marker.is_empty() || !SINK_NAMES.is_match(text.as_bytes()) || !text.contains(marker) {
         return None;
     }
     let document = crate::utils::html::parse_document_bounded(text);

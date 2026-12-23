@@ -12,7 +12,11 @@ fn attr_payload() -> String {
 }
 
 fn inert(html: &str, payload: &str) -> bool {
-    reflection_inert_at_every_occurrence(html, payload)
+    reflection_inert_at_every_occurrence(&Echo::new(html, payload))
+}
+
+fn reflection_is_inert(html: &str, payload: &str, html_document: bool) -> bool {
+    super::reflection_is_inert(&Echo::new(html, payload), html_document)
 }
 
 // the echoes this gate exists to stop reporting

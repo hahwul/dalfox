@@ -17,10 +17,12 @@
 
 use crate::parameter_analysis::{Location, Param};
 use crate::target_parser::Target;
-use regex::Regex;
+use crate::utils::search::{find_ascii_case_insensitive, find_byte, find_str};
 use reqwest::Client;
-use std::sync::OnceLock;
 use tokio::time::{Duration, sleep};
+
+mod echo;
+pub(crate) use echo::Echo;
 
 /// Maximum number of iterative URL-decode passes when building payload variants.
 const MAX_URL_DECODE_ITERATIONS: usize = 4;
@@ -133,35 +135,6 @@ async fn apply_injection_waf_accounting(
     }
 }
 
-/// Check whether *all* occurrences of `payload` in `html` fall inside safe tags
-/// (textarea, noscript, style, xmp, plaintext, title).  If the payload appears
-/// at least once outside a safe tag, returns `false`.
-///
-/// Uses a simple tag-stack approach on the raw HTML for reliability, because DOM
-/// parsers like `scraper` may normalize text content inside raw-text elements.
-/// Find `needle` in `haystack` using ASCII case-insensitive comparison,
-/// starting from byte offset `from`. Returns the byte offset of the match.
-fn find_ascii_case_insensitive(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if needle.is_empty() || from + needle.len() > haystack.len() {
-        return None;
-    }
-    let end = haystack.len() - needle.len();
-    let first = needle[0].to_ascii_lowercase();
-    let mut i = from;
-    while i <= end {
-        if haystack[i].to_ascii_lowercase() == first
-            && haystack[i..i + needle.len()]
-                .iter()
-                .zip(needle)
-                .all(|(a, b)| a.eq_ignore_ascii_case(b))
-        {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
 /// Pre-computed safe tag patterns: (open_tag_prefix, close_tag)
 /// e.g. ("textarea" → (b"<textarea", b"</textarea>"))
 const SAFE_TAG_PATTERNS: &[(&[u8], &[u8])] = &[
@@ -172,11 +145,17 @@ const SAFE_TAG_PATTERNS: &[(&[u8], &[u8])] = &[
     (b"<title", b"</title>"),
 ];
 
+/// Check whether *all* occurrences of `payload` in `html` fall inside safe tags
+/// (textarea, noscript, style, xmp, plaintext, title).  If the payload appears
+/// at least once outside a safe tag, returns `false`.
+///
+/// Uses a simple tag-stack approach on the raw HTML for reliability, because DOM
+/// parsers like `scraper` may normalize text content inside raw-text elements.
 fn is_in_safe_context(html: &str, payload: &str) -> bool {
     // Quick check: payload must be present
-    if !html.contains(payload) {
+    let Some(first_at) = find_str(html, payload, 0) else {
         return true; // nothing reflected, vacuously safe
-    }
+    };
 
     let html_bytes = html.as_bytes();
 
@@ -185,7 +164,7 @@ fn is_in_safe_context(html: &str, payload: &str) -> bool {
     'patterns: for &(open_pattern, close_pattern) in SAFE_TAG_PATTERNS {
         let mut search_pos = 0;
         while let Some(open_start) =
-            find_ascii_case_insensitive(html_bytes, open_pattern, search_pos)
+            find_ascii_case_insensitive(html_bytes, search_pos, open_pattern)
         {
             // Cap the range set: a page with this many safe tags is hostile,
             // and more ranges only grow memory and the per-occurrence scan
@@ -199,7 +178,7 @@ fn is_in_safe_context(html: &str, payload: &str) -> bool {
                 let content_start = open_start + tag_end_offset + 1;
                 // Find closing tag (case-insensitive)
                 if let Some(close_start) =
-                    find_ascii_case_insensitive(html_bytes, close_pattern, content_start)
+                    find_ascii_case_insensitive(html_bytes, content_start, close_pattern)
                 {
                     safe_ranges.push((content_start, close_start));
                     search_pos = close_start + close_pattern.len();
@@ -216,16 +195,15 @@ fn is_in_safe_context(html: &str, payload: &str) -> bool {
 
     // Check every occurrence of the payload
     let payload_len = payload.len();
-    let mut search_start = 0;
+    let mut search_start = first_at;
     let mut scanned = 0usize;
-    while let Some(pos) = html[search_start..].find(payload) {
+    while let Some(abs_pos) = find_str(html, payload, search_start) {
         scanned += 1;
         if scanned > MAX_PAYLOAD_OCCURRENCES {
             // Too many echoes to vet individually; treat as not-fully-safe so
             // the reflection is reported rather than silently suppressed.
             return false;
         }
-        let abs_pos = search_start + pos;
         let in_safe = safe_ranges
             .iter()
             .any(|&(start, end)| abs_pos >= start && abs_pos + payload_len <= end);
@@ -257,15 +235,16 @@ fn next_char_boundary(s: &str, mut idx: usize) -> usize {
 /// Like `is_in_safe_context` but also checks decoded forms of the payload.
 /// This catches cases where an encoded payload (URL/HTML-entity) is sent,
 /// the server decodes it, and reflects the decoded form inside a safe tag.
-pub(crate) fn is_in_safe_context_decoded(html: &str, payload: &str) -> bool {
+fn is_in_safe_context_decoded(echo: &Echo) -> bool {
+    let (html, payload) = (echo.body, echo.payload);
     // Check the raw payload form (only if it's actually present in the HTML)
-    if html.contains(payload) && is_in_safe_context(html, payload) {
+    if echo.payload_at().is_some() && is_in_safe_context(html, payload) {
         return true;
     }
     // Check URL-decoded form
     if let Ok(url_decoded) = urlencoding::decode(payload)
         && url_decoded != payload
-        && html.contains(url_decoded.as_ref())
+        && find_str(html, &url_decoded, 0).is_some()
         && is_in_safe_context(html, &url_decoded)
     {
         return true;
@@ -273,7 +252,7 @@ pub(crate) fn is_in_safe_context_decoded(html: &str, payload: &str) -> bool {
     // Check HTML-entity-decoded form
     let html_decoded = decode_html_entities(payload);
     if html_decoded != payload
-        && html.contains(&html_decoded)
+        && find_str(html, &html_decoded, 0).is_some()
         && is_in_safe_context(html, &html_decoded)
     {
         return true;
@@ -289,7 +268,7 @@ pub(crate) fn is_in_safe_context_decoded(html: &str, payload: &str) -> bool {
     // URL-valued attribute. The browser renders such text literally, so the
     // reflection cannot break out. Covers `encoded_url`-style reflections and
     // double-encoded structural/quote break-out payloads.
-    if is_inert_encoded_reflection(html, payload) {
+    if is_inert_encoded_reflection(echo) {
         return true;
     }
     // Same proof, widened to tag-bearing payloads and with a payload-length
@@ -302,7 +281,7 @@ pub(crate) fn is_in_safe_context_decoded(html: &str, payload: &str) -> bool {
     // URL's query string, not markup. A payload the server reflects *live*
     // (even with edits) fails the whole-payload decoded match, and the DOM/AST
     // phase — which can prove a live element — is unaffected by this gate.
-    if is_escaped_echo(html, payload) {
+    if is_escaped_echo(echo) {
         return true;
     }
     // Inert dangerous-scheme echo: a `javascript:`/`vbscript:`/`data:…` payload
@@ -310,14 +289,14 @@ pub(crate) fn is_in_safe_context_decoded(html: &str, payload: &str) -> bool {
     // body text, a non-URL attribute, or the query/fragment of a self-/canonical
     // link) cannot navigate to the scheme. Cuts the [R] "reflected after
     // URL/form decoding" false positive in issue #1153.
-    if dangerous_scheme_reflection_is_inert(html, payload) {
+    if dangerous_scheme_reflection_is_inert(echo) {
         return true;
     }
     // Inert self-link echo: a break-out-free payload trapped inside the
     // query/path of a quoted URL-valued attribute (a self-/canonical link that
     // reflects the param verbatim) can't break out. Covers `javascript:` scheme
     // WAF-evasion mutations the server echoes without transforming (issue #1153).
-    if reflection_trapped_in_url_value(html, payload) {
+    if reflection_trapped_in_url_value(echo) {
         return true;
     }
     // Inert text-node echo: a payload with no structural character of its own
@@ -339,9 +318,14 @@ pub(crate) fn is_in_safe_context_decoded(html: &str, payload: &str) -> bool {
 /// payload that is the callback name is code there, and the whole body would
 /// read as one text node), an XML document (no raw-text elements), and the
 /// `Location:` stand-in of a redirect.
-fn reflection_is_inert(html: &str, payload: &str, html_document: bool) -> bool {
-    is_in_safe_context_decoded(html, payload)
-        || (html_document && reflection_inert_at_every_occurrence(html, payload))
+fn reflection_is_inert(echo: &Echo, html_document: bool) -> bool {
+    is_in_safe_context_decoded(echo) || (html_document && echo.is_inert_everywhere())
+}
+
+/// The reflection a body is reported with: its kind, unless it is inert.
+fn reportable_kind(echo: &Echo, html_document: bool) -> Option<ReflectionKind> {
+    echo.kind()
+        .filter(|_| !reflection_is_inert(echo, html_document))
 }
 
 /// HTML attributes that carry URL values. Reflections that land *only*
@@ -604,13 +588,12 @@ fn scan_variant_occurrences(
         }
         let mut start = 0;
         let mut scanned = 0usize;
-        while let Some(pos) = hay[start..].find(v.as_str()) {
+        while let Some(abs) = find_str(hay, v, start) {
             found = true;
             scanned += 1;
             if scanned > MAX_PAYLOAD_OCCURRENCES {
                 return (true, true);
             }
-            let abs = start + pos;
             if is_hit(bytes, abs) {
                 return (true, true);
             }
@@ -632,8 +615,8 @@ fn scan_variant_occurrences(
 /// Scope-limited to NON-TAG payloads (no raw `<`/`>` in any variant), matching
 /// [`is_inert_encoded_reflection`]: a tag-bearing `data:text/html,<script>` echo
 /// is left to the DOM/AST verification path, which can prove a live element.
-fn dangerous_scheme_reflection_is_inert(html: &str, payload: &str) -> bool {
-    let variants = payload_variants(payload);
+fn dangerous_scheme_reflection_is_inert(echo: &Echo) -> bool {
+    let (html, variants) = (echo.body, echo.variants());
     // Only applies when a decoded form is a dangerous URL scheme...
     if !variants.iter().any(|v| decoded_is_dangerous_scheme(v)) {
         return false;
@@ -646,25 +629,19 @@ fn dangerous_scheme_reflection_is_inert(html: &str, payload: &str) -> bool {
     // navigation sink (`location.href = "javascript:..."`) makes it executable
     // even though it never sits at a URL-attr scheme-start. Leave those to the
     // JS-context / AST path rather than hiding a real finding.
-    if variant_occurs_in_script_block(html, &variants) {
+    if variant_occurs_in_script_block(html, variants) {
         return false;
     }
     // Scan the raw response and its URL-decoded view (the self-link echo carries
     // the scheme percent-encoded). Any executable occurrence keeps the finding.
     let (mut found, executable) =
-        scan_variant_occurrences(html, &variants, scheme_at_url_attr_value_start);
+        scan_variant_occurrences(html, variants, scheme_at_url_attr_value_start);
     if executable {
         return false;
     }
-    // Only pay the full-body URL-decode allocation when the body actually
-    // carries a percent-escape (the self-link echo does); without `%`,
-    // `urlencoding::decode` is a no-op clone. Mirrors `decode_form_urlencoded_like`.
-    if html.as_bytes().contains(&b'%')
-        && let Ok(decoded) = urlencoding::decode(html)
-        && decoded.as_ref() != html
-    {
+    if let Some(decoded) = echo.url() {
         let (f2, x2) =
-            scan_variant_occurrences(&decoded, &variants, scheme_at_url_attr_value_start);
+            scan_variant_occurrences(&decoded.text, variants, scheme_at_url_attr_value_start);
         if x2 {
             return false;
         }
@@ -712,28 +689,21 @@ fn occurrence_inside_url_attr_value(bytes: &[u8], at: usize) -> bool {
     false
 }
 
-/// True when any of `variants` (the break-out-bearing forms — each carrying a
-/// raw `<`/`>`/`"`/`'`) appears *literally* in `html` or its URL-decoded view.
+/// True when a break-out-bearing payload variant (one carrying a raw
+/// `<`/`>`/`"`/`'`) appears *literally* in the body or its URL-decoded view.
 /// A literal reflection of such a form could close the attribute quote or open a
 /// tag, so the URL-value trapping gate must not suppress it. When only the
 /// encoded form of the same payload is reflected (e.g. `%22`/`&quot;` instead of
 /// a raw `"`), no literal break-out byte is present and this returns false.
-fn any_variant_reflected_literally(html: &str, variants: &[String]) -> bool {
-    if variants
-        .iter()
-        .any(|v| !v.is_empty() && html.contains(v.as_str()))
-    {
-        return true;
-    }
-    if html.as_bytes().contains(&b'%')
-        && let Ok(decoded) = urlencoding::decode(html)
-        && decoded.as_ref() != html
-    {
-        return variants
+fn breakout_variant_reflected_literally(echo: &Echo) -> bool {
+    let variants = echo.variants();
+    let breaks_out = |hits: &[Option<usize>]| {
+        variants
             .iter()
-            .any(|v| !v.is_empty() && decoded.contains(v.as_str()));
-    }
-    false
+            .zip(hits)
+            .any(|(v, hit)| hit.is_some() && v.contains(['<', '>', '"', '\'']))
+    };
+    breaks_out(echo.raw_hits()) || echo.url().is_some_and(|view| breaks_out(&view.hits))
 }
 
 /// Suppression gate for issue #1153 (self-/canonical-link echo of arbitrary
@@ -752,34 +722,30 @@ fn any_variant_reflected_literally(html: &str, variants: &[String]) -> bool {
 /// payload contains a quote (e.g. the entity-encoded `&#x...;` scheme mutation
 /// whose `"` only ever appears as `%22` in the link's query), it is inert and
 /// still suppressed. This closes the residual #1153 FP the original fix missed.
-fn reflection_trapped_in_url_value(html: &str, payload: &str) -> bool {
-    let variants = payload_variants(payload);
-    // Partition break-out-free variants (evaluated for trapping) from variants
-    // that carry a raw quote/angle.
-    let (safe, risky): (Vec<String>, Vec<String>) = variants
-        .into_iter()
-        .partition(|v| !v.contains(['<', '>', '"', '\'']));
+fn reflection_trapped_in_url_value(echo: &Echo) -> bool {
     // A break-out variant reflected literally could escape the attribute — keep.
-    if any_variant_reflected_literally(html, &risky) {
+    if breakout_variant_reflected_literally(echo) {
         return false;
     }
+    // The break-out-free variants are evaluated for trapping.
+    let safe: Vec<String> = echo
+        .variants()
+        .iter()
+        .filter(|v| !v.contains(['<', '>', '"', '\'']))
+        .cloned()
+        .collect();
     // An occurrence escapes the trap at a URL-attr scheme-start (potentially
     // executable) or outside a quoted URL-attr value (body text, non-URL
     // attribute, …) — either means the payload is NOT safely trapped.
     let escapes = |bytes: &[u8], at: usize| {
         scheme_at_url_attr_value_start(bytes, at) || !occurrence_inside_url_attr_value(bytes, at)
     };
-    let (mut found, escaped) = scan_variant_occurrences(html, &safe, escapes);
+    let (mut found, escaped) = scan_variant_occurrences(echo.body, &safe, escapes);
     if escaped {
         return false;
     }
-    // Skip the full-body URL-decode allocation unless the body carries a
-    // percent-escape (mirrors `decode_form_urlencoded_like` / the scheme gate).
-    if html.as_bytes().contains(&b'%')
-        && let Ok(decoded) = urlencoding::decode(html)
-        && decoded.as_ref() != html
-    {
-        let (f2, e2) = scan_variant_occurrences(&decoded, &safe, escapes);
+    if let Some(decoded) = echo.url() {
+        let (f2, e2) = scan_variant_occurrences(&decoded.text, &safe, escapes);
         if e2 {
             return false;
         }
@@ -835,7 +801,7 @@ fn script_block_ranges(html: &str) -> Vec<(usize, usize)> {
     let close = b"</script>";
     let mut ranges = Vec::new();
     let mut search = 0;
-    while let Some(start) = find_ascii_case_insensitive(bytes, open, search) {
+    while let Some(start) = find_ascii_case_insensitive(bytes, search, open) {
         // Cap the range set. Unlike the unclosed-tag branch below we do NOT
         // extend to end-of-document here: leaving later regions classified as
         // non-script keeps payload occurrences there reportable (fail toward
@@ -848,7 +814,7 @@ fn script_block_ranges(html: &str) -> Vec<(usize, usize)> {
         let Some(content_start) = crate::utils::html::open_tag_end(html, start) else {
             break;
         };
-        match find_ascii_case_insensitive(bytes, close, content_start) {
+        match find_ascii_case_insensitive(bytes, content_start, close) {
             Some(end) => {
                 ranges.push((content_start, end));
                 search = end + close.len();
@@ -887,14 +853,13 @@ fn all_occurrences_in_ranges(haystack: &str, needle: &str, ranges: &[(usize, usi
     let mut search = 0;
     let mut found_any = false;
     let mut scanned = 0usize;
-    while let Some(rel) = haystack[search..].find(needle) {
+    while let Some(abs) = find_str(haystack, needle, search) {
         scanned += 1;
         if scanned > MAX_PAYLOAD_OCCURRENCES {
             // Give up vetting; `false` means "not all occurrences are inside the
             // ranges", which keeps the finding rather than treating it as inert.
             return false;
         }
-        let abs = search + rel;
         let in_range = ranges
             .iter()
             .any(|&(s, e)| abs >= s && abs + needle_len <= e);
@@ -988,9 +953,6 @@ fn is_payload_inert_in_scripts(html: &str, payload: &str) -> bool {
         .any(|cand| crate::scanning::js_context_verify::has_js_context_evidence(cand, html))
 }
 
-static ENTITY_REGEX: OnceLock<Regex> = OnceLock::new();
-static NAMED_ENTITY_REGEX: OnceLock<Regex> = OnceLock::new();
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReflectionKind {
     Raw,
@@ -1008,88 +970,142 @@ pub enum ReflectionKind {
 /// inline handler breakout). Unknown entities are passed through unchanged
 /// ("never lose bytes").
 pub(crate) fn decode_html_entities(input: &str) -> String {
-    // Fast path: every HTML entity (numeric `&#…;` and named `&lt;` alike)
-    // begins with '&'. When the input has none, there is nothing to decode, so
-    // skip both regex scans and the second `replace_all().to_string()`
-    // allocation. classify_reflection runs this once per non-reflecting payload
-    // on the whole (up to 16 MiB) response body, so the saved scans/allocations
-    // add up across a scan.
-    if !input.as_bytes().contains(&b'&') {
-        return input.to_string();
-    }
-    // Match patterns like &#xHH; or &#xHHHH; or &#DDDD; (hex 'x' is case-insensitive)
-    // Upper bound is 8 hex / 8 decimal digits — covers zero-padded WAF-bypass
-    // payloads emitted by `html_entity_zero_padded_encode` (`&#x0000003c;`,
-    // 7 hex digits) while still capping the regex so a pathological response
-    // can't fan out into catastrophic replacements.
-    let re = ENTITY_REGEX.get_or_init(|| {
-        Regex::new(r"&#([xX][0-9a-fA-F]{2,8}|[0-9]{2,8});")
-            .expect("entity regex pattern must be valid")
-    });
-    let mut out = String::with_capacity(input.len());
-    let mut last = 0;
-    for m in re.find_iter(input) {
-        out.push_str(&input[last..m.start()]);
-        let entity = &input[m.start() + 2..m.end() - 1]; // strip &# and ;
-        let ch = if entity.starts_with('x') || entity.starts_with('X') {
-            let hex = &entity[1..];
-            u32::from_str_radix(hex, 16)
-                .ok()
-                .and_then(std::char::from_u32)
-        } else {
-            entity.parse::<u32>().ok().and_then(std::char::from_u32)
-        };
-        if let Some(c) = ch {
-            out.push(c);
-        } else {
-            // Unknown / unrepresentable numeric entity: preserve the original
-            // &#...; text. Mirrors the "never lose bytes" contract used by the
-            // DOM verification decoder and prevents dropping information that
-            // downstream contains() / sink checks rely on.
-            out.push_str(&input[m.start()..m.end()]);
-        }
-        last = m.end();
-    }
-    out.push_str(&input[last..]);
+    html_entities_decoded(input).map_or_else(|| input.to_string(), |(text, _)| text)
+}
 
-    // Handle a minimal set of named entities commonly encountered in XSS contexts.
-    // Keep decoding narrow but case-insensitive (e.g., &LT; / &Lt;).
-    let named_re = NAMED_ENTITY_REGEX.get_or_init(|| {
-        Regex::new(r"(?i)&(?:lt|gt|amp|quot|apos);")
-            .expect("named entity regex pattern must be valid")
-    });
-    named_re
-        .replace_all(&out, |caps: &regex::Captures| {
-            match caps[0].to_ascii_lowercase().as_str() {
-                "&lt;" => "<",
-                "&gt;" => ">",
-                "&amp;" => "&",
-                "&quot;" => "\"",
-                "&apos;" => "'",
-                _ => "",
-            }
-        })
-        .to_string()
+fn is_structural(c: char) -> bool {
+    matches!(c, '<' | '>' | '"' | '\'')
+}
+
+/// [`decode_html_entities`], or `None` when it would change nothing. The flag
+/// says whether a reference stood for a structural character.
+fn html_entities_decoded(input: &str) -> Option<(String, bool)> {
+    let numeric = replace_references(input, numeric_reference);
+    // On the result, so a reference spelled with a numeric `&` still decodes.
+    let named = replace_references(
+        numeric.as_ref().map_or(input, |(text, _)| text),
+        named_reference,
+    );
+    match (numeric, named) {
+        (Some((_, a)), Some((text, b))) => Some((text, a || b)),
+        (numeric, named) => named.or(numeric),
+    }
+}
+
+/// Replace every character reference `parse` knows. It is given the bytes after
+/// an `&` and answers with the replacement and how many of them it stands for.
+fn replace_references(
+    input: &str,
+    parse: impl Fn(&[u8]) -> Option<(Option<char>, usize)>,
+) -> Option<(String, bool)> {
+    let bytes = input.as_bytes();
+    let mut out = String::new();
+    let (mut copied, mut at, mut unescaped) = (0, 0, false);
+    while let Some(amp) = find_byte(bytes, at, |b| b == b'&') {
+        at = amp + 1;
+        let Some((replacement, len)) = parse(&bytes[at..]) else {
+            continue;
+        };
+        if copied == 0 {
+            out.reserve_exact(input.len());
+        }
+        out.push_str(&input[copied..amp]);
+        out.extend(replacement);
+        unescaped |= replacement.is_some_and(is_structural);
+        at += len;
+        copied = at;
+    }
+    if copied == 0 {
+        return None;
+    }
+    out.push_str(&input[copied..]);
+    Some((out, unescaped))
+}
+
+/// `#DD;` or `#xHH;`, 2 to 8 digits: enough for the zero-padded WAF-bypass
+/// payloads of `html_entity_zero_padded_encode` (`&#x0000003c;`). One that is
+/// no character is left as it is, so no byte is lost.
+fn numeric_reference(rest: &[u8]) -> Option<(Option<char>, usize)> {
+    let digits = rest.strip_prefix(b"#")?;
+    let (digits, radix) = match digits {
+        [b'x' | b'X', hex @ ..] => (hex, 16),
+        _ => (digits, 10),
+    };
+    let mut code = 0;
+    let mut len = 0;
+    while let Some(digit) = digits.get(len).and_then(|&b| char::from(b).to_digit(radix)) {
+        if len == 8 {
+            return None;
+        }
+        code = code * radix + digit;
+        len += 1;
+    }
+    if len < 2 || digits.get(len) != Some(&b';') {
+        return None;
+    }
+    let consumed = rest.len() - digits.len() + len + 1;
+    Some((Some(char::from_u32(code)?), consumed))
+}
+
+/// The few named references common in XSS contexts, in any ASCII case.
+fn named_reference(rest: &[u8]) -> Option<(Option<char>, usize)> {
+    const NAMED: [(&str, Option<char>); 6] = [
+        ("lt;", Some('<')),
+        ("gt;", Some('>')),
+        ("amp;", Some('&')),
+        ("quot;", Some('"')),
+        ("apos;", Some('\'')),
+        // U+017F case-folds to `s`; always dropped here.
+        ("apo\u{17f};", None),
+    ];
+    NAMED.iter().find_map(|&(name, replacement)| {
+        rest.get(..name.len())?
+            .eq_ignore_ascii_case(name.as_bytes())
+            .then_some((replacement, name.len()))
+    })
+}
+
+/// `input` percent-decoded and, with `plus_is_space`, form-decoded. `None` when
+/// nothing changed or the result is not UTF-8. The flag says whether an escape
+/// stood for a structural character.
+///
+/// The text is what `urlencoding::decode` returns; that one walks the input
+/// byte by byte, which shows on a whole response body.
+fn percent_decoded(input: &str, plus_is_space: bool) -> Option<(String, bool)> {
+    let bytes = input.as_bytes();
+    let hex = |i: usize| char::from(*bytes.get(i)?).to_digit(16);
+    let mut out = Vec::new();
+    let (mut copied, mut at, mut unescaped) = (0, 0, false);
+    let space = if plus_is_space { b'+' } else { b'%' };
+    while let Some(i) = find_byte(bytes, at, |b| (b == b'%') | (b == space)) {
+        at = i + 1;
+        let decoded = if bytes[i] == b'+' {
+            b' '
+        } else if let (Some(high), Some(low)) = (hex(i + 1), hex(i + 2)) {
+            at = i + 3;
+            (high << 4 | low) as u8
+        } else {
+            continue;
+        };
+        if copied == 0 {
+            out.reserve_exact(input.len());
+        }
+        out.extend_from_slice(&bytes[copied..i]);
+        out.push(decoded);
+        unescaped |= is_structural(char::from(decoded));
+        copied = at;
+    }
+    if copied == 0 {
+        return None;
+    }
+    out.extend_from_slice(&bytes[copied..]);
+    Some((String::from_utf8(out).ok()?, unescaped))
 }
 
 /// Decode form-style URL-encoded text where spaces may be preserved as '+'.
 /// This is intentionally narrow and only used for reflection normalization.
 fn decode_form_urlencoded_like(input: &str) -> Option<String> {
-    // Form decoding can only change the string when it carries a '+' (space
-    // shorthand) or a '%' (percent-escape). Without either, `replace('+',…)`
-    // and `urlencoding::decode` are both no-ops, so skip the two full-body
-    // allocations entirely — this runs per non-reflecting payload on the whole
-    // response body in classify_reflection's slow path.
-    if !input.as_bytes().iter().any(|&b| b == b'+' || b == b'%') {
-        return None;
-    }
-    let normalized = input.replace('+', "%20");
-    let decoded = urlencoding::decode(&normalized).ok()?.into_owned();
-    if decoded == input {
-        None
-    } else {
-        Some(decoded)
-    }
+    percent_decoded(input, true).map(|(text, _)| text)
 }
 
 fn payload_variants(payload: &str) -> Vec<String> {
@@ -1150,33 +1166,58 @@ fn payload_variants(payload: &str) -> Vec<String> {
 /// When this returns `false`, the entity-escaped reflection is safe by
 /// construction and can be suppressed.
 fn html_entity_reflection_in_unsafe_context(html: &str, variants: &[String]) -> bool {
-    static EVENT_HANDLER_RE: OnceLock<Regex> = OnceLock::new();
+    let holds_variant = |text: &str| variants.iter().any(|v| text.contains(v.as_str()));
+    event_handler_values(html).any(|value| {
+        holds_variant(value)
+            || html_entities_decoded(value).is_some_and(|(decoded, _)| holds_variant(&decoded))
+    })
+}
 
-    let event_re = EVENT_HANDLER_RE.get_or_init(|| {
-        Regex::new(r#"(?is)\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#)
-            .expect("event handler regex")
-    });
-
-    let check_body = |body: &str| -> bool {
-        let decoded = decode_html_entities(body);
-        variants
-            .iter()
-            .any(|v| body.contains(v) || decoded.contains(v))
-    };
-
-    for cap in event_re.captures_iter(html) {
-        if let Some(val) = cap.get(1) {
-            let raw = val.as_str();
-            let inner = match raw.as_bytes() {
-                [b'"', .., b'"'] | [b'\'', .., b'\''] => &raw[1..raw.len() - 1],
-                _ => raw,
-            };
-            if check_body(inner) {
-                return true;
+/// The value, without its quotes, of everything in `html` that reads as an
+/// event-handler attribute. Finds what this regex captures, by looking back
+/// from each `=` instead of matching at every byte:
+/// `(?is)\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`.
+fn event_handler_values(html: &str) -> impl Iterator<Item = &str> {
+    // The non-ASCII letters are the ones `[a-z]` matches ignoring case.
+    let is_letter = |c: char| c.is_ascii_alphabetic() || matches!(c, '\u{17f}' | '\u{212a}');
+    let mut from = 0;
+    let mut matched_to = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let eq = find_byte(html.as_bytes(), from, |b| b == b'=')?;
+            from = eq + 1;
+            let before = html[matched_to..eq].trim_end();
+            let lead = before.trim_end_matches(is_letter);
+            let name = &before.as_bytes()[lead.len()..];
+            if name.len() < 3
+                || !name[..2].eq_ignore_ascii_case(b"on")
+                || !lead.ends_with(char::is_whitespace)
+            {
+                continue;
             }
+            let rest = html[from..].trim_start();
+            let quoted = rest
+                .chars()
+                .next()
+                .filter(|c| matches!(c, '"' | '\''))
+                .and_then(|quote| rest[1..].find(quote).map(|len| &rest[1..1 + len]));
+            let (value, len) = match quoted {
+                Some(value) => (value, value.len() + 2),
+                None => {
+                    let len = rest
+                        .find(|c: char| c.is_whitespace() || c == '>')
+                        .unwrap_or(rest.len());
+                    (&rest[..len], len)
+                }
+            };
+            if len == 0 {
+                continue;
+            }
+            from = html.len() - rest.len() + len;
+            matched_to = from;
+            return Some(value);
         }
-    }
-    false
+    })
 }
 
 /// True when every HTML-significant character (`<`, `>`, `"`, `'`) in the
@@ -1281,7 +1322,7 @@ fn url_encoded_payload_reflects_in_unsafe_url_context(html: &str, payload: &str)
     let bytes = html.as_bytes();
     let mut search_start = 0;
     let mut scanned = 0usize;
-    while let Some(pos) = html[search_start..].find(payload) {
+    while let Some(abs) = find_str(html, payload, search_start) {
         scanned += 1;
         if scanned > MAX_PAYLOAD_OCCURRENCES {
             // Couldn't rule out an unsafe-URL-context occurrence within the
@@ -1289,7 +1330,6 @@ fn url_encoded_payload_reflects_in_unsafe_url_context(html: &str, payload: &str)
             // returning `true` keeps the finding (fail toward reporting).
             return true;
         }
-        let abs = search_start + pos;
         // `None` keeps the finding here, and so does `Some(true)`: the caller
         // suppresses only on `false`.
         if occurrence_is_in_url_attr(bytes, abs) != Some(false) {
@@ -1298,16 +1338,6 @@ fn url_encoded_payload_reflects_in_unsafe_url_context(html: &str, payload: &str)
         search_start = next_char_boundary(html, abs + 1);
     }
     false
-}
-
-/// Count of HTML break-out characters (`<`, `>`, `"`, `'`) in `s`. Used to
-/// prove a decode actually *un-escaped* structure (so a `+`→space form-decode,
-/// which neutralizes no HTML-active character, is not mistaken for evidence
-/// that the server escaped its output).
-fn structural_char_count(s: &str) -> usize {
-    s.bytes()
-        .filter(|b| matches!(b, b'<' | b'>' | b'"' | b'\''))
-        .count()
 }
 
 /// How far forward a URL-valued attribute's value is inspected when deciding
@@ -1522,7 +1552,7 @@ pub(crate) fn raw_reflection_inert_in_text(html: &str, payload: &str) -> bool {
     // one of those is in the body the reflection is markup, not text — keep it.
     if variants
         .iter()
-        .any(|v| v.contains(['<', '>', '"', '\'']) && html.contains(v.as_str()))
+        .any(|v| v.contains(['<', '>', '"', '\'']) && find_str(html, v, 0).is_some())
     {
         return false;
     }
@@ -1535,13 +1565,12 @@ pub(crate) fn raw_reflection_inert_in_text(html: &str, payload: &str) -> bool {
         }
         let mut start = 0;
         let mut scanned = 0usize;
-        while let Some(pos) = html[start..].find(v.as_str()) {
+        while let Some(abs) = find_str(html, v, start) {
             scanned += 1;
             if scanned > MAX_PAYLOAD_OCCURRENCES {
                 // Couldn't vet them all — keep the finding.
                 return false;
             }
-            let abs = start + pos;
             if script_ranges.iter().any(|&(s, e)| abs >= s && abs < e) {
                 return false;
             }
@@ -1838,16 +1867,21 @@ fn attr_echo(
 ///   are judged by position ([`dangerous_scheme_reflection_is_inert`]) or are
 ///   live exactly in text;
 /// * at least [`MIN_ESCAPED_ECHO_PAYLOAD_LEN`] bytes.
-pub(crate) fn reflection_inert_at_every_occurrence(html: &str, payload: &str) -> bool {
+///
+/// Asked through [`Echo::is_inert_everywhere`], which keeps the answer.
+fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
     use crate::scanning::js_context_verify as js;
     use crate::utils::html::segments::{SegmentKind, segments};
 
-    if payload.len() < MIN_ESCAPED_ECHO_PAYLOAD_LEN {
+    let html = echo.body;
+    if echo.payload.len() < MIN_ESCAPED_ECHO_PAYLOAD_LEN {
         return false;
     }
-    let variants: Vec<String> = payload_variants(payload)
-        .into_iter()
+    let variants: Vec<String> = echo
+        .variants()
+        .iter()
         .filter(|v| !v.is_empty())
+        .cloned()
         .collect();
     // Judged on the decoded forms too: the encoder variants of an attack
     // payload (`&#x0027;&#x0020;onerror…`, `%27%20onerror…`) spell neither the
@@ -1881,12 +1915,11 @@ pub(crate) fn reflection_inert_at_every_occurrence(html: &str, payload: &str) ->
     let mut occurrences: Vec<(usize, usize, usize)> = Vec::new();
     for (index, v) in variants.iter().enumerate() {
         let mut from = 0;
-        while let Some(pos) = html[from..].find(v.as_str()) {
+        while let Some(at) = find_str(html, v, from) {
             if occurrences.len() >= MAX_PAYLOAD_OCCURRENCES {
                 // Couldn't vet them all — keep the finding.
                 return false;
             }
-            let at = from + pos;
             occurrences.push((at, at + v.len(), index));
             from = next_char_boundary(html, at + 1);
         }
@@ -2071,22 +2104,11 @@ fn escaped_occurrence_is_inert(bytes: &[u8], at: usize) -> bool {
     }
 }
 
-/// Scope knobs for [`escaped_echo_is_inert`], whose two callers trust it at
-/// different widths.
-#[derive(Clone, Copy)]
-struct EscapedEchoScope {
-    /// Accept payloads carrying a raw `<`/`>`. The narrow (`false`) scope is
-    /// the historical [`is_inert_encoded_reflection`] one: quote / attribute /
-    /// scheme break-outs only.
-    tags: bool,
-    /// Shortest payload the verdict is trusted on. A handful of bytes (`"`,
-    /// `'>`, `-->`) occurs incidentally in any decoded view of a real page, so
-    /// a whole-payload match on one proves nothing about the server.
-    min_payload_len: usize,
-}
-
-/// Payload-length floor for the tag-bearing scope. Every payload the DOM and
-/// reflection catalogs generate is comfortably longer than this.
+/// Shortest payload [`is_escaped_echo`] trusts [`escaped_echo_is_inert`] on. A
+/// handful of bytes (`"`, `'>`, `-->`) occurs incidentally in any decoded view
+/// of a real page, so a whole-payload match on one proves nothing about the
+/// server. Every payload the DOM and reflection catalogs generate is
+/// comfortably longer than this.
 const MIN_ESCAPED_ECHO_PAYLOAD_LEN: usize = 8;
 
 /// True when `payload` came back in `html` only after a **pure escaping**
@@ -2120,32 +2142,28 @@ const MIN_ESCAPED_ECHO_PAYLOAD_LEN: usize = 8;
 /// * **A live landing site** — see [`escaped_occurrence_is_inert`]: URL scheme
 ///   position, an already-executable URL, or an HTML-parsed `srcdoc` value.
 /// * **Unrelated output** — the payload has to be there.
-fn escaped_echo_is_inert(html: &str, payload: &str, scope: EscapedEchoScope) -> bool {
-    if payload.len() < scope.min_payload_len {
-        return false;
-    }
-
-    let variants = payload_variants(payload);
+///
+/// Its two callers, [`is_inert_encoded_reflection`] and [`is_escaped_echo`],
+/// trust it on different payloads. Asked through
+/// [`Echo::is_inert_when_escaped`], which keeps the answer for both.
+fn escaped_echo_is_inert(echo: &Echo) -> bool {
+    let (payload, variants) = (echo.payload, echo.variants());
 
     // (a) A byte-exact variant anywhere is a raw echo, not an escaped one.
     if variants
         .iter()
-        .any(|v| !v.is_empty() && html.contains(v.as_str()))
+        .zip(echo.raw_hits())
+        .any(|(v, hit)| !v.is_empty() && hit.is_some())
     {
         return false;
     }
 
-    // (b) Tag payloads only in the wide scope.
-    if !scope.tags && variants.iter().any(|v| v.contains(['<', '>'])) {
+    // (b) Event-handler context: entities decode before the JS engine runs.
+    if echo.in_event_handler() {
         return false;
     }
 
-    // (c) Event-handler context: entities decode before the JS engine runs.
-    if html_entity_reflection_in_unsafe_context(html, &variants) {
-        return false;
-    }
-
-    // (d) Decoded views. The set has to cover at least the lattice
+    // (c) Decoded views. The set has to cover at least the lattice
     //     `classify_reflection` matched on, or the gate cannot vet the very
     //     reflection that produced the finding.
     //
@@ -2166,79 +2184,57 @@ fn escaped_echo_is_inert(html: &str, payload: &str, scope: EscapedEchoScope) -> 
     //       that comparison has nothing to measure and would reject every view.
     //       Its live positions — raw presence in an attribute, an event
     //       handler, a URL scheme position — are checked separately in (a),
-    //       (c) and (f). The `+`→space form decode stays gated for it too: a
+    //       (b) and (e). The `+`→space form decode stays gated for it too: a
     //       whitespace substitution is never evidence of escaping.
     let payload_is_structural = payload.contains(['<', '>', '"', '\'']);
-    let html_structural = structural_char_count(html);
-    let mut decoded_forms: Vec<String> = Vec::new();
-    let push_unescaping = |forms: &mut Vec<String>, d: String| {
-        if !payload_is_structural || structural_char_count(&d) > html_structural {
-            forms.push(d);
-        }
-    };
-    let push_if_unescapes = |forms: &mut Vec<String>, d: String| {
-        if structural_char_count(&d) > html_structural {
-            forms.push(d);
-        }
-    };
-    if let Ok(d) = urlencoding::decode(html)
-        && d.as_ref() != html
-    {
-        push_unescaping(&mut decoded_forms, d.into_owned());
-    }
-    let html_dec = decode_html_entities(html);
-    if html_dec != html {
-        if let Ok(d) = urlencoding::decode(&html_dec)
-            && d.as_ref() != html_dec.as_str()
-        {
-            push_unescaping(&mut decoded_forms, d.into_owned());
-        }
-        push_unescaping(&mut decoded_forms, html_dec);
-    }
-    if let Some(f) = decode_form_urlencoded_like(html) {
-        push_if_unescapes(&mut decoded_forms, f);
-    }
+    let mut views: Vec<_> = [echo.url(), echo.html_url(), echo.html()]
+        .into_iter()
+        .flatten()
+        .filter(|view| !payload_is_structural || view.unescaped_structure)
+        .collect();
+    views.extend(echo.form().filter(|view| view.unescaped_structure));
 
-    // (e) Framework innerHTML sink: the binding decodes the entities and
+    // (d) Framework innerHTML sink: the binding decodes the entities and
     //     assigns the result to `innerHTML`, so an escaped tag payload landing
     //     inside one is live. In a decoded view it surfaces as real bytes
     //     inside the sink attribute value, where the mining parser helper
     //     (single source of truth for the sink set) finds it.
-    for decoded in &decoded_forms {
-        for v in &variants {
-            if v.is_empty() || !decoded.contains(v.as_str()) {
+    for view in &views {
+        for (v, hit) in variants.iter().zip(&view.hits) {
+            if v.is_empty() || hit.is_none() {
                 continue;
             }
-            if crate::parameter_analysis::mining::detect_framework_html_sink(decoded, v).is_some() {
+            if crate::parameter_analysis::mining::detect_framework_html_sink(&view.text, v)
+                .is_some()
+            {
                 return false;
             }
         }
     }
 
-    // (f) The whole payload must surface in such a view, and every occurrence
+    // (e) The whole payload must surface in such a view, and every occurrence
     //     must sit somewhere a browser can do nothing with it.
     let mut surfaced = false;
-    for decoded in &decoded_forms {
-        let bytes = decoded.as_bytes();
-        for v in &variants {
+    for view in &views {
+        let decoded = view.text.as_str();
+        for (v, &hit) in variants.iter().zip(&view.hits) {
             if v.is_empty() {
                 continue;
             }
-            let mut start = 0;
+            let mut next = hit;
             let mut scanned = 0usize;
-            while let Some(pos) = decoded[start..].find(v.as_str()) {
+            while let Some(abs) = next {
                 scanned += 1;
                 if scanned > MAX_PAYLOAD_OCCURRENCES {
                     // Couldn't fully vet the occurrences — fail toward "not a
                     // provably inert echo".
                     return false;
                 }
-                let abs = start + pos;
-                if !escaped_occurrence_is_inert(bytes, abs) {
+                if !escaped_occurrence_is_inert(decoded.as_bytes(), abs) {
                     return false;
                 }
                 surfaced = true;
-                start = next_char_boundary(decoded, abs + 1);
+                next = find_str(decoded, v, next_char_boundary(decoded, abs + 1));
             }
         }
     }
@@ -2255,15 +2251,8 @@ fn escaped_echo_is_inert(html: &str, payload: &str, scope: EscapedEchoScope) -> 
 /// attribute-value / scheme break-outs, with no length floor (these payloads
 /// are the short ones). Tag payloads go through [`is_escaped_echo`] instead,
 /// which applies the length floor.
-fn is_inert_encoded_reflection(html: &str, payload: &str) -> bool {
-    escaped_echo_is_inert(
-        html,
-        payload,
-        EscapedEchoScope {
-            tags: false,
-            min_payload_len: 0,
-        },
-    )
+fn is_inert_encoded_reflection(echo: &Echo) -> bool {
+    !echo.variants().iter().any(|v| v.contains(['<', '>'])) && echo.is_inert_when_escaped()
 }
 
 /// The wide scope of [`escaped_echo_is_inert`]: tag payloads included, with the
@@ -2286,21 +2275,19 @@ fn is_inert_encoded_reflection(html: &str, payload: &str) -> bool {
 /// that echoes the payload is a *block*, and a later payload variant may still
 /// get through (the same reasoning that scopes
 /// [`crate::scanning::BLOCKED_STREAK_LIMIT`] to 5xx).
-pub(crate) fn is_escaped_echo(html: &str, payload: &str) -> bool {
-    escaped_echo_is_inert(
-        html,
-        payload,
-        EscapedEchoScope {
-            tags: true,
-            min_payload_len: MIN_ESCAPED_ECHO_PAYLOAD_LEN,
-        },
-    )
+pub(crate) fn is_escaped_echo(echo: &Echo) -> bool {
+    echo.payload.len() >= MIN_ESCAPED_ECHO_PAYLOAD_LEN && echo.is_inert_when_escaped()
 }
 
 /// Determine if payload is reflected in any normalization variant.
 pub(crate) fn classify_reflection(resp_text: &str, payload: &str) -> Option<ReflectionKind> {
+    Echo::new(resp_text, payload).kind()
+}
+
+fn classify_echo(echo: &Echo) -> Option<ReflectionKind> {
+    let (resp_text, payload) = (echo.body, echo.payload);
     // Direct match first (fast path — avoids payload_variants allocation)
-    if resp_text.contains(payload) {
+    if echo.payload_at().is_some() {
         // False-positive guard: when the payload is itself HTML-entity
         // encoded (e.g. `&#x003c;br&#x003e;`, `&lt;script&gt;alert(1)&lt;/script&gt;`)
         // and the response reflects that exact encoded form, the reflection
@@ -2345,9 +2332,6 @@ pub(crate) fn classify_reflection(resp_text: &str, payload: &str) -> Option<Refl
         return Some(ReflectionKind::Raw);
     }
 
-    // Only build variant list when the fast path misses
-    let payload_variants = payload_variants(payload);
-
     // Non-raw payload variant present directly in the raw response — the
     // server applied URL or HTML-entity decoding before reflecting. Without
     // this fast path the entity-decoded check below would wrongly classify
@@ -2355,36 +2339,13 @@ pub(crate) fn classify_reflection(resp_text: &str, payload: &str) -> Option<Refl
     // as `HtmlEntityDecoded` and then suppress it as safe escape, hiding a
     // genuine reflection. `skip(1)` skips the original payload (already
     // handled by the raw-match fast path above).
-    if payload_variants
-        .iter()
-        .skip(1)
-        .any(|variant| resp_text.contains(variant))
-    {
+    if echo.raw_hits().iter().skip(1).any(Option::is_some) {
         return Some(ReflectionKind::UrlDecoded);
     }
 
-    // Only allocate the entity-decoded copy of the body when it actually
-    // contains an entity-introducing '&'; otherwise borrow `resp_text`
-    // directly so the common no-entity response in this per-payload slow path
-    // pays no full-body String copy. `html_dec == resp_text` in the borrowed
-    // case, so every `html_dec != resp_text` gate below short-circuits exactly
-    // as before.
-    let html_dec_owned;
-    let html_dec: &str = if resp_text.as_bytes().contains(&b'&') {
-        html_dec_owned = decode_html_entities(resp_text);
-        html_dec_owned.as_str()
-    } else {
-        resp_text
-    };
-    // Only treat as an entity-decoded reflection when the response actually
-    // changed under entity decoding. The previous predicate (variant present
-    // in `html_dec`) is true even when no entities were decoded — in which
-    // case `html_dec == resp_text` and the match is really a raw match.
-    if html_dec != resp_text
-        && payload_variants
-            .iter()
-            .any(|candidate| html_dec.contains(candidate))
-    {
+    // `html()` is `None` when entity decoding changes nothing: a match there
+    // would really be a raw match.
+    if echo.html().is_some_and(|view| view.holds_variant()) {
         // The payload only appears after HTML-entity decoding — the server
         // applied entity escaping to the reflection. In ordinary HTML body
         // / attribute-value context, the browser will keep the entities as
@@ -2401,7 +2362,7 @@ pub(crate) fn classify_reflection(resp_text: &str, payload: &str) -> Option<Refl
         // tokenizers leave `&quot;` as literal bytes), so an entity-escaped
         // reflection there is inert — see
         // `html_entity_reflection_in_unsafe_context`.
-        if html_entity_reflection_in_unsafe_context(resp_text, &payload_variants) {
+        if echo.in_event_handler() {
             return Some(ReflectionKind::HtmlEntityDecoded);
         }
         // Fall through: check URL-decoded variants — an entity-escape on
@@ -2409,39 +2370,22 @@ pub(crate) fn classify_reflection(resp_text: &str, payload: &str) -> Option<Refl
         // reached via URL decoding alone.
     }
 
+    // Each of these views exists only when it holds a variant.
     // Check URL decoded version of raw
-    if let Ok(url_dec) = urlencoding::decode(resp_text)
-        && url_dec != resp_text
-        && payload_variants
-            .iter()
-            .any(|candidate| url_dec.contains(candidate))
-    {
+    if echo.url().is_some() {
         return Some(ReflectionKind::UrlDecoded);
     }
 
     // Check URL decoded version of HTML decoded
-    if let Ok(url_dec_html) = urlencoding::decode(html_dec)
-        && url_dec_html != html_dec
-        && payload_variants
-            .iter()
-            .any(|candidate| url_dec_html.contains(candidate))
-    {
+    if echo.html_url().is_some() {
         return Some(ReflectionKind::HtmlThenUrlDecoded);
     }
 
-    if let Some(form_dec) = decode_form_urlencoded_like(resp_text)
-        && payload_variants
-            .iter()
-            .any(|candidate| form_dec.contains(candidate))
-    {
+    if echo.form().is_some() {
         return Some(ReflectionKind::UrlDecoded);
     }
 
-    if let Some(form_dec_html) = decode_form_urlencoded_like(html_dec)
-        && payload_variants
-            .iter()
-            .any(|candidate| form_dec_html.contains(candidate))
-    {
+    if echo.html_form().is_some() {
         return Some(ReflectionKind::HtmlThenUrlDecoded);
     }
 
@@ -2487,7 +2431,7 @@ pub(crate) fn payload_marker_present(resp_text: &str, payload: &str) -> bool {
     candidates
         .iter()
         .filter(|m| payload.contains(**m))
-        .any(|m| resp_text.contains(m) || ascii_ci_contains(resp_text, m))
+        .any(|m| ascii_ci_contains(resp_text, m))
 }
 
 /// True when the payload embeds a Dalfox marker (class/id, dynamic or
@@ -2527,49 +2471,19 @@ fn marker_case_fold_reflected(resp_text: &str, payload: &str) -> bool {
     // reflection / marker-evidence paths handle it and avoid
     // re-classifying as case-folded.
     for marker in carried[..carried_len].iter() {
-        if resp_text.contains(*marker) {
+        if find_str(resp_text, marker, 0).is_some() {
             return false;
         }
     }
 
-    // Case-insensitive substring search over response bytes without
-    // allocating a lowercased copy. Markers are short (~11 bytes), so
-    // O(n*m) is fine here while avoiding the per-call String alloc
-    // that the naive `to_ascii_lowercase().contains(...)` shape costs
-    // on every redundant fallback invocation.
     carried[..carried_len]
         .iter()
         .any(|m| ascii_ci_contains(resp_text, m))
 }
 
-/// True iff `needle` appears in `haystack` under ASCII case-fold,
-/// without allocating a lowercased copy of either string.
+/// True iff `needle` appears in `haystack` under ASCII case-fold.
 fn ascii_ci_contains(haystack: &str, needle: &str) -> bool {
-    let h = haystack.as_bytes();
-    let n = needle.as_bytes();
-    if n.is_empty() {
-        return true;
-    }
-    if n.len() > h.len() {
-        return false;
-    }
-    let first = n[0].to_ascii_lowercase();
-    let end = h.len() - n.len();
-    let mut i = 0;
-    'outer: while i <= end {
-        if h[i].to_ascii_lowercase() != first {
-            i += 1;
-            continue;
-        }
-        for j in 1..n.len() {
-            if !h[i + j].eq_ignore_ascii_case(&n[j]) {
-                i += 1;
-                continue 'outer;
-            }
-        }
-        return true;
-    }
-    false
+    find_ascii_case_insensitive(haystack.as_bytes(), 0, needle.as_bytes()).is_some()
 }
 
 /// Resolve SXSS check URLs with priority:
@@ -2949,6 +2863,11 @@ fn hpp_response_has_executable_reflection(payload: &str, content_type: &str, bod
 /// under `--sxss`).
 struct FetchedInjection {
     body: Option<ReflectionBody>,
+    /// [`reportable_kind`] of `body`, when it was worked out together with the
+    /// other verdicts of this struct (they share the decoded views).
+    kind: Option<Option<ReflectionKind>>,
+    /// See [`check_reflection_with_dom_outcome`].
+    inert_echo: bool,
     status: u16,
     xml_content_type: bool,
     inline_blocked: bool,
@@ -3218,6 +3137,8 @@ async fn fetch_injection_response(
     if args.skip_xss_scanning {
         return FetchedInjection {
             body: None,
+            kind: None,
+            inert_echo: false,
             status: 0,
             xml_content_type: false,
             inline_blocked: false,
@@ -3445,6 +3366,8 @@ async fn fetch_injection_response(
                         // explicitly instead (see `run_reflection_phase`).
                         return FetchedInjection {
                             body: Some(body.0),
+                            kind: None,
+                            inert_echo: false,
                             status: 0,
                             xml_content_type: body.1,
                             inline_blocked: body.2,
@@ -3481,6 +3404,8 @@ async fn fetch_injection_response(
         if let Some((xml_content_type, inline_blocked)) = inline_xml_content_type {
             return FetchedInjection {
                 body: inject_body.map(|(body, _, _)| body),
+                kind: None,
+                inert_echo: false,
                 status: 0,
                 xml_content_type,
                 inline_blocked,
@@ -3494,6 +3419,8 @@ async fn fetch_injection_response(
             });
         FetchedInjection {
             body,
+            kind: None,
+            inert_echo: false,
             status: 0,
             xml_content_type,
             inline_blocked,
@@ -3545,6 +3472,8 @@ async fn fetch_injection_response(
             if injection_response_suppressed(status_code, resp.headers(), param, args) {
                 return FetchedInjection {
                     body: None,
+                    kind: None,
+                    inert_echo: false,
                     status: status_code,
                     xml_content_type: false,
                     inline_blocked: false,
@@ -3578,6 +3507,8 @@ async fn fetch_injection_response(
                 // server never sent.
                 return FetchedInjection {
                     body: Some(ReflectionBody::redirect_location(status_code, location)),
+                    kind: None,
+                    inert_echo: false,
                     status: status_code,
                     xml_content_type: false,
                     inline_blocked: false,
@@ -3589,47 +3520,62 @@ async fn fetch_injection_response(
             match crate::utils::http::read_body_counted(resp).await {
                 Ok(body) => {
                     let inline_blocked = super::confidence::inline_blocked(&headers, payload);
-                    let dom = if dom_status_only {
-                        status_only_dom()
-                    } else {
-                        want_dom.then(|| {
-                            crate::scanning::check_dom_verification::verify_dom_response_text(
-                                status_code,
-                                &content_type,
-                                &body,
-                                payload,
-                            )
-                            .with_inline_blocked(inline_blocked)
-                        })
-                    };
-                    if !response_body_supports_xss(&content_type, &body) {
-                        return FetchedInjection {
-                            body: None,
-                            status: status_code,
-                            xml_content_type: false,
-                            inline_blocked: false,
-                            dom,
-                        };
-                    }
+                    let html_document =
+                        !followed_redirect && !is_js_content_type && !xml_content_type;
+                    let mut echo = Echo::new(&body, payload);
                     // Body-aware Path suppression for 4xx/5xx: keep the
                     // finding when the marker reflects somewhere other than
                     // URL-valued attributes (genuine error-page XSS, e.g. a
                     // 404 template that renders the URI inside
                     // `<td>...</td>`). Pure URL echo (canonical link,
                     // `<a href>` breadcrumbs) is still dropped as noise.
-                    if should_suppress_path_reflection_with_body(
-                        &param.location,
-                        status_code,
-                        &body,
-                        payload,
-                    ) {
-                        crate::dbg_log!(
-                            "suppressing url-echo-only path reflection (param={}, status={})",
-                            param.name,
-                            status_code
+                    let suppressed = !response_body_supports_xss(&content_type, &body) || {
+                        let url_echo_only = should_suppress_path_reflection_with_body(
+                            &param.location,
+                            status_code,
+                            &body,
+                            payload,
                         );
+                        if url_echo_only {
+                            crate::dbg_log!(
+                                "suppressing url-echo-only path reflection (param={}, status={})",
+                                param.name,
+                                status_code
+                            );
+                        }
+                        url_echo_only
+                    };
+                    // Before the DOM verdict, which frees the decoded views
+                    // once it has what it needs from them.
+                    let kind = if suppressed {
+                        None
+                    } else {
+                        reportable_kind(&echo, html_document)
+                    };
+                    let inert_echo = !suppressed
+                        && kind.is_none()
+                        && !followed_redirect
+                        && !args.deep_scan
+                        && !(400..500).contains(&status_code)
+                        && (is_escaped_echo(&echo)
+                            || (html_document && echo.is_inert_everywhere()));
+                    let dom = if dom_status_only {
+                        status_only_dom()
+                    } else {
+                        want_dom.then(|| {
+                            crate::scanning::check_dom_verification::verify_dom_response(
+                                status_code,
+                                &content_type,
+                                &mut echo,
+                            )
+                            .with_inline_blocked(inline_blocked)
+                        })
+                    };
+                    if suppressed {
                         return FetchedInjection {
                             body: None,
+                            kind: None,
+                            inert_echo: false,
                             status: status_code,
                             xml_content_type: false,
                             inline_blocked: false,
@@ -3641,6 +3587,8 @@ async fn fetch_injection_response(
                     body.renderable = !followed_redirect;
                     FetchedInjection {
                         body: Some(body),
+                        kind: Some(kind),
+                        inert_echo,
                         status: status_code,
                         xml_content_type,
                         inline_blocked,
@@ -3655,6 +3603,8 @@ async fn fetch_injection_response(
                     );
                     FetchedInjection {
                         body: None,
+                        kind: None,
+                        inert_echo: false,
                         status: status_code,
                         xml_content_type: false,
                         inline_blocked: false,
@@ -3666,6 +3616,8 @@ async fn fetch_injection_response(
             // Request transport error — no response, so no status.
             FetchedInjection {
                 body: None,
+                kind: None,
+                inert_echo: false,
                 status: 0,
                 xml_content_type: false,
                 inline_blocked: false,
@@ -3695,7 +3647,7 @@ pub async fn check_reflection_with_response(
     args: &crate::engine_options::EngineOptions,
     streak: &std::sync::atomic::AtomicU32,
 ) -> (Option<ReflectionKind>, Option<ReflectionBody>, u16, bool) {
-    let (kind, body, status, xml_content_type, _, _) =
+    let (kind, body, status, xml_content_type, _, _, _) =
         check_reflection_with_dom_outcome(client, target, param, payload, args, streak, false)
             .await;
     (kind, body, status, xml_content_type)
@@ -3705,6 +3657,13 @@ pub async fn check_reflection_with_response(
 /// DOM-verification verdict for the same response (see
 /// `FetchedInjection::dom`), so the scan worker's DOM phase can skip a request
 /// it would otherwise send byte-for-byte again (issue #1661).
+///
+/// The last value is whether the response hands the payload back inert:
+/// escaped ([`is_escaped_echo`]), or verbatim but harmless wherever it landed
+/// ([`reflection_inert_at_every_occurrence`]). It is what the reflection phase
+/// counts toward its inert-echo budget, so it is decided, and can be `true`,
+/// only for a rendered non-4xx body without a reported reflection, outside
+/// `--sxss` and `--deep-scan`.
 pub(crate) async fn check_reflection_with_dom_outcome(
     client: &Client,
     target: &Target,
@@ -3720,19 +3679,23 @@ pub(crate) async fn check_reflection_with_dom_outcome(
     bool,
     Option<crate::scanning::check_dom_verification::DomVerifyEvidenceOutcome>,
     bool,
+    bool,
 ) {
     let FetchedInjection {
         body,
+        kind,
+        inert_echo,
         status,
         xml_content_type,
         inline_blocked,
         dom,
     } = fetch_injection_response(client, target, param, payload, args, streak, want_dom).await;
     if let Some(body) = body {
-        let kind = classify_reflection(&body.text, payload);
-        let html_document = body.renderable && !body.js_content_type && !xml_content_type;
+        let kind = kind.unwrap_or_else(|| {
+            let html_document = body.renderable && !body.js_content_type && !xml_content_type;
+            reportable_kind(&Echo::new(&body.text, payload), html_document)
+        });
         let kind = match kind {
-            Some(_) if reflection_is_inert(&body.text, payload, html_document) => None,
             // Under `--sxss` a body only counts when this parameter's injection
             // increased the payload's occurrence over the pre-injection baseline
             // (see `SXSS_BASELINE`). The per-URL loop above already prefers a
@@ -3748,9 +3711,18 @@ pub(crate) async fn check_reflection_with_dom_outcome(
             xml_content_type,
             dom,
             inline_blocked,
+            inert_echo,
         )
     } else {
-        (None, None, status, xml_content_type, dom, inline_blocked)
+        (
+            None,
+            None,
+            status,
+            xml_content_type,
+            dom,
+            inline_blocked,
+            inert_echo,
+        )
     }
 }
 
@@ -3820,13 +3792,9 @@ pub async fn check_reflection_with_hpp_url(
             if !hpp_response_has_executable_reflection(payload, &content_type, &text) {
                 return (None, None);
             }
-            let kind = classify_reflection(&text, payload);
             let html_document = !crate::utils::is_javascript_content_type(&content_type)
                 && !crate::utils::is_xml_content_type(&content_type);
-            let kind = match kind {
-                Some(_) if reflection_is_inert(&text, payload, html_document) => None,
-                other => other,
-            };
+            let kind = reportable_kind(&Echo::new(&text, payload), html_document);
             (kind, Some(text))
         } else {
             (None, None)

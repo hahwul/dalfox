@@ -646,6 +646,7 @@ impl ScanWorkerCtx {
         bool,
         Option<crate::scanning::check_dom_verification::DomVerifyEvidenceOutcome>,
         bool,
+        bool,
     ) {
         let _permit = self.req_budget.acquire().await;
         check_reflection::check_reflection_with_dom_outcome(
@@ -1132,6 +1133,7 @@ impl ScanWorkerCtx {
                     xml_content_type,
                     dom_outcome,
                     inline_blocked,
+                    inert_echo,
                 ),
             ) in reflection_payloads[i..end].iter().zip(fetched)
             {
@@ -1176,16 +1178,7 @@ impl ScanWorkerCtx {
                     && !self.args.sxss
                     && reflected_kind.is_none()
                     && !(400..500).contains(&status)
-                    && reflection_body.as_ref().is_some_and(|b| {
-                        b.renderable
-                            && (check_reflection::is_escaped_echo(&b.text, reflection_payload)
-                                || (!b.js_content_type
-                                    && !xml_content_type
-                                    && check_reflection::reflection_inert_at_every_occurrence(
-                                        &b.text,
-                                        reflection_payload,
-                                    )))
-                    })
+                    && inert_echo
                 {
                     inert_echo_count += 1;
                 }
@@ -1269,7 +1262,7 @@ impl ScanWorkerCtx {
         // payload total or ticked on the progress bar — the same treatment the
         // shared CSP/tech payloads get (see `generate_param_jobs`), so the bar
         // still reaches 100% from the planned set and never overshoots.
-        let (_, reflection_body, status, _xml, _, _) =
+        let (_, reflection_body, status, _xml, ..) =
             self.fetch_reflection(param, probe, waf_streak, false).await;
         // A 4xx/5xx body is a WAF block / error interstitial, not the page the
         // framework compiles — `tech_info` was fingerprinted from the preflight
