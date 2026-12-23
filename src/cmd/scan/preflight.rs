@@ -441,7 +441,12 @@ pub(crate) async fn finish_waf_detection(
     if args.waf_bypass != "off" && !args.skip_waf_probe && !args.dry_run {
         let probe_result =
             crate::waf::fingerprint_with_probe(target, client, baseline_status).await;
+        // Passive evidence only: the probe got the ordinary landing page back.
+        let passive_baseline = probe_result.passive_baseline.filter(|&status| {
+            status < 400 && !waf_result.block_page && waf_result.title == probe_result.title
+        });
         crate::waf::merge_results(&mut waf_result, probe_result);
+        waf_result.passive_baseline = passive_baseline;
     }
 
     // Handle --force-waf override
@@ -452,6 +457,7 @@ pub(crate) async fn finish_waf_detection(
                 confidence: 1.0,
                 evidence: "forced via --force-waf".to_string(),
             }],
+            ..Default::default()
         };
     }
 

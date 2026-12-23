@@ -93,6 +93,16 @@ pub struct WafFingerprint {
 #[derive(Debug, Clone, Default)]
 pub struct WafDetectionResult {
     pub detected: Vec<WafFingerprint>,
+    /// The landing page's status when the WAF is known from passive evidence
+    /// only: the provocation probe got the ordinary page back. The scan then
+    /// holds bypass (mutations, extra encoders, pacing) until a response looks
+    /// blocked. `None` means blocked or not known, and bypass is on from the
+    /// first request.
+    pub passive_baseline: Option<u16>,
+    /// A body rule matched. Those rules are block- and challenge-page texts.
+    pub(crate) block_page: bool,
+    /// The page's `<title>`, to tell a 200 interstitial from the landing page.
+    pub(crate) title: Option<String>,
 }
 
 impl WafDetectionResult {
@@ -186,6 +196,30 @@ fn rules() -> &'static RulesData {
     })
 }
 
+/// Largest body [`is_block_page`] looks at; interstitials are small, and this
+/// runs on every response of a scan.
+const MAX_BLOCK_PAGE_BYTES: usize = 256 * 1024;
+
+/// Whether `body` carries the text of a known block or challenge page. Catches
+/// the WAFs that answer a blocked request with 200.
+pub(crate) fn is_block_page(body: &str) -> bool {
+    if body.len() > MAX_BLOCK_PAGE_BYTES {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    rules()
+        .bodies
+        .iter()
+        .any(|rule| lower.contains(rule.pattern.as_str()))
+}
+
+fn page_title(body: &str) -> Option<String> {
+    static TITLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<title[^>]*>(.*?)</title").expect("static regex")
+    });
+    TITLE.captures(body).map(|c| c[1].trim().to_string())
+}
+
 /// Fingerprint WAFs from response headers and body content.
 ///
 /// This runs during preflight with zero extra requests — it only analyzes the
@@ -229,9 +263,11 @@ pub(crate) fn fingerprint_from_response(
 
     // ── Body-based detection ────────────────────────────────────────
     if let Some(body_text) = body {
+        result.title = page_title(body_text);
         let body_lower = body_text.to_ascii_lowercase();
         for rule in &rules().bodies {
             if body_lower.contains(rule.pattern.as_str()) {
+                result.block_page = true;
                 merge_fingerprint(
                     &mut result,
                     WafFingerprint {
@@ -278,6 +314,9 @@ pub(crate) fn fingerprint_from_response(
 /// that gets that same blocking status tells us nothing about the payload —
 /// an auth wall answers 403 and a maintenance page 503 to everything — so the
 /// status-only `Unknown(HTTP …)` inference is skipped for it.
+///
+/// A probe answered like the landing page sets
+/// [`WafDetectionResult::passive_baseline`]. A probe that failed leaves it unset.
 pub async fn fingerprint_with_probe(
     target: &crate::target_parser::Target,
     client: &reqwest::Client,
@@ -340,6 +379,12 @@ pub async fn fingerprint_with_probe(
         });
     }
 
+    // The preflight asks for a byte range, so its 206 is the probe's 200.
+    let full = |status: u16| if status == 206 { 200 } else { status };
+    result.passive_baseline = baseline_status
+        .map(full)
+        .filter(|&base| base == full(status) && body_text.is_some() && !result.block_page);
+
     result
 }
 
@@ -360,7 +405,10 @@ fn merge_fingerprint(result: &mut WafDetectionResult, fp: WafFingerprint) {
 }
 
 /// Merge two detection results together, keeping highest confidence per WAF.
+/// `passive_baseline` is left to `finish_waf_detection`, which has all the evidence.
 pub(crate) fn merge_results(a: &mut WafDetectionResult, b: WafDetectionResult) {
+    a.block_page |= b.block_page;
+    a.title = a.title.take().or(b.title);
     for fp in b.detected {
         merge_fingerprint(a, fp);
     }

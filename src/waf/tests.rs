@@ -400,6 +400,7 @@ fn test_merge_results_takes_max_confidence() {
             confidence: 0.5,
             evidence: "header".to_string(),
         }],
+        ..Default::default()
     };
     let b = WafDetectionResult {
         detected: vec![WafFingerprint {
@@ -407,6 +408,7 @@ fn test_merge_results_takes_max_confidence() {
             confidence: 0.9,
             evidence: "probe".to_string(),
         }],
+        ..Default::default()
     };
     merge_results(&mut a, b);
     assert_eq!(a.detected.len(), 1);
@@ -425,6 +427,7 @@ fn test_merge_results_into_empty_a() {
             confidence: 0.7,
             evidence: "x-amzn-waf-action".to_string(),
         }],
+        ..Default::default()
     };
     merge_results(&mut a, b);
     assert_eq!(a.detected.len(), 1);
@@ -439,6 +442,7 @@ fn test_merge_results_empty_b_is_noop() {
             confidence: 0.7,
             evidence: "cf-ray".to_string(),
         }],
+        ..Default::default()
     };
     merge_results(&mut a, WafDetectionResult::default());
     assert_eq!(a.detected.len(), 1);
@@ -453,6 +457,7 @@ fn test_merge_results_keeps_distinct_wafs() {
             confidence: 0.6,
             evidence: "cf-ray".to_string(),
         }],
+        ..Default::default()
     };
     let b = WafDetectionResult {
         detected: vec![WafFingerprint {
@@ -460,6 +465,7 @@ fn test_merge_results_keeps_distinct_wafs() {
             confidence: 0.8,
             evidence: "ModSecurity body".to_string(),
         }],
+        ..Default::default()
     };
     merge_results(&mut a, b);
     assert_eq!(a.detected.len(), 2);
@@ -476,6 +482,7 @@ fn test_merge_results_sorts_by_confidence_desc() {
             confidence: 0.4,
             evidence: "weak".to_string(),
         }],
+        ..Default::default()
     };
     let b = WafDetectionResult {
         detected: vec![
@@ -490,6 +497,7 @@ fn test_merge_results_sorts_by_confidence_desc() {
                 evidence: "medium".to_string(),
             },
         ],
+        ..Default::default()
     };
     merge_results(&mut a, b);
     // primary() and the first slot must agree, and ordering is by
@@ -509,6 +517,7 @@ fn test_merge_results_keeps_existing_evidence_when_lower_conf_arrives() {
             confidence: 0.9,
             evidence: "probe".to_string(),
         }],
+        ..Default::default()
     };
     let b = WafDetectionResult {
         detected: vec![WafFingerprint {
@@ -516,6 +525,7 @@ fn test_merge_results_keeps_existing_evidence_when_lower_conf_arrives() {
             confidence: 0.5,
             evidence: "weak header".to_string(),
         }],
+        ..Default::default()
     };
     merge_results(&mut a, b);
     assert_eq!(a.detected.len(), 1);

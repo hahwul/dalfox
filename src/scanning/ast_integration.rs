@@ -962,21 +962,10 @@ fn sink_executes_without_inline_handler(sink: &str) -> bool {
 /// storage, `history.state`) need an attacker-controlled driver page first —
 /// the flow is real, but it is not reachable by sending a link, so dalfox
 /// cannot claim it without that setup.
+///
+/// The origin-fixed parts of the URL (`location.host`, `document.domain`) need
+/// no exception here: the analyzer never names one as a source.
 fn source_is_url_carried(source: &str) -> bool {
-    // Parts of the URL that are fixed by the origin the victim is already on.
-    // They are taint sources in exotic setups (wildcard DNS, `document.domain`
-    // relaxation), but handing someone a link cannot change them, so they do
-    // not meet the bar for a claim. Checked first: `location.host` would
-    // otherwise match the `location` prefix below.
-    const ORIGIN_FIXED: [&str; 4] = [
-        "location.origin",
-        "location.host",
-        "location.protocol",
-        "document.domain",
-    ];
-    if ORIGIN_FIXED.iter().any(|s| source.contains(s)) {
-        return false;
-    }
     const URL_CARRIED: [&str; 6] = [
         "location",
         "document.URL",

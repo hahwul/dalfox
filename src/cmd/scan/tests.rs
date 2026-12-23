@@ -4538,6 +4538,104 @@ async fn finish_waf_detection_sends_no_provocation_probe_on_a_dry_run() {
     server.abort();
 }
 
+/// Bypass is held back only when the provocation probe was answered like the
+/// landing page. Anything else is a block, or not known, and keeps it on.
+#[tokio::test]
+async fn finish_waf_detection_tells_a_passive_waf_from_a_blocking_one() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    const HOME: &str = "<title>Shop</title><p>hello</p>";
+    // (name, landing status and body, probe status and body, held back)
+    let cases: [(&str, u16, &str, u16, &str, bool); 8] = [
+        ("same page", 200, HOME, 200, HOME, true),
+        // The preflight asks for a byte range; the probe does not.
+        ("partial content", 206, HOME, 200, HOME, true),
+        ("blocked", 200, HOME, 403, HOME, false),
+        (
+            "known interstitial",
+            200,
+            "<p>hello</p>",
+            200,
+            "<p>Attention Required! | Cloudflare</p>",
+            false,
+        ),
+        (
+            "unknown interstitial",
+            200,
+            HOME,
+            200,
+            "<title>Security check</title>",
+            false,
+        ),
+        ("block redirect", 200, HOME, 302, "", false),
+        (
+            "landing page is a block page",
+            200,
+            "<p>Attention Required! | Cloudflare</p>",
+            200,
+            "",
+            false,
+        ),
+        ("auth wall", 403, HOME, 403, HOME, false),
+    ];
+    for (name, landing_status, landing, status, body, held_back) in cases {
+        let app =
+            Router::new().route(
+                "/",
+                get(move || async move {
+                    (StatusCode::from_u16(status).unwrap(), body).into_response()
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let mut target = parse_target(&format!("http://{addr}/")).expect("target");
+        target.follow_redirects = false;
+        let client = target.build_client_or_default();
+        let detect = |args: ScanArgs, port_open: bool| {
+            let mut headers = HeaderMap::new();
+            headers.insert("cf-ray", "8c1f0a2b3c4d5e6f-ICN".parse().unwrap());
+            let seed =
+                crate::waf::fingerprint_from_response(&headers, Some(landing), landing_status);
+            assert!(!seed.is_empty());
+            let mut target = target.clone();
+            if !port_open {
+                target.url.set_port(Some(1)).unwrap();
+            }
+            let client = client.clone();
+            async move {
+                super::finish_waf_detection(seed, Some(landing_status), &target, &client, &args)
+                    .await
+                    .passive_baseline
+            }
+        };
+        let passive = detect(ScanArgs::default(), true).await;
+        assert_eq!(passive.is_some(), held_back, "{name}: {passive:?}");
+        let forced = ScanArgs {
+            force_waf: Some("cloudflare".into()),
+            ..ScanArgs::default()
+        };
+        let skipped = ScanArgs {
+            skip_waf_probe: true,
+            ..ScanArgs::default()
+        };
+        assert_eq!(detect(forced, true).await, None, "{name}: --force-waf");
+        assert_eq!(
+            detect(skipped, true).await,
+            None,
+            "{name}: --skip-waf-probe"
+        );
+        assert_eq!(
+            detect(ScanArgs::default(), false).await,
+            None,
+            "{name}: probe failed"
+        );
+        server.abort();
+    }
+}
+
 /// With `--stream-findings`, only what the streaming printer already emitted is
 /// left out of the end-of-scan output. Findings produced outside
 /// `run_scanning` (initial AST pass, outdated libs, OOB callbacks) never reach

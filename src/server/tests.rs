@@ -6477,14 +6477,21 @@ async fn test_cancelled_but_draining_scan_survives_the_retention_cap() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
-    {
+    // Hold the worker's lease too: a cancelled scan drains in about 10 ms, and
+    // a busy machine can take longer than that over the admissions below.
+    let draining = {
         let jobs = state.jobs.lock().await;
+        let job = jobs.get(&scan_id).expect("job present");
         assert_eq!(
-            jobs.get(&scan_id).map(|j| j.status.clone()),
-            Some(JobStatus::Running),
+            job.status,
+            JobStatus::Running,
             "the scan must be running before we cancel it"
         );
-    }
+        job.worker_lease
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .expect("a running scan holds its lease")
+    };
 
     let resp = cancel_scan_handler(
         State(state.clone()),
@@ -6504,10 +6511,7 @@ async fn test_cancelled_but_draining_scan_survives_the_retention_cap() {
             job.is_terminal(),
             "cancel stamps the terminal state at once"
         );
-        assert!(
-            job.worker_alive(),
-            "the slow target guarantees the worker is still draining here"
-        );
+        assert!(job.worker_alive(), "the held lease keeps it draining");
     }
 
     // Three more admissions, each of which runs enforce_retention_cap against a
@@ -6529,6 +6533,8 @@ async fn test_cancelled_but_draining_scan_survives_the_retention_cap() {
             "a cancelled scan whose worker is still draining must not be evicted"
         );
     }
+
+    drop(draining);
 
     // And the worker still has somewhere to put what it collected.
     for _ in 0..400 {

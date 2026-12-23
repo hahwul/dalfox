@@ -146,10 +146,10 @@ Uploads: a captured multipart file part is two injection points, `<field>` (cont
 
 | Flag | Default | Notes |
 |------|---------|-------|
-| `--waf-bypass` | `auto` | `auto` (probe then bypass), `force` (same as `auto` today), `off` (detect only: no probe, mutations, or per-WAF pacing) |
+| `--waf-bypass` | `auto` | `auto` (probe; bypass once the WAF blocks something), `force` (same as `auto` today), `off` (detect only: no probe, mutations, or per-WAF pacing) |
 | `--force-waf` | — | Pin a specific engine (`cloudflare`, `akamai`, `modsecurity`, `aws`, ...) in any `--waf-bypass` mode |
-| `--skip-waf-probe` | false | Skip the active provocation request |
-| `--waf-evasion` | false | Cautious pacing whether or not a WAF is detected: one payload at a time per parameter, randomized inter-request jitter (unfingerprintable cadence), and an escalating cooldown on clusters of blocked responses. The per-WAF delay hint applies on detection even without this flag. Pairs with `--rate-limit` |
+| `--skip-waf-probe` | false | Skip the active provocation request. A detected WAF then gets bypass from the first request |
+| `--waf-evasion` | false | Cautious pacing whether or not a WAF is detected: one payload at a time per parameter, randomized inter-request jitter (unfingerprintable cadence), and an escalating cooldown on clusters of blocked responses. Turns WAF bypass on from the first request. The per-WAF delay hint applies whenever bypass is on, even without this flag. Pairs with `--rate-limit` |
 | `--waf-min-confidence` | 0.3 | Discard weak fingerprints (Google Frontend, generic "blocked" messages) |
 
 See `references/advanced.md` for recommended WAF combinations.

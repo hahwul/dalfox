@@ -1855,6 +1855,9 @@ impl<'a> DomXssVisitor<'a> {
         key: &str,
         literal_fields: Option<&HashMap<String, &Expression<'a>>>,
     ) -> Option<Option<String>> {
+        if self.reads_page_origin(object, key) {
+            return Some(None);
+        }
         if let Some(source) = self.object_property_source(object, key) {
             return Some(Some(source));
         }

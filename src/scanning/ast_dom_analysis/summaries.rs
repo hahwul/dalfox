@@ -994,7 +994,12 @@ impl<'a> DomXssVisitor<'a> {
                     && matches!(param.pattern, BindingPattern::BindingIdentifier(_))
             })
             && (!summary.tainted_param_returns.is_empty()
-                || summary.return_without_tainted_params.is_some())
+                || summary.return_without_tainted_params.is_some()
+                // `function base() { return location.origin + '/app' }`:
+                // clean, but what a caller appends does not start the URL.
+                || [".origin", ".protocol"]
+                    .iter()
+                    .any(|part| self.stmts_source(body_stmts).contains(part)))
         {
             summary.return_url_lead = Some(self.summary_return_url_lead(
                 formal_params,

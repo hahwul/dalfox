@@ -32,6 +32,7 @@ Only the tree-based analyses are bounded by this. The byte/text-level
 reflection checks never parse HTML and always see the full body.
 */
 
+pub(crate) use super::search::find_ascii_case_insensitive;
 use std::borrow::Cow;
 
 pub(crate) mod segments;
@@ -313,30 +314,6 @@ pub(crate) fn open_tag_end(html: &str, lt: usize) -> Option<usize> {
 /// element the tree builder ignores the flag, so `<div/>` opens a `<div>`.
 fn tag_is_self_closing(bytes: &[u8], gt_end: usize) -> bool {
     gt_end >= 2 && bytes[gt_end - 1] == b'>' && bytes[gt_end - 2] == b'/'
-}
-
-/// Offset of the first ASCII-case-insensitive occurrence of `needle` in
-/// `bytes[from..]`, as an absolute offset.
-///
-/// Allocation-free on purpose. The obvious spelling — lowercasing the rest of
-/// the document and calling `find` — allocates a copy of the *remaining* body
-/// at each call site, so a page with 10 000 `<script>` tags would allocate
-/// 10 000 progressively shorter copies: quadratic memory traffic inside the
-/// very guard that exists to stop a quadratic blowup.
-pub(crate) fn find_ascii_case_insensitive(
-    bytes: &[u8],
-    from: usize,
-    needle: &[u8],
-) -> Option<usize> {
-    if needle.is_empty() || from >= bytes.len() {
-        return None;
-    }
-    let first = needle[0];
-    let end = bytes.len().checked_sub(needle.len())?;
-    (from..=end).find(|&start| {
-        bytes[start].eq_ignore_ascii_case(&first)
-            && bytes[start..start + needle.len()].eq_ignore_ascii_case(needle)
-    })
 }
 
 /// The estimator's open-element stack, with an O(1) "is this name open?" test.

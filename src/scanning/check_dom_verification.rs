@@ -21,10 +21,12 @@
 
 use crate::parameter_analysis::Param;
 use crate::target_parser::Target;
+use crate::utils::search::find_str;
 use reqwest::Client;
 use std::sync::LazyLock;
 use tokio::time::{Duration, sleep};
 
+use super::check_reflection::{Echo, is_escaped_echo};
 use super::decode_html_entities;
 use super::selectors;
 
@@ -789,7 +791,10 @@ pub(crate) fn classify_dom_evidence(payload: &str, text: &str) -> Option<DomEvid
             return Some(DomEvidenceKind::HtmlStructural);
         }
     }
+    // Evidence is a payload occurrence inside a script. An escaped echo, the
+    // usual answer here, has none anywhere, so do not go looking for scripts.
     if needs_js
+        && find_str(text, payload, 0).is_some()
         && crate::scanning::js_context_verify::has_inline_script_context_evidence(payload, text)
     {
         return Some(DomEvidenceKind::JsContext);
@@ -1371,7 +1376,7 @@ async fn verify_normal_dom(
     match crate::utils::http::read_body_counted(resp).await {
         Ok(text) => {
             let blocked = super::confidence::inline_blocked(&headers, payload);
-            verify_dom_response_text(status_code, content_type, &text, payload)
+            verify_dom_response(status_code, content_type, &mut Echo::new(&text, payload))
                 .with_inline_blocked(blocked)
         }
         Err(_) => DomVerifyEvidenceOutcome::status_only(status_code),
@@ -1418,12 +1423,12 @@ impl DomVerifyEvidenceOutcome {
 /// non-ignored response body. Split out so the reflection phase can compute
 /// the DOM outcome of a wire request the DOM phase would otherwise send again
 /// (issue #1661); both paths must reach the same verdict for the same bytes.
-pub(crate) fn verify_dom_response_text(
+pub(crate) fn verify_dom_response(
     status_code: u16,
     content_type: &str,
-    text: &str,
-    payload: &str,
+    echo: &mut Echo,
 ) -> DomVerifyEvidenceOutcome {
+    let (text, payload) = (echo.body, echo.payload);
     // The signal the DOM-phase inert-echo early exit budgets against.
     //
     // Byte-exact reflection is one half. The other half is the *escaped
@@ -1450,11 +1455,11 @@ pub(crate) fn verify_dom_response_text(
     // 5xx: a WAF block page that echoes the payload is a *block*, and a
     // later payload variant may still bypass it, so it must not consume the
     // budget that keeps the bypass surface alive.
-    let live_reflection =
-        crate::scanning::check_reflection::classify_reflection(text, payload).is_some();
-    let reflected = live_reflection
-        || (!(400..500).contains(&status_code)
-            && crate::scanning::check_reflection::is_escaped_echo(text, payload));
+    let live_reflection = echo.kind().is_some();
+    let reflected =
+        live_reflection || (!(400..500).contains(&status_code) && is_escaped_echo(echo));
+    // Not needed below, and each is as large as the body the DOM is built from.
+    echo.drop_views();
     // Verification uses a *broader* reflection pre-gate: the byte-exact check
     // misses a payload the server *transforms* — a one-shot angle filter
     // collapsing a doubled-angle bypass (`<<svg class=dlx… onload=…>>`) to a

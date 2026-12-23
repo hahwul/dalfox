@@ -489,9 +489,25 @@ async fn probe_bucket(
         let same = |a: QueryFingerprint, b: QueryFingerprint| {
             if stable { a == b } else { a.status == b.status }
         };
+        // A WAF or rate limiter answered instead of the page: a refusal is no
+        // evidence of what a name does there. Counting it kept every name a
+        // rule matches (`script`, or `config` for its `on…=`) as a parameter,
+        // each then scanned with payloads that were all blocked too.
+        let status = response.fingerprint.status;
+        let blocked =
+            is_block_status(status) && baseline.is_none_or(|b| b.fingerprint.status != status);
         if baseline.is_some_and(|base| same(base.fingerprint, response.fingerprint)) {
             // The candidate response matches the clean page: nothing moved it.
             non_reflected_names = remaining.len();
+        } else if blocked && baseline.is_some() {
+            // No control can turn this into evidence. The other names in the
+            // bucket were not heard yet: split down to the blocked ones and
+            // drop only those.
+            if remaining.len() > 1 {
+                children.extend(split_bucket(remaining, MINING_BISECT_WAYS));
+            } else {
+                non_reflected_names = 1;
+            }
         } else {
             // The control carries the SAME width as the candidate request,
             // name lengths included, so a response that reacts to parameter
@@ -528,7 +544,7 @@ async fn probe_bucket(
                 c.status == response.fingerprint.status
                     && response.fingerprint.status != base.fingerprint.status
             });
-            if metric_positive && remaining.len() == 1 {
+            if metric_positive && remaining.len() == 1 && !blocked {
                 // A single name whose response differs from both the clean
                 // page and a same-width control. Send it once more: a real
                 // parameter produces the same response again.
@@ -571,6 +587,13 @@ fn fresh_canary() -> MiningCanary {
         crate::scanning::markers::close_marker()
     );
     MiningCanary { id, marker }
+}
+
+/// Statuses a WAF or rate limiter answers in place of the application. The
+/// scan phase counts 503 too; here [`send_query_request`] already turns every
+/// 5xx into a failed request, which is no evidence either.
+fn is_block_status(status: u16) -> bool {
+    matches!(status, 403 | 406 | 429)
 }
 
 /// Find known canary cores in one linear scan of a response rather than

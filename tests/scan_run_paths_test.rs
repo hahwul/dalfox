@@ -406,6 +406,71 @@ async fn test_run_scan_emits_waf_block_in_target_summary() {
     let _ = std::fs::remove_file(&output_path);
 }
 
+/// A WAF seen only in headers, which lets the probe and every payload through,
+/// is still reported, but costs no more requests than the same page without it.
+#[tokio::test]
+async fn a_waf_that_blocks_nothing_is_reported_and_costs_nothing() {
+    use axum::extract::Query;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _serial = RUN_SCAN_LOCK.lock().await;
+    let mut requests = Vec::new();
+    for waf in [false, true] {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = Router::new().route(
+            "/",
+            get(
+                move |Query(query): Query<std::collections::HashMap<String, String>>| {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    let mut headers = HeaderMap::new();
+                    headers.insert("content-type", HeaderValue::from_static("text/html"));
+                    if waf {
+                        headers.insert("server", HeaderValue::from_static("cloudflare"));
+                    }
+                    let mut q = query.get("q").cloned().unwrap_or_default();
+                    q.retain(|c| c.is_alphanumeric());
+                    async move { (headers, format!("<html><body><p>{q}</p></body></html>")) }
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let output = unique_temp_path("passive-waf.json");
+        let mut args = base_scan_args();
+        args.targets = vec![format!("http://{addr}/?q=1")];
+        args.output = Some(output.to_string_lossy().into_owned());
+        args.waf_bypass = "auto".to_string();
+        args.skip_waf_probe = false;
+        args.skip_mining = true;
+        args.max_payloads_per_param = 40;
+        run_scan(&args).await;
+        server.abort();
+        requests.push(hits.load(Ordering::Relaxed));
+
+        let report = std::fs::read_to_string(&output).expect("report");
+        std::fs::remove_file(&output).expect("remove report");
+        let report: serde_json::Value = serde_json::from_str(&report).expect("JSON report");
+        let entry = &report["meta"]["target_summary"][0]["waf"];
+        assert_eq!(entry.is_object(), waf, "{entry}");
+        if waf {
+            assert_eq!(entry["detected"][0]["type"], "Cloudflare");
+            // The strategy that would have been used, and proof that it was not.
+            let bypass = &entry["bypass"];
+            assert!(bypass["mutation_count"].as_u64() > Some(0), "{bypass}");
+            assert_eq!(bypass["mutations_applied"], serde_json::json!([]));
+            assert_eq!(bypass["requests_sent"], 0);
+            assert_eq!(bypass["requests_blocked"], 0);
+        }
+    }
+    assert!(requests[0] > 60, "payloads were sent: {requests:?}");
+    assert_eq!(requests[0], requests[1]);
+}
+
 /// `via: varnish` is a low-confidence (0.5) Fastly fingerprint —
 /// useful for testing the --waf-min-confidence cutoff because it sits
 /// right in the middle of the 0..1 range. Higher thresholds (e.g.

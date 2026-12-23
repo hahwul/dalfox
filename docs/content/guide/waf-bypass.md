@@ -5,14 +5,17 @@ weight = 4
 toc = true
 +++
 
-Most real targets sit behind a WAF. Dalfox fingerprints the WAF, then automatically chooses an evasion strategy: extra encoders and payload mutations tuned to that specific WAF's rules.
+Most real targets sit behind a WAF. Dalfox fingerprints the WAF and, once it blocks something, automatically applies an evasion strategy: extra encoders and payload mutations tuned to that specific WAF's rules.
 
 ## How it works
 
 1. Dalfox matches the preflight response's headers and body against its fingerprint rules (no extra request), then sends one provocation probe: the target's own request with `dalfox_waf_probe=<script>alert(1)</script>` appended to the query. `--dry-run` never sends this probe.
 2. If a known WAF signature shows up (headers like `cf-ray`, body markers like "Attention required!"), Dalfox notes the WAF and its confidence. A probe answered with 403/406/429/503 and no recognisable signature is recorded as an unknown WAF, unless the plain preflight request already got that same status (an auth wall or maintenance page) or the 429 carries `Retry-After` (plain rate limiting).
-3. The scanner adds the WAF's extra encoders to your encoder list and the WAF's mutation list to the payload generator.
-4. Mutations are capped at 4 variants per base payload to keep the request count in check. This extra work only happens when a WAF is detected.
+3. If the probe came back like the landing page, the WAF is present but has not blocked anything. Dalfox reports it and scans as it would without a WAF until a payload is blocked: 403/406/429/503, a dropped connection, a known block page, or another non-2xx status that a harmless value in the same parameter does not get.
+4. Once something is blocked, by the probe or during the scan, the scanner adds the WAF's extra encoders to your encoder list and the WAF's mutation list to the payload generator, and starts the per-WAF pacing. Payloads already sent get their variants too. Parameters that finished before the first block are not scanned again.
+5. Mutations are capped at 4 variants per base payload to keep the request count in check.
+
+Bypass is on from the first request when Dalfox cannot tell whether the WAF blocks (the probe was skipped or failed, or the landing page looks like a block page itself), and with `--force-waf`, `--waf-evasion`, `--deep-scan`, or `--sxss`.
 
 This is all on by default. You only touch flags if you want to disable or steer it.
 
@@ -85,11 +88,11 @@ No extra encoders, no mutations, no per-WAF pacing, and no provocation probe. On
 dalfox scan https://target.app --skip-waf-probe
 ```
 
-Still uses passive detection on the preflight response's headers and body, but sends no provocation request. Use when the target is flaky and you don't want to burn rate limit on a probe.
+Still uses passive detection on the preflight response's headers and body, but sends no provocation request. Use when the target is flaky and you don't want to burn rate limit on a probe. Without the probe's answer, a detected WAF gets bypass from the first request, which sends more payloads.
 
 ### Evasion throttle
 
-`--waf-evasion` turns on adaptive timing. It randomizes the inter-request interval (jitter) so the cadence can't be fingerprinted, and escalates a cooldown pause whenever it sees a cluster of blocked responses (403/406/429/503). The jitter applies whether or not a WAF was detected: with no `--delay` and no WAF pacing hint, each pause lands between 75 and 225 ms. The flag also sends each parameter's payloads one at a time instead of concurrently. The per-WAF pacing hint (for example 100 ms per request for Cloudflare, or 1.5 s when the WAF was inferred only from a 429/503 probe response) is applied automatically on detection, even without the flag.
+`--waf-evasion` turns on adaptive timing. It randomizes the inter-request interval (jitter) so the cadence can't be fingerprinted, and escalates a cooldown pause whenever it sees a cluster of blocked responses (403/406/429/503). The jitter applies whether or not a WAF was detected: with no `--delay` and no WAF pacing hint, each pause lands between 75 and 225 ms. The flag also sends each parameter's payloads one at a time instead of concurrently. The per-WAF pacing hint (for example 100 ms per request for Cloudflare, or 1.5 s when the WAF was inferred only from a 429/503 probe response) is applied automatically once bypass is on, even without the flag.
 
 ```bash
 dalfox scan https://target.app --waf-evasion
@@ -154,7 +157,7 @@ The WAF's extra encoders are added on top of your `--encoders` list:
 
 ```bash
 dalfox scan https://target.app -e url,base64
-# Cloudflare detected → extra encoders: unicode, 4url, zwsp
+# Cloudflare blocks something → extra encoders: unicode, 4url, zwsp
 # Effective: url, base64, then unicode, 4url, zwsp on top
 ```
 

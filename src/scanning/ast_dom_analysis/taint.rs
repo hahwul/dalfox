@@ -682,21 +682,7 @@ impl<'a> DomXssVisitor<'a> {
         tainted.then(|| source.unwrap_or_else(|| "unknown source".to_string()))
     }
     pub(super) fn static_member_is_tainted(&self, member: &StaticMemberExpression<'a>) -> bool {
-        // The page's own origin is not attacker input, even read off a copy.
-        if matches!(
-            member.property.name.as_str(),
-            "origin" | "protocol" | "host" | "hostname" | "port"
-        ) && self.expr_is_page_url_object(&member.object)
-        {
-            return false;
-        }
-        // …and neither are these on `Location` itself, in any spelling
-        // (`window.location.hostname` reads the same as `location.hostname`).
-        if matches!(
-            member.property.name.as_str(),
-            "protocol" | "hostname" | "port"
-        ) && self.expr_is_location_object(&member.object)
-        {
+        if self.reads_page_origin(&member.object, member.property.name.as_str()) {
             return false;
         }
         // `Location`'s methods are functions, not the URL: `setTimeout(location.reload, 1000)`.
@@ -791,6 +777,9 @@ impl<'a> DomXssVisitor<'a> {
             return true;
         }
         if let Some(property) = self.get_computed_property_string(member) {
+            if self.reads_page_origin(&member.object, &property) {
+                return false;
+            }
             if property == "length" && self.expression_returns_dom_collection(&member.object) {
                 return false;
             }
@@ -1321,7 +1310,7 @@ impl<'a> DomXssVisitor<'a> {
     }
 }
 
-/// Names of [`INERT_RESULT_METHODS`] (plus `test`/`has`/`search`/`get`) that
+/// Names of [`INERT_RESULT_METHODS`] (plus `test`/`has`/`search`/`get`/`concat`) that
 /// the script itself defines, so a call to one is not assumed built-in.
 /// Text-based, so it does not depend on walk order or on how the method was
 /// attached: `name:` / `.name = ` / class field `name = ` / `name(…) {` /
@@ -1331,7 +1320,7 @@ pub(super) fn page_defined_methods(src: &str) -> HashSet<&'static str> {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     INERT_RESULT_METHODS
         .iter()
-        .chain(&["test", "has", "search", "get"])
+        .chain(&["test", "has", "search", "get", "concat"])
         .copied()
         .filter(|name| {
             src.match_indices(name).any(|(i, _)| {

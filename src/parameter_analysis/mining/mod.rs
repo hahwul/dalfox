@@ -15,7 +15,8 @@
 //! per request, with an 8 KiB URL budget). A reflected canary identifies its
 //! own name in one response; response changes without a reflected canary are
 //! compared with a same-width control and split four ways to find metric-only
-//! parameters. This keeps large wordlists broad without one request per entry.
+//! parameters; a WAF or rate-limit refusal is never such evidence. This keeps
+//! large wordlists broad without one request per entry.
 //! The sentinel pre-probe's eligibility is still measured on the candidate list
 //! as loaded. EWMA collapse is evaluated after bucket processing; folding the
 //! mined params into the synthetic `any` additionally requires the sentinels to

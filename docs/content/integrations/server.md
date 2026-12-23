@@ -468,7 +468,7 @@ MCP scan tool's field of the same name.
 
 The five WAF fields mirror the CLI's WAF flags and are all optional. Omit them
 and the scanner defaults apply. `waf_bypass` selects the handling mode:
-`"auto"` (detect then bypass, the default) or `"off"` (detect and report
+`"auto"` (detect, then bypass once something is blocked; the default) or `"off"` (detect and report
 only); `"force"` is accepted and behaves like `"auto"`. `skip_waf_probe`
 (default `false`) skips the active provocation probe; passive detection on the
 preflight response still runs. `force_waf` pins a specific WAF profile (e.g.

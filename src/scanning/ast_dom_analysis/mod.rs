@@ -887,6 +887,10 @@ impl Drop for RecursionGuard {
 // (`self.location`) is enough for `self.location.hash` to taint —
 // recursion strips the leaf property and matches the alias one level
 // down. `window.location` was already covered for the same reason.
+//
+// `location.origin` / `.host` / `.protocol` and `document.domain` are left
+// out: they are fixed by the origin the page came from, so no link changes
+// them (see `DomXssVisitor::reads_page_origin`).
 const DOM_SOURCES: &[&str] = &[
     "location.search",
     "location.hash",
@@ -932,10 +936,7 @@ const DOM_SOURCES: &[&str] = &[
     "window.opener",
     "URLSearchParams",
     "import.meta.url",
-    "location.origin",
-    "location.host",
     "history.state",
-    "document.domain",
     "Response.text",
     "Response.json",
     "XMLHttpRequest.responseText",

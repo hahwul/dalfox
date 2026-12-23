@@ -2,20 +2,30 @@
 
 use super::*;
 
-/// Common HTTP headers to proactively test for reflection,
-/// even when they are not explicitly provided by the user.
-pub(super) const COMMON_PROBE_HEADERS: &[&str] = &[
-    "Referer",
-    "User-Agent",
-    "Accept",
-    "Accept-Language",
-    "Authorization",
-    "Cookie",
-    "X-Forwarded-For",
-    "X-Forwarded-Host",
-    "X-Custom-Header",
-    "X-Debug",
-    "Origin",
+/// Common HTTP headers to proactively test for reflection, even when they are
+/// not explicitly provided by the user. One request carries a whole group (see
+/// [`sweep_common_headers`]), so a header must not hide the echo of another
+/// one in its group:
+///
+/// - A server that acts on the second group refuses or redirects with a status
+///   of its own (401, a CORS 403, 400/404 for an unknown host), which the
+///   sweep notices. It is kept apart so that this does not cost the first
+///   group its shared request.
+/// - The last three can swap the page under the same status, unnoticed: a
+///   bot or "unsupported browser" page, JSON instead of HTML, the logged-out
+///   page (the probe replaces the session cookies). Each goes alone.
+pub(super) const COMMON_PROBE_HEADERS: &[&[&str]] = &[
+    &[
+        "Referer",
+        "Accept-Language",
+        "X-Forwarded-For",
+        "X-Custom-Header",
+        "X-Debug",
+    ],
+    &["Authorization", "X-Forwarded-Host", "Origin"],
+    &["User-Agent"],
+    &["Accept"],
+    &["Cookie"],
 ];
 
 /// Differential probe to detect "blanket header echo" sites — printenv /
@@ -26,7 +36,8 @@ pub(super) const COMMON_PROBE_HEADERS: &[&str] = &[
 /// signal. We send one request with a header whose name is
 /// guaranteed-unused (so no legitimate code path looks for it): if the
 /// marker still reflects, the site echoes everything header-shaped,
-/// and we should skip the default probe list.
+/// and we should skip the default probe list. Only sent once the sweep has
+/// found something to attribute.
 ///
 /// User-supplied headers (`target.headers`) are NOT suppressed — the
 /// user explicitly opted into testing those, and their findings remain
@@ -52,6 +63,95 @@ async fn detect_blanket_header_echo(target: &Target) -> bool {
     crate::parameter_analysis::fetch_text(request)
         .await
         .is_some_and(|text| crate::scanning::markers::probe_reflected(&text))
+}
+
+/// Send each group of [`COMMON_PROBE_HEADERS`] in one request, leaving out the
+/// `supplied` (lower-case) names, and return the headers that still need a
+/// request of their own: every member of a group whose marker came back, or
+/// whose response may not be the plain page's.
+///
+/// Accepted miss: a header echoed only when it arrives without the others of
+/// its group, on a page that answers the group with a 2xx or the plain page's
+/// own status (`X-Forwarded-Host` selecting a default site that answers 200,
+/// a page that prints `Origin` only for an anonymous request).
+async fn sweep_common_headers(
+    target: &Arc<Target>,
+    client: &reqwest::Client,
+    supplied: &std::collections::HashSet<String>,
+    semaphore: &Arc<Semaphore>,
+) -> Vec<&'static str> {
+    let test_value = crate::scanning::markers::bracketed_marker();
+    let mut probes = Vec::new();
+    for group in COMMON_PROBE_HEADERS {
+        let names: Vec<&'static str> = group
+            .iter()
+            .copied()
+            .filter(|name| !supplied.contains(&name.to_ascii_lowercase()))
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        let overrides: Vec<(String, String)> = names
+            .iter()
+            .map(|name| (name.to_string(), test_value.to_string()))
+            .collect();
+        let base = crate::utils::build_request(
+            client,
+            target,
+            target.parse_method(),
+            target.url.clone(),
+            target.data.clone(),
+        );
+        let request = crate::utils::apply_header_overrides(base, &overrides);
+        let semaphore = semaphore.clone();
+        let delay = target.delay;
+        let probe = tokio::spawn(crate::with_job_scopes(
+            crate::JobScopes::capture(),
+            async move {
+                let permit = semaphore.acquire().await.expect("acquire semaphore permit");
+                crate::record_outbound_request().await;
+                let mut answer = None;
+                if let Ok(resp) = crate::utils::http::send_counted(request).await {
+                    let status = resp.status();
+                    if let Ok(text) = crate::utils::http::read_body_counted(resp).await {
+                        answer = Some((status, crate::scanning::markers::probe_reflected(&text)));
+                    }
+                }
+                if delay > 0 {
+                    sleep(Duration::from_millis(delay)).await;
+                }
+                drop(permit);
+                answer
+            },
+        ));
+        probes.push((names, probe));
+    }
+
+    let mut suspects = Vec::new();
+    let mut unexplained = Vec::new();
+    for (names, probe) in probes {
+        match probe.await.ok().flatten() {
+            Some((_, true)) => suspects.extend(names),
+            // On its own a header has had its full probe, whatever came back.
+            _ if names.len() == 1 => {}
+            Some((status, false)) if status.is_success() => {}
+            Some((status, false)) => unexplained.push((names, status.as_u16())),
+            None => suspects.extend(names),
+        }
+    }
+    // Not a 2xx: either the page's own status (a 404 page, a login redirect)
+    // or one of the group's headers was refused and took the rest with it.
+    if !unexplained.is_empty() {
+        let plain = crate::parameter_analysis::fetch_base_response(target)
+            .await
+            .map(|base| base.status);
+        for (names, status) in unexplained {
+            if plain != Some(status) {
+                suspects.extend(names);
+            }
+        }
+    }
+    suspects
 }
 
 pub async fn check_header_discovery(
@@ -90,20 +190,20 @@ pub async fn check_header_discovery(
     // The blanket common-header sweep is the only part gated by
     // `--skip-reflection-header`. Explicitly-named headers above are not.
     if !args.skip_reflection_header {
+        let suspects =
+            sweep_common_headers(&arc_target, &client, &existing_names, &semaphore).await;
         // Differential check: skip the default probe list when the target
         // echoes any header name. User-supplied headers still get probed
         // because the operator explicitly asked for them.
-        let blanket_echo = detect_blanket_header_echo(target).await;
-        if blanket_echo {
-            crate::dbg_log!(
-                "blanket header echo detected (guard reflected); skipping {} common header probes",
-                COMMON_PROBE_HEADERS.len()
-            );
-        } else {
-            for &hdr in COMMON_PROBE_HEADERS {
-                if existing_names.insert(hdr.to_ascii_lowercase()) {
-                    headers_to_test.push((hdr.to_string(), String::new()));
-                }
+        if !suspects.is_empty() {
+            if detect_blanket_header_echo(target).await {
+                crate::dbg_log!(
+                    "blanket header echo detected (guard reflected); skipping {} common header probes",
+                    suspects.len()
+                );
+            } else {
+                headers_to_test
+                    .extend(suspects.into_iter().map(|h| (h.to_string(), String::new())));
             }
         }
     }

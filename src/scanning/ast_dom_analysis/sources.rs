@@ -184,6 +184,38 @@ impl<'a> DomXssVisitor<'a> {
             base
         })
     }
+    /// `object.property` is fixed by the origin the page was loaded from, so a
+    /// link cannot change it: `location.host` in any spelling, the same parts
+    /// of a `new URL(location)` copy, and `document.domain`.
+    ///
+    /// It is the object that decides, not the property: `event.data.host` and
+    /// `new URL(location.hash.slice(1)).host` are whatever the attacker put
+    /// there. So is a local that only shares the global's name, which shows by
+    /// its taint. (`location = tainted` taints that name too; reading on in
+    /// the body that navigated errs towards reporting.)
+    pub(super) fn reads_page_origin(&self, object: &Expression<'a>, property: &str) -> bool {
+        match property {
+            "origin" | "protocol" | "host" | "hostname" | "port" => {
+                if self.expr_is_page_url_object(object) {
+                    return true;
+                }
+                if !self.expr_is_location_object(object) {
+                    return false;
+                }
+            }
+            "domain" if self.global_alias_of(object) == Some("document") => {}
+            _ => return false,
+        }
+        let Expression::Identifier(id) = object else {
+            return true;
+        };
+        let name = id.name.as_str();
+        self.global_aliases.contains_key(name)
+            || !(self.tainted_vars.contains(name)
+                || self
+                    .field_taints
+                    .contains_key(&format!("{name}.{property}")))
+    }
     /// The whole URL of the page — the `Location` object or a full-URL string
     /// property of it — as opposed to a piece the attacker can cut out of it.
     pub(super) fn expr_is_whole_page_url(&self, expr: &Expression<'a>) -> bool {
