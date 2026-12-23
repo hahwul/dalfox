@@ -341,3 +341,68 @@ async fn costs_one_request_when_no_spelling_works() {
         assert_eq!(sent, requests, "{name}");
     }
 }
+
+/// `strip_tags($v, '<b><i>')` and the like, `allowed` being the tag names.
+fn allow_tags(v: &str, allowed: &str) -> String {
+    let tag = regex::Regex::new(&format!(r"&lt;(/?(?:{allowed})(?:\s[^&]*)?)&gt;")).unwrap();
+    let escaped = v.replace('<', "&lt;").replace('>', "&gt;");
+    tag.replace_all(&escaped, "<$1>").into_owned()
+}
+
+/// No request more than the question for other spellings costs anyway.
+#[tokio::test]
+async fn an_allowed_tag_is_found() {
+    let (param, _, with) = probe_at(|v| html(allow_tags(&v, "div|i")), Location::Query).await;
+    assert_eq!(param.allowed_tag, Some("i"));
+    let (param, _, without) = probe_at(|v| html(allow_tags(&v, "none")), Location::Query).await;
+    assert_eq!(param.allowed_tag, None);
+    assert_eq!(with, without);
+
+    // The attributes are gone.
+    let bare = |v: String| {
+        let v = allow_tags(&v, "b");
+        html(
+            regex::Regex::new(r"<b [^>]*>")
+                .unwrap()
+                .replace_all(&v, "<b>")
+                .into_owned(),
+        )
+    };
+    let (param, ..) = probe_at(bare, Location::Query).await;
+    assert_eq!(param.allowed_tag, None);
+}
+
+#[test]
+fn tags_are_asked_for_only_where_they_would_be_elements() {
+    let tags = |context| {
+        tag_list(&Param {
+            injection_context: Some(context),
+            ..Param::new("q", "", Location::Query)
+        })
+    };
+    assert!(tags(InjectionContext::Html(None)).starts_with("<b id="));
+    assert_eq!(tags(InjectionContext::Attribute(None)), "");
+    assert_eq!(tags(InjectionContext::Javascript(None)), "");
+    for body in [
+        "<p><IMG  id='sqtq7z' ></p>",
+        "&lt;b id=sqtq7z> <img id=\"sqtq7z\"/>",
+    ] {
+        assert_eq!(tag_back_in(body), Some("img"), "{body}");
+    }
+    assert_eq!(tag_back_in("<b title=x id=sqtq7z>"), None);
+}
+
+/// A filter that refuses tags still answers the question for other spellings.
+#[tokio::test]
+async fn refused_tags_do_not_hide_a_spelling() {
+    let page = |v: String| {
+        if v.contains("<b ") {
+            blocked()
+        } else {
+            html(nfkc(&no_angles(&v)))
+        }
+    };
+    let (param, ..) = probe_at(page, Location::Query).await;
+    assert_eq!(param.allowed_tag, None);
+    assert!(param.pre_encoding_pipeline.is_some());
+}

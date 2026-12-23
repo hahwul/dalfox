@@ -123,6 +123,14 @@ pub(crate) fn dedupe_reflection_params(params: &mut Vec<Param>, target_url: &url
         return;
     }
 
+    // What the page's own URL or body already shows to be reflected: a form that
+    // posts the same name back there is the same slot.
+    let own: std::collections::HashSet<(String, String)> = params
+        .iter()
+        .filter(|p| p.form_action_url.is_none())
+        .map(|p| (format!("{:?}", p.location), p.effective_wire_name().into()))
+        .collect();
+
     let key_of = |p: &Param| -> String {
         let pipe = p
             .pre_encoding_pipeline
@@ -136,18 +144,26 @@ pub(crate) fn dedupe_reflection_params(params: &mut Vec<Param>, target_url: &url
         // `?page=profile` route to different handlers). The page URL's query
         // does not: there it is sibling params, not routing.
         let endpoint = crate::scanning::url_inject::effective_query_base(target_url, p);
+        // The other fields of the form are told apart by name, as repeated forms
+        // are when the page is read: their values differ in a token at least.
+        let mut fields = form_field_names(p);
         let mut route: Vec<(String, String)> = if p.form_action_url.is_some() {
             endpoint
                 .query_pairs()
-                .filter(|(k, _)| *k != p.effective_wire_name())
+                .filter(|(k, _)| *k != p.effective_wire_name() && !fields.contains(&**k))
                 .map(|(k, v)| (k.into_owned(), v.into_owned()))
                 .collect()
         } else {
             Vec::new()
         };
+        if endpoint.path() == target_url.path()
+            && own.contains(&(format!("{:?}", p.location), p.effective_wire_name().into()))
+        {
+            fields.clear();
+        }
         route.sort();
         format!(
-            "{}|{:?}|{}|{}|{:?}|{}|{:?}",
+            "{}|{:?}|{}|{}|{:?}|{}|{:?}|{fields:?}",
             p.name,
             p.location,
             p.effective_wire_name(),
@@ -212,12 +228,11 @@ pub(crate) fn dedupe_reflection_params(params: &mut Vec<Param>, target_url: &url
             }
             if base.form_action_url.is_none() && other.form_action_url.is_some() {
                 base.form_action_url = other.form_action_url.clone();
+                base.form_fields = other.form_fields.clone();
+                base.form = other.form.clone();
             }
             if base.form_origin_url.is_none() && other.form_origin_url.is_some() {
                 base.form_origin_url = other.form_origin_url.clone();
-            }
-            if base.form.is_none() {
-                base.form.clone_from(&other.form);
             }
             // Union the special-char sets: a char marked valid by
             // either probe should stay valid; a char marked invalid by
@@ -232,6 +247,20 @@ pub(crate) fn dedupe_reflection_params(params: &mut Vec<Param>, target_url: &url
         merged.push(base);
     }
     *params = merged;
+}
+
+/// The names in [`Param::form_fields`].
+fn form_field_names(param: &Param) -> std::collections::BTreeSet<String> {
+    let Some(fields) = param.form_fields.as_deref() else {
+        return Default::default();
+    };
+    if param.location == Location::JsonBody {
+        let object: Option<serde_json::Map<_, _>> = serde_json::from_str(fields).ok();
+        return object.into_iter().flatten().map(|(name, _)| name).collect();
+    }
+    url::form_urlencoded::parse(fields.as_bytes())
+        .map(|(name, _)| name.into_owned())
+        .collect()
 }
 
 fn merge_char_sets(a: Option<Vec<char>>, b: Option<Vec<char>>) -> Option<Vec<char>> {
@@ -264,6 +293,7 @@ mod query;
 
 use cookie::*;
 use form::*;
+pub(crate) use form::{control_value, encode_pairs};
 use fragment::*;
 use header::*;
 use path::*;

@@ -224,8 +224,8 @@ impl TargetSession {
         cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed))
     }
 
-    pub(crate) fn data_form(&self) -> Option<&FormContext> {
-        self.data_form.get()?.as_deref()
+    pub(crate) fn data_form(&self) -> Option<&Arc<FormContext>> {
+        self.data_form.get()?.as_ref()
     }
 
     /// Look for the page that issues the token in the operator's body, once.

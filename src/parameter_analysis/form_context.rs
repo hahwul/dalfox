@@ -3,28 +3,23 @@
 //! Form discovery proves a field reflects by submitting the whole form. The scan
 //! that follows has to submit the whole form too: a server rejects a body whose
 //! required fields or anti-CSRF token are missing, and every payload then lands
-//! on an error page. [`FormContext`] keeps the other fields for that, and reads
-//! the token again when the server accepts it only once.
+//! on an error page. [`Param::form_fields`] has the other fields for that.
+//! [`FormContext`] reads the token again when the server accepts it only once.
+//!
+//! [`Param::form_fields`]: super::Param::form_fields
 
 use crate::target_parser::Target;
 use crate::target_parser::session::{self, CookieJar, is_refusal, send};
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::{Client, RequestBuilder, Response};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::{OnceCell, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use url::Url;
 
-/// Most bytes of names and values kept of a form. The page decides how large they
-/// are, and every payload sends all of them. Room for a sizeable `__VIEWSTATE`.
-const MAX_FORM_BYTES: usize = 256 * 1024;
-
-#[derive(Debug)]
-enum FormBody {
-    Fields(Vec<(String, String)>),
-    /// A captured multipart body in its wire framing.
-    Raw(String),
-}
+/// Longest token taken over from a page. The page decides how long it is, and every
+/// payload sends it. Room for a sizeable `__VIEWSTATE`.
+const MAX_TOKEN_BYTES: usize = 256 * 1024;
 
 #[derive(Debug)]
 pub struct FormContext {
@@ -32,9 +27,10 @@ pub struct FormContext {
     page: Url,
     /// Where the form posts to.
     action: Url,
-    body: Mutex<FormBody>,
-    /// Names of the fields holding a server-issued token.
-    tokens: Vec<String>,
+    /// All fields as they were found, to know the form again on its page.
+    fields: Arc<[(String, String)]>,
+    /// The fields holding a server-issued token, with the value to send now.
+    tokens: Mutex<Vec<(String, String)>>,
     /// The session the page was served in. `None` when nothing here depends on
     /// one: a server with session files (PHP's default) handles one request per
     /// session at a time, so cookies would make a parallel scan a serial one.
@@ -47,10 +43,13 @@ pub struct FormContext {
     /// Every submission is made through one parameter, so what the server did
     /// with the token of one tells about the next.
     learns: bool,
-    /// A submission was made with the token now in `body`.
+    /// A submission was made with the tokens as they are now.
     submitted: AtomicBool,
-    /// The token in `body` is good for further submissions.
+    /// The tokens are good for further submissions.
     reusable: AtomicBool,
+    /// A submission was seen to use up a token. One that is still there after the
+    /// next was then only not looked at: the payload failed some other check.
+    rotates: AtomicBool,
     /// [`MASKED_TOKENS`] holds here.
     masks: AtomicBool,
     /// This server refuses for other reasons than the token.
@@ -100,32 +99,6 @@ pub(crate) fn is_token_field(name: &str, value: &str) -> bool {
                 && value.bytes().any(|b| b.is_ascii_digit())
                 && value.bytes().any(|b| b.is_ascii_alphabetic())
                 && !value.contains("://")))
-}
-
-/// The value a browser submits for an untouched `input`, `textarea` or `select`.
-pub(crate) fn default_value(field: &scraper::ElementRef<'_>) -> String {
-    let own = |el: &scraper::ElementRef<'_>| el.value().attr("value").map(str::to_string);
-    let text = |el: &scraper::ElementRef<'_>| el.text().collect::<String>();
-    match field.value().name() {
-        "textarea" => {
-            let text = text(field);
-            // The parser keeps the one newline a browser drops.
-            text.strip_prefix('\n').unwrap_or(&text).to_string()
-        }
-        "select" => {
-            let options = || {
-                field
-                    .descendent_elements()
-                    .filter(|el| el.value().name() == "option")
-            };
-            options()
-                .find(|option| option.value().attr("selected").is_some())
-                .or_else(|| options().next())
-                .map(|option| own(&option).unwrap_or_else(|| text(&option).trim().to_string()))
-                .unwrap_or_default()
-        }
-        _ => own(field).unwrap_or_default(),
-    }
 }
 
 struct RenderedForm {
@@ -196,20 +169,27 @@ fn set_raw_part(raw: &mut String, name: &str, value: &str) {
 }
 
 impl FormContext {
-    fn new(target: &Target, page: Url, action: Url, body: FormBody, tokens: Vec<String>) -> Self {
+    fn new(
+        target: &Target,
+        page: Url,
+        action: Url,
+        fields: Arc<[(String, String)]>,
+        tokens: Vec<(String, String)>,
+    ) -> Self {
         Self {
             page,
             action,
-            body: Mutex::new(body),
+            fields,
+            tokens: Mutex::new(tokens),
             cookies: Some(CookieJar::default()),
             loaded: OnceCell::new(),
             visit: target.session.visit(target),
             learns: true,
             submitted: AtomicBool::new(false),
             reusable: AtomicBool::new(false),
+            rotates: AtomicBool::new(false),
             masks: AtomicBool::new(true),
             refuses_anyway: AtomicBool::new(false),
-            tokens,
         }
     }
 
@@ -219,21 +199,19 @@ impl FormContext {
     pub(crate) fn discovered(
         target: &Target,
         action: Url,
-        mut fields: Vec<(String, String)>,
+        fields: impl IntoIterator<Item = (String, String)>,
         tokens: Vec<String>,
         stateful: bool,
     ) -> Self {
-        let mut size = 0;
-        fields.retain(|(name, value)| {
-            let fits = size + name.len() + value.len() <= MAX_FORM_BYTES;
-            if fits {
-                size += name.len() + value.len();
-            }
-            fits
-        });
-        let body = FormBody::Fields(fields);
-        let mut form = Self::new(target, target.url.clone(), action, body, tokens);
-        if form.tokens.is_empty() && !stateful {
+        let fields: Arc<[_]> = fields.into_iter().collect();
+        let tokens: Vec<_> = fields
+            .iter()
+            .filter(|(name, _)| tokens.contains(name))
+            .cloned()
+            .collect();
+        let needs_session = stateful || !tokens.is_empty();
+        let mut form = Self::new(target, target.url.clone(), action, fields, tokens);
+        if !needs_session {
             form.cookies = None;
         }
         // Discovery goes through all fields. The one that fails validation
@@ -253,12 +231,13 @@ impl FormContext {
     /// The same form for a visitor of its own, so that what one parameter stores
     /// in the session does not show up in the answers to another.
     pub(crate) fn in_new_session(&self, target: &Target) -> Arc<Self> {
-        let body = match &*self.body_lock() {
-            FormBody::Fields(fields) => FormBody::Fields(fields.clone()),
-            FormBody::Raw(raw) => FormBody::Raw(raw.clone()),
-        };
-        let tokens = self.tokens.clone();
-        let mut form = Self::new(target, self.page.clone(), self.action.clone(), body, tokens);
+        let mut form = Self::new(
+            target,
+            self.page.clone(),
+            self.action.clone(),
+            self.fields.clone(),
+            self.tokens().clone(),
+        );
         form.masks = AtomicBool::new(self.masks.load(Relaxed));
         if self.cookies.is_none() {
             form.cookies = None;
@@ -276,23 +255,21 @@ impl FormContext {
         args: &crate::engine_options::EngineOptions,
     ) -> Option<Arc<Self>> {
         let data = target.data.as_deref()?;
-        let body = match crate::target_parser::raw_multipart_fields(data) {
-            Some(_) => FormBody::Raw(data.to_string()),
+        let fields = match crate::target_parser::raw_multipart_fields(data) {
+            Some(fields) => fields,
             // JSON, XML and the like parse as one pair named after everything.
             None if data.trim_start().starts_with(['{', '[', '<']) => return None,
-            None => FormBody::Fields(
-                url::form_urlencoded::parse(data.as_bytes())
-                    .into_owned()
-                    .collect(),
-            ),
+            None => url::form_urlencoded::parse(data.as_bytes())
+                .into_owned()
+                .collect(),
         };
-        let page = target.url.clone();
-        let mut form = Self::new(target, page, target.url.clone(), body, Vec::new());
-        form.tokens = form.fields().into_iter().map(|(name, _)| name).collect();
-        form.tokens.retain(|name| is_token_name(name));
-        if form.tokens.is_empty() {
+        let mut tokens = fields.clone();
+        tokens.retain(|(name, _)| is_token_name(name));
+        if tokens.is_empty() {
             return None;
         }
+        let (page, action) = (target.url.clone(), target.url.clone());
+        let mut form = Self::new(target, page, action, fields.into(), tokens);
         let referer = target
             .headers
             .iter()
@@ -311,49 +288,50 @@ impl FormContext {
             let forms = rendered_post_forms(&html, &form.page);
             if let Some(rendered) = form.find_in(&forms) {
                 // The rest only sounds like one (`token_type`).
-                form.tokens.retain(|name| rendered.hidden(name).is_some());
+                form.tokens()
+                    .retain(|(name, _)| rendered.hidden(name).is_some());
                 return Some(Arc::new(form));
             }
         }
         None
     }
 
-    fn body_lock(&self) -> std::sync::MutexGuard<'_, FormBody> {
-        self.body.lock().unwrap_or_else(|e| e.into_inner())
+    fn tokens(&self) -> MutexGuard<'_, Vec<(String, String)>> {
+        self.tokens.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn fields(&self) -> Vec<(String, String)> {
-        match &*self.body_lock() {
-            FormBody::Fields(fields) => fields.clone(),
-            FormBody::Raw(raw) => {
-                crate::target_parser::raw_multipart_fields(raw).unwrap_or_default()
+    /// `body`, urlencoded or a captured multipart one, with the tokens as they are
+    /// now and everything else byte for byte.
+    pub(crate) fn with_tokens(&self, body: &str) -> String {
+        let tokens = self.tokens();
+        if crate::target_parser::raw_multipart_parts(body).is_some() {
+            let mut raw = body.to_string();
+            for (name, value) in &*tokens {
+                set_raw_part(&mut raw, name, value);
             }
+            return raw;
         }
-    }
-
-    /// The form's own values as a request body: `name=value` pairs, or the
-    /// captured multipart text. The body builders in `scanning::url_inject` take
-    /// either and put the payload in.
-    pub(crate) fn body(&self) -> String {
-        match &*self.body_lock() {
-            FormBody::Raw(raw) => raw.clone(),
-            // `%20`, not `+`: the multipart builder does not read `+` as a space.
-            FormBody::Fields(fields) => fields
-                .iter()
-                .map(|(name, value)| {
-                    format!(
-                        "{}={}",
-                        urlencoding::encode(name),
-                        urlencoding::encode(value)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("&"),
-        }
+        let pair = |pair: &str| {
+            let raw_name = pair.split('=').next().unwrap_or(pair);
+            let name = url::form_urlencoded::parse(raw_name.as_bytes()).next();
+            let token = name.and_then(|(name, _)| tokens.iter().find(|(token, _)| *token == name));
+            match token {
+                Some((_, value)) => format!("{raw_name}={}", urlencoding::encode(value)),
+                None => pair.to_string(),
+            }
+        };
+        body.split('&').map(pair).collect::<Vec<_>>().join("&")
     }
 
     pub(crate) fn is_token(&self, name: &str) -> bool {
-        self.tokens.iter().any(|token| token == name)
+        self.tokens().iter().any(|(token, _)| token == name)
+    }
+
+    /// Note how the server took a harmless submission.
+    pub(crate) fn record_answer(&self, target: &Target, status: u16, text: &str) {
+        let names = self.fields.iter().map(|(name, _)| name.as_str());
+        let session = &target.session;
+        session.record_submission(&self.action, names, status, text);
     }
 
     /// The headers a browser adds to a submission. Over HTTPS, Django and
@@ -369,7 +347,7 @@ impl FormContext {
 
     /// Submit the form with a payload in `param`, the way its page would: in the
     /// page's session and with a token the server still takes. `build` runs once
-    /// that token is in [`Self::body`]. `retry` is as for [`send`], and as there
+    /// that token is what [`Self::with_tokens`] fills in. `retry` is as for [`send`], and as there
     /// the caller counts the request.
     pub(crate) async fn submit(
         &self,
@@ -428,7 +406,7 @@ impl FormContext {
             reuses_token,
             _guard: Some(Guard::Shared(self.visit.clone().read_owned().await)),
         };
-        if self.tokens.is_empty() {
+        if self.tokens().is_empty() {
             let turn = shared(false).await;
             if self.cookies.is_some() {
                 // A failed load leaves the cell empty for the next one to retry.
@@ -472,8 +450,13 @@ impl FormContext {
             return;
         };
         let changed = self.adopt(&html);
-        if self.submitted.swap(true, Relaxed) && self.learns && changed == Some(false) {
-            self.reusable.store(true, Relaxed);
+        if !self.submitted.swap(true, Relaxed) || !self.learns {
+            return;
+        }
+        match changed {
+            Some(true) => self.rotates.store(true, Relaxed),
+            Some(false) if !self.rotates.load(Relaxed) => self.reusable.store(true, Relaxed),
+            _ => {}
         }
     }
 
@@ -497,11 +480,12 @@ impl FormContext {
     /// by a hidden field (`action` in WordPress, `form_id` in Drupal), each with
     /// a token of its own.
     fn find_in<'f>(&self, forms: &'f [RenderedForm]) -> Option<&'f RenderedForm> {
-        let own = self.fields();
+        let tokens: Vec<String> = self.tokens().iter().map(|(name, _)| name.clone()).collect();
         let likeness = |form: &RenderedForm| {
             let same = |(name, value): &&(String, Option<String>)| {
-                own.iter().any(|(n, v)| {
-                    n == name && (self.is_token(n) || value.as_ref().is_none_or(|value| value == v))
+                self.fields.iter().any(|(n, v)| {
+                    n == name
+                        && (tokens.contains(n) || value.as_ref().is_none_or(|value| value == v))
                 })
             };
             let same_action = form.action.as_ref() == Some(&self.action);
@@ -511,7 +495,7 @@ impl FormContext {
         forms
             .iter()
             .rev()
-            .filter(|form| self.tokens.iter().any(|name| form.hidden(name).is_some()))
+            .filter(|form| tokens.iter().any(|name| form.hidden(name).is_some()))
             .max_by_key(|form| likeness(form))
     }
 
@@ -520,24 +504,15 @@ impl FormContext {
     fn adopt(&self, html: &str) -> Option<bool> {
         let forms = rendered_post_forms(html, &self.page);
         let form = self.find_in(&forms)?;
-        let old = self.fields();
         let masks = self.masks.load(Relaxed);
         let mut changed = false;
-        let mut body = self.body_lock();
-        for name in &self.tokens {
-            let Some(value) = form.hidden(name) else {
+        for (name, value) in &mut *self.tokens() {
+            let new = form.hidden(name).filter(|new| new.len() <= MAX_TOKEN_BYTES);
+            let Some(new) = new.filter(|new| new != value) else {
                 continue;
             };
-            changed |= !(masks && MASKED_TOKENS.contains(&name.as_str()))
-                && old.iter().any(|(n, v)| n == name && v != value);
-            match &mut *body {
-                FormBody::Raw(raw) => set_raw_part(raw, name, value),
-                FormBody::Fields(fields) => {
-                    for field in fields.iter_mut().filter(|(n, _)| n == name) {
-                        field.1 = value.to_string();
-                    }
-                }
-            }
+            changed |= !(masks && MASKED_TOKENS.contains(&name.as_str()));
+            new.clone_into(value);
         }
         Some(changed)
     }

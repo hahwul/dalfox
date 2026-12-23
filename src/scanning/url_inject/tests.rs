@@ -1402,3 +1402,24 @@ async fn multipart_form_sends_the_field_names_the_poc_shows() {
         assert!(!wire.contains("\r\nX:"), "{name:?}: {wire}");
     }
 }
+
+#[test]
+fn form_fields_replace_action_keys_and_append_the_rest() {
+    let base = |action: &str, fields: &str| {
+        let action = url::Url::parse(action).unwrap();
+        with_form_fields(action, fields)
+            .query()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        base("http://h/s?a=1&mode=search&a=2&c=3", "a=x&b=y&a=z&b=w&c=v"),
+        "a=z&mode=search&a=z&c=v&b=y&b=w"
+    );
+    // The page chooses the length of both lists.
+    let start = std::time::Instant::now();
+    let action = format!("http://h/s?{}", vec!["a"; 20_000].join("&"));
+    let query = base(&action, &vec!["a="; 20_000].join("&"));
+    assert_eq!(query.split('&').count(), 20_000);
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+}

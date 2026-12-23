@@ -198,6 +198,21 @@ impl<'a> Echo<'a> {
                 && super::html_entity_reflection_in_unsafe_context(self.body, self.variants())
         })
     }
+
+    /// The payload is a tag that came back escaped in an attribute whose value a
+    /// framework writes to `innerHTML` (`v-html`): the browser undoes the
+    /// escaping before the framework reads the value.
+    pub(super) fn in_framework_sink(&self) -> bool {
+        self.payload.contains('<')
+            && self.html().is_some_and(|view| {
+                let sink = crate::parameter_analysis::mining::detect_framework_html_sink;
+                view.holds_variant()
+                    && self
+                        .variants()
+                        .iter()
+                        .any(|v| v.contains('<') && sink(&view.text, v).is_some())
+            })
+    }
 }
 
 #[cfg(test)]

@@ -370,10 +370,11 @@ impl Target {
     /// The body to send with a request that does not inject into it: `data`,
     /// with the anti-CSRF token in it as the target last issued it.
     pub(crate) fn request_body(&self) -> Option<String> {
-        match self.session.data_form() {
-            Some(form) => Some(form.body()),
-            None => self.data.clone(),
-        }
+        let data = self.data.as_deref()?;
+        Some(match self.session.data_form() {
+            Some(form) => form.with_tokens(data),
+            None => data.to_string(),
+        })
     }
 
     /// Parse the method string into a `reqwest::Method`, defaulting to GET on failure.

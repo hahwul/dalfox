@@ -180,10 +180,17 @@ fn plain_verdicts(body: &str, payload: &str) -> (Option<ReflectionKind>, bool) {
     let in_handler = plain_handler_values(body)
         .into_iter()
         .any(|v| holds(v) || holds(&plain_entity_decode(v)));
+    let sink = crate::parameter_analysis::mining::detect_framework_html_sink;
+    let tag_in_sink = payload.contains('<')
+        && html.as_deref().is_some_and(|html| {
+            variants
+                .iter()
+                .any(|v| v.contains('<') && sink(html, v).is_some())
+        });
 
     let kind = if holds(body) {
         Some(ReflectionKind::UrlDecoded)
-    } else if held(&html) && in_handler {
+    } else if held(&html) && (in_handler || tag_in_sink) {
         Some(ReflectionKind::HtmlEntityDecoded)
     } else if held(&url) {
         Some(ReflectionKind::UrlDecoded)
@@ -210,7 +217,7 @@ fn plain_verdicts(body: &str, payload: &str) -> (Option<ReflectionKind>, bool) {
         .iter()
         .flat_map(|w| variants.iter().map(move |v| (w, v)))
     {
-        live |= crate::parameter_analysis::mining::detect_framework_html_sink(view, v).is_some();
+        live |= sink(view, v).is_some();
         for at in (0..view.len()).filter(|&at| view.as_bytes()[at..].starts_with(v.as_bytes())) {
             surfaced = true;
             live |= !escaped_occurrence_is_inert(view.as_bytes(), at);

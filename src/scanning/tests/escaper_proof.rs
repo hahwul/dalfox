@@ -133,11 +133,21 @@ async fn an_escaped_echo_in_a_decoding_sink_is_still_found() {
         r#"<iframe srcdoc="@"></iframe>"#,
         r#"<h1>@</h1><a href="@">next</a>"#,
         r#"<h1>@</h1><div v-html="@"></div>"#,
+        r#"<div v-html="'@'"></div>"#,
+        r#"<div x-html="'@'"></div>"#,
+        r#"<div ng-bind-html="'@'"></div>"#,
+        r#"<p>x</p><div data-bind="html: '@'"></div>"#,
         r#"<h1>@</h1><button onclick="go('@')">go</button>"#,
     ] {
         let (found, sent) = scan(page, DEFAULT_WORKERS, escape).await;
         assert!(!found.is_empty(), "{page}: {} sent", sent.len());
+        if page.contains("html") {
+            // What is reported has to be what runs there.
+            assert!(found[0].payload.starts_with("<img "), "{page}: {found:?}");
+        }
     }
+    let text = r#"<h1>@</h1><div data-bind="text: 'html: @'"></div>"#;
+    assert!(scan(text, DEFAULT_WORKERS, escape).await.0.is_empty());
 }
 
 #[tokio::test]

@@ -9,14 +9,14 @@ fn form(fields: &[(&str, &str)], tokens: &[&str]) -> FormContext {
     FormContext::discovered(
         &target,
         url("http://app.test/save"),
-        fields
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect(),
+        fields.iter().map(|(k, v)| (k.to_string(), v.to_string())),
         tokens.iter().map(|t| t.to_string()).collect(),
         false,
     )
 }
+
+/// The body the scan would send for `body`, as discovery wrote it.
+const BODY: &str = "t_token=old&name=a%20b%26c";
 
 #[test]
 fn token_fields_are_told_from_ordinary_hidden_ones() {
@@ -50,18 +50,18 @@ fn the_token_is_taken_from_the_form_with_the_same_action() {
           <input name=name value=changed></form>"#;
     assert_eq!(form.adopt(html), Some(true));
     // Only the token is taken over; the rest stays as discovered.
-    assert_eq!(form.body(), "t_token=n%26w&name=a%20b%26c");
+    assert_eq!(form.with_tokens(BODY), "t_token=n%26w&name=a%20b%26c");
 
     // The action moved: any form with the token will do.
     let moved =
         r#"<form method=post action="/save/2"><input type=hidden name=t_token value=x></form>"#;
     assert_eq!(form.adopt(moved), Some(true));
     assert_eq!(form.adopt(moved), Some(false), "the same token again");
-    assert_eq!(form.body(), "t_token=x&name=a%20b%26c");
+    assert_eq!(form.with_tokens(BODY), "t_token=x&name=a%20b%26c");
     // No such form (a login page): keep what there is.
     let login = "<form method=post><input type=hidden name=other value=1></form>";
     assert_eq!(form.adopt(login), None);
-    assert_eq!(form.body(), "t_token=x&name=a%20b%26c");
+    assert_eq!(form.with_tokens(BODY), "t_token=x&name=a%20b%26c");
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn the_token_is_taken_from_the_right_one_of_several_forms() {
         );
         assert_eq!(form.adopt(html), Some(true));
         assert_eq!(
-            form.body(),
+            form.with_tokens(&format!("action={action}&_nonce=old&{field}=")),
             format!("action={action}&_nonce={nonce}&{field}=")
         );
     }
@@ -125,7 +125,10 @@ fn a_masked_token_does_not_count_as_a_new_one() {
         )
     };
     assert_eq!(form.adopt(&page("b")), Some(false));
-    assert_eq!(form.body(), "csrfmiddlewaretoken=b&name=");
+    assert_eq!(
+        form.with_tokens("csrfmiddlewaretoken=a&name="),
+        "csrfmiddlewaretoken=b&name="
+    );
     form.masks.store(false, Relaxed);
     assert_eq!(form.adopt(&page("c")), Some(true));
 }
@@ -168,27 +171,22 @@ async fn a_cancelled_scan_does_not_queue_for_the_token() {
     assert!(second._guard.is_none() && third._guard.is_none());
 }
 
+/// The rest of an operator's body goes out as it was written.
 #[test]
-fn untouched_fields_submit_what_a_browser_would() {
-    let page = scraper::Html::parse_document(
-        "<form><input value=v><input><textarea>\nline &amp; more</textarea>\
-         <select><option value=1>one<option value=2 selected>two</select>\
-         <select><optgroup label=g><option> first <option value=x>second</optgroup></select>\
-         <select></select></form>",
+fn only_the_token_of_a_body_is_written_anew() {
+    let form = form(&[("a[t_token]", "n&w")], &["a[t_token]"]);
+    let body = "x=1+2&a%5Bt_token%5D=old&flag&y=%7e&a[t_token]";
+    assert_eq!(
+        form.with_tokens(body),
+        "x=1+2&a%5Bt_token%5D=n%26w&flag&y=%7e&a[t_token]=n%26w"
     );
-    let values: Vec<String> = page
-        .select(crate::scanning::selectors::input_textarea_select())
-        .map(|field| default_value(&field))
-        .collect();
-    assert_eq!(values, ["v", "", "line & more", "2", "first", ""]);
 }
 
 #[test]
 fn a_page_cannot_make_every_payload_carry_megabytes() {
-    let huge = "x".repeat(MAX_FORM_BYTES + 1);
-    let mut fields = vec![("a", "1"), ("huge", huge.as_str())];
-    fields.resize(MAX_FORM_BYTES, ("name", "value"));
-    let body = form(&fields, &[]).body();
-    assert!(body.starts_with("a=1&name=value"));
-    assert!(body.len() < MAX_FORM_BYTES * 2, "{}", body.len());
+    let form = form(&[("t_token", "old")], &["t_token"]);
+    let huge = "x".repeat(MAX_TOKEN_BYTES + 1);
+    let page = format!("<form method=post><input type=hidden name=t_token value={huge}></form>");
+    assert_eq!(form.adopt(&page), Some(false));
+    assert_eq!(form.with_tokens("t_token=old"), "t_token=old");
 }

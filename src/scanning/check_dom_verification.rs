@@ -21,30 +21,15 @@
 
 use crate::parameter_analysis::Param;
 use crate::target_parser::Target;
+use crate::utils::html::own_text;
 use crate::utils::search::find_str;
 use reqwest::Client;
-use std::sync::LazyLock;
 use tokio::time::{Duration, sleep};
 
 use super::check_reflection::{Echo, is_escaped_echo};
 use super::decode_html_entities;
+use super::live_code::{Element, PayloadCode, is_executable_url, is_handler_name, url_runs};
 use super::selectors;
-
-static CLASS_MARKER_SELECTOR: LazyLock<scraper::Selector> = LazyLock::new(|| {
-    let marker = crate::scanning::markers::class_marker();
-    scraper::Selector::parse(&format!(".{}", marker)).expect("valid class marker selector")
-});
-
-static ID_MARKER_SELECTOR: LazyLock<scraper::Selector> = LazyLock::new(|| {
-    let marker = crate::scanning::markers::id_marker();
-    scraper::Selector::parse(&format!("#{}", marker)).expect("valid id marker selector")
-});
-
-static LEGACY_CLASS_SELECTOR: LazyLock<scraper::Selector> =
-    LazyLock::new(|| scraper::Selector::parse(".dalfox").expect("valid selector"));
-
-static LEGACY_ID_SELECTOR: LazyLock<scraper::Selector> =
-    LazyLock::new(|| scraper::Selector::parse("#dalfox").expect("valid selector"));
 
 fn payload_uses_legacy_class_marker(payload: &str) -> bool {
     payload.contains("class=dalfox")
@@ -78,35 +63,12 @@ fn element_class_has(node: scraper::ElementRef, marker: &str) -> bool {
     })
 }
 
-/// Returns `true` when at least one element's whitespace-separated class
-/// list contains `marker` under ASCII case-fold comparison. The standard
-/// CSS class selector path used elsewhere is case-sensitive (HTML5 class
-/// attributes are case-sensitive when matched as CSS selectors), so this
-/// scan is the only way to surface marker evidence on servers that
-/// case-fold the entire reflected input.
-fn any_element_has_class_ascii_ci(document: &scraper::Html, marker: &str) -> bool {
-    let selector = super::selectors::universal();
-    document
-        .select(selector)
-        .any(|node| element_class_has(node, marker))
-}
-
 /// Whether an element's `id` attribute equals `marker` (trimmed, ASCII
 /// case-fold).
 fn element_id_is(node: scraper::ElementRef, marker: &str) -> bool {
     node.value()
         .attr("id")
         .is_some_and(|id| id.trim().eq_ignore_ascii_case(marker))
-}
-
-/// Like `any_element_has_class_ascii_ci`, but compares the element's `id`
-/// attribute as a whole token. HTML id values are not whitespace-separated
-/// lists, so the comparison is over the trimmed attribute value.
-fn any_element_has_id_ascii_ci(document: &scraper::Html, marker: &str) -> bool {
-    let selector = super::selectors::universal();
-    document
-        .select(selector)
-        .any(|node| element_id_is(node, marker))
 }
 
 /// Which Dalfox marker forms a payload embeds, derived once from the payload.
@@ -146,555 +108,159 @@ fn is_marker_element(node: scraper::ElementRef, flags: &MarkerFlags) -> bool {
         || (flags.legacy_id && element_id_is(node, "dalfox"))
 }
 
-/// Whether `value` (an `on*` handler value or `<script>` body) carries a
-/// JavaScript sink call, tolerating ASCII case-folding (servers that uppercase
-/// reflected input) and HTML-entity encoding (WAF-bypass payloads like
-/// `alert&#40;1&#41;`), mirroring the decode handling in
-/// [`has_html_structural_evidence_in_doc`].
-fn value_carries_js_sink(value: &str) -> bool {
-    use crate::scanning::js_context_verify::payload_carries_js_sink as sink;
-    sink(value)
-        || sink(&value.to_ascii_lowercase())
-        || sink(&decode_html_entities(value))
-        || sink(&decode_html_entities(&value.to_ascii_lowercase()))
-}
-
-/// `oncontentvisibilityautostatechange` fires only on an element whose style
-/// is `content-visibility: auto`. Payloads ship that `style`, but the reflected
-/// tag may already have one (the HTML parser keeps the first duplicate) or a
-/// filter may strip it, leaving a handler that never runs. `style` is the
-/// element's own attribute value; every other `on*` handler is judged as
-/// before.
-fn handler_attr_can_fire(attr_name: &str, style: Option<&str>) -> bool {
-    !attr_name.eq_ignore_ascii_case("oncontentvisibilityautostatechange")
-        || style.is_some_and(style_arms_content_visibility)
-}
-
-/// Whether the declaration that applies for `content-visibility` in an inline
-/// `style` is `auto`: the last one wins, and a `!important` one beats any
-/// normal one.
-fn style_arms_content_visibility(style: &str) -> bool {
-    let (mut normal, mut important) = (None, None);
-    for (property, value) in style.split(';').filter_map(|decl| decl.split_once(':')) {
-        if !property.trim().eq_ignore_ascii_case("content-visibility") {
-            continue;
-        }
-        let value: String = value
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-            .to_ascii_lowercase();
-        match value.strip_suffix("!important") {
-            Some(v) => important = Some(v.to_string()),
-            None => normal = Some(value),
-        }
-    }
-    important.or(normal).is_some_and(|v| v == "auto")
-}
-
-/// Whether `node`'s own attributes/body carry a surviving JS sink: an `on*`
-/// event-handler attribute whose value is a sink call, or a `<script>` element
-/// whose text body is a sink call. This is the "active ingredient" a
-/// handler/script-body marker template attaches *directly to the marker
-/// element*; if it did not survive the server's reflection, the marker class
-/// alone is not proof of execution (issue #1118).
+/// Whether the payload's marker sits on an element that runs the payload's code.
 ///
-/// `armed` additionally requires the handler to be able to fire as reflected
-/// (see [`handler_attr_can_fire`]). Only response-side "did it survive" checks
-/// ask for it; the payload-side classifier and the hidden-input guard want
-/// any handler, firing or not.
-fn element_carries_surviving_sink(node: scraper::ElementRef, armed: bool) -> bool {
-    let v = node.value();
-    for (name, val) in v.attrs() {
-        if name.len() >= 3
-            && name.as_bytes()[..2].eq_ignore_ascii_case(b"on")
-            && value_carries_js_sink(val)
-            && (!armed || handler_attr_can_fire(name, v.attr("style")))
-        {
-            return true;
-        }
-    }
-    if v.name().eq_ignore_ascii_case("script") {
-        let text = crate::utils::html::own_text(node);
-        if value_carries_js_sink(&text) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Whether `node` is a `<input type="hidden">` element. Such inputs have no
-/// rendered box: the browser never lays them out, so they cannot be hovered,
-/// focused, or clicked, and they load no resource. Any `on*` event handler
-/// injected onto a hidden input therefore never fires — verifying it as DOM
-/// evidence is a false positive (issue #1183).
-///
-/// Scope is deliberately limited to `type="hidden"`. Other input types that
-/// look "special" — `submit`, `button`, `image`, `file`, `reset` — are still
-/// rendered and interactive, so their handlers *do* fire; lumping them in here
-/// would suppress genuine findings. `display:none` / the global `hidden`
-/// attribute are intentionally excluded too: detecting them reliably needs CSS
-/// (which a stylesheet or script can override), so gating on them risks false
-/// negatives.
-fn is_hidden_input(node: scraper::ElementRef) -> bool {
-    let v = node.value();
-    v.name().eq_ignore_ascii_case("input")
-        && v.attr("type")
-            .is_some_and(|t| t.trim().eq_ignore_ascii_case("hidden"))
-}
-
-/// Whether the payload attaches an on*-handler / `<script>`-body JS sink
-/// *directly to its marker element*. Parses the payload as an HTML fragment
-/// (appending a closing `>` so breakout payloads such as
-/// `'"><svg/class=… onload=…//` still yield the element) and also the
-/// entity-decoded form, then inspects the element carrying the class/id marker.
-///
-/// Returns `false` for structural markers — base-href injection, DOM-clobbering
-/// containers (`<form id=…>`, `<object data=javascript:…>`) — where the marker
-/// element's mere presence is the exploit and there is no on*/script sink on it
-/// to verify, so those keep presence-only evidence.
-fn payload_marker_element_carries_sink(payload: &str) -> bool {
-    let class_marker = crate::scanning::markers::class_marker();
-    let id_marker = crate::scanning::markers::id_marker();
-    // Inspect the raw payload and, only when it differs, its entity-decoded form
-    // (WAF-bypass payloads encode the sink chars). Skipping the no-op decoded
-    // pass avoids re-parsing an identical fragment.
-    let decoded = decode_html_entities(payload);
-    let mut candidates = vec![payload];
-    if decoded != payload {
-        candidates.push(decoded.as_str());
-    }
-    for candidate in candidates {
-        let normalized = if candidate.trim_end().ends_with('>') {
-            candidate.to_string()
-        } else {
-            format!("{candidate}>")
-        };
-        // Bounded: html5ever is O(depth^2) and this runs once per payload, so a
-        // single pathological entry in a `--custom-payload` file or a fetched
-        // `--remote-payloads` list would stall the scan. See
-        // `utils::html::parse_fragment_bounded`.
-        let frag = crate::utils::html::parse_fragment_bounded(&normalized);
-        let sel = super::selectors::universal();
-        let hit = frag.select(sel).any(|node| {
-            let is_marker = element_class_has(node, class_marker)
-                || element_class_has(node, "dalfox")
-                || element_id_is(node, id_marker)
-                || element_id_is(node, "dalfox");
-            is_marker && element_carries_surviving_sink(node, false)
-        });
-        if hit {
-            return true;
-        }
-    }
-    false
-}
-
-/// Whether `payload` can open an HTML tag of its own — a `<` followed by a
-/// tag-name start, a closing tag, or a markup declaration — in either its raw
-/// or its entity-decoded form.
-///
-/// Payloads that *cannot* are pure attribute-injection fragments
-/// (`" onmouseover=alert(1) class=… x="`): everything they contribute lands on
-/// a tag the server already wrote, so whether the handler survives depends
-/// entirely on the surrounding markup and can only be answered against the
-/// response.
-fn payload_opens_tag(payload: &str) -> bool {
-    fn opens(text: &str) -> bool {
-        text.as_bytes()
-            .windows(2)
-            .any(|w| w[0] == b'<' && (w[1].is_ascii_alphabetic() || w[1] == b'/' || w[1] == b'!'))
-    }
-    opens(payload) || opens(&decode_html_entities(payload))
-}
-
-/// Whether `payload` contains an `on<event>=` attribute whose value carries a
-/// JavaScript sink call.
-///
-/// Deliberately textual: the shapes this exists for
-/// (`'/onmouseover="{JS}"/id="{ID}"/x='`, `" onmouseover={JS} class={CLASS} x="`)
-/// form no element on their own, so an HTML fragment parse yields nothing to
-/// inspect. Only the attribute *name* is matched structurally (`on` + letters,
-/// not preceded by an identifier character, followed by optional whitespace and
-/// `=`); the sink test then runs over the remainder of the payload, which is
-/// where the handler value lives.
-fn payload_has_handler_sink_text(payload: &str) -> bool {
-    let bytes = payload.as_bytes();
-    for i in 0..bytes.len() {
-        if !(bytes[i] | 0x20).eq(&b'o') || i + 2 >= bytes.len() {
-            continue;
-        }
-        if !(bytes[i + 1] | 0x20).eq(&b'n') {
-            continue;
-        }
-        // `on` must start an attribute name, not sit inside a longer word
-        // (`button`, `session`, …).
-        if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'_' | b'-')) {
-            continue;
-        }
-        let mut end = i + 2;
-        while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
-            end += 1;
-        }
-        if end == i + 2 {
-            continue; // bare `on`, no event name
-        }
-        let mut eq = end;
-        while eq < bytes.len() && bytes[eq].is_ascii_whitespace() {
-            eq += 1;
-        }
-        if eq >= bytes.len() || bytes[eq] != b'=' {
-            continue;
-        }
-        // Only the first handler needs checking: every later handler's value
-        // suffix is a substring of this one, and the sink test is a
-        // conjunction of `contains` checks (also after lowercasing/entity
-        // decoding, which a cut right after `=` cannot split). Re-checking
-        // each later suffix cost O(payload²) on a payload of many `on*=`.
-        return value_carries_js_sink(&payload[eq + 1..]);
-    }
-    false
-}
-
-/// Whether `payload` is a bare attribute-injection fragment that attaches an
-/// `on*` handler sink: it opens no tag of its own, yet carries a handler whose
-/// value is a JS sink.
-///
-/// These payloads slip past [`payload_marker_element_carries_sink`] because
-/// parsing them as an HTML fragment yields a text node and no element at all.
-/// Their marker and their handler are always emitted onto the *same* injected
-/// attribute run (see the `ATTR_*` templates in `payload::synthesis`), so if the
-/// response shows the marker on an element that carries no surviving handler,
-/// the handler was swallowed by the surrounding markup and nothing executes.
-///
-/// The handler is also looked for in the entity-decoded payload, like
-/// [`payload_opens_tag`]: WAF-bypass shapes spell the `=` as `&#61;`
-/// (`" onfocus&#61;alert(1) autofocus id=… "`). Echoed verbatim, that text is
-/// an attribute *name* (`onfocus&#61;alert(1)` — names are not entity-decoded),
-/// so the marker lands on a live element while nothing runs; only a server
-/// that decodes the entity first produces a real `onfocus=` handler.
-fn payload_is_bare_attribute_handler_injection(payload: &str) -> bool {
-    !payload_opens_tag(payload)
-        && (payload_has_handler_sink_text(payload)
-            || payload_has_handler_sink_text(&decode_html_entities(payload)))
-}
-
-/// Whether at least one element carrying one of the payload's markers also
-/// carries a surviving JS sink. Used to gate the marker-evidence path for
-/// payloads whose marker element's own attributes/body ARE the exploit.
-fn marker_element_carries_surviving_sink(payload: &str, document: &scraper::Html) -> bool {
-    let flags = MarkerFlags::from_payload(payload);
-    let sel = super::selectors::universal();
-    document
-        .select(sel)
-        .any(|node| is_marker_element(node, &flags) && element_carries_surviving_sink(node, true))
-}
-
-/// Whether the payload's marker rides *only* on `<input type="hidden">`
-/// element(s), at least one of which carries an injected `on*` event-handler
-/// sink. That handler can never fire — a hidden input has no rendered box — so
-/// the reflection is real but inert and must not be upgraded to DOM-verified
-/// (issue #1183). The reflection-finding path still surfaces it as `R`.
-///
-/// Two guards keep this from over-suppressing genuine findings:
-/// - It returns `false` the moment *any* marker-bearing element is **not** a
-///   hidden input (a rendered sibling — `<svg>`/`<img>` from a tag-breakout, a
-///   visible `<input type=text>`, a `<div>` — can execute, so keep the V).
-/// - It requires a *surviving handler* on a hidden input. A bare
-///   `<input type="hidden" id=… name=…>` with no handler is a structural
-///   marker (its only conceivable exploit is DOM clobbering via named-property
-///   access), so it is left to the presence-only path like `<base>`/`<form>`
-///   structural markers rather than suppressed here.
-fn marker_only_on_non_firing_hidden_inputs(payload: &str, document: &scraper::Html) -> bool {
-    let flags = MarkerFlags::from_payload(payload);
-    let sel = super::selectors::universal();
-    let mut saw_marker = false;
-    let mut saw_handler_on_hidden = false;
-    for node in document.select(sel) {
-        if !is_marker_element(node, &flags) {
-            continue;
-        }
-        saw_marker = true;
-        if !is_hidden_input(node) {
-            // A marker on a rendered/interactive element can execute — keep it.
-            return false;
-        }
-        if element_carries_surviving_sink(node, false) {
-            saw_handler_on_hidden = true;
-        }
-    }
-    saw_marker && saw_handler_on_hidden
-}
-
+/// The marker alone is not enough: a server can keep it and drop, cut or alter
+/// the handler (issue #1118), and a handler can land where it never fires, such
+/// as a hidden input (issue #1183). See [`super::live_code`].
 fn has_marker_evidence_in_doc(payload: &str, document: &scraper::Html) -> bool {
-    let class_marker = crate::scanning::markers::class_marker();
-    let id_marker = crate::scanning::markers::id_marker();
-
     let flags = MarkerFlags::from_payload(payload);
     if !flags.any() {
         return false;
     }
-    let MarkerFlags {
-        class: has_class,
-        legacy_class: has_legacy_class,
-        id: has_id,
-        legacy_id: has_legacy_id,
-    } = flags;
-
-    let class_ok = if has_class || has_legacy_class {
-        let mut found = false;
-        if has_class {
-            found = document.select(&CLASS_MARKER_SELECTOR).next().is_some();
-            if !found {
-                // Case-folded fallback for servers that uppercase/lowercase
-                // reflected input. Markers are 11-char `dlx<hex>` strings
-                // with no realistic ASCII case-fold collisions, so a
-                // case-insensitive class-list match is still a unique
-                // "came from our payload" signal.
-                found = any_element_has_class_ascii_ci(document, class_marker);
-            }
-        }
-        if !found && has_legacy_class {
-            found = document.select(&LEGACY_CLASS_SELECTOR).next().is_some();
-            if !found {
-                found = any_element_has_class_ascii_ci(document, "dalfox");
-            }
-        }
-        found
-    } else {
-        true
+    let marked: Vec<_> = document
+        .select(selectors::universal())
+        .filter(|node| is_marker_element(*node, &flags))
+        .collect();
+    let has_class = |node: &scraper::ElementRef| {
+        (flags.class && element_class_has(*node, crate::scanning::markers::class_marker()))
+            || (flags.legacy_class && element_class_has(*node, "dalfox"))
     };
-
-    let id_ok = if has_id || has_legacy_id {
-        let mut found = false;
-        if has_id {
-            found = document.select(&ID_MARKER_SELECTOR).next().is_some();
-            if !found {
-                found = any_element_has_id_ascii_ci(document, id_marker);
-            }
-        }
-        if !found && has_legacy_id {
-            found = document.select(&LEGACY_ID_SELECTOR).next().is_some();
-            if !found {
-                found = any_element_has_id_ascii_ci(document, "dalfox");
-            }
-        }
-        found
-    } else {
-        true
+    let has_id = |node: &scraper::ElementRef| {
+        (flags.id && element_id_is(*node, crate::scanning::markers::id_marker()))
+            || (flags.legacy_id && element_id_is(*node, "dalfox"))
     };
-
-    if !(class_ok && id_ok) {
+    let carries_all = (!(flags.class || flags.legacy_class) || marked.iter().any(has_class))
+        && (!(flags.id || flags.legacy_id) || marked.iter().any(has_id));
+    if !carries_all && payload.contains('<') {
         return false;
     }
-
-    // Issue #1183: an attribute-injection payload (`" onmouseover=… class=…
-    // x="`) lands the marker — plus an `on*` handler — on a pre-existing
-    // `<input type="hidden">`. The handler never fires (hidden inputs have no
-    // rendered box), so this is reflected-but-inert, not DOM-verified. This
-    // shape slips past the #1118 gate below because the bare payload forms no
-    // element on its own (`payload_marker_element_carries_sink` is false), so
-    // it must be caught here, before the presence-only fall-through. Structural
-    // markers (no surviving handler on the hidden input) are preserved.
-    if marker_only_on_non_firing_hidden_inputs(payload, document) {
-        return false;
+    let code = PayloadCode::of(payload, |node| is_marker_element(node, &flags));
+    if carries_all {
+        return marked
+            .iter()
+            .any(|node| code.runs_on(&Element::html(*node), || own_text(*node)));
     }
-
-    // Issue #1118: when the payload attached its exploit (an `on*` handler or a
-    // `<script>` body sink) directly to the marker element, the marker class
-    // surviving is not enough — a server that reflects a *truncated* copy of the
-    // payload (e.g. ASP.NET `ValidateRequest` error pages) can preserve the
-    // marker class while dropping the handler, parsing into a real element that
-    // carries our marker but executes nothing. Require the sink to have survived
-    // on at least one marker-bearing element before treating this as DOM
-    // evidence. Structural markers (base-href, DOM-clobbering containers) carry
-    // no such sink on the marker element and keep presence-only evidence.
-    if payload_marker_element_carries_sink(payload) {
-        return marker_element_carries_surviving_sink(payload, document);
-    }
-
-    // Same requirement for the attribute-injection shapes that form no element
-    // of their own, so the parse above finds nothing to inspect. When such a
-    // payload lands inside a *quoted* attribute value the server already wrote
-    // (`style="… url('HERE')"`, `content="Looking for HERE"`), the injected
-    // `on*=` is swallowed by that value while a later `id=`/`class=` still
-    // tokenizes into a real attribute — leaving the marker on a live element
-    // that executes nothing. Require the handler to have survived alongside the
-    // marker before calling that DOM-verified.
-    if payload_is_bare_attribute_handler_injection(payload) {
-        return marker_element_carries_surviving_sink(payload, document);
-    }
-
-    true
+    // `<input class="field" value="HERE">`: the parser keeps the first `class`
+    // and drops the payload's, so the handler alone shows it arrived.
+    elements_with_code(document).any(|node| code.arrived_on(&Element::html(node)))
 }
 
-/// Case-insensitive ASCII prefix check without allocating a lowercased copy.
-/// Only ASCII bytes are case-folded; non-ASCII bytes are compared as-is.
-/// Callers must ensure `prefix` is ASCII (e.g. protocol schemes like "javascript:").
-fn starts_with_ascii_ci(s: &str, prefix: &str) -> bool {
-    s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
-}
-
-fn payload_is_executable_url_protocol(payload: &str) -> bool {
-    let trimmed = payload.trim();
-    starts_with_ascii_ci(trimmed, "javascript:")
-        || starts_with_ascii_ci(trimmed, "data:text/html")
-        || starts_with_ascii_ci(trimmed, "vbscript:")
-}
-
-/// Decide whether an `(element, attribute)` pair is a real navigation /
-/// embedding sink for an executable URL scheme (`javascript:`, `data:`,
-/// `vbscript:`).
-///
-/// The previous attribute-only check treated every `src=` / `href=` as
-/// equally dangerous, which over-counts attributes whose URL value the
-/// browser refuses to honour as an executable scheme. The most common
-/// regression is `<img src="javascript:…">`: modern browsers ignore the
-/// scheme on `img@src` (the request is a fetch for an image resource, not
-/// a navigation), so verifying that case produces a High-severity finding
-/// that is structurally not exploitable.
-///
-/// The whitelist below names only attributes a browser will actually
-/// dereference as a top-level navigation, frame load, form submit, or
-/// resource fetch where `javascript:` runs as code:
-///
-/// - `a/@href`, `area/@href`, `base/@href`, `link/@href` — navigation
-/// - `iframe/@src`, `embed/@src`, `frame/@src` — frame load
-/// - `iframe/@srcdoc` — HTML embedded in iframe
-/// - `object/@data` — plugin / embed
-/// - `form/@action`, `input/@formaction`, `button/@formaction` — submit
-/// - `xlink:href` on SVG `<a>` / `<use>` — SVG navigation / external load
-///
-/// Attributes deliberately omitted: `img/@src`, `audio/@src`, `video/@src`,
-/// `source/@src`, `script/@src`, `track/@src` (all of which fetch a
-/// resource rather than execute the URL as code).
-fn is_executable_url_attribute(element_tag: &str, attr_name: &str) -> bool {
-    let attr = attr_name.to_ascii_lowercase();
-    let tag = element_tag.to_ascii_lowercase();
-    match attr.as_str() {
-        "href" => matches!(tag.as_str(), "a" | "area" | "base" | "link"),
-        "src" => matches!(tag.as_str(), "iframe" | "embed" | "frame"),
-        "srcdoc" => tag == "iframe",
-        "data" => tag == "object",
-        "action" => tag == "form",
-        "formaction" => matches!(tag.as_str(), "input" | "button"),
-        "xlink:href" => matches!(tag.as_str(), "a" | "use"),
-        _ => false,
-    }
-}
-
-/// Decide whether a reflected attribute value should count as an executable
-/// URL hit for `payload_trimmed`. The previous check required strict equality,
-/// which over-rejected real exploits like `<a href="javascript:alert(1)//xyz">`
-/// where the server appends or prepends bytes around our reflected scheme.
-///
-/// Browsers parse the *whole* attribute value as a single URL, so the
-/// observable rule is: the trimmed value must start with one of the
-/// executable URL schemes (case-insensitive), and the bytes of `payload_trimmed`
-/// must appear verbatim somewhere in the value so we know the payload
-/// genuinely drives the execution rather than merely sharing a scheme with an
-/// unrelated server-emitted `javascript:` URL.
-fn attribute_value_executes_payload(value: &str, payload_trimmed: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.eq_ignore_ascii_case(payload_trimmed) {
-        return true;
-    }
-    let starts_executable = starts_with_ascii_ci(trimmed, "javascript:")
-        || starts_with_ascii_ci(trimmed, "data:text/html")
-        || starts_with_ascii_ci(trimmed, "vbscript:");
-    if !starts_executable {
-        return false;
-    }
-    trimmed.contains(payload_trimmed)
-}
-
-fn has_executable_url_attribute_evidence_in_doc(payload: &str, document: &scraper::Html) -> bool {
-    if !payload_is_executable_url_protocol(payload) {
-        return false;
-    }
-
-    let payload_trimmed = payload.trim();
-    let selector = selectors::universal();
-
-    document.select(selector).any(|node| {
-        let tag = node.value().name();
-        node.value().attrs().any(|(name, value)| {
-            is_executable_url_attribute(tag, name)
-                && attribute_value_executes_payload(value, payload_trimmed)
-        })
+/// The elements that can run something of their own: those with an `on*`
+/// handler, and scripts.
+fn elements_with_code(document: &scraper::Html) -> impl Iterator<Item = scraper::ElementRef<'_>> {
+    document.select(selectors::universal()).filter(|node| {
+        let element = node.value();
+        element.name().eq_ignore_ascii_case("script")
+            || element.attrs().any(|(name, _)| is_handler_name(name))
     })
 }
 
-/// True when the payload introduced (a) an HTML element with an event-handler
-/// attribute whose value contains a JavaScript sink call, OR (b) a `<script>`
-/// element whose body is the payload-carried sink call. The "introduced by the
-/// payload" check is enforced by requiring the parsed attribute value /
-/// script body to appear verbatim inside the original payload string —
-/// otherwise the matched element belonged to the original page.
+fn has_executable_url_attribute_evidence_in_doc(payload: &str, document: &scraper::Html) -> bool {
+    if !is_executable_url(payload) {
+        return false;
+    }
+
+    document
+        .select(selectors::universal())
+        .filter(|node| {
+            node.value()
+                .attrs()
+                .any(|(_, value)| is_executable_url(value))
+        })
+        .any(|node| {
+            let element = Element::html(node);
+            element
+                .attrs
+                .iter()
+                .any(|&(name, value)| url_runs(&element, name, value, payload))
+        })
+}
+
+/// True when the payload introduced an `on*` handler or a `<script>` body that
+/// runs. "Introduced by the payload" means the parsed value appears verbatim in
+/// the payload; otherwise the element belongs to the original page.
 ///
-/// Catches realistic XSS payloads that don't embed a Dalfox marker, e.g.
-/// `<svg/onload=alert(1)>`, `<img src=x onerror=alert(1)>`,
-/// `<script>alert(1)</script>` from custom payload lists.
+/// Catches payloads without a Dalfox marker, e.g. `<svg/onload=alert(1)>` or
+/// `<script>self['ale'+'rt'](1)</script>`, from the catalog and from custom
+/// payload lists.
 fn has_html_structural_evidence_in_doc(payload: &str, document: &scraper::Html) -> bool {
     if !payload.contains('<') {
         return false;
     }
-    if !crate::scanning::js_context_verify::payload_carries_js_sink(payload) {
-        return false;
-    }
-
     // The raw payload may entity-encode its sink chars for WAF bypass (e.g.
     // `alert&#40;1&#41;`), but scraper decodes the parsed attribute/script text
     // back to `alert(1)`. Compare against the entity-decoded payload too, else a
     // genuine breakout gets downgraded to Reflected in WAF-bypass mode.
     let decoded_payload = decode_html_entities(payload);
 
-    let selector = selectors::universal();
-    for node in document.select(selector) {
-        // Issue #1183: an `on*` handler injected onto a `<input type="hidden">`
-        // never fires (no rendered box), so it is not browser-executable DOM
-        // evidence. Skip the element entirely — a hidden input is a void element
-        // and is never a `<script>`, so the (b) script-body check never applies
-        // to it either.
-        if is_hidden_input(node) {
-            continue;
-        }
-        let value = node.value();
-        let tag = value.name();
+    elements_with_code(document).any(|node| {
+        let element = Element::html(node);
+        has_payload_structural_sink(&element, payload, &decoded_payload, || own_text(node))
+    })
+}
 
-        // (a) Event-handler attribute introduced by the payload.
-        for (attr_name, attr_value) in value.attrs() {
-            if attr_name.len() < 3
-                || !attr_name.as_bytes()[..2].eq_ignore_ascii_case(b"on")
-                || !handler_attr_can_fire(attr_name, value.attr("style"))
-            {
-                continue;
-            }
-            let trimmed = attr_value.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if !crate::scanning::js_context_verify::payload_carries_js_sink(trimmed) {
-                continue;
-            }
-            if payload.contains(trimmed) || decoded_payload.contains(trimmed) {
-                return true;
-            }
-        }
-
-        // (b) <script> element whose text body came from the payload.
-        if tag.eq_ignore_ascii_case("script") {
-            let text = crate::utils::html::own_text(node);
-            let trimmed = text.trim();
-            if !trimmed.is_empty()
-                && crate::scanning::js_context_verify::payload_carries_js_sink(trimmed)
-                && (payload.contains(trimmed) || decoded_payload.contains(trimmed))
-            {
-                return true;
-            }
-        }
+/// True when an attribute fragment without a marker (`x" onerror="alert(1)`,
+/// for a value that may only be short) put its handler on an element. The caller
+/// has seen the raw payload in the response, so an element that carries the same
+/// code of its own does not pass by accident.
+///
+/// Only events every element gets, or that [`Element::can_fire`] ties to certain
+/// elements: `onabort` on an `<input>` never happens.
+fn has_unmarked_handler_evidence_in_doc(payload: &str, document: &scraper::Html) -> bool {
+    const COMMON: &[&str] = &[
+        "onblur",
+        "onclick",
+        "onerror",
+        "onfocus",
+        "onload",
+        "onmouse",
+        "onpointer",
+    ];
+    if payload.contains('<') {
+        return false;
     }
-    false
+    let code = PayloadCode::of(payload, |_| false);
+    elements_with_code(document).any(|node| {
+        let element = Element::html(node);
+        element.attrs.iter().any(|(name, _)| {
+            COMMON
+                .iter()
+                .any(|event| name.to_ascii_lowercase().starts_with(event))
+        }) && code.arrived_on(&element)
+    })
+}
+
+/// Shorter code than this that names no sink (`x`, `init()`) may be the page's
+/// own and share its few bytes with the payload by accident.
+const MIN_UNNAMED_CODE_LEN: usize = 12;
+
+/// Whether `element` got a handler or a script body from the payload: the value
+/// appears in it verbatim, parses, and can fire there.
+fn has_payload_structural_sink(
+    element: &Element,
+    payload: &str,
+    decoded_payload: &str,
+    script_text: impl FnOnce() -> String,
+) -> bool {
+    use crate::scanning::js_context_verify as js;
+    let from_payload = |code: &str| {
+        (js::payload_carries_js_sink(code) || code.len() >= MIN_UNNAMED_CODE_LEN)
+            && (payload.contains(code) || decoded_payload.contains(code))
+    };
+    // The rest of a call that lost its parentheses (`confirm` of `confirm(1)`)
+    // is still a part of the payload and still parses, but calls nothing.
+    let sent = || PayloadCode::of(payload, |_| true);
+    element.attrs.iter().any(|&(name, value)| {
+        let value = value.trim();
+        is_handler_name(name)
+            && from_payload(value)
+            && element.can_fire(name)
+            && js::handler_runs(value, sent().handler_code())
+    }) || (element.tag.eq_ignore_ascii_case("script") && {
+        let text = script_text();
+        from_payload(text.trim()) && js::script_runs(&text, sent().script_code())
+    })
 }
 
 /// Cheap response-body heuristic: returns false for bodies that look like
@@ -754,7 +320,7 @@ impl DomEvidenceKind {
 /// parsing the same response body twice; short-circuits on the marker check
 /// when the payload carries one, which is the common case.
 ///
-/// Five evidence paths, probed in this order:
+/// Six evidence paths, probed in this order:
 /// - DOM marker (class/id) found via CSS selector — the standard HTML/attr case
 /// - Executable URL protocol reflected into a dangerous attribute — `javascript:`/`data:`
 /// - HTML structural: parsed element with `on*` handler containing a sink call,
@@ -765,12 +331,11 @@ impl DomEvidenceKind {
 /// - Inline handler breakout: payload lands inside the server's own
 ///   `on*` attribute and ends the JS string literal so the resulting
 ///   handler expression contains a sink call (xss-game L4 shape).
+/// - Any of the above inside an `<iframe srcdoc>` document.
 pub(crate) fn classify_dom_evidence(payload: &str, text: &str) -> Option<DomEvidenceKind> {
     let needs_markers = payload_has_any_marker(payload);
-    let needs_attrs = payload_is_executable_url_protocol(payload);
-    let needs_html_struct = payload.contains('<')
-        && crate::scanning::js_context_verify::payload_carries_js_sink(payload)
-        && body_looks_html_renderable(text);
+    let needs_attrs = is_executable_url(payload);
+    let needs_html_struct = payload.contains('<') && body_looks_html_renderable(text);
     let needs_js = crate::scanning::js_context_verify::payload_carries_js_sink(payload);
     if !needs_markers && !needs_attrs && !needs_html_struct && !needs_js {
         return None;
@@ -805,8 +370,38 @@ pub(crate) fn classify_dom_evidence(payload: &str, text: &str) -> Option<DomEvid
         if has_inline_handler_breakout_evidence_in_doc(payload, document) {
             return Some(DomEvidenceKind::InlineHandlerBreakout);
         }
+        if !needs_markers
+            && find_str(text, payload, 0).is_some()
+            && has_unmarked_handler_evidence_in_doc(payload, document)
+        {
+            return Some(DomEvidenceKind::HtmlStructural);
+        }
     }
-    None
+    document
+        .as_ref()
+        .and_then(|document| srcdoc_evidence(payload, document))
+}
+
+/// Evidence in the documents `<iframe srcdoc>` attributes hold. Their markup is
+/// normally written escaped, which is no protection here: the browser decodes
+/// the attribute once and parses the result as a page of the same origin. A
+/// frame sandboxed without `allow-scripts` runs nothing.
+///
+/// Recursion ends because every level is a strict part of the one above it.
+fn srcdoc_evidence(payload: &str, document: &scraper::Html) -> Option<DomEvidenceKind> {
+    document
+        .select(selectors::universal())
+        .filter(|node| node.value().name() == "iframe")
+        .filter(|node| {
+            node.value().attr("sandbox").is_none_or(|flags| {
+                flags
+                    .split_ascii_whitespace()
+                    .any(|flag| flag.eq_ignore_ascii_case("allow-scripts"))
+            })
+        })
+        .filter_map(|node| node.value().attr("srcdoc"))
+        .filter(|inner| inner.contains('<'))
+        .find_map(|inner| classify_dom_evidence(payload, inner))
 }
 
 fn classify_dom_evidence_in_recovered_xml(
@@ -815,10 +410,8 @@ fn classify_dom_evidence_in_recovered_xml(
     document: &scraper::Html,
 ) -> Option<DomEvidenceKind> {
     let needs_markers = payload_has_any_marker(payload);
-    let needs_attrs = payload_is_executable_url_protocol(payload);
-    let needs_html_struct = payload.contains('<')
-        && crate::scanning::js_context_verify::payload_carries_js_sink(payload)
-        && body_looks_html_renderable(text);
+    let needs_attrs = is_executable_url(payload);
+    let needs_html_struct = payload.contains('<') && body_looks_html_renderable(text);
     let needs_js = crate::scanning::js_context_verify::payload_carries_js_sink(payload);
     if !needs_markers && !needs_attrs && !needs_html_struct && !needs_js {
         return None;
@@ -863,7 +456,7 @@ pub(crate) fn classify_dom_evidence_for_response(
         Some("image/svg+xml") => {
             classify_xml_response(payload, text, "http://www.w3.org/2000/svg", "svg")
         }
-        Some(primary) if crate::utils::is_xml_content_type(primary) => {
+        Some(primary) if crate::utils::xml_content_type_runs_script(primary) => {
             classify_xml_response_with_active_namespaces(payload, text)
         }
         _ if crate::utils::response_has_markup_document(content_type, text) => {
@@ -953,14 +546,6 @@ fn xml_node_is_active(node: roxmltree::Node<'_, '_>) -> bool {
     )
 }
 
-fn xml_node_is_hidden_input(node: roxmltree::Node<'_, '_>) -> bool {
-    node.tag_name().namespace() == Some("http://www.w3.org/1999/xhtml")
-        && node.tag_name().name() == "input"
-        && node
-            .attribute("type")
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("hidden"))
-}
-
 fn xml_node_is_marker(node: roxmltree::Node<'_, '_>, flags: &MarkerFlags) -> bool {
     let class_has = |marker: &str| {
         node.attribute("class")
@@ -989,46 +574,12 @@ fn xml_script_type_is_javascript(node: roxmltree::Node<'_, '_>) -> bool {
     script_type.is_empty() || crate::scanning::ast_integration::is_js_mime_essence(&script_type)
 }
 
-/// `armed`: as for [`element_carries_surviving_sink`].
-fn xml_node_carries_sink(node: roxmltree::Node<'_, '_>, armed: bool) -> bool {
-    if node.attributes().any(|attr| {
-        attr.name().starts_with("on")
-            && value_carries_js_sink(attr.value())
-            && (!armed || handler_attr_can_fire(attr.name(), node.attribute("style")))
-    }) {
-        return true;
-    }
-    node.tag_name().name() == "script"
-        && xml_script_type_is_javascript(node)
-        && value_carries_js_sink(&xml_node_text(node))
-}
-
-fn xml_node_has_payload_structural_sink(
-    node: roxmltree::Node<'_, '_>,
-    payload: &str,
-    decoded_payload: &str,
-) -> bool {
-    if xml_node_is_hidden_input(node) {
-        return false;
-    }
-    if node.attributes().any(|attr| {
-        let name = attr.name();
-        name.starts_with("on")
-            && name.len() > 2
-            && name[2..].bytes().all(|b| b.is_ascii_alphabetic())
-            && handler_attr_can_fire(name, node.attribute("style"))
-            && value_carries_js_sink(attr.value().trim())
-            && (payload.contains(attr.value().trim())
-                || decoded_payload.contains(attr.value().trim()))
-    }) {
-        return true;
-    }
-    node.tag_name().name() == "script" && xml_script_type_is_javascript(node) && {
-        let script = xml_node_text(node);
-        let trimmed = script.trim();
-        !trimmed.is_empty()
-            && (payload.contains(trimmed) || decoded_payload.contains(trimmed))
-            && crate::scanning::js_context_verify::has_javascript_body_evidence(trimmed, trimmed)
+/// The text of a `<script>` the browser runs, empty for a data block.
+fn xml_script_text(node: roxmltree::Node<'_, '_>) -> String {
+    if xml_script_type_is_javascript(node) {
+        xml_node_text(node)
+    } else {
+        String::new()
     }
 }
 
@@ -1059,40 +610,37 @@ fn classify_dom_evidence_in_xml(
                 (flags.id && id == crate::scanning::markers::id_marker())
                     || (flags.legacy_id && id == "dalfox")
             });
-        let needs_sink = payload_marker_element_carries_sink(payload)
-            || payload_is_bare_attribute_handler_injection(payload);
-        let marker_has_sink = nodes.iter().any(|node| xml_node_carries_sink(*node, false));
-        let marker_has_firing_sink = nodes.iter().any(|node| xml_node_carries_sink(*node, true));
-        let hidden_only_with_sink = !nodes.is_empty()
-            && nodes.iter().all(|node| xml_node_is_hidden_input(*node))
-            && marker_has_sink;
-        if class_ok && id_ok && !hidden_only_with_sink && (!needs_sink || marker_has_firing_sink) {
+        let code = PayloadCode::of(payload, |node| is_marker_element(node, &flags));
+        if class_ok
+            && id_ok
+            && nodes
+                .iter()
+                .any(|node| code.runs_on(&Element::xml(*node), || xml_script_text(*node)))
+        {
             return Some(DomEvidenceKind::Marker);
         }
     }
 
-    if payload_is_executable_url_protocol(payload) {
-        let payload_trimmed = payload.trim();
-        if elements.clone().any(|node| {
-            let tag = node.tag_name().name();
-            node.attributes().any(|attr| {
-                tag == tag.to_ascii_lowercase()
-                    && attr.name() == attr.name().to_ascii_lowercase()
-                    && is_executable_url_attribute(tag, attr.name())
-                    && attribute_value_executes_payload(attr.value(), payload_trimmed)
-            })
-        }) {
-            return Some(DomEvidenceKind::ExecutableUrl);
-        }
+    if is_executable_url(payload)
+        && elements.clone().any(|node| {
+            let element = Element::xml(node);
+            element
+                .attrs
+                .iter()
+                .any(|&(name, value)| url_runs(&element, name, value, payload))
+        })
+    {
+        return Some(DomEvidenceKind::ExecutableUrl);
     }
 
     if payload.contains('<') && crate::scanning::js_context_verify::payload_carries_js_sink(payload)
     {
         let decoded = decode_html_entities(payload);
-        if elements
-            .clone()
-            .any(|node| xml_node_has_payload_structural_sink(node, payload, &decoded))
-        {
+        if elements.clone().any(|node| {
+            has_payload_structural_sink(&Element::xml(node), payload, &decoded, || {
+                xml_script_text(node)
+            })
+        }) {
             return Some(DomEvidenceKind::HtmlStructural);
         }
     }
@@ -1111,16 +659,7 @@ fn classify_dom_evidence_in_xml(
     }
 
     if crate::scanning::js_context_verify::payload_carries_js_sink(payload)
-        && elements.any(|node| {
-            node.attributes().any(|attr| {
-                attr.name().starts_with("on")
-                    && handler_attr_can_fire(attr.name(), node.attribute("style"))
-                    && crate::scanning::js_context_verify::handler_payload_hits_sink(
-                        attr.value(),
-                        payload,
-                    )
-            })
-        })
+        && elements.any(|node| has_handler_breakout(&Element::xml(node), payload))
     {
         return Some(DomEvidenceKind::InlineHandlerBreakout);
     }
@@ -1169,31 +708,31 @@ fn has_inline_handler_breakout_evidence_in_doc(payload: &str, document: &scraper
     if payload.len() < MIN_INLINE_HANDLER_BREAKOUT_PAYLOAD_LEN {
         return false;
     }
-    let selector = selectors::universal();
-    for node in document.select(selector) {
-        // Issue #1183: a handler on a `<input type="hidden">` — even one the
-        // payload broke into — never fires, so it is not executable evidence.
-        if is_hidden_input(node) {
-            continue;
-        }
-        let value = node.value();
-        for (attr_name, attr_value) in value.attrs() {
-            if attr_name.len() < 3
-                || !attr_name.as_bytes()[..2].eq_ignore_ascii_case(b"on")
-                || !handler_attr_can_fire(attr_name, value.attr("style"))
-            {
-                continue;
-            }
-            // The sink must be the payload's own call, outside every string
-            // literal: a payload reflected *inside* the template's quoted
-            // argument (`startTimer('<svg onload=alert(1)>')`, or a `"`
-            // payload inside a `'…'` string) carries `alert(` as inert text.
-            if crate::scanning::js_context_verify::handler_payload_hits_sink(attr_value, payload) {
-                return true;
-            }
-        }
-    }
-    false
+    // The browser decodes references before it compiles a handler, so
+    // `&#39;-alert(1)-&#39;` arrives as `'-alert(1)-'`.
+    let decoded = payload
+        .contains('&')
+        .then(|| crate::scanning::check_reflection::decode_html_entities(payload))
+        .filter(|decoded| decoded.len() >= MIN_INLINE_HANDLER_BREAKOUT_PAYLOAD_LEN);
+    document.select(selectors::universal()).any(|node| {
+        let element = Element::html(node);
+        has_handler_breakout(&element, payload)
+            || decoded
+                .as_deref()
+                .is_some_and(|decoded| has_handler_breakout(&element, decoded))
+    })
+}
+
+/// Whether one of the element's handlers that can fire runs the payload's own
+/// call, outside every string literal: a payload reflected *inside* the
+/// template's quoted argument (`startTimer('<svg onload=alert(1)>')`, or a `"`
+/// payload inside a `'…'` string) carries `alert(` as inert text.
+fn has_handler_breakout(element: &Element, payload: &str) -> bool {
+    element.attrs.iter().any(|&(name, value)| {
+        is_handler_name(name)
+            && element.can_fire(name)
+            && crate::scanning::js_context_verify::handler_payload_hits_sink(value, payload)
+    })
 }
 
 // The injection request builders live in `url_inject` so the reflection,

@@ -99,6 +99,7 @@ pub mod xss_common;
 mod ast_dom_phase;
 mod block_learner;
 mod confidence;
+mod live_code;
 mod param_jobs;
 mod payload_families;
 mod progress;
@@ -233,13 +234,15 @@ fn found_param_key(param: &Param) -> String {
     //
     // A form field is sent to its form's action, so the same name posted to two
     // different actions is two slots too (discovery keeps both, see
-    // `dedupe_reflection_params`); a finding at one must not skip the other.
+    // `dedupe_reflection_params`); a finding at one must not skip the other. The
+    // same goes for two forms with one action and different fields.
     format!(
-        "{:?}\u{1}{}\u{1}{}\u{1}{}",
+        "{:?}\u{1}{}\u{1}{}\u{1}{}\u{1}{}",
         param.location,
         param.name,
         param.effective_wire_name(),
-        param.form_action_url.as_deref().unwrap_or("")
+        param.form_action_url.as_deref().unwrap_or(""),
+        param.form_fields.as_deref().unwrap_or("")
     )
 }
 
@@ -957,6 +960,7 @@ impl ScanWorkerCtx {
                 Some(InjectionContext::Html(None) | InjectionContext::Attribute(_))
             )
             && param.framework_sink.is_none()
+            && param.allowed_tag.is_none()
             && !param.in_js_exec_sink
             && param.pre_encoding.is_none()
             && param.pre_encoding_pipeline.is_none()
@@ -1277,7 +1281,12 @@ impl ScanWorkerCtx {
             return true;
         }
 
-        let probe_payloads: [&str; 1] = [crate::scanning::markers::bracketed_marker()];
+        let probe_payloads: [&str; 1] = [if param.length_limited {
+            // The whole marker is longer than what the parameter takes.
+            crate::scanning::markers::inner_marker()
+        } else {
+            crate::scanning::markers::bracketed_marker()
+        }];
         let mut probe_reflected = false;
         let mut probe_response_text: Option<String> = None;
         let mut probe_response_is_javascript = false;

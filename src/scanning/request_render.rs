@@ -84,13 +84,12 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
     };
 
     let method = crate::scanning::url_inject::effective_method(&target.method, param);
-    let form_body = crate::scanning::url_inject::injection_body(target, param);
     // Body-bearing locations always send a body; synthesize one when the
     // target has no original `data`, so the displayed PoC isn't an empty POST.
     let (body, content_type): (Option<String>, Option<String>) = match param.location {
         Location::Body => {
             let body = crate::scanning::url_inject::urlencoded_body(
-                form_body.as_deref(),
+                param.body_data(target).as_deref(),
                 &param.name,
                 &field_value,
             );
@@ -101,7 +100,7 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
         }
         Location::JsonBody => {
             let body = crate::scanning::url_inject::json_body(
-                target.data.as_deref(),
+                param.body_data(target).as_deref(),
                 &param.name,
                 &param.value,
                 &field_value,
@@ -116,7 +115,7 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
             // boundary-less `multipart/form-data` type — a PoC that reproduced
             // nothing.
             let (body, content_type) = crate::scanning::url_inject::multipart_poc_body(
-                form_body.as_deref(),
+                param.body_data(target).as_deref(),
                 &param.name,
                 &field_value,
             );

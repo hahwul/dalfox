@@ -648,32 +648,25 @@ async fn test_dom_outcome_blocked_threads_5xx_status() {
     assert_eq!(outcome.status, 503, "the 5xx status must be threaded out");
 }
 
-// Server uppercases every reflected byte; the marker survives as a
-// case-folded class value. The standard CSS class selector is case-
-// sensitive so it misses the match, but the case-insensitive
-// attribute walk added to `has_marker_evidence_in_doc` recovers V.
+// A server that uppercases every reflected byte keeps the marker (matched in any
+// case) and the markup, but `ALERT(1)` is not a call to `alert`. Written as
+// numeric references, which have no case, the same handler still runs.
 #[tokio::test]
-async fn test_check_dom_verification_marker_survives_case_fold() {
-    let payload = format!(
-        "<img src=x onerror=alert(1) class={}>",
-        crate::scanning::markers::class_marker()
-    );
+async fn case_folding_server_verifies_only_a_payload_that_survives_it() {
+    let marker = crate::scanning::markers::class_marker();
     let addr = start_mock_server("stored").await;
     let target = make_target(addr, "/dom/html-upper");
     let param = make_param();
     let args = default_scan_args();
 
-    let (found, body) = dom_verify(&target, &param, &payload, &args).await;
-    assert!(
-        found,
-        "uppercased marker class should still satisfy DOM evidence via case-insensitive scan"
-    );
-    let body = body.unwrap_or_default();
-    let marker = crate::scanning::markers::class_marker();
-    assert!(
-        body.to_ascii_lowercase().contains(marker),
-        "marker should appear in the body under ASCII case fold"
-    );
+    let folded = format!("<img src=x onerror=alert(1) class={marker}>");
+    let (found, _) = dom_verify(&target, &param, &folded, &args).await;
+    assert!(!found, "ALERT(1) runs nothing");
+
+    let references =
+        format!("<img src=x onerror=&#97;&#108;&#101;&#114;&#116;&#40;1&#41; class={marker}>");
+    let (found, _) = dom_verify(&target, &param, &references, &args).await;
+    assert!(found, "a reference-encoded handler has no case to fold");
 }
 
 #[tokio::test]
@@ -1295,10 +1288,11 @@ fn xml_script_body_from_payload_is_verified_as_executable() {
         .expect("script element");
     assert!(xml_node_is_active(script_node));
     assert_eq!(xml_node_text(script_node), "alert(1)");
-    assert!(xml_node_has_payload_structural_sink(
-        script_node,
+    assert!(has_payload_structural_sink(
+        &Element::xml(script_node),
         payload,
-        payload
+        payload,
+        || xml_script_text(script_node)
     ));
     assert_eq!(
         classify_dom_evidence_for_response(payload, &svg, "image/svg+xml"),
@@ -1463,10 +1457,18 @@ fn test_has_marker_evidence_matrix() {
             false,
         ),
         // ── server uppercases every reflected byte (ASCII case-fold) ──
+        // The marker still matches, but `ALERT` is not a function.
         (
-            "casefold_handler_survives",
+            "casefold_kills_the_handler",
             format!("<img src=x onerror=alert(1) class={cm}>"),
             format!("<IMG SRC=X ONERROR=ALERT(1) CLASS=\"{up}\">"),
+            false,
+        ),
+        // Numeric references have no case to change.
+        (
+            "casefold_spares_a_reference_encoded_handler",
+            format!("<img src=x onerror=&#97;&#108;ert&#40;1&#41; class={cm}>"),
+            format!("<IMG SRC=X ONERROR=&#97;&#108;&#101;&#114;&#116;&#40;1&#41; CLASS=\"{up}\">"),
             true,
         ),
         (
@@ -1489,12 +1491,11 @@ fn test_has_marker_evidence_matrix() {
             format!("<svg onload=\"alert(1)\" class=\"{cm}\"></svg>"),
             true,
         ),
-        // server emitted uppercase named entity in handler value; DOM decoder + value_carries must recover
         (
-            "entity_encoded_sink_upper_named_in_value",
+            "entity_encoded_parens_do_not_revive_a_folded_name",
             format!("<img src=x onerror=alert(1) class={cm}>"),
             format!("<img src=x onerror=\"ALERT&#40;1&#41;\" class=\"{cm}\">"),
-            true,
+            false,
         ),
     ];
 
@@ -1946,63 +1947,6 @@ async fn test_dom_outcome_redirect_is_not_reflected_and_threads_3xx_status() {
     assert!(outcome.response_text.is_none());
 }
 
-#[test]
-fn test_is_executable_url_attribute_pin_whitelist() {
-    // Pin the (element, attribute) pairs that browsers actually dereference
-    // as code. xssmaze /mediacontext exercises src reflections on every media
-    // element; verification must NOT promote those to V, while the genuine
-    // navigation/frame-load/submit pairs must keep doing so. Any change to
-    // the whitelist surfaces here instead of silently flipping behavior.
-
-    // Should be exec URL contexts (V allowed):
-    for (tag, attr) in [
-        ("a", "href"),
-        ("area", "href"),
-        ("base", "href"),
-        ("link", "href"),
-        ("iframe", "src"),
-        ("embed", "src"),
-        ("frame", "src"),
-        ("iframe", "srcdoc"),
-        ("object", "data"),
-        ("form", "action"),
-        ("input", "formaction"),
-        ("button", "formaction"),
-        ("a", "xlink:href"),
-        ("use", "xlink:href"),
-        // Case insensitivity guarantee
-        ("A", "HREF"),
-        ("IFRAME", "Src"),
-    ] {
-        assert!(
-            is_executable_url_attribute(tag, attr),
-            "{tag}@{attr} must be a verified-V exec URL context"
-        );
-    }
-
-    // Resource-fetch / inert pairs (V forbidden — only R should fire):
-    for (tag, attr) in [
-        ("img", "src"),
-        ("audio", "src"),
-        ("video", "src"),
-        ("source", "src"),
-        ("script", "src"),
-        ("track", "src"),
-        // Other innocuous combinations
-        ("img", "alt"),
-        ("a", "target"),
-        ("div", "data-href"),
-        ("link", "rel"),
-        ("meta", "content"),
-        ("iframe", "name"),
-    ] {
-        assert!(
-            !is_executable_url_attribute(tag, attr),
-            "{tag}@{attr} must NOT be treated as exec URL context"
-        );
-    }
-}
-
 // Payload × transform matrices (issue #1124)
 //
 // The marker-evidence matrix lives with the #1118/#1123 handler-survival fix.
@@ -2043,8 +1987,8 @@ fn test_executable_url_evidence_matrix() {
             nav,
             None,
         ),
-        // Schemes are matched case-insensitively, mirroring the browser.
-        ("case-folded into a@href", Transform::CaseFolded, nav, hit),
+        // The scheme matches in any case, the code after it does not.
+        ("case-folded into a@href", Transform::CaseFolded, nav, None),
         // Truncated before `(` — the full payload no longer appears in the value.
         (
             "truncated at '(' into a@href",
@@ -2177,42 +2121,6 @@ fn html_structural_evidence_matches_entity_encoded_payload() {
     );
 }
 
-#[test]
-fn test_payload_opens_tag_fixtures() {
-    for (payload, expected) in [
-        ("<svg onload=x>", true),
-        ("</a>", true),
-        ("<!--", true),
-        ("\"><img src=x>", true),
-        ("&lt;img src=x&gt;", true),
-        ("", false),
-        ("a < b", false),
-        ("<1", false),
-        ("\" onmouseover=alert(1) x=\"", false),
-    ] {
-        assert_eq!(payload_opens_tag(payload), expected, "payload: {payload:?}");
-    }
-}
-
-#[test]
-fn test_is_hidden_input_fixtures() {
-    let selector = scraper::Selector::parse("input, div").expect("valid selector");
-    for (snippet, expected) in [
-        (r#"<input type="hidden">"#, true),
-        (r#"<input type=" HIDDEN ">"#, true),
-        (r#"<input type="text">"#, false),
-        ("<input>", false),
-        (r#"<div type="hidden"></div>"#, false),
-    ] {
-        let fragment = scraper::Html::parse_fragment(snippet);
-        let node = fragment
-            .select(&selector)
-            .next()
-            .expect("snippet contains an input or div");
-        assert_eq!(is_hidden_input(node), expected, "snippet: {snippet}");
-    }
-}
-
 // ── Issue #1183: on* handlers never fire on <input type="hidden"> ──────────
 //
 // A hidden input has no rendered box: it cannot be hovered, focused, or
@@ -2257,7 +2165,7 @@ fn test_1183_marker_handler_on_uppercase_hidden_input_not_evidence() {
 /// A server that case-folds the *entire* reflected value — marker, handler
 /// name, and sink — into upper case must still be recognised as a hidden-input
 /// handler and suppressed. Both the marker match (`element_class_has`) and the
-/// sink match (`value_carries_js_sink`) are ASCII case-fold, so a reflection
+/// handler name are matched under ASCII case-fold, so a reflection
 /// like `CLASS=DLX… ONMOUSEOVER=ALERT(1)` is still inert.
 #[test]
 fn test_1183_marker_handler_on_case_folded_hidden_input_not_evidence() {
@@ -2330,15 +2238,14 @@ fn test_1183_marker_kept_for_structural_hidden_input_without_handler() {
     );
 }
 
-/// FN guard: when the marker rides on BOTH a hidden input and a visible
-/// element, "every marker element is a hidden input" is false, so the finding
-/// is kept (the visible element can execute).
+/// FN guard: a value echoed into both a hidden input and a visible element
+/// keeps its finding, because the visible one fires.
 #[test]
 fn test_1183_marker_kept_when_on_both_hidden_and_visible() {
     let marker = crate::scanning::markers::class_marker();
-    let payload = format!("<svg onload=alert(1) class={}>", marker);
+    let payload = format!("\" onmouseover=alert(1) class={} x=\"", marker);
     let body = format!(
-        "<html><body><div class=\"{}\">x</div>\
+        "<html><body><div onmouseover=alert(1) class=\"{}\">x</div>\
          <input type=\"hidden\" onmouseover=alert(1) class=\"{}\"></body></html>",
         marker, marker
     );
@@ -2507,64 +2414,6 @@ fn test_tag_forming_payload_unaffected_by_bare_attr_gate() {
     assert!(has_marker_evidence(&payload, &body));
 }
 
-/// Unit guard for the textual handler detector: `on` inside a longer word is
-/// not an event-handler attribute.
-#[test]
-fn test_payload_has_handler_sink_text_ignores_embedded_on() {
-    assert!(!payload_has_handler_sink_text("button=alert(1)"));
-    assert!(!payload_has_handler_sink_text("\" id=dlx x=\""));
-    assert!(payload_has_handler_sink_text(
-        "\" onmouseover=alert(1) x=\""
-    ));
-    assert!(payload_has_handler_sink_text("'/onfocus=\"alert(1)\"/x='"));
-}
-
-#[test]
-fn deeply_nested_payload_does_not_stall_the_sink_check() {
-    // This gate parses once per payload, so one pathological entry in a
-    // `--custom-payload` file or a fetched `--remote-payloads` list stalls the
-    // whole scan: html5ever's tree building is O(depth^2). Measured on this
-    // shape in debug — 15.2 s unbounded vs 11 ms through the nesting guard.
-    //
-    // A wall-clock assertion is the only way to pin the call site: both parsers
-    // return the same answer for realistic payloads, which is precisely why the
-    // swap is safe. The bound is set far from both figures (≈270x the bounded
-    // time, ≈5x under the unbounded one) so it can only fail if the guard is
-    // gone, not because the machine is busy.
-    let depth = 20_000;
-    let payload = format!(
-        "{}<svg onload=alert(1) class={}>{}",
-        "<div>".repeat(depth),
-        crate::scanning::markers::class_marker(),
-        "</div>".repeat(depth)
-    );
-    let start = std::time::Instant::now();
-    let _ = payload_marker_element_carries_sink(&payload);
-    let elapsed = start.elapsed();
-    assert!(
-        elapsed.as_secs() < 3,
-        "nesting guard is not applied to the payload parse: took {elapsed:?}"
-    );
-}
-
-#[test]
-fn test_payload_has_handler_sink_text_is_linear_in_handler_count() {
-    // Each `on*=` used to re-check the whole remaining suffix.
-    let many = format!("\"{} onclick=alert(1) x=\"", " onx=a".repeat(40_000));
-    let start = std::time::Instant::now();
-    assert!(payload_has_handler_sink_text(&many));
-    assert!(!payload_has_handler_sink_text(&" onx=a".repeat(40_000)));
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(2),
-        "took {:?}",
-        start.elapsed()
-    );
-    // A sink in a later handler is still found through the first suffix.
-    assert!(payload_has_handler_sink_text(
-        "\" onmouseover=x onfocus=alert(1) \""
-    ));
-}
-
 // ── content-visibility handler needs its own `style` to fire ───────────────
 
 /// The payload's `style=content-visibility:auto` is dropped when the reflected
@@ -2608,16 +2457,23 @@ fn content_visibility_payload_still_requires_its_handler_to_survive() {
     assert_eq!(classify_dom_evidence(&payload, &body), None);
 }
 
-/// #1183 still applies to the armed handler: on a hidden input (no rendered
-/// box) it never fires, style or not.
+/// The one event a hidden input gets (#1183 is about the others): Chrome fires
+/// it on elements without a box, `display:none` included. Seen in Chrome 159;
+/// Firefox 162 wants a box.
 #[test]
-fn content_visibility_handler_on_hidden_input_is_not_evidence() {
+fn content_visibility_handler_on_hidden_input_is_evidence() {
     let id = crate::scanning::markers::id_marker();
-    let payload = format!(
-        "\" oncontentvisibilityautostatechange=alert(1) style=content-visibility:auto id={id} x=\""
+    let page = |attrs: &str| {
+        let payload = format!("\" {attrs} id={id} x=\"");
+        let body = format!("<html><body><input type=\"hidden\" value=\"{payload}\"></body></html>");
+        classify_dom_evidence(&payload, &body)
+    };
+    let handler = "oncontentvisibilityautostatechange=alert(1)";
+    assert_eq!(
+        page(&format!("{handler} style=content-visibility:auto")),
+        Some(DomEvidenceKind::Marker)
     );
-    let body = format!("<html><body><input type=\"hidden\" value=\"{payload}\"></body></html>");
-    assert_eq!(classify_dom_evidence(&payload, &body), None, "{body}");
+    assert_eq!(page(handler), None, "nothing arms it");
 }
 
 /// The XHTML path gates the same way: a filter that removed the payload's
@@ -2643,21 +2499,149 @@ fn content_visibility_handler_without_style_is_not_xhtml_evidence() {
     );
 }
 
+// ── the marker is dropped, or its document is an attribute ─────────────────
+
+/// `<input class="field" value="HERE">` is the usual shape of a form field: the
+/// parser keeps the first `class`, so the payload's marker is gone while its
+/// handler lands.
 #[test]
-fn style_arms_content_visibility_reads_the_applied_declaration() {
-    for (style, armed) in [
-        ("content-visibility:auto", true),
-        ("CONTENT-VISIBILITY : AUTO ;", true),
-        ("color:red; content-visibility: auto", true),
-        ("--x-content-visibility:auto", false),
-        ("content-visibility:auto;content-visibility:visible", false),
-        (
-            "content-visibility:auto !important;content-visibility:visible",
-            true,
-        ),
-        ("content-visibility:hidden", false),
-        ("", false),
+fn handler_verifies_when_the_page_already_has_the_marker_attribute() {
+    let marker = crate::scanning::markers::class_marker();
+    let payload = format!("\" onfocus=alert(1) autofocus class={marker} \"");
+    let page = |attrs: &str, value: &str| {
+        format!("<html><body><input {attrs} value=\"{value}\"></body></html>")
+    };
+    let field = page("class=\"field\" type=\"text\"", &payload);
+    assert_eq!(
+        classify_dom_evidence(&payload, &field),
+        Some(DomEvidenceKind::Marker),
+        "{field}"
+    );
+    // Escaped, in a hidden field, or altered: nothing runs.
+    for body in [
+        page("class=field", &payload.replace('"', "&quot;")),
+        page("class=field type=hidden", &payload),
+        page("class=field", &payload.to_ascii_uppercase()),
+        page("class=field onfocus=init()", "x"),
     ] {
-        assert_eq!(style_arms_content_visibility(style), armed, "{style:?}");
+        assert_eq!(classify_dom_evidence(&payload, &body), None, "{body}");
     }
+}
+
+#[test]
+fn srcdoc_markup_runs_although_it_is_escaped() {
+    let marker = crate::scanning::markers::class_marker();
+    let payload = format!("<svg onload=alert(1) class={marker}>");
+    let frame = |attrs: &str| {
+        let inner = payload.replace('<', "&lt;").replace('>', "&gt;");
+        format!("<html><body><iframe {attrs} srcdoc=\"{inner}\"></iframe></body></html>")
+    };
+    assert!(classify_dom_evidence(&payload, &frame("")).is_some());
+    assert!(classify_dom_evidence(&payload, &frame("sandbox=\"allow-scripts\"")).is_some());
+    assert_eq!(classify_dom_evidence(&payload, &frame("sandbox")), None);
+    // Escaped once more, the frame shows it as text.
+    let twice = frame("").replace("&lt;", "&amp;lt;");
+    assert_eq!(classify_dom_evidence(&payload, &twice), None);
+    // A URL is no markup.
+    let url = "<html><body><iframe srcdoc=\"javascript:alert(1)\"></iframe></body></html>";
+    assert_eq!(classify_dom_evidence("javascript:alert(1)", url), None);
+}
+
+/// Code that names no sink verifies when the payload brought all of it.
+#[test]
+fn injected_script_without_a_sink_name_is_evidence() {
+    let payload = "<script>self['ale'+'rt'](1)</script>";
+    let page = |body: &str| format!("<html><body><p>{body}</p></body></html>");
+    assert_eq!(
+        classify_dom_evidence(payload, &page(payload)),
+        Some(DomEvidenceKind::HtmlStructural)
+    );
+    assert_eq!(
+        classify_dom_evidence(payload, &page("<script>self['ale'</script>")),
+        None,
+        "cut short, it does not parse"
+    );
+    // The page's own short script is not the payload's.
+    assert_eq!(
+        classify_dom_evidence("<script>go(1);x</script>", &page("<script>go(1)</script>")),
+        None
+    );
+}
+
+/// `confirm` is a part of the payload and parses, but calls nothing.
+#[test]
+fn a_call_without_its_parentheses_is_no_evidence() {
+    let marker = crate::scanning::markers::class_marker();
+    for (payload, stripped) in [
+        (
+            "<img src=x onerror=(((confirm)))``>",
+            "<img src=x onerror=confirm>",
+        ),
+        (
+            "<script>(((confirm)))``</script>",
+            "<script>confirm</script>",
+        ),
+        (
+            "<svg onload=window['ale'+'rt'](1)>",
+            "<svg onload=window['ale'+'rt']>",
+        ),
+    ] {
+        let page = |body: &str| format!("<html><body><p>{body}</p></body></html>");
+        assert!(
+            classify_dom_evidence(payload, &page(payload)).is_some(),
+            "{payload}"
+        );
+        assert_eq!(
+            classify_dom_evidence(payload, &page(stripped)),
+            None,
+            "{payload}"
+        );
+        let marked = |s: &str| s.replacen("<img", &format!("<img class={marker}"), 1);
+        assert_eq!(
+            classify_dom_evidence(&marked(payload), &page(&marked(stripped))),
+            None,
+            "{payload}"
+        );
+    }
+}
+
+/// The shortest attribute payloads have no room for a marker.
+#[test]
+fn an_unmarked_handler_verifies_where_it_can_fire() {
+    let input = |v: &str| format!("<html><body><input value=\"{v}\"></body></html>");
+    let image = |v: &str| format!("<html><body><img src=\"{v}\"></body></html>");
+    let hover = "x\" onmouseover=\"alert(1)";
+    let error = "x\" onerror=\"alert(1)";
+    let structural = Some(DomEvidenceKind::HtmlStructural);
+    assert_eq!(classify_dom_evidence(hover, &input(hover)), structural);
+    assert_eq!(classify_dom_evidence(error, &image(error)), structural);
+    assert_eq!(classify_dom_evidence(error, &input(error)), None);
+    let hidden = input(hover).replace("<input", "<input type=hidden");
+    assert_eq!(classify_dom_evidence(hover, &hidden), None);
+    // Escaped here, while the page has such a handler of its own.
+    let own = format!(
+        "{}<b onmouseover=\"alert(1)\">x</b>",
+        input(&hover.replace('"', "&quot;"))
+    );
+    assert_eq!(classify_dom_evidence(hover, &own), None);
+    let never = "x\" onabort=\"alert(1)";
+    assert_eq!(classify_dom_evidence(never, &input(never)), None);
+}
+
+/// The filter removes quotes and leaves `&`: the reference closes the string.
+#[test]
+fn a_quote_written_as_a_reference_breaks_out_of_a_handler() {
+    let payload = "&#39;-alert(1)-&#39;";
+    let page = |value: &str| {
+        format!("<html><body><button onclick=\"go('{value}')\">x</button></body></html>")
+    };
+    assert_eq!(
+        classify_dom_evidence(payload, &page(payload)),
+        Some(DomEvidenceKind::InlineHandlerBreakout)
+    );
+    let escaped = payload.replace('&', "&amp;");
+    assert_eq!(classify_dom_evidence(payload, &page(&escaped)), None);
+    // A script does not decode it.
+    let script = format!("<html><body><script>go('{payload}')</script></body></html>");
+    assert_eq!(classify_dom_evidence(payload, &script), None);
 }

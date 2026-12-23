@@ -779,28 +779,6 @@ fn script_blocks_match_the_regex_form() {
     }
 }
 
-/// CPU time this thread has used. Wall-clock time also counts the tests running
-/// beside this one, which made a coverage run on a small CI machine ten times
-/// slower than the work itself.
-#[cfg(unix)]
-fn thread_time() -> std::time::Duration {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `now` is a valid, writable timespec for the whole call.
-    let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
-    assert_eq!(status, 0, "{}", std::io::Error::last_os_error());
-    std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
-}
-
-/// Without a thread clock, the time since the first call.
-#[cfg(not(unix))]
-fn thread_time() -> std::time::Duration {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed()
-}
-
 /// A page inlining a multi-MiB bundle (or SSR hydration data) paid a
 /// capturing lazy-regex pass over the whole script on every payload response —
 /// ~30 ms each on a 3.5 MiB page in release, tens of seconds per scan.
@@ -809,11 +787,11 @@ fn large_inline_script_scan_stays_cheap() {
     let bundle = "var a=function(b){return b+1};".repeat(140_000); // ~4 MiB
     let html =
         format!("<html><head><script>{bundle}</script></head><body><p>alert(1)</p></body></html>");
-    let start = thread_time();
+    let start = crate::utils::thread_time();
     for _ in 0..10 {
         assert!(!has_inline_script_context_evidence("alert(1)", &html));
     }
-    let elapsed = thread_time() - start;
+    let elapsed = crate::utils::thread_time() - start;
     assert!(
         elapsed < std::time::Duration::from_secs(3),
         "took {elapsed:?}"
@@ -1151,6 +1129,74 @@ fn echo_is_string_data_refuses_a_literal_something_consumes() {
     ] {
         assert!(!echo_is_string_data(script, "alert(1)"), "{script}");
     }
+}
+
+/// An uncaught exception reaches the window's error handler. In an `on*`
+/// attribute a bare `onerror` names the element's own.
+#[test]
+fn a_throw_into_the_error_handler_is_a_call() {
+    let page = |code: &str| format!("<script>var a='{code}';</script>");
+    for (payload, runs) in [
+        ("';throw onerror=alert,1//", true),
+        ("';throw window.onerror=alert,1//", true),
+        ("';throw (self.onerror=confirm,1)//", true),
+        ("';throw onerror=init,1//", false),
+        ("';throw onclick=alert,1//", false),
+        ("';throw box.onerror=alert,1//", false),
+        ("';throw alert,1//", false),
+    ] {
+        assert_eq!(
+            has_inline_script_context_evidence(payload, &page(payload)),
+            runs,
+            "{payload}"
+        );
+    }
+    for (handler, runs) in [
+        ("throw window.onerror=alert,1", true),
+        ("window.onerror=alert;throw 1", true),
+        ("throw onerror=alert,1", false),
+        ("onerror=alert;throw 1", false),
+        ("if(this.onerror==alert)alert(1)", true),
+    ] {
+        assert_eq!(handler_runs(handler, [handler]), runs, "{handler}");
+    }
+}
+
+/// Checked in Chrome 159: `alert(1)` runs in the first two pages.
+#[test]
+fn a_cdata_section_is_unwrapped_in_an_svg_script_only() {
+    for (html, expected) in [
+        ("<svg><script><![CDATA[alert(1)]]></script></svg>", true),
+        (
+            "<SVG><g><script>\n<![CDATA[ alert(1) ]]>\n</script></g></SVG>",
+            true,
+        ),
+        ("<script><![CDATA[alert(1)]]></script>", false),
+        ("<svg></svg><script><![CDATA[alert(1)]]></script>", false),
+        (
+            "<svg><script><![CDATA[a]]>alert(1)<![CDATA[]]></script></svg>",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            has_inline_script_context_evidence("alert(1)", html),
+            expected,
+            "{html}"
+        );
+    }
+}
+
+/// The search for an open `<svg` does not start over for every script.
+#[test]
+fn many_cdata_scripts_are_read_in_linear_time() {
+    let html = "<script><![CDATA[a]]></script>".repeat(100_000);
+    let start = std::time::Instant::now();
+    assert_eq!(script_blocks(&html).count(), 100_000);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    let html = "<svg><script><![CDATA[a]]></script><script><![CDATA[b]]></script></svg>\
+                <script><![CDATA[c]]></script>";
+    let bodies: Vec<_> = script_blocks(html).map(|(_, body)| body).collect();
+    assert_eq!(bodies, ["a", "b", "<![CDATA[c]]>"]);
 }
 
 #[test]

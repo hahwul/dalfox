@@ -17,6 +17,7 @@ use crate::target_parser::Target;
 use crate::target_parser::session::CookieJar;
 use reqwest::Client;
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 /// Encode a decoded query component: RFC 3986 unreserved bytes pass through,
 /// everything else becomes uppercase `%XX`. Existing URL components come from
@@ -141,9 +142,36 @@ pub(crate) fn effective_query_base(target_url: &url::Url, param: &Param) -> url:
         && let Ok(parsed) = url::Url::parse(action)
         && crate::utils::http::same_origin_or_tls_upgrade(target_url, &parsed)
     {
-        return parsed;
+        return match &param.form_fields {
+            Some(fields) if param.location == Location::Query => with_form_fields(parsed, fields),
+            _ => parsed,
+        };
     }
     target_url.clone()
+}
+
+/// `action` with the fields of its GET form in the query. A browser replaces the
+/// query; unrelated parameters of the action (`mode=search`) stay here. One with
+/// the name of a field gets the field's value at every occurrence, so that an
+/// earlier value cannot hide it from a server that reads the first. One pass
+/// over each list: the page chooses the length of both.
+fn with_form_fields(mut action: url::Url, fields: &str) -> url::Url {
+    let fields: Vec<(String, String)> = url::form_urlencoded::parse(fields.as_bytes())
+        .into_owned()
+        .collect();
+    let by_name: HashMap<&str, &str> = fields.iter().map(|(n, v)| (&**n, &**v)).collect();
+    let mut taken = HashSet::new();
+    let mut pairs: Vec<(String, String)> = action.query_pairs().into_owned().collect();
+    for (name, value) in &mut pairs {
+        if let Some((&name, &own)) = by_name.get_key_value(&**name) {
+            taken.insert(name);
+            own.clone_into(value);
+        }
+    }
+    let new = fields.iter().filter(|(name, _)| !taken.contains(&**name));
+    pairs.extend(new.cloned());
+    action.query_pairs_mut().clear().extend_pairs(&pairs);
+    action
 }
 
 /// Method used when mining/injecting against the target's own request body
@@ -902,7 +930,12 @@ pub(crate) fn build_json_body_request(
     param: &Param,
     value: &str,
 ) -> reqwest::RequestBuilder {
-    let body = json_body(target.data.as_deref(), &param.name, &param.value, value);
+    let body = json_body(
+        param.body_data(target).as_deref(),
+        &param.name,
+        &param.value,
+        value,
+    );
     typed_body_request(client, target, param, body, "application/json".to_string())
 }
 
@@ -919,7 +952,7 @@ pub(crate) fn build_multipart_request(
     value: &str,
 ) -> reqwest::RequestBuilder {
     let parsed_url = resolve_form_action_url(param, target);
-    let form = multipart_form(injection_body(target, param).as_deref(), &param.name, value);
+    let form = multipart_form(param.body_data(target).as_deref(), &param.name, value);
     let method = body_location_method_for_param(&target.method, param);
     crate::utils::build_body_request_base(client, target, method, parsed_url, None).multipart(form)
 }
@@ -944,20 +977,12 @@ pub(crate) fn build_url_inject_request(
     crate::utils::build_request(client, target, method, inject_url, body)
 }
 
-/// The body `param` is injected into: its form's, or the operator's.
-pub(crate) fn injection_body<'a>(target: &'a Target, param: &'a Param) -> Option<Cow<'a, str>> {
-    match &param.form {
-        Some(form) => Some(form.body().into()),
-        None => target.data.as_deref().map(Cow::Borrowed),
-    }
-}
-
 /// The body that goes along with an injection outside it. A field of some other
 /// form does not take that form's body to the target's own URL.
 pub(crate) fn unchanged_body(target: &Target, param: &Param) -> Option<String> {
     match param.form_action_url {
         Some(_) => target.data.clone(),
-        None => injection_body(target, param).map(Cow::into_owned),
+        None => param.body_data(target).map(Cow::into_owned),
     }
 }
 
@@ -1041,7 +1066,7 @@ pub(crate) fn build_inject_request(
             client,
             target,
             param,
-            urlencoded_body(injection_body(target, param).as_deref(), &param.name, value),
+            urlencoded_body(param.body_data(target).as_deref(), &param.name, value),
             "application/x-www-form-urlencoded".to_string(),
         ),
         Location::JsonBody => build_json_body_request(client, target, param, value),

@@ -375,7 +375,7 @@ pub async fn blind_scan_forms_with(
     source: CallbackSource<'_>,
     args: &crate::engine_options::EngineOptions,
 ) {
-    use crate::parameter_analysis::form_context::{FormContext, default_value, is_token_field};
+    use crate::parameter_analysis::form_context::{FormContext, is_token_field};
     use crate::parameter_analysis::{Location, Param};
     use tokio::time::{Duration, sleep};
 
@@ -467,7 +467,7 @@ pub async fn blind_scan_forms_with(
                 if name.is_empty() {
                     continue;
                 }
-                let value = default_value(&input);
+                let value = crate::parameter_analysis::discovery::control_value(&input);
                 let injectable = is_injectable_input(&input) && !args.ignore_param.contains(&name);
                 let hidden = input
                     .value()
@@ -509,15 +509,17 @@ pub async fn blind_scan_forms_with(
     } in forms
     {
         let action_str = action.as_str().to_string();
+        let pairs: Vec<(&str, &str)> = fields.iter().map(|f| (&*f.name, &*f.value)).collect();
+        let body = crate::parameter_analysis::discovery::encode_pairs(pairs.iter().copied());
+        let body: std::sync::Arc<str> = body.into();
         // Submitted the way the scan submits a discovered form: whole, in the
         // page's session, with a token the server still takes.
         let form = std::sync::Arc::new(FormContext::discovered(
             target,
             action,
-            fields
+            pairs
                 .iter()
-                .map(|f| (f.name.clone(), f.value.clone()))
-                .collect(),
+                .map(|&(name, value)| (name.into(), value.into())),
             tokens,
             crate::parameter_analysis::is_stateful(target, args),
         ));
@@ -544,6 +546,7 @@ pub async fn blind_scan_forms_with(
             );
             let param = Param {
                 form_action_url: Some(action_str.clone()),
+                form_fields: Some(body.clone()),
                 form: Some(form.clone()),
                 ..Param::new(field_name.clone(), "", Location::Body)
             };

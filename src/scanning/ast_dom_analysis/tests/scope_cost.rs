@@ -8,7 +8,7 @@
 //! the 16× a quadratic walk pays.
 
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Base size per shape. Large enough that the quadratic term dominates the
 /// fixed parse/thread cost in a debug build, small enough to keep the test
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 const BASE_N: usize = 1500;
 
 /// Ratio ceiling for `t(4N) / t(N)`. Linear is ~4; the quadratic walk measured
-/// 16–22. The headroom absorbs debug-build noise and a loaded test host.
+/// 16–22. The headroom absorbs debug-build noise.
 const MAX_SCALING_RATIO: f64 = 10.0;
 
 fn shape(prelude: &str, body: &str, n: usize) -> String {
@@ -30,15 +30,19 @@ fn shape(prelude: &str, body: &str, n: usize) -> String {
     s
 }
 
-/// Best of three, so one scheduling hiccup on a busy host can't fail the test.
+/// Best of three. The clock runs inside the parse thread and counts only its
+/// CPU time, so the tests running beside this one don't change the ratio.
 fn best_time(src: &str) -> Duration {
     (0..3)
         .map(|_| {
-            let start = Instant::now();
-            let _ = AstDomAnalyzer::new()
-                .analyze(src)
-                .expect("shape must parse");
-            start.elapsed()
+            guarded_parse(src, || {
+                let start = crate::utils::thread_time();
+                AstDomAnalyzer::new()
+                    .analyze_on_stack(src, &mut CarriedGlobals::new())
+                    .expect("shape must parse");
+                crate::utils::thread_time() - start
+            })
+            .expect("shape must be analyzed")
         })
         .min()
         .unwrap_or_default()

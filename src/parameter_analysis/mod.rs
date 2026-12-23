@@ -23,8 +23,10 @@
 //! likely WAF tripwire on the dense payload that per-char probes can sidestep.
 //! All work runs under `target.workers` semaphore gating.
 
+mod copies;
 pub mod discovery;
 pub(crate) mod form_context;
+mod kept_value;
 pub mod mining;
 mod spelling_probe;
 pub(crate) mod xml_inject;
@@ -146,16 +148,22 @@ pub struct Param {
     /// Page URL where the form was discovered (for stored XSS verification).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form_origin_url: Option<String>,
-    /// The POST form this field was found in, with the values of its other
-    /// fields. Scan-internal, never serialized.
+    /// What it takes to submit the POST form this field was found in: its
+    /// token and session. The other fields are in `form_fields`.
     #[serde(default, skip)]
     pub form: Option<Arc<form_context::FormContext>>,
     /// The cookies this parameter's requests share, under `--sxss` and
     /// `--follow-redirects`. A form keeps its own.
     #[serde(default, skip)]
     pub cookies: Option<Arc<crate::target_parser::session::CookieJar>>,
+    /// Every field of the form (or the JSON object) this parameter was found
+    /// in, with the values a browser would submit: urlencoded, or JSON for a
+    /// JSON body. A handler that looks for its submit button or a hidden
+    /// `action` field answers a lone parameter with an error page.
+    #[serde(default, skip)]
+    pub form_fields: Option<Arc<str>>,
     /// Framework-specific innerHTML-style sink the marker landed inside
-    /// during discovery: `"v-html"`, `"data-bind"`, `"ng-bind-html"`,
+    /// during discovery: `"v-html"`, `"x-html"`, `"data-bind"`, `"ng-bind-html"`,
     /// `"dangerouslySetInnerHTML"`. When set, the reflection is rendered
     /// as raw HTML by the framework at runtime — entity-encoded
     /// payloads also execute because the browser decodes them at
@@ -239,6 +247,25 @@ pub struct Param {
     /// verdict. `None` when the probe produced no trustworthy reading.
     #[serde(skip)]
     pub filter: Option<FilterFingerprint>,
+    /// The probe's closing marker came back in other letters: the server
+    /// upper-cases or title-cases what it reflects, so `alert(1)` arrives as
+    /// `ALERT(1)`. Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub case_folded: bool,
+    /// The dense probe was cut off, or refused although its bare markers pass:
+    /// a limit on the length of the value explains both. Only decides whether
+    /// the few shortest payloads go first. Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub length_limited: bool,
+    /// An element the filter lets through with its attributes, although it
+    /// removes or escapes other `<` (`strip_tags($v, '<b><i>')`).
+    /// Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub allowed_tag: Option<&'static str>,
+    /// A copy of the value is inside `<![CDATA[ … ]]>`, where markup is text
+    /// until a `]]>`. Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub in_cdata: bool,
 }
 
 /// How a parameter treated each probed special character, read from the
@@ -374,6 +401,7 @@ impl Param {
             form_origin_url: None,
             form: None,
             cookies: None,
+            form_fields: None,
             framework_sink: None,
             escaped_specials: None,
             js_breakout: None,
@@ -383,6 +411,10 @@ impl Param {
             xml_namespace_candidate: None,
             is_cookie: None,
             filter: None,
+            case_folded: false,
+            length_limited: false,
+            allowed_tag: None,
+            in_cdata: false,
         }
     }
 
@@ -448,13 +480,24 @@ impl Param {
     /// Record the framework innerHTML-style sink the marker landed inside, if
     /// any (see [`Param::framework_sink`]).
     ///
-    /// Only the query and header discovery stages probe for this today; the
-    /// remaining stages leave `framework_sink` unset.
+    /// Only the query and header discovery stages do this; the active probe
+    /// fills it in for the rest.
     pub(crate) fn with_framework_sink(mut self, body: &str) -> Self {
         self.framework_sink =
             detect_framework_html_sink(body, crate::scanning::markers::bracketed_marker())
                 .map(ToString::to_string);
         self
+    }
+
+    /// The body to put this parameter's payload into: its form's, or the one the
+    /// target came with.
+    /// With the anti-CSRF token as the server last issued it.
+    pub(crate) fn body_data<'a>(&'a self, target: &'a Target) -> Option<std::borrow::Cow<'a, str>> {
+        let body = self.form_fields.as_deref().or(target.data.as_deref())?;
+        Some(match &self.form {
+            Some(form) => form.with_tokens(body).into(),
+            None => body.into(),
+        })
     }
 
     /// HTTP-level parameter name (parent param when this is a nested-field
@@ -630,6 +673,45 @@ fn joined_reflected_segments(body: &str) -> String {
     segments.join("\0")
 }
 
+/// Whether a copy of the probe is inside a CDATA section.
+fn in_cdata(body: &str) -> bool {
+    body.split("<![CDATA[")
+        .skip(1)
+        .filter_map(|rest| rest.split("]]>").next())
+        .any(|section| find_ascii_ci(section, crate::scanning::markers::open_marker()).is_some())
+}
+
+/// Split the probe characters of an echo that was cut off: the open marker came
+/// back, the close marker did not. The characters come back in the order they
+/// were sent, so one that is missing in front of another that arrived was
+/// filtered, and the missing rest of the list is behind the cut. Nothing is
+/// known about those, and a payload may well fit in front of the cut, so they
+/// count as valid. `None` when nothing arrived behind the marker.
+fn cut_off_specials(body: &str, probe_chars: &[char]) -> Option<(Vec<char>, Vec<char>)> {
+    let open = crate::scanning::markers::open_marker();
+    let mut rest = &body[find_ascii_ci(body, open)? + open.len()..];
+    let (mut valid, mut invalid, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+    for &c in probe_chars {
+        let raw = c.to_string();
+        let arrived = std::iter::once(&*raw)
+            .chain(encoded_variants(c).iter().copied())
+            .find(|form| rest.starts_with(form));
+        match arrived {
+            Some(form) => {
+                rest = &rest[form.len()..];
+                invalid.append(&mut missing);
+                valid.push(c);
+            }
+            None => missing.push(c),
+        }
+    }
+    if valid.is_empty() {
+        return None;
+    }
+    valid.append(&mut missing);
+    Some((valid, invalid))
+}
+
 /// Send one probe request that injects `payload` into `param`'s location and
 /// return the response text combined with any redirect Location header. The
 /// payload is sent verbatim — pre-encoding must already be applied by the
@@ -692,8 +774,8 @@ async fn send_probe_request_detailed(
     param: &Param,
     payload: &str,
 ) -> ProbeResponse {
-    // Send the probe through the canonical injection sender — the same request the reflection / light-verify / DOM-verify paths send — so a
-    // special-char probe carries the user's headers, User-Agent, cookies, and
+    // Send the probe through the canonical injection sender — the same request
+    // the reflection / light-verify / DOM-verify paths send — so a special-char probe carries the user's headers, User-Agent, cookies, and
     // Content-Type exactly as the real injection will, at the same
     // form-action-resolved URL and method.
     //
@@ -757,7 +839,7 @@ async fn send_probe_request_detailed(
         && markup_document;
     let xml_candidate_response = !matches!(param.location, Location::Path)
         && !(300..400).contains(&status_code)
-        && crate::utils::is_xml_content_type(&content_type);
+        && crate::utils::xml_content_type_runs_script(&content_type);
     ProbeResponse {
         text: Some(match (redirect_text, body_text) {
             (Some(loc), Some(body)) => format!("{}{}", loc, body),
@@ -1088,9 +1170,10 @@ async fn active_probe_param_shared(
             .and_then(crate::scanning::ast_integration::reflected_markup_from_html)
             .map(std::sync::Arc::new);
     }
-    let xml_text_context = matches!(
+    param.in_cdata = batched.text.as_deref().is_some_and(in_cdata);
+    let xml_text_context = !matches!(
         param.injection_context.as_ref(),
-        None | Some(InjectionContext::Html(None))
+        Some(InjectionContext::Javascript(_) | InjectionContext::Css(_))
     );
     param.xml_namespace_candidate = (xml_text_context
         && batched.xml_candidate_response
@@ -1098,6 +1181,18 @@ async fn active_probe_param_shared(
         && batched.text.as_deref().is_some_and(body_has_probe_marker))
     .then_some(batched.content_type);
     let batched_response = batched.text;
+    // The close marker: `str.capitalize()` touches only the first letter.
+    param.case_folded = batched_response.as_deref().is_some_and(|text| {
+        let close = crate::scanning::markers::close_marker();
+        !text.contains(close) && find_ascii_ci(text, close).is_some()
+    });
+    if param.framework_sink.is_none()
+        && let Some(text) = &batched_response
+    {
+        param.framework_sink =
+            detect_framework_html_sink(text, crate::scanning::markers::open_marker())
+                .map(ToString::to_string);
+    }
     if !param.in_js_exec_sink
         && let Some(ref text) = batched_response
     {
@@ -1111,10 +1206,28 @@ async fn active_probe_param_shared(
     let mut refused = false;
     let mut echoes = true;
 
-    match batched_response
-        .as_deref()
-        .and_then(extract_reflected_segment)
+    let copy = match (&batched_response, &param.injection_context) {
+        (Some(body), Some(context)) => copies::best_copy(body, context),
+        _ => None,
+    };
+    if let Some(copy) = &copy
+        && param.injection_context.as_ref() != Some(&copy.context)
     {
+        crate::dbg_log!(
+            "param {}: context {:?} instead of {:?}, which nothing gets out of",
+            param.name,
+            copy.context,
+            param.injection_context
+        );
+        param.injection_context = Some(copy.context.clone());
+        param.js_breakout = copy.js_breakout.clone();
+    }
+
+    match copy.map(|copy| copy.segment).or_else(|| {
+        batched_response
+            .as_deref()
+            .and_then(extract_reflected_segment)
+    }) {
         Some(segment) => {
             let all = batched_response
                 .as_deref()
@@ -1215,12 +1328,17 @@ async fn active_probe_param_shared(
                 {
                     need_per_char_fallback = true;
                     refused = true;
+                    param.length_limited = true;
                 }
-                // Never echoes, or a partial strip — keep the legacy
-                // "all invalid" classification.
+                // Cut off behind the open marker, or never echoes at all,
+                // which keeps the legacy "all invalid" classification.
                 None => {
-                    invalid.extend_from_slice(&probe_chars);
                     echoes = false;
+                    let cut = batched_response
+                        .as_deref()
+                        .and_then(|body| cut_off_specials(body, &probe_chars));
+                    param.length_limited = cut.is_some();
+                    (valid, invalid) = cut.unwrap_or_else(|| (Vec::new(), probe_chars.clone()));
                 }
             }
         }
@@ -1332,12 +1450,15 @@ async fn active_probe_param_shared(
         && param.pre_encoding_pipeline.is_none()
         && echoes
         && (iv.contains(&'<') || lt_escaped)
-        && matches!(param.location, Location::Query | Location::Path)
     {
-        spelling_probe::detect_filter_bypass_spelling(
-            &client, target, &mut param, &semaphore, refused,
-        )
-        .await;
+        if matches!(param.location, Location::Query | Location::Path) {
+            spelling_probe::detect_filter_bypass_spelling(
+                &client, target, &mut param, &semaphore, refused,
+            )
+            .await;
+        } else if !refused && batched.actionable {
+            spelling_probe::detect_allowed_tag(&client, target, &mut param, &semaphore).await;
+        }
     }
 
     param
@@ -1408,6 +1529,8 @@ pub async fn analyze_parameters(
                 pb.clone(),
             )
             .await;
+
+            kept_value::probe_checked_params(target, args, &reflection_params, &semaphore).await;
         })
         .await;
     // Mining can push the same `(name, location)` slot again — most
@@ -1869,6 +1992,30 @@ pub(crate) async fn fetch_text(
     crate::utils::http::read_body_counted(resp).await.ok()
 }
 
+/// Send `value` at `param`, a field of a form on the page, and read the answer.
+/// A form that refuses is noted, see [`TargetSession::refused_submissions`].
+///
+/// [`TargetSession::refused_submissions`]: crate::target_parser::session::TargetSession::refused_submissions
+pub(crate) async fn fetch_injection(
+    client: &reqwest::Client,
+    target: &Target,
+    param: &Param,
+    value: &str,
+) -> Option<String> {
+    forget_base_response();
+    crate::record_outbound_request().await;
+    let sent = crate::scanning::url_inject::send_injection(client, target, param, value, None);
+    let answer = sent.await.ok()?;
+    let status = answer.status().as_u16();
+    let text = crate::utils::http::read_body_counted(answer).await.ok()?;
+    if let Some(form) = &param.form
+        && !form.is_token(&param.name)
+    {
+        form.record_answer(target, status, &text);
+    }
+    Some(text)
+}
+
 /// Count and send a probe that carries the operator's body. `build` runs once
 /// that body has a token the server still takes, so it has to read the body
 /// itself, from [`Target::request_body`].
@@ -1923,7 +2070,7 @@ pub(crate) fn separate_sessions(target: &Target, args: &EngineOptions, params: &
             .session
             .data_form()
             .filter(|_| param.form_action_url.is_none());
-        let form = param.form.as_deref().or(operators);
+        let form = param.form.as_ref().or(operators);
         param.form = form.map(|form| form.in_new_session(target));
         param.cookies = (param.form.is_none() && is_stateful(target, args)).then(Arc::default);
     }

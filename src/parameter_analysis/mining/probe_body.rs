@@ -90,8 +90,8 @@ pub async fn probe_body_params(
                         .await
                         .expect("acquire semaphore permit");
                     let build = || {
-                        let data: Cow<'_, str> = match target_clone.session.data_form() {
-                            Some(form) => form.body().into(),
+                        let data: Cow<'_, str> = match target_clone.request_body() {
+                            Some(body) => body.into(),
                             None => data_clone.as_ref().into(),
                         };
                         // Build mutated body with this param set to marker

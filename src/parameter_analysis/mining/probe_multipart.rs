@@ -114,7 +114,7 @@ pub async fn probe_multipart_params(
             None,
             move || {
                 // The body as the target last issued its token, when it has one.
-                let current = target_clone.session.data_form().map(|form| form.body());
+                let current = target_clone.request_body();
                 let raw_data = raw_data
                     .as_ref()
                     .map(|data| current.as_ref().unwrap_or(data));

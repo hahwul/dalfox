@@ -424,6 +424,18 @@ fn only_an_html_document_is_segmented() {
     assert!(reflection_is_inert(html, "<svg onload=alert(1)>", false));
 }
 
+#[test]
+fn title_is_an_ordinary_element_in_xml() {
+    let script = r#"<script xmlns="http://www.w3.org/1999/xhtml">alert(1)</script>"#;
+    let kind = |body: &str, xml: bool| reportable_kind_as(&Echo::new(body, script), !xml, xml);
+    let feed = format!("<r><title>Search: {script}</title></r>");
+    assert!(kind(&feed, true).is_some());
+    assert!(kind(&feed, false).is_none());
+    // Still text, also to an XML parser.
+    let quoted = format!("<r><title><![CDATA[{script}]]></title></r>");
+    assert!(kind(&quoted, true).is_none());
+}
+
 // scope
 
 #[test]

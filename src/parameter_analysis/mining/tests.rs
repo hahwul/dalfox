@@ -390,6 +390,24 @@ fn test_framework_html_sink_recognises_vue_v_html() {
     assert_eq!(detect_framework_html_sink(&body, marker), Some("v-html"));
 }
 
+/// The check in front of the parser must not lose a spelling the parser accepts.
+#[test]
+fn test_framework_html_sink_spellings() {
+    for (body, sink) in [
+        ("<p V-HTML = 'a M b'>", Some("v-html")),
+        ("<p id=\"x\"v-html=M>", Some("v-html")),
+        ("<p/x-html\n=\n\"M", None),
+        ("<p/x-html\n=\n\"M\">", Some("x-html")),
+        ("<p [innerHTML]=M>", Some("ng-bind-html")),
+        ("<script>a.innerHTML = 'M'</script>", None),
+        ("<p v-html=a title=M>", None),
+        ("<p v-html='a'>M</p>", None),
+        ("<p title='v-html=' v-html=/v-html=/M>", Some("v-html")),
+    ] {
+        assert_eq!(detect_framework_html_sink(body, "M"), sink, "{body}");
+    }
+}
+
 #[test]
 fn test_framework_html_sink_rejects_quoted_html_substring_in_data_bind() {
     // `data-bind="text: 'html: link'"` shares the `html:` substring
@@ -2326,4 +2344,33 @@ async fn test_dom_mining_short_list_folds_into_an_existing_any() {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
     probe_response_id_params(&target, &args, reflection_params.clone(), semaphore, None).await;
     assert_eq!(names(&reflection_params.lock().await), vec!["any"]);
+}
+
+/// The quote that counts is the one around the value, not the nearest one and
+/// not one around another copy of the value.
+#[test]
+fn test_attribute_delimiter_is_the_quote_around_the_value() {
+    let m = crate::scanning::markers::open_marker();
+    let (single, double) = (
+        Some(DelimiterType::SingleQuote),
+        Some(DelimiterType::DoubleQuote),
+    );
+    for (html, delim) in [
+        (
+            format!(r#"<div data-props='{{"q":"{m}","n":1}}'>x</div>"#),
+            &single,
+        ),
+        (format!(r#"<div x-data="{{ q: '{m}' }}">x</div>"#), &double),
+        (format!(r#"<title>{m}</title><input value="{m}">"#), &double),
+        (format!(r#"<p title="a > b" data-q='{m}'>x</p>"#), &single),
+        (format!("<title>\"{m}</title><input value={m}>"), &None),
+        // Past what the segmenter follows: the count of open quotes decides.
+        (format!(r#"<svg></p><input value="{m}">"#), &double),
+    ] {
+        assert_eq!(
+            detect_injection_context(&html),
+            InjectionContext::Attribute(delim.clone()),
+            "{html}"
+        );
+    }
 }

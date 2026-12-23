@@ -1,8 +1,9 @@
 //! Discovery surface: form. See the module docs in `mod.rs`.
 
 use super::*;
-use crate::parameter_analysis::form_context::{FormContext, default_value, is_token_field};
-use std::collections::{HashMap, HashSet};
+use crate::parameter_analysis::fetch_injection;
+use crate::parameter_analysis::form_context::{FormContext, is_token_field};
+use std::collections::HashSet;
 
 /// Discover POST form parameters by parsing HTML forms from the GET response,
 /// under the scan's `args`, which can keep form fields whose submission did
@@ -79,11 +80,8 @@ pub(crate) async fn check_form_discovery_with(
     // this function off the current_thread runtime.
     struct FormInfo {
         url: url::Url,
-        is_post: bool,
-        is_multipart: bool,
-        fields: Vec<(String, String)>,
-        /// Names of the hidden fields carrying a server-issued token.
-        tokens: Vec<String>,
+        location: Location,
+        controls: Vec<Control>,
     }
 
     // Parse forms in a tight scope so `scraper::Html` (which is !Send) never
@@ -91,7 +89,6 @@ pub(crate) async fn check_form_discovery_with(
     let forms: Vec<FormInfo> = {
         let document = crate::utils::html::parse_document_bounded(html);
         let form_sel = selectors::form();
-        let input_sel = selectors::input_textarea_select();
 
         let mut out = Vec::new();
         let mut seen_forms: HashSet<(String, bool, bool, Vec<String>)> = HashSet::new();
@@ -120,24 +117,8 @@ pub(crate) async fn check_form_discovery_with(
                 continue;
             };
 
-            let mut fields: Vec<(String, String)> = Vec::new();
-            let mut tokens: Vec<String> = Vec::new();
-            for input in form.select(input_sel) {
-                let name = input.value().attr("name").unwrap_or("").to_string();
-                if name.is_empty() {
-                    continue;
-                }
-                let value = default_value(&input);
-                let hidden = input
-                    .value()
-                    .attr("type")
-                    .is_some_and(|t| t.eq_ignore_ascii_case("hidden"));
-                if hidden && is_token_field(&name, &value) {
-                    tokens.push(name.clone());
-                }
-                fields.push((name, value));
-            }
-            if fields.is_empty() {
+            let controls = controls_of(form);
+            if controls.is_empty() {
                 continue;
             }
             // Cap the field list. Probing a form is O(fields²) in work *and* in
@@ -149,17 +130,17 @@ pub(crate) async fn check_form_discovery_with(
             // discovery has already paid for them.
             //
             // Note what is capped: the number of fields *probed*, not the field
-            // list itself. Truncating `fields` looked equivalent but was not —
-            // the same vector builds the submitted body, so a >200-field form
+            // list itself. Truncating the list looked equivalent but was not —
+            // the same list builds the submitted body, so a >200-field form
             // would be probed with an incomplete body. Servers reject a form
             // submission missing its required fields, so those probes come back
             // non-reflecting and the form can lose discovery of *every* one of
             // its parameters, not just the ones past the cap.
-            if fields.len() > MAX_FORM_FIELDS {
+            if controls.len() > MAX_FORM_FIELDS {
                 crate::dbg_log!(
                     "form at {} has {} fields; probing the first {} (all are still submitted)",
                     form_url,
-                    fields.len(),
+                    controls.len(),
                     MAX_FORM_FIELDS
                 );
             }
@@ -170,7 +151,7 @@ pub(crate) async fn check_form_discovery_with(
                 form_url.to_string(),
                 is_post,
                 is_multipart,
-                fields.iter().map(|(name, _)| name.clone()).collect(),
+                controls.iter().map(|c| c.name.clone()).collect(),
             );
             if !seen_forms.insert(form_key) {
                 continue;
@@ -178,166 +159,166 @@ pub(crate) async fn check_form_discovery_with(
 
             out.push(FormInfo {
                 url: form_url,
-                is_post,
-                is_multipart,
-                fields,
-                tokens,
+                location: match (is_post, is_multipart) {
+                    (true, true) => Location::MultipartBody,
+                    (true, false) => Location::Body,
+                    (false, _) => Location::Query,
+                },
+                controls,
             });
         }
         out
     };
 
     let mut batch: Vec<Param> = Vec::new();
-    let mut session_used = false;
 
+    let mut session_used = false;
+    let mut typed_probes = 0;
     for FormInfo {
         url: form_url,
-        is_post,
-        is_multipart,
-        fields,
-        tokens,
+        location,
+        controls,
     } in forms
     {
-        if is_post {
-            let location = if is_multipart {
-                crate::parameter_analysis::Location::MultipartBody
-            } else {
-                crate::parameter_analysis::Location::Body
-            };
-            let form = Arc::new(FormContext::discovered(
+        let found_before = batch.len();
+        let form = (location != Location::Query).then(|| {
+            let form = FormContext::discovered(
                 target,
                 form_url.clone(),
-                fields.clone(),
-                tokens,
+                controls.iter().map(|c| (c.name.clone(), c.value.clone())),
+                controls
+                    .iter()
+                    .filter(|c| c.token)
+                    .map(|c| c.name.clone())
+                    .collect(),
                 crate::parameter_analysis::is_stateful(target, args),
-            ));
+            );
             // The session of the base page is good for one form. In the next
             // one's answers it would show what the probes stored through this one.
             if !std::mem::replace(&mut session_used, true) {
                 form.join_session(page_cookies);
             }
-            let mut probed: HashSet<&str> = HashSet::new();
-            for (field_name, field_value) in fields.iter().take(MAX_FORM_FIELDS) {
-                // A probe fills every field of that name at once.
-                if !probed.insert(field_name) {
-                    continue;
+            Arc::new(form)
+        });
+        // Built and sent like every later request for the parameter, so that
+        // what discovery finds is also what the scan reaches.
+        let param_of = |control: &Control, fields: &Option<Arc<str>>| Param {
+            form_action_url: Some(form_url.to_string()),
+            form_origin_url: Some(target.url.to_string()),
+            form_fields: fields.clone(),
+            // A form too large to be sent whole has no use for a token either.
+            form: form.clone().filter(|_| fields.is_some()),
+            ..Param::new(
+                control.name.clone(),
+                control.value.clone(),
+                location.clone(),
+            )
+        };
+        let has_password = controls.iter().any(|c| c.kind == ControlKind::Password);
+        // A stored value is asked for by name (`--sxss`), and the handler that
+        // stores it wants the other fields too.
+        let mut fields = submitted_fields(&controls, keep_unreflected);
+        let fill_required = keep_unreflected || !has_password;
+        for filled in [false, true] {
+            if filled {
+                // Nothing came back: the handler may want every field. One
+                // request tells, except where it could open an account.
+                let sent = || controls.iter().filter(|c| c.kind != ControlKind::Unsent);
+                let all: Vec<_> = sent()
+                    .map(|c| match (&c.kind, c.typed_value()) {
+                        (ControlKind::Text, None) => (c.name.as_str(), test_value),
+                        (_, typed) => (c.name.as_str(), typed.unwrap_or(&c.value)),
+                    })
+                    .collect();
+                // With a single empty field this is the request just made.
+                let empty = controls
+                    .iter()
+                    .filter(|c| c.filled_value() != c.value && !c.required)
+                    .count();
+                let same = empty < 2 && !controls.iter().any(|c| c.unticked && !c.required);
+                if batch.len() > found_before || has_password || keep_unreflected || same {
+                    break;
                 }
+                // The first field once more, with the value it has among all.
+                let (Some(first), Some(&(_, value))) = (sent().next(), all.first()) else {
+                    break;
+                };
+                let probe = Param {
+                    form_fields: shared_fields(encode_pairs(all.iter().copied())),
+                    ..param_of(first, &None)
+                };
                 let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
-                let param = Param {
-                    form_action_url: Some(form_url.to_string()),
-                    form_origin_url: Some(target.url.to_string()),
-                    form: Some(form.clone()),
-                    ..Param::new(field_name.clone(), field_value.clone(), location.clone())
-                };
-                let build = || {
-                    crate::scanning::url_inject::build_inject_request(
-                        &client, target, &param, test_value,
-                    )
-                };
-                crate::parameter_analysis::forget_base_response();
-                crate::record_outbound_request().await;
-                let sent = Box::pin(form.submit(&client, target, field_name, None, build)).await;
-                let mut answer = None;
-                if let Ok(response) = sent {
-                    let status = response.status().as_u16();
-                    answer = crate::utils::http::read_body_counted(response).await.ok();
-                    if let Some(text) = &answer
-                        && !form.is_token(field_name)
-                    {
-                        let names = fields.iter().map(|(name, _)| name.as_str());
-                        let session = &target.session;
-                        session.record_submission(&form_url, names, status, text);
-                    }
-                }
-                if let Some(param) = form_field_param(answer, keep_unreflected, param) {
-                    batch.push(param);
-                }
+                let text = Box::pin(fetch_injection(&client, target, &probe, value)).await;
                 if target.delay > 0 {
                     sleep(Duration::from_millis(target.delay)).await;
                 }
+                if !text.is_some_and(|text| crate::scanning::markers::probe_reflected(&text)) {
+                    break;
+                }
+                fields = submitted_fields(&controls, true);
             }
-        } else {
-            // GET form: test each field as query parameter on the form action URL.
-            // Capped like the POST and multipart branches above: this loop was
-            // the one that was not, so a page serving a GET form with 50 000
-            // inputs bought 50 000 requests (each rebuilding the whole query
-            // string) while the debug log above still claimed only the first
-            // `MAX_FORM_FIELDS` were probed.
-            for (field_name, field_value) in fields.iter().take(MAX_FORM_FIELDS) {
+            for control in controls.iter().take(MAX_FORM_FIELDS) {
                 let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
-                let mut test_url = form_url.clone();
-                // Build query: set all fields, replace target field with test value
-                {
-                    let pairs = probe_query(&form_url, &fields, field_name, test_value);
-                    // A browser GET form replaces the action URL's query.
-                    // Dalfox crafts this probe URL directly: retain unrelated
-                    // static action params such as `mode=search`, replacing
-                    // colliding keys and appending only new field names.
-                    let mut query = test_url.query_pairs_mut();
-                    query.clear();
-                    query.extend_pairs(&pairs);
-                }
-                let m = reqwest::Method::GET;
-                let rb = crate::utils::build_request(&client, target, m, test_url.clone(), None);
-                if let Some(param) = form_field_param(
-                    crate::parameter_analysis::fetch_text(target, rb).await,
-                    keep_unreflected,
-                    Param {
-                        form_action_url: Some(form_url.to_string()),
-                        form_origin_url: Some(target.url.to_string()),
-                        ..Param::new(
-                            field_name.clone(),
-                            field_value.clone(),
-                            crate::parameter_analysis::Location::Query,
-                        )
-                    },
-                ) {
-                    batch.push(param);
-                }
+                let param = param_of(control, &fields);
+                let text = Box::pin(fetch_injection(&client, target, &param, test_value)).await;
+                batch.extend(form_field_param(text, keep_unreflected, param));
                 if target.delay > 0 {
                     sleep(Duration::from_millis(target.delay)).await;
                 }
             }
         }
 
+        // A field that did not come back may only take what its type says.
+        for control in controls.iter().take(MAX_FORM_FIELDS) {
+            let Some(value) = control.typed_value() else {
+                continue;
+            };
+            if batch[found_before..].iter().any(|p| p.name == control.name)
+                || typed_probes >= MAX_TYPED_PROBES
+            {
+                continue;
+            }
+            typed_probes += 1;
+            let param = Param {
+                value: value.to_string(),
+                ..param_of(control, &fields)
+            };
+            let found =
+                crate::parameter_analysis::kept_value::find_wrapping(target, param, &semaphore)
+                    .await;
+            if let Some(Param {
+                form: Some(form), ..
+            }) = &found
+            {
+                form.record_answer(target, 200, "");
+            }
+            batch.extend(found);
+        }
+
         // Also try JSON body if the form has a single text-like field
-        if fields.len() <= 3 {
+        if controls.len() <= 3 {
             let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
-            let json_body = {
-                let mut map = serde_json::Map::new();
-                for (n, _) in &fields {
-                    map.insert(n.clone(), serde_json::Value::String(test_value.to_string()));
-                }
+            let json = |value: &dyn Fn(&Control) -> &str| {
+                let map: serde_json::Map<_, _> = controls
+                    .iter()
+                    .map(|c| (c.name.clone(), value(c).into()))
+                    .collect();
                 serde_json::Value::Object(map).to_string()
             };
-            let m = reqwest::Method::POST;
-            let rb = crate::utils::build_body_request_base(
-                &client,
-                target,
-                m,
-                form_url.clone(),
-                Some(json_body),
-            );
-            let rb = crate::utils::apply_header_overrides(
-                rb,
-                &[("Content-Type".to_string(), "application/json".to_string())],
-            );
-            if let Some(text) = crate::parameter_analysis::fetch_text(target, rb).await
+            let param_of = |control: &Control, fields: String| Param {
+                form_fields: shared_fields(fields),
+                location: Location::JsonBody,
+                ..param_of(control, &None)
+            };
+            let probe = param_of(&controls[0], json(&|_| test_value));
+            if let Some(text) = fetch_injection(&client, target, &probe, test_value).await
                 && crate::scanning::markers::probe_reflected(&text)
             {
                 let analysis = ReflectionAnalysis::of(&text);
-                for (field_name, field_value) in &fields {
+                for control in &controls {
                     batch.push(
-                        Param {
-                            form_action_url: Some(form_url.to_string()),
-                            form_origin_url: Some(target.url.to_string()),
-                            ..Param::new(
-                                field_name.clone(),
-                                field_value.clone(),
-                                crate::parameter_analysis::Location::JsonBody,
-                            )
-                        }
-                        .with_analysis(&analysis),
+                        param_of(control, json(&|c| c.value_to_send(fill_required)))
+                            .with_analysis(&analysis),
                     );
                 }
             }
@@ -388,51 +369,10 @@ pub(crate) async fn check_form_discovery_with(
 
                 // Each probe re-sends the whole object, so cost is keys^2 bytes;
                 // probe only the first MAX_FORM_FIELDS keys (full body kept).
+                let fields = shared_fields(full.to_string());
                 for key in keys.iter().take(MAX_FORM_FIELDS) {
-                    let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
-                    let mut map = serde_json::Map::new();
-                    for (k, v) in &obj {
-                        if k == key {
-                            map.insert(
-                                k.clone(),
-                                serde_json::Value::String(test_value.to_string()),
-                            );
-                        } else {
-                            map.insert(k.clone(), v.clone());
-                        }
-                    }
-                    let json_body = serde_json::Value::Object(map).to_string();
-                    let m = reqwest::Method::POST;
-                    let rb = crate::utils::build_body_request_base(
-                        &client,
-                        target,
-                        m,
-                        target.url.clone(),
-                        Some(json_body),
-                    );
-                    let rb = crate::utils::apply_header_overrides(
-                        rb,
-                        &[("Content-Type".to_string(), "application/json".to_string())],
-                    );
-                    if let Some(text) = crate::parameter_analysis::fetch_text(target, rb).await
-                        && crate::scanning::markers::probe_reflected(&text)
-                    {
-                        batch.push(
-                            Param {
-                                form_action_url: Some(target.url.to_string()),
-                                form_origin_url: Some(target.url.to_string()),
-                                ..Param::new(
-                                    key.clone(),
-                                    "a".to_string(),
-                                    crate::parameter_analysis::Location::JsonBody,
-                                )
-                            }
-                            .with_reflection_analysis(&text),
-                        );
-                    }
-                    if target.delay > 0 {
-                        sleep(Duration::from_millis(target.delay)).await;
-                    }
+                    let param = json_param(target, key, &fields);
+                    batch.extend(probe_json_key(&client, target, param, &semaphore).await);
                 }
             }
         }
@@ -464,52 +404,14 @@ pub(crate) async fn check_form_discovery_with(
                     continue;
                 }
 
-                // Try JSON body with each field replaced by test_value
-                for (field_name, field_value) in json_fields.iter().take(MAX_FORM_FIELDS) {
-                    let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
-                    let mut map = serde_json::Map::new();
-                    for (n, v) in &json_fields {
-                        if n == field_name {
-                            map.insert(
-                                n.clone(),
-                                serde_json::Value::String(test_value.to_string()),
-                            );
-                        } else {
-                            map.insert(n.clone(), serde_json::Value::String(v.clone()));
-                        }
-                    }
-                    let json_body = serde_json::Value::Object(map).to_string();
-                    let m = reqwest::Method::POST;
-                    let rb = crate::utils::build_body_request_base(
-                        &client,
-                        target,
-                        m,
-                        target.url.clone(),
-                        Some(json_body),
-                    );
-                    let rb = crate::utils::apply_header_overrides(
-                        rb,
-                        &[("Content-Type".to_string(), "application/json".to_string())],
-                    );
-                    if let Some(text) = crate::parameter_analysis::fetch_text(target, rb).await
-                        && crate::scanning::markers::probe_reflected(&text)
-                    {
-                        batch.push(
-                            Param {
-                                form_action_url: Some(target.url.to_string()),
-                                form_origin_url: Some(target.url.to_string()),
-                                ..Param::new(
-                                    field_name.clone(),
-                                    field_value.clone(),
-                                    crate::parameter_analysis::Location::JsonBody,
-                                )
-                            }
-                            .with_reflection_analysis(&text),
-                        );
-                    }
-                    if target.delay > 0 {
-                        sleep(Duration::from_millis(target.delay)).await;
-                    }
+                let object: serde_json::Map<_, _> = json_fields
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone().into()))
+                    .collect();
+                let fields = shared_fields(serde_json::Value::Object(object).to_string());
+                for (name, _) in json_fields.iter().take(MAX_FORM_FIELDS) {
+                    let param = json_param(target, name, &fields);
+                    batch.extend(probe_json_key(&client, target, param, &semaphore).await);
                 }
             }
         }
@@ -519,6 +421,214 @@ pub(crate) async fn check_form_discovery_with(
         let mut guard = reflection_params.lock().await;
         guard.extend(batch);
     }
+}
+
+/// Most fields per page asked for next to a value of their type; see
+/// [`kept_value::find_wrapping`](crate::parameter_analysis::kept_value).
+const MAX_TYPED_PROBES: usize = 100;
+
+/// Every payload is sent with the other fields of its form. Past this size only
+/// a page made for the purpose has that much, and the parameter goes alone.
+const MAX_FIELDS_LEN: usize = 64 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlKind {
+    Text,
+    Password,
+    /// Its value is one of a few, or a file.
+    Fixed,
+    /// The first button that submits the form.
+    Submit,
+    /// Sent only when it is the parameter under test: a browser submits one
+    /// button, and the second one may well be "Delete".
+    Unsent,
+}
+
+struct Control {
+    name: String,
+    value: String,
+    kind: ControlKind,
+    required: bool,
+    /// A checkbox that the page does not tick. A browser leaves it out, and it may
+    /// well say "delete".
+    unticked: bool,
+    /// What an empty field takes, where its type or name says so.
+    sample: Option<&'static str>,
+    /// It carries a token the server issued for this rendering of the page.
+    token: bool,
+}
+
+impl Control {
+    /// A value of the kind this field asks for, if it asks for any.
+    fn typed_value(&self) -> Option<&str> {
+        self.sample.map(|sample| match &*self.value {
+            "" => sample,
+            value => value,
+        })
+    }
+
+    /// The value, or what a user would have to type into the empty field.
+    fn filled_value(&self) -> &str {
+        match self.kind {
+            ControlKind::Text | ControlKind::Password if self.value.is_empty() => {
+                self.sample.unwrap_or("a")
+            }
+            _ => &self.value,
+        }
+    }
+
+    fn value_to_send(&self, fill: bool) -> &str {
+        if fill {
+            self.filled_value()
+        } else {
+            &self.value
+        }
+    }
+}
+
+/// The named controls of `form`, each name once: of the radio buttons the
+/// checked one, else the first.
+fn controls_of(form: scraper::ElementRef) -> Vec<Control> {
+    let mut out: Vec<Control> = Vec::new();
+    let mut index_of: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut has_submit = false;
+    for node in form.select(selectors::input_textarea_select()) {
+        let element = node.value();
+        let name = element.attr("name").unwrap_or("");
+        if name.is_empty() {
+            continue;
+        }
+        let input_type = match element.name() {
+            "input" => element.attr("type").unwrap_or("text"),
+            "button" => element.attr("type").unwrap_or("submit"),
+            other => other,
+        }
+        .to_ascii_lowercase();
+        let kind = match input_type.as_str() {
+            "submit" | "image" if !has_submit => {
+                has_submit = true;
+                ControlKind::Submit
+            }
+            "submit" | "image" | "button" | "reset" => ControlKind::Unsent,
+            "password" => ControlKind::Password,
+            "hidden" | "checkbox" | "radio" | "file" | "select" | "color" => ControlKind::Fixed,
+            _ => ControlKind::Text,
+        };
+        let value = control_value(&node);
+        if let Some(&index) = index_of.get(name) {
+            if element.attr("checked").is_some() {
+                out[index].value = value;
+                out[index].unticked = false;
+            }
+            continue;
+        }
+        index_of.insert(name.to_string(), out.len());
+        out.push(Control {
+            sample: (kind == ControlKind::Text)
+                .then(|| crate::parameter_analysis::kept_value::sample_for_field(&input_type, name))
+                .flatten(),
+            token: input_type == "hidden" && is_token_field(name, &value),
+            name: name.to_string(),
+            value,
+            kind,
+            required: element.attr("required").is_some(),
+            unticked: input_type == "checkbox" && element.attr("checked").is_none(),
+        });
+    }
+    out
+}
+
+/// The value a browser submits for an untouched control. For a `<select>` with
+/// nothing selected, the first choice that is not empty: the empty one is the
+/// "please choose" that a handler refuses.
+pub(crate) fn control_value(node: &scraper::ElementRef) -> String {
+    use crate::utils::html::own_text;
+    let element = node.value();
+    match element.name() {
+        "textarea" => own_text(*node),
+        "select" => {
+            let value = |option: scraper::ElementRef| match option.value().attr("value") {
+                Some(value) => value.to_string(),
+                None => own_text(option).trim().to_string(),
+            };
+            let mut first = None;
+            for option in node.select(selectors::option()) {
+                if option.value().attr("selected").is_some() {
+                    return value(option);
+                }
+                if first.is_none() {
+                    first = Some(value(option)).filter(|v| !v.is_empty());
+                }
+            }
+            first.unwrap_or_default()
+        }
+        _ => {
+            let ticked = element.attr("type").is_some_and(|t| {
+                t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio")
+            });
+            let default = if ticked { "on" } else { "" };
+            element.attr("value").unwrap_or(default).to_string()
+        }
+    }
+}
+
+pub(crate) fn encode_pairs<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let mut out = String::new();
+    for (name, value) in pairs {
+        if !out.is_empty() {
+            out.push('&');
+        }
+        // Not `+` for a space: the multipart builder reads only `%20`.
+        out.push_str(&urlencoding::encode(name));
+        out.push('=');
+        out.push_str(&urlencoding::encode(value));
+    }
+    out
+}
+
+/// [`Param::form_fields`] for a form. An empty field gets a value, and an unticked
+/// box is ticked, where the page says that it is required, with `fill` everywhere.
+///
+/// Not in a form with a password, which could open an account: that one goes as
+/// it is on the page unless `fill` asks for more.
+fn submitted_fields(controls: &[Control], fill: bool) -> Option<Arc<str>> {
+    let has_password = controls.iter().any(|c| c.kind == ControlKind::Password);
+    let complete = |c: &Control| fill || (c.required && !has_password);
+    shared_fields(encode_pairs(
+        controls
+            .iter()
+            .filter(|c| c.kind != ControlKind::Unsent && (!c.unticked || complete(c)))
+            .map(|c| (c.name.as_str(), c.value_to_send(complete(c)))),
+    ))
+}
+
+fn shared_fields(fields: String) -> Option<Arc<str>> {
+    (fields.len() <= MAX_FIELDS_LEN).then(|| fields.into())
+}
+
+/// The key `name` of a JSON object that the page sends or documents.
+fn json_param(target: &Target, name: &str, fields: &Option<Arc<str>>) -> Param {
+    Param {
+        form_action_url: Some(target.url.to_string()),
+        form_origin_url: Some(target.url.to_string()),
+        form_fields: fields.clone(),
+        ..Param::new(name.to_string(), "a".to_string(), Location::JsonBody)
+    }
+}
+
+async fn probe_json_key(
+    client: &reqwest::Client,
+    target: &Target,
+    param: Param,
+    semaphore: &Semaphore,
+) -> Option<Param> {
+    let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
+    let marker = crate::scanning::markers::bracketed_marker();
+    let text = fetch_injection(client, target, &param, marker).await;
+    if target.delay > 0 {
+        sleep(Duration::from_millis(target.delay)).await;
+    }
+    form_field_param(text, false, param)
 }
 
 /// Turn one form-field probe response into a discovered param: kept with its
@@ -535,87 +645,27 @@ fn form_field_param(text: Option<String>, keep_unreflected: bool, param: Param) 
     }
 }
 
-/// The query of a GET form submitted to `action` with `probed` set to
-/// `test_value` and every other field at its own value.
-///
-/// Like the scan sender, this replaces every existing occurrence of a field's
-/// key, so an earlier page query value cannot hide the probe from first-value
-/// servers. The last field of a repeated name wins there. One pass over each
-/// list: the page chooses the length of both.
-fn probe_query(
-    action: &url::Url,
-    fields: &[(String, String)],
-    probed: &str,
-    test_value: &str,
-) -> Vec<(String, String)> {
-    let value_of = |name: &str, own: &str| {
-        let value = if name == probed { test_value } else { own };
-        value.to_string()
-    };
-    let by_name: HashMap<&str, &str> = fields
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_str()))
-        .collect();
-    let mut taken = HashSet::new();
-    let mut pairs: Vec<(String, String)> = action
-        .query_pairs()
-        .map(|(name, value)| match by_name.get(&*name) {
-            Some(own) => {
-                let value = value_of(&name, own);
-                taken.insert(name.to_string());
-                (name.into_owned(), value)
-            }
-            None => (name.into_owned(), value.into_owned()),
-        })
-        .collect();
-    pairs.extend(
-        fields
-            .iter()
-            .filter(|(name, _)| !taken.contains(name))
-            .map(|(name, own)| (name.clone(), value_of(name, own))),
-    );
-    pairs
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs
-            .iter()
-            .map(|(n, v)| (n.to_string(), v.to_string()))
-            .collect()
-    }
-
     #[test]
-    fn probe_query_replaces_action_keys_and_appends_the_rest() {
-        let action = url::Url::parse("http://h/s?a=1&mode=search&a=2&c=3").unwrap();
-        let fields = owned(&[("a", "x"), ("b", "y"), ("a", "z"), ("b", "w"), ("c", "v")]);
-        assert_eq!(
-            probe_query(&action, &fields, "b", "MARK"),
-            owned(&[
-                ("a", "z"),
-                ("mode", "search"),
-                ("a", "z"),
-                ("c", "v"),
-                ("b", "MARK"),
-                ("b", "MARK"),
-            ])
-        );
-        assert_eq!(
-            probe_query(&action, &fields, "a", "MARK")[..3],
-            owned(&[("a", "MARK"), ("mode", "search"), ("a", "MARK")])
-        );
-    }
-
-    #[test]
-    fn probe_query_is_linear_in_repeated_keys() {
-        let query = vec!["a"; 20_000].join("&");
-        let action = url::Url::parse(&format!("http://h/s?{query}")).unwrap();
-        let fields = vec![("a".to_string(), String::new()); 20_000];
-        let start = std::time::Instant::now();
-        assert_eq!(probe_query(&action, &fields, "a", "M").len(), 20_000);
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    fn controls_are_read_as_a_browser_submits_them() {
+        let page = r#"<form>
+        <input name=r type=radio value=1><input name=r type=radio value=2 checked>
+        <input name=box type=checkbox><input name=plain type=reset value=R>
+        <select name=s><option value=a>A</option><option value=b selected>B</option></select>
+        <input type=email name=x><input type=number name=n value=7><input>
+        <input type=submit name=one value=1><input type=submit name=two value=2></form>"#;
+        let document = scraper::Html::parse_document(page);
+        let controls = controls_of(document.select(selectors::form()).next().unwrap());
+        let names: Vec<&str> = controls.iter().map(|c| &*c.name).collect();
+        assert_eq!(names, ["r", "box", "plain", "s", "x", "n", "one", "two"]);
+        let fields = |fill| submitted_fields(&controls, fill).unwrap().to_string();
+        assert_eq!(fields(false), "r=2&s=b&x=&n=7&one=1");
+        assert_eq!(fields(true), "r=2&box=on&s=b&x=a%40example.com&n=7&one=1");
+        assert_eq!(controls[5].typed_value(), Some("7"));
+        // A page made to be large does not make every payload request large.
+        assert!(shared_fields("a".repeat(MAX_FIELDS_LEN + 1)).is_none());
     }
 }

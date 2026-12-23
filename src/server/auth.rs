@@ -127,8 +127,8 @@ impl Denied {
                 signal
             ),
             Denied::BrowserNavigation => "refused: a scan cannot be started by opening a URL in \
-                 a browser, because any page can redirect or link there. Use a non-browser client, \
-                 send POST /scan, or set --api-key."
+                 a browser, because any page can redirect or link there. Use a non-browser client \
+                 or send POST /scan."
                 .to_string(),
             Denied::UntrustedHost => "refused: untrusted Host header. This blocks DNS rebinding, \
                  where a hostname the attacker controls resolves to this machine. Add the \
