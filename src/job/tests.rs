@@ -328,6 +328,25 @@ fn lift_cookie_headers_moves_pairs_and_keeps_unparseable_headers() {
     );
 }
 
+/// One 1 MiB request can carry 150,000 cookie pairs. Checking each against all
+/// earlier ones held a core for ~12 s, before the first await, where neither a
+/// cancel nor `scan_timeout` could stop it.
+#[test]
+fn lift_cookie_headers_stays_linear_and_keeps_the_first_of_a_name() {
+    let pairs: String = (0..60_000).map(|i| format!("{i:x}=a;")).collect();
+    let mut headers = vec![("Cookie".to_string(), format!("{pairs}0=b"))];
+    let mut cookies = Vec::new();
+    let start = crate::utils::thread_time();
+    lift_cookie_headers(&mut headers, &mut cookies);
+    let elapsed = crate::utils::thread_time() - start;
+    assert_eq!(cookies.len(), 60_000);
+    assert_eq!(cookies[0], ("0".to_string(), "a".to_string()));
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "took {elapsed:?}"
+    );
+}
+
 #[test]
 fn hydrate_target_lifts_cookie_header_for_server_and_mcp() {
     let args = crate::cmd::scan::ScanArgs {

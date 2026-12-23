@@ -1529,6 +1529,7 @@ pub async fn analyze_parameters(
     }
     let mut params = reflection_params.lock().await.clone();
     if !args.ignore_param.is_empty() {
+        let ignored = args.ignored_params();
         params.retain(|p| {
             // A `<field>[filename]` upload slot is ignored by its base field.
             let base = if p.location == Location::MultipartBody {
@@ -1536,10 +1537,7 @@ pub async fn analyze_parameters(
             } else {
                 p.name.as_str()
             };
-            !args
-                .ignore_param
-                .iter()
-                .any(|ignored| ignored == &p.name || ignored == base)
+            !ignored.contains(p.name.as_str()) && !ignored.contains(base)
         });
     }
     if !args.param.is_empty() {
@@ -1815,18 +1813,14 @@ fn ensure_sxss_candidate_params(params: &mut Vec<Param>, target: &Target, args: 
         .iter()
         .map(|p| (p.name.clone(), p.location.clone()))
         .collect();
+    let ignored = args.ignored_params();
     for (name, location) in candidates {
         let ignore_base = if location == Location::MultipartBody {
             crate::scanning::url_inject::multipart_slot_base(&name)
         } else {
             name.as_str()
         };
-        if name.is_empty()
-            || args
-                .ignore_param
-                .iter()
-                .any(|ignored| ignored == &name || ignored == ignore_base)
-        {
+        if name.is_empty() || ignored.contains(name.as_str()) || ignored.contains(ignore_base) {
             continue;
         }
         if !present.insert((name.clone(), location.clone())) {

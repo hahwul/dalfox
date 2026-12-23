@@ -8,6 +8,7 @@ use axum::{
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 /// Whether the page accepts a value.
 type Check = fn(&str) -> bool;
@@ -245,4 +246,53 @@ fn a_value_inside_a_longer_word_is_not_shown() {
     ] {
         assert_eq!(shows(page, value), shown, "{page} {value}");
     }
+}
+
+/// A request body of 1 MiB can name 100,000 parameters. Each was compared with
+/// every one before it.
+#[tokio::test]
+async fn many_names_are_collected_in_linear_time() {
+    let mut target = parse_target("http://127.0.0.1:1/?q=1").unwrap();
+    let body: Vec<String> = (0..50_000).map(|i| format!("a{i}=1")).collect();
+    target.data = Some(body.join("&"));
+    let args = EngineOptions::from(&crate::cmd::scan::ScanArgs {
+        ignore_param: (0..50_000).map(|i| format!("b{i}")).collect(),
+        ..Default::default()
+    });
+    let start = crate::utils::thread_time();
+    let found = candidates(&target, &args, &[]);
+    let elapsed = crate::utils::thread_time() - start;
+    assert_eq!(found.len(), 50_001);
+    assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
+}
+
+/// The page is read once per value, and both sizes come from outside. Without an
+/// await in between, a cancel or `scan_timeout` waited for all of them.
+#[tokio::test]
+async fn a_scan_budget_stops_the_search_for_shown_values() {
+    // `1` is everywhere in it, and always a part of a longer word.
+    let page = "x1".repeat(128 * 1024);
+    let app = Router::new().route("/", get(move || async move { Html(page) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let query: Vec<String> = (0..400).map(|i| format!("a{i}=1")).collect();
+    let target = parse_target(&format!("http://{addr}/?{}", query.join("&"))).unwrap();
+    let args = EngineOptions::from(&crate::cmd::scan::ScanArgs::default());
+    let params = Mutex::new(Vec::new());
+    let semaphore = Arc::new(Semaphore::new(4));
+    BASE_RESPONSE
+        .scope(SharedBase::default(), async {
+            // Fetched up front, so only the search is on the clock.
+            assert!(base_response(&target).await.is_some());
+            let search = probe_checked_params(&target, &args, &params, &semaphore);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), search)
+                    .await
+                    .is_err(),
+                "the search ran to its end"
+            );
+        })
+        .await;
 }

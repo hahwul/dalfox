@@ -838,8 +838,12 @@ pub(crate) fn lift_cookie_headers(
         return;
     }
     cookies.clear();
+    // A set, not a scan of `cookies` per pair: one header can carry 150,000
+    // pairs, and this runs before the job reaches its first await, where
+    // neither a cancel nor `scan_timeout` can stop it.
+    let mut seen = std::collections::HashSet::new();
     for (name, value) in lifted {
-        if !cookies.iter().any(|(n, _)| *n == name) {
+        if seen.insert(name.clone()) {
             cookies.push((name, value));
         }
     }

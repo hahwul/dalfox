@@ -231,7 +231,8 @@ pub async fn blind_scanning_with(
     }
 
     // `--ignore-param` excludes a name from every injection, stored ones too.
-    all_params.retain(|(name, _)| !args.ignore_param.contains(name));
+    let ignored = args.ignored_params();
+    all_params.retain(|(name, _)| !ignored.contains(name.as_str()));
 
     // Send requests for each (param × template × callback channel). Custom
     // templates typically supply just one or two shapes, so the product stays
