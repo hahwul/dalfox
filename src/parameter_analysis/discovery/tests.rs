@@ -9,6 +9,8 @@ use axum::routing::any;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 
+mod header_sweep;
+
 /// [`check_form_discovery_with`] under default scan args.
 async fn check_form_discovery(
     target: &Target,
@@ -276,6 +278,39 @@ async fn test_check_query_discovery_discovers_reflection_and_extends_batch() {
     assert!(params.iter().all(|p| p.invalid_specials.is_some()));
 }
 
+/// Percent-encoding leaves the marker as it is, so the double- and triple-URL
+/// probes of a silent parameter repeated its first request.
+#[tokio::test]
+async fn query_discovery_sends_no_request_twice_for_a_silent_parameter() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let app = Router::new().route(
+        "/",
+        any(move |uri: Uri| {
+            log.lock().unwrap().push(uri.to_string());
+            async { Html("<html><body>static</body></html>") }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind test listener");
+    let addr = listener.local_addr().expect("local addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let target = parse_target(&format!("http://{addr}/?q=1")).unwrap();
+    let params = Arc::new(Mutex::new(Vec::<Param>::new()));
+    check_query_discovery(&target, params.clone(), Arc::new(Semaphore::new(1))).await;
+    assert!(params.lock().await.is_empty());
+
+    let seen = seen.lock().unwrap();
+    let unique: std::collections::HashSet<&String> = seen.iter().collect();
+    assert_eq!(unique.len(), seen.len(), "repeated request in {seen:?}");
+    // Plain, base64, double base64, numeric, and the marker as a name.
+    assert_eq!(seen.len(), 5, "{seen:?}");
+}
+
 /// Mock that mirrors xss-quiz.int21h.jp / phpinfo: every incoming
 /// request header value is echoed into the response body. Used to
 /// verify the blanket-echo differential filter.
@@ -331,6 +366,7 @@ async fn test_check_header_discovery_blanket_echo_skips_default_probes() {
     let common_hit = names.iter().any(|n| {
         COMMON_PROBE_HEADERS
             .iter()
+            .flat_map(|group| group.iter())
             .any(|h| n.eq_ignore_ascii_case(h))
     });
     assert!(

@@ -37,7 +37,9 @@ Dictionary and DOM query mining pack candidates into bounded canary buckets
 drop duplicates and already-known query slots first. A page that reflects
 *every* name is folded into one `any` parameter only after an arbitrary-name
 sentinel confirms it; otherwise the individually confirmed names are kept, so a
-large wordlist is not cut off because its first bucket reflects.
+large wordlist is not cut off because its first bucket reflects. A name a WAF or
+rate limiter refuses (403/406/429 where the plain page is not) without echoing
+its canary is not reported as a parameter.
 
 When no custom or remote list is selected, the built-in seed preserves the
 historical GF/XSS names and adds an attributed gori-derived set covering common

@@ -132,14 +132,14 @@ fn pre_encoding_type(pre_encoding: &Option<String>) -> Option<PreEncodingType> {
 }
 
 /// Encoding probes used during discovery to detect parameters that require
-/// pre-encoding, in probe order (base64 variants first, then URL variants).
+/// pre-encoding, in probe order.
+///
+/// The URL variants are not here: percent-encoding leaves an alphanumeric
+/// marker unchanged, so their probes repeated the plain one byte for byte.
+/// Multi-URL decoding needs a special character to show, which
+/// [`multi_url_decode_probes`] sends during active probing.
 pub(crate) fn encoding_probes() -> &'static [PreEncodingType] {
-    &[
-        PreEncodingType::Base64,
-        PreEncodingType::DoubleBase64,
-        PreEncodingType::DoubleUrl,
-        PreEncodingType::TripleUrl,
-    ]
+    &[PreEncodingType::Base64, PreEncodingType::DoubleBase64]
 }
 
 /// Multi-URL-decode probes used during active probing when `<` is invalid.

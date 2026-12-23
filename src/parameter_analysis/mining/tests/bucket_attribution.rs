@@ -186,3 +186,84 @@ async fn a_redirect_carrying_the_query_does_not_credit_every_name() {
         Some(InjectionContext::AttributeUrl(_))
     ));
 }
+
+/// A rule that matches the *name* (`script`, or `config` for its `on…=`)
+/// answers 403 for it and 200 for the control, which read as a parameter that
+/// changes the page. Refused names are dropped; the echoing `q` and the
+/// metric-only `debug` in the same bucket are still found, the latter although
+/// a refusal hid it at first.
+#[tokio::test]
+async fn a_name_the_waf_refuses_is_not_a_parameter() {
+    for status in [403, 406, 429, 503] {
+        let (target, _, server) = serve(move |params, _| {
+            if params.keys().any(|k| k == "script" || k == "config") {
+                return StatusCode::from_u16(status).unwrap().into_response();
+            }
+            if params.contains_key("debug") {
+                return Html("<html><body>debug panel</body></html>").into_response();
+            }
+            let echo = params.get("q").cloned().unwrap_or_default();
+            Html(format!("<html><body>{echo}</body></html>")).into_response()
+        })
+        .await;
+        let words = "script\nconfig\nq\ndebug\n".to_string()
+            + &(0..20).map(|i| format!("miss_{i}\n")).collect::<String>();
+        let params = mine(&target, &words).await;
+        server.abort();
+        assert_eq!(names(&params), ["debug", "q"], "status {status}");
+    }
+}
+
+/// Without a baseline (the calibration request failed) the control is the
+/// clean page, and a refusal still differs from it.
+#[tokio::test]
+async fn a_refused_name_is_not_a_parameter_without_a_baseline_either() {
+    let (target, _, server) = serve(|params, n| {
+        if n == 0 {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        if params.contains_key("script") {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        Html("<html><body>stable</body></html>").into_response()
+    })
+    .await;
+    let params = mine(&target, "script\nmiss\n").await;
+    server.abort();
+    assert!(params.is_empty(), "{:?}", names(&params));
+}
+
+/// A block page that prints the value is a reflection like any other.
+#[tokio::test]
+async fn a_name_echoed_by_the_block_page_is_kept() {
+    let (target, _, server) = serve(|params, _| match params.get("script") {
+        Some(value) => (
+            StatusCode::FORBIDDEN,
+            Html(format!("<html><body>blocked: {value}</body></html>")),
+        )
+            .into_response(),
+        None => Html("<html><body>stable</body></html>").into_response(),
+    })
+    .await;
+    let params = mine(&target, "script\nmiss\n").await;
+    server.abort();
+    assert_eq!(names(&params), ["script"]);
+}
+
+/// When the clean page itself is a 403 the status is not a refusal of the
+/// name, and a body that changes with it still counts.
+#[tokio::test]
+async fn a_page_that_is_always_forbidden_still_finds_a_name_that_changes_it() {
+    let (target, _, server) = serve(|params, _| {
+        let body = if params.contains_key("debug") {
+            "<html><body>forbidden, trace follows</body></html>"
+        } else {
+            "<html><body>forbidden</body></html>"
+        };
+        (StatusCode::FORBIDDEN, Html(body)).into_response()
+    })
+    .await;
+    let params = mine(&target, "debug\nmiss\n").await;
+    server.abort();
+    assert_eq!(names(&params), ["debug"]);
+}

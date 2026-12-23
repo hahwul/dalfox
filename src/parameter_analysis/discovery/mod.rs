@@ -13,7 +13,8 @@
 //! - `injection_context` — **naive** guess from surrounding HTML/JS context.
 //! - `pre_encoding` — `None` at this stage (set later in Stage 3).
 //!
-//! **Side effects:** HTTP requests (one per parameter per location type).
+//! **Side effects:** HTTP requests (one per parameter per location type; the
+//! common-header sweep shares requests).
 //! Respects `--skip-discovery`, `--skip-reflection-header`, etc.
 
 use crate::engine_options::EngineOptions;

@@ -80,16 +80,16 @@ fn test_waf_window_pad_prepends_inert_prefix() {
 }
 
 #[test]
-fn test_encoding_probes_cover_all_types() {
+fn test_encoding_probes_all_change_the_marker() {
+    // A probe that encodes the marker to itself repeats the plain probe.
+    let marker = crate::scanning::markers::bracketed_marker();
     assert_eq!(
         encoding_probes(),
-        &[
-            PreEncodingType::Base64,
-            PreEncodingType::DoubleBase64,
-            PreEncodingType::DoubleUrl,
-            PreEncodingType::TripleUrl,
-        ]
+        &[PreEncodingType::Base64, PreEncodingType::DoubleBase64]
     );
+    for enc in encoding_probes() {
+        assert_ne!(enc.encode(marker), marker, "{} is a no-op", enc.as_str());
+    }
 }
 
 #[test]
