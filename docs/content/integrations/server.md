@@ -596,8 +596,8 @@ fields are that endpoint's too. `results` is the first page that endpoint
 serves, under the same 16 MiB budget: when `pagination.has_more` is `true`,
 fetch the rest from `GET /scan/{id}?offset=`. `url` repeats `target` for subscribers written
 against the older body. The POST goes through the
-scan's own proxy and TLS settings, times out after 10 seconds, and is not
-retried.
+scan's own proxy, always verifies the receiver's TLS certificate (`insecure`
+covers only the target), times out after 10 seconds, and is not retried.
 
 ### Server flags worth setting
 

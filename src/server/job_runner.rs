@@ -29,12 +29,20 @@ pub(crate) fn spawn_scan_task(
     tokio::task::spawn_blocking(move || {
         // Held for the whole task; dropping it releases the job to retention.
         let _lease = lease;
+        // What the terminal webhook needs once `opts` has gone into the scan:
+        // a failed job's callback has to leave through the same proxy as any
+        // other.
+        let webhook_opts = ScanOptions {
+            proxy: opts.proxy.clone(),
+            follow_redirects: opts.follow_redirects,
+            ..Default::default()
+        };
         let rt = match JobRuntime::for_scan() {
             Ok(r) => r,
             Err(e) => {
                 let msg = format!("scan runtime build failed: {}", e);
                 log(&state, "ERR", &format!("{} for job {}", msg, job_id));
-                fail_job_via_fresh_runtime(&state, &job_id, &url, msg);
+                fail_job_via_fresh_runtime(&state, &job_id, &url, msg, &webhook_opts);
                 return;
             }
         };
@@ -64,7 +72,7 @@ pub(crate) fn spawn_scan_task(
                     &job_id_for_recovery,
                     &url_for_recovery,
                     msg,
-                    None,
+                    Some(&webhook_opts),
                 )
                 .await;
             });
@@ -76,7 +84,13 @@ pub(crate) fn spawn_scan_task(
 /// all. Builds a tiny one-shot runtime just to update the job map and fire
 /// the terminal webhook; if even that fails, the job is unrecoverable from
 /// this thread.
-fn fail_job_via_fresh_runtime(state: &AppState, job_id: &str, url: &str, msg: String) {
+pub(super) fn fail_job_via_fresh_runtime(
+    state: &AppState,
+    job_id: &str,
+    url: &str,
+    msg: String,
+    webhook_opts: &ScanOptions,
+) {
     let Ok(rt) = JobRuntime::new() else {
         log(
             state,
@@ -103,7 +117,7 @@ fn fail_job_via_fresh_runtime(state: &AppState, job_id: &str, url: &str, msg: St
     let job_id = job_id.to_string();
     let url = url.to_string();
     rt.block_on(async move {
-        mark_job_error(&state, &job_id, &url, msg, None).await;
+        mark_job_error(&state, &job_id, &url, msg, Some(webhook_opts)).await;
     });
 }
 

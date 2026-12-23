@@ -4621,6 +4621,57 @@ async fn test_mark_job_error_fires_webhook_with_error_status() {
     assert!(payload["results"].is_array() && payload["results"].as_array().unwrap().is_empty());
 }
 
+/// A job that failed before its scan ran still has to call back through the
+/// proxy the request named, not straight from the server's own address.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_job_webhook_uses_the_scan_proxy() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let proxy = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind proxy");
+    let proxy_addr = proxy.local_addr().expect("proxy addr");
+    let seen = tokio::spawn(async move {
+        let (mut conn, _) = proxy.accept().await.expect("proxy connection");
+        let mut buf = vec![0u8; 256];
+        let n = conn.read(&mut buf).await.expect("request");
+        let _ = conn
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await;
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    });
+
+    let state = make_state(None, None, false, false, "cb");
+    let id = "failed-behind-proxy".to_string();
+    let mut job = test_job(JobStatus::Queued, None, "http://t.invalid/");
+    job.callback_url = Some("http://callback.invalid/hook".to_string());
+    state.jobs.lock().await.insert(id.clone(), job);
+
+    let opts = ScanOptions {
+        proxy: Some(format!("http://{proxy_addr}")),
+        ..Default::default()
+    };
+    tokio::task::spawn_blocking(move || {
+        job_runner::fail_job_via_fresh_runtime(
+            &state,
+            &id,
+            "http://t.invalid/",
+            "scan runtime build failed".to_string(),
+            &opts,
+        );
+    })
+    .await
+    .expect("recovery task");
+
+    let request = tokio::time::timeout(std::time::Duration::from_secs(10), seen)
+        .await
+        .expect("the webhook must reach the proxy")
+        .expect("proxy task");
+    assert!(
+        request.starts_with("POST http://callback.invalid/hook "),
+        "{request}"
+    );
+}
+
 #[tokio::test]
 async fn test_mark_job_error_does_not_double_fire_webhook_on_terminal_job() {
     // The transition guard (!is_terminal) must also gate the webhook —
