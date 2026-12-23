@@ -80,7 +80,7 @@ impl<'a> DomXssVisitor<'a> {
         }
 
         // Sanitizers produce de-tainted values
-        if let Some(func_name) = self.get_expr_string(&call.callee) {
+        if let Some(func_name) = self.callee_name(&call.callee) {
             // `window.parseInt(x)` is `parseInt(x)`.
             let builtin = super::sinks::strip_global_object(&func_name);
             let coercion = NUMERIC_COERCIONS.contains(&builtin);
@@ -1310,8 +1310,9 @@ impl<'a> DomXssVisitor<'a> {
     }
 }
 
-/// Names of [`INERT_RESULT_METHODS`] (plus `test`/`has`/`search`/`get`/`concat`) that
-/// the script itself defines, so a call to one is not assumed built-in.
+/// Names of [`INERT_RESULT_METHODS`] (plus `test`/`has`/`search`/`get`/`concat`
+/// and [`GLOBAL_SANITIZERS`]) that the script itself defines, so a call to one
+/// is not assumed built-in.
 /// Text-based, so it does not depend on walk order or on how the method was
 /// attached: `name:` / `.name = ` / class field `name = ` / `name(…) {` /
 /// `['name']`. Per script: a definition in another `<script>` is not seen.
@@ -1321,8 +1322,12 @@ pub(super) fn page_defined_methods(src: &str) -> HashSet<&'static str> {
     INERT_RESULT_METHODS
         .iter()
         .chain(&["test", "has", "search", "get", "concat"])
+        .chain(GLOBAL_SANITIZERS)
         .copied()
         .filter(|name| {
+            // A global is also replaced by `var DOMPurify = …` and by
+            // `defineProperty(window, 'DOMPurify', …)`.
+            let global = GLOBAL_SANITIZERS.contains(name);
             src.match_indices(name).any(|(i, _)| {
                 let before = src[..i].chars().next_back();
                 let rest = &src[i + name.len()..];
@@ -1331,15 +1336,20 @@ pub(super) fn page_defined_methods(src: &str) -> HashSet<&'static str> {
                 }
                 // `['name']`: a computed key or member assignment.
                 if matches!(before, Some('\'' | '"' | '`')) {
-                    return src[..i - 1].ends_with('[');
+                    return global || src[..i - 1].ends_with('[');
                 }
                 let head = src[..i].trim_end();
+                // `DOMPurify.sanitize = …` replaces the function itself.
+                let rest = rest.strip_prefix(".sanitize").unwrap_or(rest);
                 let rest = rest.trim_start();
                 (rest.starts_with(':') && !rest.starts_with("::"))
                     // `.name = fn`, a class field; not `const name = …`.
                     || (rest.starts_with('=')
                         && !rest.starts_with("==")
-                        && !["const", "let", "var"].iter().any(|k| head.ends_with(k)))
+                        && (global
+                            || !["const", "let", "var"].iter().any(|k| head.ends_with(k))))
+                    // `window.DOMPurify ||= …`
+                    || (global && (rest.starts_with("||=") || rest.starts_with("??=")))
                     || paren_group_then_brace(rest)
             })
         })

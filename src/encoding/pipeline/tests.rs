@@ -635,3 +635,19 @@ fn build_pointer_escapes_per_rfc_6901() {
     assert_eq!(p(&["~1"]), "/~01");
     assert_eq!(p(&[""]), "/");
 }
+
+#[test]
+fn step_respell_rewrites_only_its_characters() {
+    let respell = |spelling, chars: &[char]| EncodingStep::Respell {
+        spelling,
+        chars: chars.to_vec(),
+    };
+    let payload = "<b x=\"'\">";
+    let fullwidth = respell(Spelling::Fullwidth, &['<', '>']);
+    assert_eq!(fullwidth.apply(payload).unwrap(), "＜b x=\"'\"＞");
+    let entity = respell(Spelling::Entity, &['<', '>', '"', '\'']);
+    assert_eq!(
+        entity.apply(payload).unwrap(),
+        "&lt;b x=&quot;&#39;&quot;&gt;"
+    );
+}

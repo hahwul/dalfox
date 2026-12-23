@@ -84,6 +84,48 @@ impl<'a> DomXssVisitor<'a> {
             _ => None,
         }
     }
+    /// The script binds `name` itself here, so it is not the browser's global
+    /// of that name. A local handed the real `window` (`(function (window) {
+    /// … })(window)`) still is it.
+    pub(super) fn is_local_name(&self, name: &str) -> bool {
+        self.return_shadowed_globals.contains(name)
+            || self.block_names.contains(name)
+            || (self.local_names.contains(name)
+                && self
+                    .global_aliases
+                    .get(name)
+                    .is_none_or(|global| *global != name))
+    }
+    /// `name` without the global object it is spelled through:
+    /// `window.encodeURIComponent` is `encodeURIComponent`. Unchanged when
+    /// that root is the page's own `window`, or the script writes something
+    /// under the sanitizer's name.
+    fn global_function_name<'n>(&self, name: &'n str) -> &'n str {
+        let bare = super::sinks::strip_global_object(name);
+        let root = name.strip_suffix(bare).and_then(|r| r.strip_suffix('.'));
+        let global = bare.split('.').next().unwrap_or(bare);
+        if root.is_some_and(|root| !self.is_local_name(root))
+            && GLOBAL_SANITIZERS.contains(&global)
+            && !self.page_defined_methods.contains(global)
+        {
+            return bare;
+        }
+        name
+    }
+    /// [`get_expr_string`](Self::get_expr_string) of a callee, reading
+    /// `var enc = window.encodeURIComponent; enc(x)` as the encoder.
+    pub(super) fn callee_name(&self, callee: &Expression<'a>) -> Option<String> {
+        if let Expression::Identifier(id) = callee
+            && let Some(alias) = self.uri_encoder_aliases.get(id.name.as_str())
+            && alias.scope.contains_inclusive(id.span)
+        {
+            return Some(match &alias.root {
+                Some(root) => format!("{}.{}", self.root_name(root), alias.encoder),
+                None => alias.encoder.to_string(),
+            });
+        }
+        self.get_expr_string(callee)
+    }
     /// Bind or unbind `name` as an alias after `name = value`.
     pub(super) fn bind_global_alias(&mut self, name: &str, value: &Expression<'a>) {
         match self.global_alias_of(value) {
@@ -199,7 +241,9 @@ impl<'a> DomXssVisitor<'a> {
     ///
     /// [`is_likely_sanitizer_name`]: DomXssVisitor::is_likely_sanitizer_name
     pub(super) fn sanitizes_by_name(&self, name: &str, summary_key: Option<&str>) -> bool {
-        if !self.sanitizers.contains(name) && !Self::is_likely_sanitizer_name(name) {
+        if !self.sanitizers.contains(self.global_function_name(name))
+            && !Self::is_likely_sanitizer_name(name)
+        {
             return false;
         }
         let global = super::sinks::strip_global_object(name);

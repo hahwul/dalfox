@@ -1,7 +1,7 @@
 //! Composable pre-encoding pipelines.
 //!
 //! The legacy `pre_encoding: Option<String>` slot supports a single
-//! transformation (`base64`, `2base64`, `2url`, `3url`). Real-world endpoints
+//! transformation (`base64`, `2base64`, `2url`, …). Real-world endpoints
 //! often wrap payloads in multiple layers, e.g.
 //!
 //! ```text
@@ -53,6 +53,12 @@ pub enum EncodingStep {
     /// round-trip (and the `str::replace` "replace every occurrence" garble the
     /// JSON builder was bitten by).
     Splice { prefix: String, suffix: String },
+    /// Write `chars` in a spelling the application turns back into ASCII after
+    /// its filter ran, and leave the rest of the payload as it is.
+    Respell {
+        spelling: Spelling,
+        chars: Vec<char>,
+    },
     /// Assemble a JWT/JWS by gluing the supplied (already base64url-encoded)
     /// header and signature segments around the input. The input is treated
     /// as the already-encoded payload segment, so this step is normally
@@ -68,6 +74,28 @@ pub enum EncodingStep {
     },
 }
 
+/// How [`EncodingStep::Respell`] writes a character.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Spelling {
+    /// `<` → `＜` (U+FF1C). Undone by Unicode NFKC/NFKD normalization and by
+    /// best-fit conversion to a legacy charset.
+    Fullwidth,
+    /// `<` → `&lt;`. Undone by an HTML entity decode.
+    Entity,
+}
+
+impl Spelling {
+    pub(crate) fn spell(self, c: char) -> String {
+        match (self, c) {
+            (Self::Fullwidth, _) => super::unicode_fullwidth_encode(c.encode_utf8(&mut [0; 4])),
+            (Self::Entity, '<') => "&lt;".to_string(),
+            (Self::Entity, '>') => "&gt;".to_string(),
+            (Self::Entity, '"') => "&quot;".to_string(),
+            (Self::Entity, _) => format!("&#{};", c as u32),
+        }
+    }
+}
+
 impl EncodingStep {
     pub(crate) fn apply(&self, payload: &str) -> Result<String, String> {
         match self {
@@ -75,6 +103,16 @@ impl EncodingStep {
             EncodingStep::Base64Url => Ok(URL_SAFE_NO_PAD.encode(payload)),
             EncodingStep::Url => Ok(urlencoding::encode(payload).to_string()),
             EncodingStep::Splice { prefix, suffix } => Ok(format!("{prefix}{payload}{suffix}")),
+            EncodingStep::Respell { spelling, chars } => Ok(payload
+                .chars()
+                .map(|c| {
+                    if chars.contains(&c) {
+                        spelling.spell(c)
+                    } else {
+                        c.to_string()
+                    }
+                })
+                .collect()),
             EncodingStep::JsonField { pointer, template } => {
                 let mut value = template.clone();
                 // Pointers come from `walk_json` over this same template, so

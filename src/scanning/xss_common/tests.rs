@@ -148,7 +148,7 @@ fn test_generate_dynamic_payloads_javascript() {
     assert!(
         payloads
             .iter()
-            .any(|p| p == "</script><script>alert(1)</script>")
+            .any(|p| p == "</scRipt><script>alert(1)</script>")
     );
 }
 
@@ -248,11 +248,11 @@ fn test_get_dynamic_payloads_basic() {
     assert!(payloads.iter().any(|p| p.contains("&#x")));
     // Check that safe-tag breakout payloads are included
     assert!(
-        payloads.iter().any(|p| p.contains("</title>")),
+        payloads.iter().any(|p| p.contains("</tiTle>")),
         "should contain title breakout payloads"
     );
     assert!(
-        payloads.iter().any(|p| p.contains("</textarea>")),
+        payloads.iter().any(|p| p.contains("</texTarea>")),
         "should contain textarea breakout payloads"
     );
 }
@@ -287,6 +287,23 @@ fn protocol_scheme_survives_builtin_safety_cap_in_attribute_context() {
             pos < cap,
             "javascript: scheme at index {pos} must survive the built-in safety cap {cap} ({label})"
         );
+    }
+}
+
+#[test]
+fn dynamic_payloads_carry_the_tag_filter_shapes_early_and_raw() {
+    let context = InjectionContext::Html(None);
+    let args = EngineOptions {
+        encoders: vec!["url".to_string(), "html".to_string()],
+        ..base_args()
+    };
+    let shapes = crate::payload::synthesis::tag_filter_payloads(&context);
+    let payloads = get_dynamic_payloads(&context, &args).unwrap();
+    // Behind the first plain payload, inside every early-exit budget.
+    assert_eq!(payloads[1..=shapes.len()], shapes);
+    for shape in &shapes {
+        let encoded = crate::encoding::url_encode(shape);
+        assert!(!payloads.contains(&encoded), "{shape}");
     }
 }
 
@@ -327,7 +344,7 @@ fn test_get_dynamic_payloads_no_encoders() {
 fn test_generate_dynamic_payloads_css_unquoted() {
     let payloads = generate_dynamic_payloads(&InjectionContext::Css(None));
     assert!(!payloads.is_empty());
-    assert!(payloads.iter().any(|p| p.contains("</style>")));
+    assert!(payloads.iter().any(|p| p.contains("</stYle>")));
     assert!(payloads.iter().any(|p| p.contains("onerror=alert(1)")));
 }
 
@@ -337,7 +354,7 @@ fn test_generate_dynamic_payloads_css_single_quote() {
         generate_dynamic_payloads(&InjectionContext::Css(Some(DelimiterType::SingleQuote)));
     assert!(!payloads.is_empty());
     assert!(payloads.iter().any(|p| p.starts_with("');")));
-    assert!(payloads.iter().any(|p| p.contains("</style>")));
+    assert!(payloads.iter().any(|p| p.contains("</stYle>")));
 }
 
 #[test]
@@ -346,7 +363,7 @@ fn test_generate_dynamic_payloads_css_double_quote() {
         generate_dynamic_payloads(&InjectionContext::Css(Some(DelimiterType::DoubleQuote)));
     assert!(!payloads.is_empty());
     assert!(payloads.iter().any(|p| p.starts_with("\");")));
-    assert!(payloads.iter().any(|p| p.contains("</style>")));
+    assert!(payloads.iter().any(|p| p.contains("</stYle>")));
 }
 
 #[test]

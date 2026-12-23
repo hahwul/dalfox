@@ -404,7 +404,7 @@ fn escaped_quote_js_context_emits_backslash_breakout() {
     // The marker-carrying </script> breakout still survives the cap (works under
     // escaping regardless), so V-promotion isn't lost.
     assert!(
-        escaped.iter().any(|p| p.contains("</script>")),
+        escaped.iter().any(|p| p.contains("</scRipt>")),
         "expected the marker-carrying </script> breakout to survive the cap"
     );
 }
@@ -1161,4 +1161,129 @@ fn sub_filter_doubled_is_fp_safe_against_a_global_strip() {
         doc.select(&sel).next().is_none(),
         "a filter that strips `<` globally must yield NO marker element (no false [V])"
     );
+}
+
+/// Whether any of the whole-tag shapes is DOM evidence once `filter` ran over
+/// it, in an element that more markup follows.
+fn tag_filter_shape_passes(filter: impl Fn(&str) -> String) -> bool {
+    tag_filter_payloads(&html()).iter().any(|p| {
+        let page = format!(
+            "<html><body><div>{}</div><p>bye</p></body></html>",
+            filter(p)
+        );
+        crate::scanning::check_dom_verification::classify_dom_evidence(p, &page).is_some()
+    })
+}
+
+#[test]
+fn tag_filter_payloads_pass_the_filters_they_are_for() {
+    let replace = |pattern: &str, with: &'static str| {
+        let pattern = regex::Regex::new(pattern).unwrap();
+        move |v: &str| pattern.replace_all(v, with).into_owned()
+    };
+    // Tag strippers that need a closing `>`.
+    assert!(tag_filter_shape_passes(replace(r"<[^>]*>", "")));
+    assert!(tag_filter_shape_passes(replace(r"<[^>]+>", "")));
+    // PHP `strip_tags` with an allowlist: an unterminated tag goes too, the
+    // attributes of an allowed one stay.
+    let tag = regex::Regex::new(r"</?(\w+)[^>]*(?:>|$)").unwrap();
+    let allow = |kept: &'static str| {
+        let tag = tag.clone();
+        move |v: &str| {
+            tag.replace_all(v, |c: &regex::Captures| {
+                if &c[1] == kept {
+                    c[0].to_string()
+                } else {
+                    String::new()
+                }
+            })
+            .into_owned()
+        }
+    };
+    for kept in ["b", "a", "p", "i", "u", "strong", "em", "span"] {
+        assert!(tag_filter_shape_passes(allow(kept)), "{kept}");
+    }
+
+    // Harmless neighbours: unterminated tags go as well, or the attributes do.
+    assert!(!tag_filter_shape_passes(allow("none of them")));
+    assert!(!tag_filter_shape_passes(replace(r"<[^>]*>?", "")));
+    assert!(!tag_filter_shape_passes(replace(
+        r"</?(\w+)[^>]*(?:>|$)",
+        "<$1>"
+    )));
+    assert!(!tag_filter_shape_passes(replace("<", "&lt;")));
+}
+
+/// Without a `>` anywhere behind it, an unterminated tag never becomes one.
+#[test]
+fn an_unterminated_tag_at_the_end_of_the_page_is_no_evidence() {
+    let payload = &tag_filter_payloads(&html())[0];
+    assert!(!payload.contains('>'));
+    assert_eq!(
+        crate::scanning::check_dom_verification::classify_dom_evidence(
+            payload,
+            &format!("<html><body>{payload}"),
+        ),
+        None
+    );
+}
+
+#[test]
+fn tag_filter_payloads_leave_a_comment_first_and_need_html_text() {
+    let comment = tag_filter_payloads(&InjectionContext::Html(Some(DelimiterType::Comment)));
+    assert!(comment.iter().all(|p| p.starts_with("--><")));
+    for ctx in [
+        InjectionContext::Attribute(Some(DelimiterType::DoubleQuote)),
+        InjectionContext::Javascript(None),
+        InjectionContext::Css(None),
+    ] {
+        assert!(tag_filter_payloads(&ctx).is_empty(), "{ctx:?}");
+    }
+}
+
+#[test]
+fn is_tag_filter_bypass_matches_only_its_own_shapes() {
+    for ctx in [html(), InjectionContext::Html(Some(DelimiterType::Comment))] {
+        for p in tag_filter_payloads(&ctx) {
+            assert!(is_tag_filter_bypass(&p), "{p}");
+            // `--custom-alert-value` runs before the prune.
+            assert!(is_tag_filter_bypass(
+                &p.replace("alert(1)", "alert(document.domain)")
+            ));
+        }
+        for p in crate::scanning::xss_common::generate_dynamic_payloads(&ctx) {
+            assert!(!is_tag_filter_bypass(&p), "{p}");
+        }
+    }
+}
+
+/// `s.replace("</script>", "<\\/script>")` and its likes match one spelling.
+#[test]
+fn raw_text_closers_survive_a_lowercase_literal_filter() {
+    let synthesized = |ctx: &InjectionContext| synthesize_payloads(ctx, &[], &[], &[], None);
+    let catalog = crate::scanning::xss_common::generate_dynamic_payloads;
+    let js = InjectionContext::Javascript(None);
+    let js_dq = InjectionContext::Javascript(Some(DelimiterType::DoubleQuote));
+    let css = InjectionContext::Css(None);
+    let cases = [
+        ("script", synthesized(&js)),
+        ("script", synthesized(&js_dq)),
+        ("style", synthesized(&css)),
+        ("style", catalog(&css)),
+        ("title", catalog(&html())),
+        ("textarea", catalog(&html())),
+        ("noscript", catalog(&html())),
+    ];
+    for (i, (element, payloads)) in cases.into_iter().enumerate() {
+        let closer = format!("</{element}>");
+        let hit = payloads.iter().any(|p| {
+            let page = format!(
+                "<html><body><{element}>{}</{element}></body></html>",
+                p.replace(&closer, "")
+            );
+            crate::scanning::check_dom_verification::classify_dom_evidence(p, &page)
+                == Some(crate::scanning::check_dom_verification::DomEvidenceKind::Marker)
+        });
+        assert!(hit, "case {i}: {element}");
+    }
 }

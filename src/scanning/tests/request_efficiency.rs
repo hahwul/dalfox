@@ -74,6 +74,7 @@ pub(super) async fn worker(
         ))),
         params_done: None,
         waf_switch: None,
+        refused_tokens: Default::default(),
     };
     (ctx, param, requests, server)
 }

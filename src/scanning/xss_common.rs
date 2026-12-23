@@ -246,7 +246,7 @@ fn generate_dynamic_payloads_uncached(context: &InjectionContext) -> Vec<String>
                     // Base payload
                     payloads.push(payload.to_string());
                     // Augmented wrappers for broader execution contexts
-                    payloads.push(format!("</script><script>{}</script>", payload));
+                    payloads.push(format!("</scRipt><script>{}</script>", payload));
                 }
             }
         },
@@ -296,21 +296,21 @@ fn generate_dynamic_payloads_uncached(context: &InjectionContext) -> Vec<String>
             match delimiter_type {
                 Some(DelimiterType::SingleQuote) => {
                     for tag in &breakout_tags {
-                        payloads.push(format!("');}}</style>{}", tag));
-                        payloads.push(format!("');}}</style>{}<!--", tag));
+                        payloads.push(format!("');}}</stYle>{}", tag));
+                        payloads.push(format!("');}}</stYle>{}<!--", tag));
                     }
                 }
                 Some(DelimiterType::DoubleQuote) => {
                     for tag in &breakout_tags {
-                        payloads.push(format!("\");}}</style>{}", tag));
-                        payloads.push(format!("\");}}</style>{}<!--", tag));
+                        payloads.push(format!("\");}}</stYle>{}", tag));
+                        payloads.push(format!("\");}}</stYle>{}<!--", tag));
                     }
                 }
                 _ => {
                     for tag in &breakout_tags {
-                        payloads.push(format!("</style>{}", tag));
-                        payloads.push(format!("}}</style>{}", tag));
-                        payloads.push(format!(";}}</style>{}", tag));
+                        payloads.push(format!("</stYle>{}", tag));
+                        payloads.push(format!("}}</stYle>{}", tag));
+                        payloads.push(format!(";}}</stYle>{}", tag));
                     }
                 }
             }
@@ -434,7 +434,9 @@ pub(crate) fn generate_adaptive_payloads(
     // placed after the clean synthesized shapes so an easy param verifies the
     // tidy PoC first and these are never sent. FP-safe by marker + sink
     // co-survival: a global `<` strip collapses `<<` to inert text.
-    let doubled = crate::payload::synthesis::sub_filter_doubled_payloads(context);
+    let mut doubled = crate::payload::synthesis::sub_filter_doubled_payloads(context);
+    // Whole-tag filters (`<[^>]*>`) can read as "angles blocked" too.
+    doubled.extend(crate::payload::synthesis::tag_filter_payloads(context));
 
     // A full-entity variant is worth adding whenever anything is blocked.
     let any_blocked = invalid_specials
@@ -572,7 +574,17 @@ pub(crate) fn get_dynamic_payloads(
     let base_payloads = apply_custom_alert_substitution(base_payloads, args);
 
     // Expand with shared encoder policy helper; handles "none" and deduplication
-    let payloads = crate::encoding::apply_encoders_to_payloads(&base_payloads, &args.encoders);
+    let mut payloads = crate::encoding::apply_encoders_to_payloads(&base_payloads, &args.encoders);
+
+    // Raw only: whole-tag filters are not decoders. Behind the first payload, so
+    // an unfiltered parameter still reports the plain one.
+    if !args.only_custom_payload {
+        let at = payloads.len().min(1);
+        payloads.splice(
+            at..at,
+            crate::payload::synthesis::tag_filter_payloads(context),
+        );
+    }
 
     Ok(payloads)
 }
