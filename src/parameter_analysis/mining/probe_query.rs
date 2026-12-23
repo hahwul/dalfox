@@ -16,7 +16,7 @@ use crate::cmd::scan::{DEFAULT_MINING_BUCKET_SIZE, MINING_BISECT_WAYS};
 use crate::engine_options::EngineOptions;
 use crate::parameter_analysis::{InjectionContext, Location, Param, ReflectionAnalysis};
 use crate::target_parser::Target;
-use crate::utils::http::{build_request, read_body_counted, send_counted};
+use crate::utils::http::{build_request, read_body_counted};
 use crate::utils::shimmer::ShimmerSpinner;
 use reqwest::Client;
 use std::collections::{HashSet, VecDeque};
@@ -760,9 +760,16 @@ async fn send_query_request(
     let Ok(permit) = semaphore.acquire().await else {
         return None;
     };
-    let request = build_request(client, target, method, url, target.data.clone());
-    crate::record_outbound_request().await;
-    let response = send_counted(request).await;
+    let build = || {
+        build_request(
+            client,
+            target,
+            method.clone(),
+            url.clone(),
+            target.request_body(),
+        )
+    };
+    let response = crate::parameter_analysis::send_with_body(target, build).await;
     let result = match response {
         Ok(response) => {
             let status = response.status();

@@ -26,18 +26,14 @@ pub async fn verify_dom_xss_light_with_client(
     // path) but keep the raw `payload` for the body checks below: the server
     // decodes it and reflects the raw content.
     let sent = crate::encoding::pre_encoding::apply_param_encoding(payload, param);
-    let request = crate::scanning::url_inject::build_inject_request(client, target, param, &sent);
-
     let mut note: Option<String> = None;
     // Honor --rate-limit and count this verification re-request.
     crate::record_outbound_request().await;
-    let sent_resp = request.send().await;
-    // Counted as a transport failure like every other direct send, so a
-    // verification request that never answered is not read as a clean miss.
-    if sent_resp.is_err() {
-        crate::tick_request_failure();
-    }
-    if let Ok(resp) = sent_resp {
+    // Counts a transport failure itself, so a verification request that never
+    // answered is not read as a clean miss.
+    if let Ok(resp) =
+        crate::scanning::url_inject::send_injection(client, target, param, &sent, None).await
+    {
         // `--ignore-return`: a status the operator excluded never verifies.
         if target.ignore_return.contains(&resp.status().as_u16()) {
             return (

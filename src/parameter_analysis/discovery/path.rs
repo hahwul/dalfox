@@ -81,17 +81,19 @@ pub async fn check_path_discovery(
                     .await
                     .expect("acquire semaphore permit");
                 let m = parsed_method;
-                let request = crate::utils::build_request(
-                    &client_clone,
-                    &target_clone,
-                    m.clone(),
-                    new_url,
-                    target_clone.data.clone(),
-                );
-
-                crate::record_outbound_request().await;
+                let build = || {
+                    crate::utils::build_request(
+                        &client_clone,
+                        &target_clone,
+                        m.clone(),
+                        new_url.clone(),
+                        target_clone.request_body(),
+                    )
+                };
                 let mut discovered: Option<Param> = None;
-                if let Ok(resp) = crate::utils::http::send_counted(request).await {
+                if let Ok(resp) =
+                    crate::parameter_analysis::send_with_body(&target_clone, build).await
+                {
                     // Pair discovery with the scan-time `should_suppress_path_*`
                     // policy so we don't pay payload-set requests for path
                     // segments the scanner would later throw away. Concretely:
@@ -133,23 +135,26 @@ pub async fn check_path_discovery(
                         // URL paths, so the trade-off is acceptable; if it surfaces
                         // in benchmarks, swap to the `ascii_ci_contains` helper used
                         // by `check_reflection::marker_case_fold_reflected`.
-                        let bracket_survives =
-                            if exploitable_context && !(200..300).contains(&status) {
-                                let needle =
-                                    format!("<{}>", crate::scanning::markers::bracketed_marker());
-                                let probe = crate::utils::build_request(
+                        let bracket_survives = if exploitable_context
+                            && !(200..300).contains(&status)
+                        {
+                            let needle =
+                                format!("<{}>", crate::scanning::markers::bracketed_marker());
+                            let build = || {
+                                crate::utils::build_request(
                                     &client_clone,
                                     &target_clone,
                                     m.clone(),
-                                    bracket_url,
-                                    target_clone.data.clone(),
-                                );
-                                crate::parameter_analysis::fetch_text(probe)
-                                    .await
-                                    .is_some_and(|t| t.contains(&needle))
-                            } else {
-                                true
+                                    bracket_url.clone(),
+                                    target_clone.request_body(),
+                                )
                             };
+                            crate::parameter_analysis::fetch_text_with_body(&target_clone, build)
+                                .await
+                                .is_some_and(|t| t.contains(&needle))
+                        } else {
+                            true
+                        };
                         if exploitable_context && bracket_survives {
                             discovered = Some(
                                 Param::new(

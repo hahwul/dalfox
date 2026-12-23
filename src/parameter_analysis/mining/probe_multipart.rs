@@ -108,14 +108,27 @@ pub async fn probe_multipart_params(
 
         // No `pb` tick: this probe never advanced the spinner.
         let handle = crate::parameter_analysis::spawn_reflection_probe(
+            shared_target.clone(),
             semaphore.clone(),
             delay,
             None,
             move || {
+                // The body as the target last issued its token, when it has one.
+                let current = target_clone.request_body();
+                let raw_data = raw_data
+                    .as_ref()
+                    .map(|data| current.as_ref().unwrap_or(data));
+                let pairs = current.as_ref().map_or(pairs_clone.clone(), |body| {
+                    Arc::new(
+                        form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .collect(),
+                    )
+                });
                 // Captured multipart: the shared builder the injection uses, so a
                 // file part goes out as a file (an upload endpoint rejects a
                 // text-only body) and `<field>[filename]` lands in the filename.
-                let form = if let Some(data) = raw_data.as_deref() {
+                let form = if let Some(data) = raw_data {
                     crate::scanning::url_inject::multipart_form(Some(data), &field, marker)
                 } else {
                     use crate::scanning::url_inject::{
@@ -123,7 +136,7 @@ pub async fn probe_multipart_params(
                     };
                     let mut form = empty_multipart_form();
                     let mut placed = false;
-                    for (k, v) in pairs_clone.iter() {
+                    for (k, v) in pairs.iter() {
                         let probed = *k == field;
                         placed |= probed;
                         let value = if probed { marker } else { v };
@@ -137,16 +150,14 @@ pub async fn probe_multipart_params(
 
                 let method =
                     crate::scanning::url_inject::body_location_method(&target_clone.method);
-                Some(
-                    crate::utils::build_body_request_base(
-                        &client_clone,
-                        &target_clone,
-                        method,
-                        url,
-                        None,
-                    )
-                    .multipart(form),
+                crate::utils::build_body_request_base(
+                    &client_clone,
+                    &target_clone,
+                    method,
+                    url.clone(),
+                    None,
                 )
+                .multipart(form)
             },
             move |text| {
                 if !silence {

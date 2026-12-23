@@ -2635,6 +2635,9 @@ pub async fn run_scanning(
         return ScanRunReport::default();
     }
     let arc_target = Arc::new(target.clone());
+    if let Some(cancel) = &cancel {
+        arc_target.session.stop_on(cancel.clone());
+    }
     let shared_client = Arc::new(arc_target.build_client_or_default());
     let effective_workers = if args.sxss { 1 } else { target.workers };
     // Two budgets share the same `workers` size but govern different things:

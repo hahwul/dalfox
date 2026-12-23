@@ -116,11 +116,13 @@ pub async fn probe_json_body_params(
                 let request = crate::utils::apply_header_overrides(base, &overrides);
 
                 crate::record_outbound_request().await;
-                let resp = crate::utils::http::send_counted(request).await;
+                let resp =
+                    crate::target_parser::session::send_aside(&target_clone, None, request, None)
+                        .await;
 
                 let mut discovered: Option<Param> = None;
-                if let Ok(r) = resp
-                    && let Ok(text) = crate::utils::http::read_body_counted(r).await
+                if let Some(text) =
+                    crate::parameter_analysis::read_submission(&target_clone, resp).await
                 {
                     let mut st = stats_clone.lock().await;
                     st.record_attempt();

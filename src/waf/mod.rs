@@ -341,6 +341,7 @@ pub async fn fingerprint_with_probe(
 
     crate::record_outbound_request().await;
 
+    let _aside = target.session.stand_aside(target).await;
     let resp = match rb.send().await {
         Ok(r) => r,
         Err(e) => {

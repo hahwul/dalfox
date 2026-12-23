@@ -235,7 +235,11 @@ pub(crate) async fn preflight_content_type(
             Some(PREFLIGHT_BODY_BYTES),
         );
         crate::record_outbound_request().await;
-        match request_builder.send().await {
+        let answer = {
+            let _aside = target.session.stand_aside(target).await;
+            request_builder.send().await
+        };
+        match answer {
             Ok(r) => break Some(r),
             Err(e) => {
                 // A timed-out HEAD is not retried: the GET fallback below is
@@ -292,7 +296,10 @@ pub(crate) async fn preflight_content_type(
     let get_req =
         crate::utils::build_preflight_request(&client, target, false, Some(PREFLIGHT_BODY_BYTES));
     crate::record_outbound_request().await;
-    let get_send = get_req.send().await;
+    let get_send = {
+        let _aside = target.session.stand_aside(target).await;
+        get_req.send().await
+    };
     // HEAD failed, so GET is the only reachability arbiter left.
     if let (Err(e), Some(_)) = (&get_send, &head_failure) {
         return unreachable_outcome(target, args, e);

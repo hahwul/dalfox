@@ -594,6 +594,7 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
                             dropped_params
                         );
                     }
+                    let refused = target.session.refused_submissions();
                     let scan_fut = crate::scanning::run_scanning(
                         &target,
                         engine_opts.clone(),
@@ -703,26 +704,29 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
                         let entry = interrupted.entry(target.state_key()).or_insert(code);
                         *entry = entry.or(code);
                     }
-                    // A parameter cap intentionally leaves part of this
-                    // target untested. Preserve a more specific timeout code
-                    // if the scan was also cut short, otherwise make that
-                    // partial coverage visible in structured output.
-                    if dropped_params > 0
-                        && !cut_short
-                        && !worker_panicked
-                        && !session_died
-                    {
+                    // A parameter cap, or a form that refused every
+                    // submission, leaves part of this target untested.
+                    // Preserve a more specific timeout code if the scan was
+                    // also cut short, otherwise make that partial coverage
+                    // visible in structured output.
+                    let untested = if dropped_params > 0 {
+                        Some(crate::cmd::error_codes::TRUNCATED_PARAM_CAP)
+                    } else if !refused.is_empty() {
+                        Some(crate::cmd::error_codes::SUBMISSION_REJECTED)
+                    } else {
+                        None
+                    };
+                    if untested.is_some() && !cut_short && !worker_panicked && !session_died {
                         let mut interrupted = interrupted_targets_target.lock().await;
-                        let code = Some(crate::cmd::error_codes::TRUNCATED_PARAM_CAP);
-                        let entry = interrupted.entry(target.state_key()).or_insert(code);
+                        let entry = interrupted.entry(target.state_key()).or_insert(untested);
                         if entry.is_none() {
-                            *entry = code;
+                            *entry = untested;
                         }
                     }
                     if let Some(sf) = &state_file_target {
                         let outcome = if worker_panicked {
                             super::state_file::TargetOutcome::Error
-                        } else if cut_short || session_died || dropped_params > 0 {
+                        } else if cut_short || session_died || untested.is_some() {
                             super::state_file::TargetOutcome::Cancelled
                         } else {
                             super::state_file::TargetOutcome::Completed

@@ -307,6 +307,11 @@ See `src/cmd/mod.rs` for the canonical list. Common ones:
 - `TRUNCATED_PARAM_CAP` — the 512-parameter safety cap left some parameters
   untested; CLI output marks the target incomplete, while server/MCP jobs expose
   the code in their warnings
+- `SUBMISSION_REJECTED` — a form, or the request body you supplied, answered
+  every harmless submission with 401/403/419 (a 401 or 403 from a login form
+  does not count), so its parameters were not tested
+  (needs a logged-in `--cookies`, or a CSRF token Dalfox cannot renew). Reported
+  the same two ways as `TRUNCATED_PARAM_CAP`; never read it as "no XSS"
 - `INJECT_MARKER_NOT_FOUND` — `--inject-marker` is in no supported position
   of the target (query, form/multipart body, top-level JSON string, header or
   cookie value), so nothing was sent (`skipped`)

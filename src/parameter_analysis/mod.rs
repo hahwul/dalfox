@@ -25,6 +25,7 @@
 
 mod copies;
 pub mod discovery;
+pub(crate) mod form_context;
 mod kept_value;
 pub mod mining;
 mod spelling_probe;
@@ -34,6 +35,7 @@ pub(crate) use mining::detect_injection_context;
 
 use crate::engine_options::EngineOptions;
 use crate::target_parser::Target;
+use crate::target_parser::session::{CookieJar, send_aside};
 pub use discovery::*;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 pub use mining::*;
@@ -146,6 +148,14 @@ pub struct Param {
     /// Page URL where the form was discovered (for stored XSS verification).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form_origin_url: Option<String>,
+    /// What it takes to submit the POST form this field was found in: its
+    /// token and session. The other fields are in `form_fields`.
+    #[serde(default, skip)]
+    pub form: Option<Arc<form_context::FormContext>>,
+    /// The cookies this parameter's requests share, under `--sxss` and
+    /// `--follow-redirects`. A form keeps its own.
+    #[serde(default, skip)]
+    pub cookies: Option<Arc<crate::target_parser::session::CookieJar>>,
     /// Every field of the form (or the JSON object) this parameter was found
     /// in, with the values a browser would submit: urlencoded, or JSON for a
     /// JSON body. A handler that looks for its submit button or a hidden
@@ -389,6 +399,8 @@ impl Param {
             wire_name: None,
             form_action_url: None,
             form_origin_url: None,
+            form: None,
+            cookies: None,
             form_fields: None,
             framework_sink: None,
             escaped_specials: None,
@@ -479,8 +491,13 @@ impl Param {
 
     /// The body to put this parameter's payload into: its form's, or the one the
     /// target came with.
-    pub(crate) fn body_data<'a>(&'a self, target: &'a Target) -> Option<&'a str> {
-        self.form_fields.as_deref().or(target.data.as_deref())
+    /// With the anti-CSRF token as the server last issued it.
+    pub(crate) fn body_data<'a>(&'a self, target: &'a Target) -> Option<std::borrow::Cow<'a, str>> {
+        let body = self.form_fields.as_deref().or(target.data.as_deref())?;
+        Some(match &self.form {
+            Some(form) => form.with_tokens(body).into(),
+            None => body.into(),
+        })
     }
 
     /// HTTP-level parameter name (parent param when this is a nested-field
@@ -737,11 +754,14 @@ pub(crate) struct ProbeResponse {
 /// Send one active-probe request (counted + rate-limited), then sleep
 /// `--delay` as every discovery and mining probe does.
 async fn send_paced_probe(
+    client: &reqwest::Client,
     target: &Target,
-    request_builder: reqwest::RequestBuilder,
+    param: &Param,
+    payload: &str,
 ) -> Result<reqwest::Response, reqwest::Error> {
     crate::record_outbound_request().await;
-    let sent = crate::utils::http::send_counted(request_builder).await;
+    let sent =
+        crate::scanning::url_inject::send_injection(client, target, param, payload, None).await;
     if target.delay > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(target.delay)).await;
     }
@@ -754,9 +774,8 @@ async fn send_probe_request_detailed(
     param: &Param,
     payload: &str,
 ) -> ProbeResponse {
-    // Build the probe request through the canonical injection builder — the
-    // same request the reflection / light-verify / DOM-verify paths send — so a
-    // special-char probe carries the user's headers, User-Agent, cookies, and
+    // Send the probe through the canonical injection sender — the same request
+    // the reflection / light-verify / DOM-verify paths send — so a special-char probe carries the user's headers, User-Agent, cookies, and
     // Content-Type exactly as the real injection will, at the same
     // form-action-resolved URL and method.
     //
@@ -768,8 +787,6 @@ async fn send_probe_request_detailed(
     // replacing them (duplicate values on imported targets), and (3) emitted
     // only `{name:value}` for JSON bodies with no non-object fallback.
     let ignore_return = target.ignore_return.clone();
-    let request_builder =
-        crate::scanning::url_inject::build_inject_request(client, target, param, payload);
 
     let unusable = ProbeResponse {
         text: None,
@@ -779,7 +796,7 @@ async fn send_probe_request_detailed(
         markup_document: false,
         redirect: false,
     };
-    let Ok(resp) = send_paced_probe(target, request_builder).await else {
+    let Ok(resp) = send_paced_probe(client, target, param, payload).await else {
         return unusable;
     };
     if !ignore_return.is_empty() && ignore_return.contains(&resp.status().as_u16()) {
@@ -1461,6 +1478,7 @@ pub async fn analyze_parameters(
         effective_args.data.clone_from(&target.data);
     }
     let args = &effective_args;
+    find_body_form(target, args).await;
 
     let pb = if let Some(ref mp) = multi_pb {
         let bar = mp.add(ProgressBar::new_spinner());
@@ -1566,6 +1584,7 @@ pub async fn analyze_parameters(
         // synthesizes, which is the path that already worked.
         ensure_sxss_candidate_params(&mut params, target, args);
     }
+    separate_sessions(target, args, &mut params);
     target.reflection_params = params;
 
     // === Stage 3: Active Probing — confirm specials, detect pre_encoding ===
@@ -1959,14 +1978,119 @@ pub(crate) async fn extend_with_joined(
 }
 
 /// Send one counted request and read its body; `None` on a send or read error.
-pub(crate) async fn fetch_text(request: reqwest::RequestBuilder) -> Option<String> {
+pub(crate) async fn fetch_text(
+    target: &Target,
+    request: reqwest::RequestBuilder,
+) -> Option<String> {
     // A probe sent after the shared base page was fetched (form discovery
     // submits its fields) may change what that page returns — a stored
     // comment, a flash message — so the cached copy is no longer a baseline.
     forget_base_response();
     crate::record_outbound_request().await;
-    let resp = crate::utils::http::send_counted(request).await.ok()?;
+    let resp = send_aside(target, None, request, None).await.ok()?;
     crate::utils::http::read_body_counted(resp).await.ok()
+}
+
+/// Send `value` at `param`, a field of a form on the page, and read the answer.
+/// A form that refuses is noted, see [`TargetSession::refused_submissions`].
+///
+/// [`TargetSession::refused_submissions`]: crate::target_parser::session::TargetSession::refused_submissions
+pub(crate) async fn fetch_injection(
+    client: &reqwest::Client,
+    target: &Target,
+    param: &Param,
+    value: &str,
+) -> Option<String> {
+    forget_base_response();
+    crate::record_outbound_request().await;
+    let sent = crate::scanning::url_inject::send_injection(client, target, param, value, None);
+    let answer = sent.await.ok()?;
+    let status = answer.status().as_u16();
+    let text = crate::utils::http::read_body_counted(answer).await.ok()?;
+    // JSON is only a guess here, and what the endpoint says to it does not tell
+    // whether it takes the form.
+    if let Some(form) = &param.form
+        && param.location != Location::JsonBody
+    {
+        form.record_answer(target, &param.name, status, &text);
+    }
+    Some(text)
+}
+
+/// Count and send a probe that carries the operator's body. `build` runs once
+/// that body has a token the server still takes, so it has to read the body
+/// itself, from [`Target::request_body`].
+pub(crate) async fn send_with_body(
+    target: &Target,
+    build: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, reqwest::Error> {
+    crate::record_outbound_request().await;
+    let Some(form) = target.session.data_form() else {
+        return send_aside(target, None, build(), None).await;
+    };
+    let client = target.build_client_or_default();
+    Box::pin(form.submit(&client, target, "", None, build)).await
+}
+
+/// [`fetch_text`] for a request that carries the operator's body, as
+/// [`send_with_body`] sends it.
+pub(crate) async fn fetch_text_with_body(
+    target: &Target,
+    build: impl Fn() -> reqwest::RequestBuilder,
+) -> Option<String> {
+    forget_base_response();
+    let resp = send_with_body(target, build).await.ok()?;
+    crate::utils::http::read_body_counted(resp).await.ok()
+}
+
+/// Find the page behind an anti-CSRF token in the operator's body, before the
+/// first request that carries it.
+pub(crate) async fn find_body_form(target: &Target, args: &EngineOptions) {
+    target
+        .session
+        .resolve_data_form(Box::pin(form_context::FormContext::of_request_body(
+            target, args,
+        )))
+        .await;
+}
+
+/// Whether the scan looks for what a request leaves in the session: a stored
+/// value, or a flash message shown after a redirect.
+pub(crate) fn is_stateful(target: &Target, args: &EngineOptions) -> bool {
+    args.sxss || target.follow_redirects
+}
+
+/// Make every parameter a visitor of its own, before the scan sends payloads
+/// through it. One without a form gets cookies only in a stateful scan, for the
+/// reason given at [`form_context::FormContext::cookies`].
+pub(crate) fn separate_sessions(target: &Target, args: &EngineOptions, params: &mut [Param]) {
+    for param in params {
+        // A field found in some other form does not go with the operator's body.
+        let operators = target
+            .session
+            .data_form()
+            .filter(|_| param.form_action_url.is_none());
+        let form = param.form.as_ref().or(operators);
+        param.form = form.map(|form| form.in_new_session(target));
+        param.cookies = (param.form.is_none() && is_stateful(target, args)).then(Arc::default);
+    }
+}
+
+/// Read the answer to a probe in the operator's body, noting a refusal.
+pub(crate) async fn read_submission(
+    target: &Target,
+    answer: Result<reqwest::Response, reqwest::Error>,
+) -> Option<String> {
+    let answer = answer.ok()?;
+    let status = answer.status().as_u16();
+    let text = crate::utils::http::read_body_counted(answer).await.ok()?;
+    if let Some(data) = &target.data {
+        // Names are all this looks for, in whichever format the body has.
+        target
+            .session
+            .record_submission(&target.url, [data.as_str()], status, &text);
+    }
+    Some(text)
 }
 
 /// The target's untouched response — its own method, URL and body — with the
@@ -1975,6 +2099,9 @@ pub(crate) async fn fetch_text(request: reqwest::RequestBuilder) -> Option<Strin
 pub(crate) struct BaseResponse {
     pub(crate) status: u16,
     pub(crate) location: Option<String>,
+    /// The visitor it was served to. `None` for the one submitting the operator's
+    /// body.
+    pub(crate) visitor: Option<CookieJar>,
     pub(crate) body: String,
 }
 
@@ -2000,15 +2127,24 @@ tokio::task_local! {
 /// Send the target's untouched request once, outside any sharing.
 pub(crate) async fn fetch_base_response(target: &Target) -> Option<Arc<BaseResponse>> {
     let client = target.build_client_or_default();
-    let request = crate::utils::build_request(
-        &client,
-        target,
-        target.parse_method(),
-        target.url.clone(),
-        target.data.clone(),
-    );
-    crate::record_outbound_request().await;
-    let response = crate::utils::http::send_counted(request).await.ok()?;
+    let build = || {
+        crate::utils::build_request(
+            &client,
+            target,
+            target.parse_method(),
+            target.url.clone(),
+            target.request_body(),
+        )
+    };
+    let (response, visitor) = if target.session.data_form().is_some() {
+        (send_with_body(target, build).await, None)
+    } else {
+        let visitor = CookieJar::default();
+        crate::record_outbound_request().await;
+        let response = send_aside(target, Some(&visitor), build(), None).await;
+        (response, Some(visitor))
+    };
+    let response = response.ok()?;
     let status = response.status().as_u16();
     let location = response
         .headers()
@@ -2019,6 +2155,7 @@ pub(crate) async fn fetch_base_response(target: &Target) -> Option<Arc<BaseRespo
     Some(Arc::new(BaseResponse {
         status,
         location,
+        visitor,
         body,
     }))
 }
@@ -2059,6 +2196,7 @@ fn forget_base_response() {
 /// marker-reflecting body into a param via `make_param`; then sleeps `delay`
 /// ms, releases the permit and ticks `pb`.
 pub(crate) fn spawn_reflection_probe<B, P>(
+    target: Arc<Target>,
     semaphore: Arc<Semaphore>,
     delay: u64,
     pb: Option<crate::utils::shimmer::ShimmerSpinner>,
@@ -2066,15 +2204,16 @@ pub(crate) fn spawn_reflection_probe<B, P>(
     make_param: P,
 ) -> tokio::task::JoinHandle<Option<Param>>
 where
-    B: FnOnce() -> Option<reqwest::RequestBuilder> + Send + 'static,
+    B: Fn() -> reqwest::RequestBuilder + Send + Sync + 'static,
     P: FnOnce(&str) -> Param + Send + 'static,
 {
     tokio::spawn(crate::with_job_scopes(
         crate::JobScopes::capture(),
         async move {
             let permit = semaphore.acquire().await.expect("acquire semaphore permit");
-            let request = build_request()?;
-            let discovered = fetch_text(request)
+            forget_base_response();
+            let answer = send_with_body(&target, build_request).await;
+            let discovered = read_submission(&target, answer)
                 .await
                 .filter(|text| crate::scanning::markers::probe_reflected(text))
                 .map(|text| make_param(&text));

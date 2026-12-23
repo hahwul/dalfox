@@ -139,7 +139,8 @@ pub(crate) struct ScanState {
     /// `--scan-timeout` — whose parameter set was truncated, or that were never
     /// dispatched because the run stopped first. Reported `incomplete` rather
     /// than `clean` when they found nothing. The value is the `error_code` to
-    /// report when one exists (`SCAN_TIMEOUT` or `TRUNCATED_PARAM_CAP`).
+    /// report when one exists (`SCAN_TIMEOUT`, `TRUNCATED_PARAM_CAP` or
+    /// `SUBMISSION_REJECTED`).
     pub(crate) interrupted_targets: Arc<Mutex<HashMap<String, Option<&'static str>>>>,
     /// Scripts the landing-page AST pass could not read (size cap, nesting
     /// guard), per target. Reported as `ast_skipped` so a page whose real code

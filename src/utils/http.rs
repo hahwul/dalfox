@@ -658,6 +658,7 @@ pub(crate) async fn fetch_full_page_after_partial(
     target: &Target,
 ) -> Option<String> {
     let rb = build_preflight_request(client, target, false, None);
+    let _aside = target.session.stand_aside(target).await;
     crate::record_outbound_request().await;
     let resp = rb.send().await.ok()?;
     if !resp.status().is_success() {
@@ -811,6 +812,31 @@ pub(crate) fn decide_retry(
             }
         }
         _ => RetryDecision::Stop,
+    }
+}
+
+/// How long to wait before a request that ended in `result` is repeated, `None`
+/// for never. For a caller that has to build the repeat anew and made `done` of
+/// `max_retries` so far.
+pub(crate) fn transient_backoff(
+    result: &Result<reqwest::Response, reqwest::Error>,
+    done: u32,
+    max_retries: u32,
+    base_delay_ms: u64,
+) -> Option<u64> {
+    let outcome = match result {
+        Ok(resp) => SendOutcome::Status(resp.status().as_u16()),
+        Err(e) if is_transient_error(e) => SendOutcome::TransientError,
+        Err(_) => SendOutcome::FatalError,
+    };
+    let state = RetryState {
+        // `send_with_retry` has done these already.
+        rl_done: MAX_429_RETRIES,
+        tr_done: done,
+    };
+    match decide_retry(outcome, state, max_retries, base_delay_ms, None) {
+        RetryDecision::Sleep { ms, .. } => Some(ms),
+        RetryDecision::Stop => None,
     }
 }
 

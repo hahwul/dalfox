@@ -72,16 +72,19 @@ pub async fn check_query_discovery(
                     .await
                     .expect("acquire semaphore permit");
                 let m = parsed_method;
-                let request = crate::utils::build_request(
-                    &client_clone,
-                    &target_clone,
-                    m,
-                    url,
-                    target_clone.data.clone(),
-                );
-                crate::record_outbound_request().await;
+                let build = || {
+                    crate::utils::build_request(
+                        &client_clone,
+                        &target_clone,
+                        m.clone(),
+                        url.clone(),
+                        target_clone.request_body(),
+                    )
+                };
                 let mut discovered: Option<Param> = None;
-                if let Ok(resp) = crate::utils::http::send_counted(request).await {
+                if let Ok(resp) =
+                    crate::parameter_analysis::send_with_body(&target_clone, build).await
+                {
                     // Check for redirect reflection: if the response is a 3xx redirect,
                     // the Location header may contain the reflected marker value.
                     let is_redirect = resp.status().is_redirection();
@@ -151,8 +154,16 @@ pub async fn check_query_discovery(
                 crate::parameter_analysis::with_query_param(&target.url, &name, &encoded_marker);
             let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
             let m = target.parse_method();
-            let request = crate::utils::build_request(&client, target, m, url, target.data.clone());
-            if let Some(text) = crate::parameter_analysis::fetch_text(request).await
+            let build = || {
+                crate::utils::build_request(
+                    &client,
+                    target,
+                    m.clone(),
+                    url.clone(),
+                    target.request_body(),
+                )
+            };
+            if let Some(text) = crate::parameter_analysis::fetch_text_with_body(target, build).await
                 && crate::scanning::markers::probe_reflected(&text)
             {
                 // For pre-encoded params (base64/2base64), skip special char
@@ -220,8 +231,16 @@ pub async fn check_query_discovery(
             let url = crate::parameter_analysis::with_query_param(&target.url, &name, &wire_value);
             let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
             let m = target.parse_method();
-            let request = crate::utils::build_request(&client, target, m, url, target.data.clone());
-            if let Some(text) = crate::parameter_analysis::fetch_text(request).await
+            let build = || {
+                crate::utils::build_request(
+                    &client,
+                    target,
+                    m.clone(),
+                    url.clone(),
+                    target.request_body(),
+                )
+            };
+            if let Some(text) = crate::parameter_analysis::fetch_text_with_body(target, build).await
                 && crate::scanning::markers::probe_reflected(&text)
             {
                 discovered_names.insert(display_name.clone());
@@ -264,8 +283,16 @@ pub async fn check_query_discovery(
             };
             let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
             let m = target.parse_method();
-            let request = crate::utils::build_request(&client, target, m, url, target.data.clone());
-            if let Some(text) = crate::parameter_analysis::fetch_text(request).await
+            let build = || {
+                crate::utils::build_request(
+                    &client,
+                    target,
+                    m.clone(),
+                    url.clone(),
+                    target.request_body(),
+                )
+            };
+            if let Some(text) = crate::parameter_analysis::fetch_text_with_body(target, build).await
                 && text.contains(numeric_marker)
             {
                 discovered_names.insert(name.clone());
@@ -307,8 +334,16 @@ pub async fn check_query_discovery(
         url.query_pairs_mut().append_pair(test_value, "1");
         let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
         let m = target.parse_method();
-        let request = crate::utils::build_request(&client, target, m, url, target.data.clone());
-        if let Some(text) = crate::parameter_analysis::fetch_text(request).await
+        let build = || {
+            crate::utils::build_request(
+                &client,
+                target,
+                m.clone(),
+                url.clone(),
+                target.request_body(),
+            )
+        };
+        if let Some(text) = crate::parameter_analysis::fetch_text_with_body(target, build).await
             && crate::scanning::markers::probe_reflected(&text)
         {
             batch.push(
