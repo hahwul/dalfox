@@ -14,6 +14,9 @@
 //! entities), so a refused probe is repeated with one spelling per request. The
 //! NUL needs a request of its own: a filter that stops at the NUL would not look
 //! at the other spellings behind it.
+//!
+//! The same request asks which elements the filter lets through: a list of
+//! allowed tags often says nothing about their attributes.
 
 use super::*;
 use crate::encoding::pipeline::{EncodingPipeline, EncodingStep, Spelling};
@@ -24,6 +27,107 @@ use crate::encoding::pre_encoding::{PreEncodingType, apply_param_encoding};
 /// is never read as an answer.
 const SEP_A: &str = "sqaq7z";
 const SEP_B: &str = "sqbq7z";
+
+/// Elements that sites let users write.
+const ALLOWED_TAGS: &[&str] = &[
+    "b",
+    "i",
+    "a",
+    "p",
+    "img",
+    "div",
+    "span",
+    "strong",
+    "em",
+    "u",
+    "s",
+    "br",
+    "li",
+    "ul",
+    "ol",
+    "h1",
+    "h2",
+    "h3",
+    "font",
+    "code",
+    "pre",
+    "blockquote",
+    "small",
+    "sub",
+    "sup",
+    "center",
+    "hr",
+    "mark",
+    "del",
+    "cite",
+    "abbr",
+    "section",
+    "table",
+    "label",
+    "input",
+    "button",
+    "form",
+    "video",
+    "audio",
+    "math",
+    "animate",
+    "set",
+    "canvas",
+    "select",
+    "textarea",
+];
+const TAG_ID: &str = "sqtq7z";
+
+/// One start tag for each of [`ALLOWED_TAGS`], or nothing where a tag in the
+/// response would not be an element.
+fn tag_list(param: &Param) -> String {
+    if !matches!(
+        param.injection_context,
+        None | Some(InjectionContext::Html(None))
+    ) {
+        return String::new();
+    }
+    ALLOWED_TAGS
+        .iter()
+        .map(|tag| format!("<{tag} id={TAG_ID}>"))
+        .collect()
+}
+
+/// The first of [`ALLOWED_TAGS`] that `body` has back with its attribute.
+fn tag_back_in(body: &str) -> Option<&'static str> {
+    static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(&format!(
+            r#"(?i)<([a-z][a-z0-9]*)\s+id=["']?{TAG_ID}["']?\s*/?>"#
+        ))
+        .expect("valid tag regex")
+    });
+    TAG.captures_iter(body).find_map(|found| {
+        ALLOWED_TAGS
+            .iter()
+            .copied()
+            .find(|tag| tag.eq_ignore_ascii_case(&found[1]))
+    })
+}
+
+/// Ask only for [`Param::allowed_tag`]. Costs one request.
+pub(super) async fn detect_allowed_tag(
+    client: &reqwest::Client,
+    target: &Target,
+    param: &mut Param,
+    semaphore: &Arc<Semaphore>,
+) {
+    let tags = tag_list(param);
+    if tags.is_empty() {
+        return;
+    }
+    let prober = Prober {
+        client,
+        target,
+        semaphore,
+    };
+    let body = prober.send(param, &tags).await;
+    param.allowed_tag = body.as_deref().and_then(tag_back_in);
+}
 
 struct Prober<'a> {
     client: &'a reqwest::Client,
@@ -85,7 +189,8 @@ impl Prober<'_> {
 /// it on `param`. `refused` says the bulk probe was answered with a page that did
 /// not echo it, although the bare marker does echo.
 ///
-/// Costs one request when nothing decodes. When several spellings work, the
+/// Costs one request when nothing decodes, which also finds
+/// [`Param::allowed_tag`]. When several spellings work, the
 /// multi-URL encoding wins (it hides every character from the filter), then the
 /// fullwidth form (WAFs decode entities more often than they normalize Unicode).
 pub(super) async fn detect_filter_bypass_spelling(
@@ -100,7 +205,7 @@ pub(super) async fn detect_filter_bypass_spelling(
         target,
         semaphore,
     };
-    let with_url = |enc: PreEncodingType| Param {
+    let with_url = |param: &Param, enc: PreEncodingType| Param {
         pre_encoding: Some(enc.as_str().to_string()),
         ..param.clone()
     };
@@ -116,7 +221,7 @@ pub(super) async fn detect_filter_bypass_spelling(
     // says how often the application decodes, without any check along the way
     // seeing a `<`.
     let mut spelled = vec![
-        apply_param_encoding("<", &with_url(PreEncodingType::QuadUrl)),
+        apply_param_encoding("<", &with_url(param, PreEncodingType::QuadUrl)),
         Spelling::Fullwidth.spell('<'),
     ];
     // An entity ends in `;`: no use when the filter does not let that through.
@@ -129,7 +234,20 @@ pub(super) async fn detect_filter_bypass_spelling(
         shared.push_str(text);
         shared.push_str(end);
     }
-    let mut body = prober.send(param, &shared).await.unwrap_or_default();
+    let tags = if refused {
+        String::new()
+    } else {
+        tag_list(param)
+    };
+    let mut body = prober
+        .send(param, &format!("{shared}{tags}"))
+        .await
+        .unwrap_or_default();
+    param.allowed_tag = tag_back_in(&body);
+    // Refused, or cut: the tags may be the reason.
+    if !tags.is_empty() && !body_has_probe_marker(&body) {
+        body = prober.send(param, &shared).await.unwrap_or_default();
+    }
     if refused && !body_has_probe_marker(&body) {
         for (text, ends) in spelled.iter().zip(bounds.windows(2)) {
             let alone = format!("{}{text}{}", ends[0], ends[1]);
@@ -150,7 +268,7 @@ pub(super) async fn detect_filter_bypass_spelling(
     };
     if let Some(enc) = url
         // The last decode may itself be followed by a filter.
-        && (enc == PreEncodingType::QuadUrl || prober.confirms(&with_url(enc)).await)
+        && (enc == PreEncodingType::QuadUrl || prober.confirms(&with_url(param, enc)).await)
     {
         param.pre_encoding = Some(enc.as_str().to_string());
         forget_filter(param);

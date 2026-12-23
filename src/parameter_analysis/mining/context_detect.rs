@@ -124,6 +124,57 @@ fn marker_in_html_comment(text: &str, mp: usize) -> bool {
     false
 }
 
+pub(crate) fn is_url_like_attribute(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "src" | "href" | "xlink:href" | "data" | "action" | "formaction" | "poster"
+    )
+}
+
+pub(crate) fn is_event_handler_attribute(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("on") && n.len() > 2
+}
+
+fn quote_around_marker(text: &str, marker: &str) -> Option<DelimiterType> {
+    let (before, after) = text.split_once(marker)?;
+    quote_around(before, after)
+}
+
+/// Infer the quote delimiter around a place in JS source. The string/template
+/// literal actually enclosing it comes from a lexical scan
+/// (`enclosing_js_quote`): in `` foo(`a 'MARKER' b`) `` the `'` is template text
+/// and the delimiter is the backtick, whose breakout (`${…}`) differs from
+/// `'`/`"`'s. When the scan finds no enclosing string, fall back to the
+/// *closest* opening quote before the place. Includes backtick template literals
+/// so a marker reflected inside `` `…` `` is reported as Backtick rather than
+/// falling back to None.
+pub(crate) fn quote_around(before: &str, after: &str) -> Option<DelimiterType> {
+    if let Some(q) = crate::payload::js_breakout::enclosing_js_quote(before)
+        && after.contains(q)
+    {
+        return Some(match q {
+            '\'' => DelimiterType::SingleQuote,
+            '"' => DelimiterType::DoubleQuote,
+            _ => DelimiterType::Backtick,
+        });
+    }
+
+    let candidates: [(char, DelimiterType); 3] = [
+        ('"', DelimiterType::DoubleQuote),
+        ('\'', DelimiterType::SingleQuote),
+        ('`', DelimiterType::Backtick),
+    ];
+
+    let (qch, delim) = candidates
+        .iter()
+        .filter_map(|(c, d)| before.rfind(*c).map(|p| (*c, d.clone(), p)))
+        .max_by_key(|(_, _, p)| *p)
+        .map(|(c, d, _)| (c, d))?;
+
+    after.contains(qch).then_some(delim)
+}
+
 /// Like `detect_injection_context` but uses a caller-supplied marker string.
 /// Useful for probes that don't use the standard alphanumeric marker (e.g. numeric-only probes).
 pub(crate) fn detect_injection_context_with_marker(text: &str, marker: &str) -> InjectionContext {
@@ -141,49 +192,32 @@ pub(crate) fn detect_injection_context_with_marker(text: &str, marker: &str) -> 
     // Parse HTML and locate marker via element text/attributes/script
     let document = crate::utils::html::parse_document_bounded(text);
 
-    // Infer the quote delimiter around the first marker in JS source. The
-    // string/template literal actually enclosing the marker comes from a
-    // lexical scan (`enclosing_js_quote`): in `` foo(`a 'MARKER' b`) `` the
-    // `'` is template text and the delimiter is the backtick, whose breakout
-    // (`${…}`) differs from `'`/`"`'s. When the scan finds no enclosing
-    // string, fall back to the *closest* opening quote before the marker.
-    // Includes backtick template literals so a marker reflected inside
-    // `` `…` `` is reported as Backtick rather than falling back to None.
-    fn infer_quote_delimiter(text: &str, marker: &str) -> Option<DelimiterType> {
-        let pos = text.find(marker)?;
-        let before = &text[..pos];
-        let after = &text[pos + marker.len()..];
-
-        if let Some(q) = crate::payload::js_breakout::enclosing_js_quote(before)
-            && after.contains(q)
-        {
-            return Some(match q {
-                '\'' => DelimiterType::SingleQuote,
-                '"' => DelimiterType::DoubleQuote,
-                _ => DelimiterType::Backtick,
-            });
+    /// The quote around the value of the attribute `name` that holds the marker.
+    /// Neither the first marker of the page (`<title>` often has one) nor the
+    /// nearest quote (`data-props='{"q":"MARKER"}'`) says anything about it.
+    fn attribute_quote(text: &str, name: &str, marker: &str) -> Option<DelimiterType> {
+        use crate::utils::html::segments::{SegmentKind, segments};
+        for segment in segments(text) {
+            match segment.kind {
+                SegmentKind::AttrValue { name: found, .. }
+                    if found.eq_ignore_ascii_case(name)
+                        && text[segment.start..segment.end].contains(marker) =>
+                {
+                    return match text.as_bytes().get(segment.start.checked_sub(1)?) {
+                        Some(b'"') => Some(DelimiterType::DoubleQuote),
+                        Some(b'\'') => Some(DelimiterType::SingleQuote),
+                        _ => None,
+                    };
+                }
+                SegmentKind::Unparsed => break,
+                _ => {}
+            }
         }
-
-        let candidates: [(char, DelimiterType); 3] = [
-            ('"', DelimiterType::DoubleQuote),
-            ('\'', DelimiterType::SingleQuote),
-            ('`', DelimiterType::Backtick),
-        ];
-
-        let (qch, delim) = candidates
-            .iter()
-            .filter_map(|(c, d)| before.rfind(*c).map(|p| (*c, d.clone(), p)))
-            .max_by_key(|(_, _, p)| *p)
-            .map(|(c, d, _)| (c, d))?;
-
-        if after.find(qch).is_some() {
-            return Some(delim);
-        }
-        None
+        infer_attribute_quote_delimiter(text, marker)
     }
 
-    // Infer surrounding quote delimiter for an attribute value directly from the tag syntax in text.
-    // An attribute is quoted if the opening quote inside the tag before the marker is unclosed (odd count).
+    // For the part of a page the segmenter gives no answer for: an attribute is
+    // quoted if the opening quote inside the tag before the marker is unclosed (odd count).
     fn infer_attribute_quote_delimiter(text: &str, marker: &str) -> Option<DelimiterType> {
         let pos = text.find(marker)?;
         let tag_start = text[..pos].rfind('<')?;
@@ -207,20 +241,13 @@ pub(crate) fn detect_injection_context_with_marker(text: &str, marker: &str) -> 
         }
     }
 
-    fn is_url_like_attribute(name: &str) -> bool {
-        matches!(
-            name.to_ascii_lowercase().as_str(),
-            "src" | "href" | "xlink:href" | "data" | "action" | "formaction" | "poster"
-        )
-    }
-
     // 1) JavaScript context: marker appears in any <script> text
     {
         let sel = selectors::script();
         for el in document.select(sel) {
             let s = crate::utils::html::own_text(el);
             if s.contains(marker) {
-                let delim = infer_quote_delimiter(&s, marker);
+                let delim = quote_around_marker(&s, marker);
                 return InjectionContext::Javascript(delim);
             }
         }
@@ -232,7 +259,7 @@ pub(crate) fn detect_injection_context_with_marker(text: &str, marker: &str) -> 
         for el in document.select(sel) {
             let s = crate::utils::html::own_text(el);
             if s.contains(marker) {
-                let delim = infer_quote_delimiter(&s, marker);
+                let delim = quote_around_marker(&s, marker);
                 return InjectionContext::Css(delim);
             }
         }
@@ -249,20 +276,16 @@ pub(crate) fn detect_injection_context_with_marker(text: &str, marker: &str) -> 
     // the handler's string. JS-breakout payloads (`',alert(1),'`) are
     // the right strategy, so route on*-attributes through the
     // `Javascript(delim)` branch.
-    fn is_event_handler_attribute(name: &str) -> bool {
-        let n = name.to_ascii_lowercase();
-        n.starts_with("on") && n.len() > 2
-    }
     {
         let any = selectors::universal();
         for el in document.select(any) {
             for (name, v) in el.value().attrs() {
                 if v.contains(marker) {
                     if is_event_handler_attribute(name) {
-                        let delim = infer_quote_delimiter(v, marker);
+                        let delim = quote_around_marker(v, marker);
                         return InjectionContext::Javascript(delim);
                     }
-                    let delim = infer_attribute_quote_delimiter(text, marker);
+                    let delim = attribute_quote(text, name, marker);
                     return if is_url_like_attribute(name) {
                         InjectionContext::AttributeUrl(delim)
                     } else {
@@ -326,11 +349,41 @@ pub(crate) fn detect_framework_html_sink(text: &str, marker: &str) -> Option<&'s
     // cannot match. Skips a full parse on the per-payload gate path, which
     // calls this for every decoded view that holds the payload. One regex
     // because its literal search is vectorized; this is a whole-body scan.
-    static SINK_NAMES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-        regex::bytes::Regex::new("(?i-u)v-html|ng-bind-html|innerhtml|data-bind")
+    static SINK_NAMES: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new("(?i-u)v-html|x-html|ng-bind-html|innerhtml|data-bind")
             .expect("valid sink name regex")
     });
-    if marker.is_empty() || !SINK_NAMES.is_match(text.as_bytes()) || !text.contains(marker) {
+    // Scripts are full of `el.innerHTML = …`, so the name alone says little: the
+    // marker has to be in what follows the name as an attribute value.
+    let mut bare_to = 0;
+    let holds_marker = |hit: regex::Match| {
+        let before = &text[..hit.start()];
+        let before = before.strip_suffix('[').unwrap_or(before);
+        if !before.ends_with(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '/')) {
+            return false;
+        }
+        let after = &text[hit.end()..];
+        let after = after.strip_prefix(']').unwrap_or(after).trim_ascii_start();
+        let Some(value) = after.strip_prefix('=').map(str::trim_ascii_start) else {
+            return false;
+        };
+        for quote in ['"', '\''] {
+            if let Some(value) = value.strip_prefix(quote) {
+                let end = value.find(quote).unwrap_or(value.len());
+                return value[..end].contains(marker);
+            }
+        }
+        // The rest of an unquoted value that was already looked at.
+        let start = text.len() - value.len();
+        if start < bare_to {
+            return false;
+        }
+        let end = value.find(|c: char| c.is_ascii_whitespace() || c == '>');
+        let value = &value[..end.unwrap_or(value.len())];
+        bare_to = start + value.len();
+        value.contains(marker)
+    };
+    if marker.is_empty() || !SINK_NAMES.find_iter(text).any(holds_marker) {
         return None;
     }
     let document = crate::utils::html::parse_document_bounded(text);
@@ -343,6 +396,7 @@ pub(crate) fn detect_framework_html_sink(text: &str, marker: &str) -> Option<&'s
             }
             let sink = match name.to_ascii_lowercase().as_str() {
                 "v-html" => Some("v-html"),
+                "x-html" => Some("x-html"),
                 "ng-bind-html" | "[innerhtml]" | "innerhtml" => Some("ng-bind-html"),
                 // Knockout `data-bind` carries multiple clauses
                 // (e.g. `data-bind="text: foo, html: bar"`). Only the

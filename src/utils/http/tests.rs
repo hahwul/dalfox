@@ -181,11 +181,11 @@ fn response_has_markup_document_sniffs_only_unknown_types_and_valid_xml_document
     let namespaced_xhtml =
         "<doc xmlns:h=\"http://www.w3.org/1999/xhtml\"><h:script>alert(1)</h:script></doc>";
     let namespaced_svg = "<doc xmlns:s=\"http://www.w3.org/2000/svg\"><s:svg><s:script>alert(1)</s:script></s:svg></doc>";
-    for xml_type in [
-        "application/xml",
-        "text/xml; charset=utf-8",
-        "application/atom+xml",
-    ] {
+    // Chrome shows a feed as text and downloads other `+xml` types.
+    for xml_type in ["application/rss+xml", "application/atom+xml", "a/b+xml"] {
+        assert!(!response_has_markup_document(xml_type, namespaced_xhtml));
+    }
+    for xml_type in ["application/xml", "text/xml; charset=utf-8"] {
         assert!(response_has_markup_document(xml_type, namespaced_xhtml));
         assert!(response_has_markup_document(xml_type, namespaced_svg));
         assert!(!response_has_markup_document(

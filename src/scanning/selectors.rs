@@ -65,6 +65,11 @@ pub(crate) fn input_textarea_select() -> &'static Selector {
     })
 }
 
+pub(crate) fn option() -> &'static Selector {
+    static SEL: OnceLock<Selector> = OnceLock::new();
+    SEL.get_or_init(|| Selector::parse("option").expect("valid CSS option selector"))
+}
+
 pub(crate) fn meta_csp() -> &'static Selector {
     static SEL: OnceLock<Selector> = OnceLock::new();
     SEL.get_or_init(|| {

@@ -396,6 +396,23 @@ pub(crate) fn is_xml_content_type(ct: &str) -> bool {
             .is_some_and(|(_, subtype)| subtype.ends_with("+xml"))
 }
 
+/// Whether a browser opens a response of this XML type as a document and runs
+/// the scripts in it. A feed or any other `+xml` type is shown as text or
+/// downloaded (Chrome 159; the RDF and MathML types run in Firefox).
+pub(crate) fn xml_content_type_runs_script(ct: &str) -> bool {
+    matches!(
+        content_type_primary(ct).as_deref(),
+        Some(
+            "application/xml"
+                | "text/xml"
+                | "application/xhtml+xml"
+                | "image/svg+xml"
+                | "application/rdf+xml"
+                | "application/mathml+xml"
+        )
+    )
+}
+
 /// Whether the bytes would create an active markup document when opened as a
 /// top-level browser navigation. Content-Type alone is insufficient for
 /// missing/invalid types, while XML types must be parsed as XML rather than

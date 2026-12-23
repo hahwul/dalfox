@@ -99,6 +99,8 @@ fn script_blocks(html: &str) -> impl Iterator<Item = (&str, &str)> {
     use crate::utils::html::{find_ascii_case_insensitive, open_tag_end};
     let bytes = html.as_bytes();
     let mut from = 0;
+    let mut in_svg = false;
+    let mut svg_read_to = 0;
     std::iter::from_fn(move || {
         loop {
             let lt = find_ascii_case_insensitive(bytes, from, b"<script")?;
@@ -127,9 +129,41 @@ fn script_blocks(html: &str) -> impl Iterator<Item = (&str, &str)> {
                 }
                 close = at + 1;
             };
-            return Some((&html[lt..body_start], &html[body_start..body_end]));
+            let body = &html[body_start..body_end];
+            // The code of an SVG `<script>` can be written as one CDATA section.
+            // An HTML one has none; there the same text is a syntax error.
+            let cdata = body
+                .trim()
+                .strip_prefix("<![CDATA[")
+                .and_then(|code| code.strip_suffix("]]>"));
+            let body = match cdata {
+                Some(code) => {
+                    in_svg = svg_is_open(&bytes[svg_read_to..lt], in_svg);
+                    svg_read_to = lt;
+                    if in_svg { code } else { body }
+                }
+                None => body,
+            };
+            return Some((&html[lt..body_start], body));
         }
     })
+}
+
+/// Whether an `<svg` is open after `html`, given whether one was before it.
+fn svg_is_open(html: &[u8], before: bool) -> bool {
+    html.iter()
+        .enumerate()
+        .rev()
+        .filter(|&(_, &byte)| byte == b'<')
+        .find_map(|(at, _)| {
+            let is = |tag: &[u8]| {
+                html[at..]
+                    .get(..tag.len())
+                    .is_some_and(|w| w.eq_ignore_ascii_case(tag))
+            };
+            (is(b"<svg") || is(b"</svg")).then(|| is(b"<svg"))
+        })
+        .unwrap_or(before)
 }
 
 /// Apply HTML's script-type rules to a raw `<script …>` open tag: false for
@@ -813,10 +847,52 @@ fn gather_sink_spans_in_statement(
             gather_sink_spans_in_statement(&s.body, script_src, out, strings)
         }
         Statement::ThrowStatement(s) => {
+            if sets_dialog_as_error_handler(&s.argument, script_src.starts_with(HANDLER_PREFIX)) {
+                push_span(out, s.argument.span());
+            }
             gather_sink_spans_in_expression(&s.argument, script_src, out, strings)
         }
         _ => {}
     }
+}
+
+/// `throw onerror=alert,1`: a call that needs neither parentheses nor
+/// backticks. The uncaught error runs the window's error handler, which the
+/// thrown expression has just replaced.
+///
+/// In an `on*` attribute a bare `onerror` is the element's own property, which
+/// an exception never reaches; there only `window.onerror` will do.
+fn sets_dialog_as_error_handler(thrown: &Expression<'_>, in_handler: bool) -> bool {
+    match thrown {
+        Expression::SequenceExpression(seq) => seq
+            .expressions
+            .iter()
+            .any(|e| sets_dialog_as_error_handler(e, in_handler)),
+        Expression::ParenthesizedExpression(p) => {
+            sets_dialog_as_error_handler(&p.expression, in_handler)
+        }
+        Expression::AssignmentExpression(a) => {
+            callee_identifier_is_sink(&a.right)
+                && match &a.left {
+                    AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                        id.name == "onerror" && !in_handler
+                    }
+                    AssignmentTarget::StaticMemberExpression(m) => {
+                        m.property.name == "onerror" && is_global_object(&m.object)
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// Whether handler code assigns to a bare `onerror`: see
+/// [`sets_dialog_as_error_handler`].
+fn sets_own_onerror(handler: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?:^|[^\w$.])onerror\s*=[^=]").expect("static regex"))
+        .is_match(handler)
 }
 
 fn gather_for_left(
@@ -1136,9 +1212,7 @@ fn any_payload_occurrence_hits_sink(src: &str, payload: &str) -> bool {
     // Module first, then classic script — the same retry as
     // `ast_dom_analysis`: inline blocks and JSONP bodies are classic scripts,
     // and sloppy-only syntax (`<!--` comments, `with`) is a module parse error.
-    let Some(spans) = cached_parsed_spans(src, SourceType::default())
-        .or_else(|| cached_parsed_spans(src, SourceType::script()))
-    else {
+    let Some(spans) = script_spans(src) else {
         return false;
     };
     occurrences.any(|(start, _)| {
@@ -1225,9 +1299,7 @@ pub(crate) fn echo_is_string_data(block: &str, payload: &str) -> bool {
     if occurrences.peek().is_none() {
         return false;
     }
-    let Some(spans) = cached_parsed_spans(block, SourceType::default())
-        .or_else(|| cached_parsed_spans(block, SourceType::script()))
-    else {
+    let Some(spans) = script_spans(block) else {
         return false;
     };
     occurrences.all(|(start, _)| {
@@ -1248,7 +1320,6 @@ pub(crate) fn echo_is_string_data(block: &str, payload: &str) -> bool {
 /// compiles it, so a top-level `return` or a `with (…)` block in the server's
 /// template does not read as a parse error.
 pub(crate) fn handler_payload_hits_sink(handler: &str, payload: &str) -> bool {
-    const PREFIX: &str = "function __dlx_handler(){\n";
     if payload.is_empty() {
         return false;
     }
@@ -1256,15 +1327,51 @@ pub(crate) fn handler_payload_hits_sink(handler: &str, payload: &str) -> bool {
     if occurrences.peek().is_none() {
         return false;
     }
-    let src = format!("{PREFIX}{handler}\n}}");
-    let Some(spans) = cached_parsed_spans(&src, SourceType::script()) else {
+    let Some(spans) = handler_spans(handler) else {
         return false;
     };
     occurrences.any(|(start, _)| {
-        let start = PREFIX.len() + start;
+        let start = HANDLER_PREFIX.len() + start;
         let end = start + payload.len();
         spans.payload_range_hits_sink(start as u32, end as u32)
     })
+}
+
+const HANDLER_PREFIX: &str = "function __dlx_handler(){\n";
+
+/// The spans of an `on*` handler's code, compiled as a browser does.
+fn handler_spans(handler: &str) -> ParsedSpans {
+    let src = format!("{HANDLER_PREFIX}{handler}\n}}");
+    cached_parsed_spans(&src, SourceType::script())
+}
+
+/// The spans of a script's text. Module first, then classic script: see
+/// [`any_payload_occurrence_hits_sink`].
+fn script_spans(source: &str) -> ParsedSpans {
+    cached_parsed_spans(source, SourceType::default())
+        .or_else(|| cached_parsed_spans(source, SourceType::script()))
+}
+
+/// Whether `handler`, an attribute value as the browser reads it, runs the
+/// payload: it parses, and either holds one of `whole` (the payload's own
+/// handler code, unchanged) or still calls a sink.
+pub(crate) fn handler_runs<'a>(handler: &str, whole: impl IntoIterator<Item = &'a str>) -> bool {
+    handler_spans(handler).is_some_and(|spans| {
+        !spans.sinks.is_empty()
+            || (whole.into_iter().any(|code| handler.contains(code)) && !sets_own_onerror(handler))
+    })
+}
+
+/// [`handler_runs`] for the text of a `<script>` element.
+pub(crate) fn script_runs<'a>(source: &str, whole: impl IntoIterator<Item = &'a str>) -> bool {
+    script_spans(source).is_some_and(|spans| {
+        !spans.sinks.is_empty() || whole.into_iter().any(|code| source.contains(code))
+    })
+}
+
+/// Whether `source` is a script without a syntax error.
+pub(crate) fn script_parses(source: &str) -> bool {
+    script_spans(source).is_some()
 }
 
 /// Maximum body size (bytes) for which we attempt full-body JS parsing as a

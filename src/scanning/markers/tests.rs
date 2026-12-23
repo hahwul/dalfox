@@ -122,3 +122,11 @@ fn probe_reflected_rejects_unrelated_body() {
     // A lone open marker without the inner anchor is not a reflection.
     assert!(!probe_reflected(&format!("<p>{} alone</p>", open_marker())));
 }
+
+#[test]
+fn markers_end_with_a_letter() {
+    for i in 0..50 {
+        let id = short_id(&i.to_string());
+        assert!(id.ends_with(|c: char| c.is_ascii_alphabetic()), "{id}");
+    }
+}

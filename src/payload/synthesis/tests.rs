@@ -764,15 +764,16 @@ fn js_string_contexts_offer_a_bare_expression_payload() {
 
 #[test]
 fn raw_js_context_offers_regex_literal_breakout() {
-    // C3: a reflection inside a regex literal (`var re = /^INJECT$/`) needs a
-    // `/`-led payload to close the regex first; compute_js_breakout never treats
+    // C3: a reflection inside a regex literal (`var re = /INJECT/`) needs a `/`
+    // to close the regex first, with something in front of it (`//` would start
+    // a comment); compute_js_breakout never treats
     // `/` as a regex delimiter, so synthesis carries static regex-closing
     // templates in the raw (delimiter-less) JS set.
     let payloads = synthesize_payloads(&InjectionContext::Javascript(None), &[], &[], &[], None);
     assert!(
         payloads
             .iter()
-            .any(|p| p.starts_with("/;") && p.contains("alert")),
+            .any(|p| p.starts_with("x/;") && p.contains("alert")),
         "raw JS context must offer a regex-closing payload; got {payloads:?}"
     );
     // Under a filter that blocks only angle brackets (a strip-`<>`-style WAF),
@@ -785,7 +786,7 @@ fn raw_js_context_offers_regex_literal_breakout() {
         None,
     );
     assert!(
-        filtered.iter().any(|p| p.starts_with("/;")),
+        filtered.iter().any(|p| p == "x/-alert(1)-/x"),
         "regex breakout should survive an angle-bracket filter"
     );
     assert!(
@@ -1285,5 +1286,127 @@ fn raw_text_closers_survive_a_lowercase_literal_filter() {
                 == Some(crate::scanning::check_dom_verification::DomEvidenceKind::Marker)
         });
         assert!(hit, "case {i}: {element}");
+    }
+}
+
+#[test]
+fn hidden_elements_get_the_handler_that_needs_no_box_first() {
+    for (delim, lead) in [
+        (
+            Some(DelimiterType::DoubleQuote),
+            "\" style=content-visibility:auto ",
+        ),
+        (
+            Some(DelimiterType::SingleQuote),
+            "' style=content-visibility:auto ",
+        ),
+        (None, "x style=content-visibility:auto "),
+    ] {
+        let payloads =
+            synthesize_payloads(&InjectionContext::Attribute(delim), &[], &[], &[], None);
+        assert!(payloads[0].starts_with(lead), "{}", payloads[0]);
+    }
+}
+
+/// Without parentheses and backticks a script can still throw into the window's
+/// error handler, but only where a statement may start.
+#[test]
+fn a_script_without_calls_throws() {
+    let blocked = ['(', ')', '`'];
+    let payloads = |delim| {
+        synthesize_payloads(
+            &InjectionContext::Javascript(delim),
+            &blocked,
+            &[],
+            &[],
+            None,
+        )
+    };
+    let quoted = payloads(Some(DelimiterType::SingleQuote));
+    assert!(quoted.contains(&"';throw onerror=alert,1//".to_string()));
+    assert!(
+        quoted
+            .iter()
+            .all(|p| !p.contains("-throw") && !p.contains('<'))
+    );
+    assert!(payloads(None).contains(&JS_THROW.to_string()));
+    // One of the usual calls gets through: no need for it.
+    let usual = synthesize_payloads(
+        &InjectionContext::Javascript(None),
+        &['(', ')'],
+        &[],
+        &[],
+        None,
+    );
+    assert!(usual.iter().all(|p| !p.contains("throw")));
+}
+
+#[test]
+fn constrained_payloads_answer_what_the_probe_found() {
+    let contexts = [
+        InjectionContext::Html(None),
+        InjectionContext::Html(Some(DelimiterType::Comment)),
+        InjectionContext::Attribute(Some(DelimiterType::DoubleQuote)),
+        InjectionContext::AttributeUrl(Some(DelimiterType::SingleQuote)),
+        InjectionContext::Attribute(None),
+        InjectionContext::Css(None),
+        InjectionContext::Javascript(Some(DelimiterType::SingleQuote)),
+    ];
+    for context in &contexts {
+        assert!(constrained_payloads(context, &['<'], false, false).is_empty());
+        // The parser decodes the references after the letters were changed.
+        let folded = constrained_payloads(context, &[], true, false);
+        assert!(!folded.is_empty(), "{context:?}");
+        assert_eq!(
+            folded,
+            constrained_payloads(context, &['(', ')', '`'], false, false)
+        );
+        for p in &folded {
+            assert!(!p.contains("alert"), "{p}");
+            assert!(crate::scanning::markers::carries_scan_marker(p), "{p}");
+        }
+        let short = constrained_payloads(context, &[], false, true);
+        assert!(short.iter().all(|p| p.len() <= 32), "{short:?}");
+        assert!(short.iter().any(|p| p.len() <= 30), "{short:?}");
+        assert!(short.iter().all(|p| p.contains("alert(1)")), "{short:?}");
+        // What the filter takes is not used.
+        for p in constrained_payloads(context, &['<'], true, true) {
+            assert!(!p.contains('<'), "{p}");
+        }
+    }
+}
+
+/// `onclick="go('…')"` with the quote removed: the browser decodes `&#39;`.
+#[test]
+fn a_removed_quote_is_tried_as_a_reference() {
+    let payloads = |blocked: &[char]| {
+        let context = InjectionContext::Javascript(Some(DelimiterType::SingleQuote));
+        constrained_payloads(&context, blocked, false, false)
+    };
+    let reference = "&#39;-alert(1)-&#39;".to_string();
+    assert_eq!(payloads(&['\'']), [reference]);
+    assert!(payloads(&['"']).is_empty());
+}
+
+#[test]
+fn a_stylesheet_gets_a_payload_without_the_name_of_a_dialog() {
+    for delim in [
+        None,
+        Some(DelimiterType::SingleQuote),
+        Some(DelimiterType::DoubleQuote),
+    ] {
+        let payloads = synthesize_payloads(&InjectionContext::Css(delim), &[], &[], &[], None);
+        assert!(
+            payloads.iter().any(|p| p.contains(REFERENCE_CALL)),
+            "{payloads:?}"
+        );
+    }
+}
+
+#[test]
+fn allowed_tag_payloads_stay_in_the_tag() {
+    for p in allowed_tag_payloads("b") {
+        assert!(p.starts_with("<b ") && p.ends_with(">x"), "{p}");
+        assert!(crate::scanning::markers::carries_scan_marker(&p), "{p}");
     }
 }
