@@ -5,7 +5,7 @@ WORKDIR /usr/src/project
 
 RUN set -eux; \
     apk add --no-cache build-base musl-dev openssl-dev openssl-libs-static perl pkgconf; \
-    cargo install cargo-chef --version 0.1.79 --locked; \
+    cargo install cargo-chef --version 0.1.78 --locked; \
     rm -rf $CARGO_HOME/registry
 
 FROM chef as planner
