@@ -2525,3 +2525,34 @@ fn initial_pass_follows_a_global_across_script_blocks() {
         1
     );
 }
+
+#[test]
+fn nested_scripts_hold_only_their_own_text() {
+    let levels = 200;
+    let nested: String = (0..levels).map(|i| format!("<script>{i};")).collect();
+    let tail = "a;".repeat(1_000);
+    let html = format!("<svg>{nested}{tail}");
+    let blocks = js_blocks_from_document(&crate::utils::html::parse_document_bounded(&html));
+    assert_eq!(blocks.len(), levels);
+    assert_eq!(blocks[0], "0;");
+    assert_eq!(blocks[levels - 1], format!("{};{tail}", levels - 1));
+
+    let xml = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\">{nested}{tail}{}</svg>",
+        "</script>".repeat(levels)
+    );
+    assert_eq!(extract_js_and_script_ids_from_xml(&xml).0, blocks);
+}
+
+#[test]
+fn a_marked_text_is_found_from_every_element_above_it() {
+    let marker = crate::scanning::markers::class_marker();
+    let html = format!(
+        "<div id=outer><p id=inner><b>x {marker}</b></p><i id=beside>y</i></div><u id=second>{marker}</u>"
+    );
+    let document = crate::utils::html::parse_document_bounded(&html);
+    let markup = reflected_markup_from_document(&document, &html);
+    let mut ids: Vec<_> = markup.text.iter().map(String::as_str).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["inner", "outer", "second"]);
+}

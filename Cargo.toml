@@ -35,6 +35,9 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 #
 # `main` only exists to build scraper's own CLI binary (it pulls `getopts`).
 scraper = { version = "0.29", default-features = false }
+# The parser under `scraper`, driven directly to bound what a hostile page can
+# make it build (`src/utils/html/budget.rs`). Must be the version `scraper` uses.
+html5ever = "0.40"
 roxmltree = "0.21.1"
 tokio = { version = "1.49", features = ["full"] }
 # `join_all` for bounded within-parameter request concurrency (scanning phases).
@@ -119,9 +122,6 @@ assets = [
 
 [dev-dependencies]
 tokio = { version = "1.49", features = ["test-util"] }
-# Already in the tree through `scraper`; named here so the HTML segmenter can
-# be compared with a real tokenizer (`src/utils/html/segments/tests.rs`).
-html5ever = "0.40"
 
 [package.metadata.generate-rpm]
 license = "MIT"
