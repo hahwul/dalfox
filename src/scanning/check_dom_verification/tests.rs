@@ -1099,7 +1099,7 @@ fn test_has_marker_evidence_entity_encoded_sink() {
 /// genuine JSONP XSS — and NOT rely on an HTML marker.
 #[test]
 fn test_jsonp_callback_payload_yields_js_context_evidence() {
-    for payload in crate::scanning::get_jsonp_callback_payloads() {
+    for payload in crate::scanning::get_jsonp_callback_payloads(true) {
         let body = format!("{payload}({{\"data\":1}})");
         assert_eq!(
             classify_dom_evidence_for_response(&payload, &body, "application/javascript"),

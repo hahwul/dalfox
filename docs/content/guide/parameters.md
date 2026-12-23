@@ -163,7 +163,16 @@ Single-step encodings are found by sending the marker already encoded:
 | `base64` | `BASE64(payload)` |
 | `2base64` | `BASE64(BASE64(payload))` |
 
-Two- and three-round URL encoding (`2url` / `3url`) is found later, by active probing: it tries them on query and path parameters whose `<` is filtered, to catch servers that URL-decode more than once.
+Other spellings of `<` are found later, by active probing. It tries them on query parameters whose `<` does not come back raw and on path parameters whose `<` is removed or refused, and keeps a spelling only when the server returns it as a raw `<`:
+
+| Spelling | Finds servers that |
+|----------|--------------------|
+| `2url`, `3url`, `4url` | URL-decode the value more than once |
+| fullwidth `＜` | normalize Unicode (NFKC) after the filter |
+| entity `&lt;` | decode HTML entities after the filter |
+| `%00` before the value (query only) | stop checking at a NUL byte |
+
+A parameter where none of them works usually costs one extra request, or up to five when the server refuses requests that contain `<`.
 
 Composable pipelines are inferred from the parameter's existing value. When it decodes as a structured wrapper, Dalfox probes every leaf string field as its own virtual sub-parameter and keeps the leaves whose marker is reflected:
 

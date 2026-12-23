@@ -11,8 +11,8 @@
 //! **Output:** `ProbedParams` — parameters with:
 //! - `valid_specials` / `invalid_specials` actively confirmed via per-char probes
 //! - `injection_context` refined from actual response analysis
-//! - `pre_encoding` auto-detected (base64, 2base64, 2url, 3url) when `<` is
-//!   invalid in naive check but valid after encoding
+//! - `pre_encoding` / `pre_encoding_pipeline` auto-detected when a raw `<` does
+//!   not come back but another spelling of it does (`spelling_probe`)
 //!
 //! **Side effects:** One batched probe request per parameter that carries
 //! every `SPECIAL_PROBE_CHARS` entry between the open/close markers; the
@@ -25,6 +25,7 @@
 
 pub mod discovery;
 pub mod mining;
+mod spelling_probe;
 pub(crate) mod xml_inject;
 
 pub(crate) use mining::detect_injection_context;
@@ -652,6 +653,8 @@ pub(crate) struct ProbeResponse {
     xml_candidate_response: bool,
     content_type: String,
     markup_document: bool,
+    /// 3xx: `text` starts with the `Location:` value.
+    redirect: bool,
 }
 
 /// Send one active-probe request (counted + rate-limited), then sleep
@@ -697,6 +700,7 @@ async fn send_probe_request_detailed(
         xml_candidate_response: false,
         content_type: String::new(),
         markup_document: false,
+        redirect: false,
     };
     let Ok(resp) = send_paced_probe(target, request_builder).await else {
         return unusable;
@@ -753,6 +757,7 @@ async fn send_probe_request_detailed(
         xml_candidate_response,
         content_type,
         markup_document,
+        redirect: (300..400).contains(&status_code),
     }
 }
 
@@ -1090,6 +1095,9 @@ async fn active_probe_param_shared(
     let mut valid: Vec<char> = Vec::new();
     let mut invalid: Vec<char> = Vec::new();
     let mut need_per_char_fallback = false;
+    // The filter answered the bulk probe with a page of its own.
+    let mut refused = false;
+    let mut echoes = true;
 
     match batched_response
         .as_deref()
@@ -1194,10 +1202,14 @@ async fn active_probe_param_shared(
                         .await =>
                 {
                     need_per_char_fallback = true;
+                    refused = true;
                 }
                 // Never echoes, or a partial strip — keep the legacy
                 // "all invalid" classification.
-                None => invalid.extend_from_slice(&probe_chars),
+                None => {
+                    invalid.extend_from_slice(&probe_chars);
+                    echoes = false;
+                }
             }
         }
     }
@@ -1295,95 +1307,25 @@ async fn active_probe_param_shared(
         param.escaped_specials = Some(escaped);
     }
 
-    // If '<' is invalid and no pre_encoding is set, try double/triple URL encoding
-    // to detect servers that multi-decode input (e.g. double URL decode).
-    // Skip when a pipeline is already set — the nested encoding is fixed by
-    // structure inference and would clash with extra URL-decode rounds.
+    // No raw `<`: look for a spelling the application turns back into one. Skip
+    // when a pipeline is already set — the nested encoding is fixed by structure
+    // inference — and when not even the bare markers echo. An escaped `<` counts
+    // only in a page a finding could come from.
+    let lt_escaped = batched.actionable
+        && param
+            .filter
+            .as_ref()
+            .is_some_and(|f| f.encoded.contains(&'<'));
     if param.pre_encoding.is_none()
         && param.pre_encoding_pipeline.is_none()
-        && iv.contains(&'<')
+        && echoes
+        && (iv.contains(&'<') || lt_escaped)
         && matches!(param.location, Location::Query | Location::Path)
     {
-        let open = crate::scanning::markers::open_marker();
-        let close = crate::scanning::markers::close_marker();
-        let raw_marker = format!("{}<{}", open, close);
-
-        for (enc_type, rounds) in crate::encoding::pre_encoding::multi_url_decode_probes() {
-            let enc_name = enc_type.as_str();
-            // For Query: append_pair adds one URL-encoding layer automatically,
-            // so we encode (N-1) times for N-decode detection.
-            // For Path: selective_path_segment_encode encodes '%' to '%25' (one layer),
-            // so we also encode (N-1) extra times.
-            let encoded = crate::encoding::repeat_url_encode(&raw_marker, usize::from(*rounds));
-
-            let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
-            let url = match param.location {
-                // Same base as the real injection: a GET-form field is probed at
-                // the form's action, not the page that hosts the `<form>`.
-                Location::Query => with_query_param(
-                    &crate::scanning::url_inject::effective_query_base(&target.url, &param),
-                    &param.name,
-                    &encoded,
-                ),
-                Location::Path => {
-                    let mut url = target.url.clone();
-                    if let Some(idx_str) = param.name.strip_prefix("path_segment_")
-                        && let Ok(idx) = idx_str.parse::<usize>()
-                    {
-                        let original_path = url.path().to_string();
-                        let segments: Vec<&str> = if original_path == "/" {
-                            Vec::new()
-                        } else {
-                            original_path
-                                .trim_matches('/')
-                                .split('/')
-                                .filter(|s| !s.is_empty())
-                                .collect()
-                        };
-                        if idx < segments.len() {
-                            // Encode '%' for the path so the server receives the multi-encoded payload
-                            let path_encoded = encoded.replace('%', "%25");
-                            let mut new_path = String::new();
-                            for (i, segment) in segments.iter().enumerate() {
-                                new_path.push('/');
-                                if i == idx {
-                                    new_path.push_str(&path_encoded);
-                                } else {
-                                    new_path.push_str(segment);
-                                }
-                            }
-                            url.set_path(&new_path);
-                        }
-                    }
-                    url
-                }
-                _ => unreachable!(),
-            };
-            // Route the pre-encoding detection probe through the canonical builder
-            // so it carries the user's headers / UA / cookies too — otherwise an
-            // authed endpoint 401s this probe and pre-encoding is silently never
-            // detected, the same header-drop class fixed in the probe path.
-            let request_builder = crate::utils::build_request(
-                &client,
-                target,
-                target.parse_method(),
-                url,
-                target.data.clone(),
-            );
-            if let Ok(resp) = send_paced_probe(target, request_builder).await
-                && let Ok(text) = crate::utils::http::read_body_counted(resp).await
-                && text.contains(&raw_marker)
-            {
-                param.pre_encoding = Some(enc_name.to_string());
-                // With multi-URL-decode, skip special char filtering — the encoding
-                // bypasses HTTP-level filters. Set specials to None so all payloads
-                // are tried.
-                param.valid_specials = None;
-                param.invalid_specials = None;
-                param.filter = None;
-                break;
-            }
-        }
+        spelling_probe::detect_filter_bypass_spelling(
+            &client, target, &mut param, &semaphore, refused,
+        )
+        .await;
     }
 
     param

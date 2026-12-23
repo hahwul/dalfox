@@ -586,7 +586,7 @@ fn test_get_dom_payloads_javascript_context_returns_breakout_payloads() {
         "JS context should now produce script breakout payloads"
     );
     assert!(
-        payloads.iter().any(|p| p.contains("</script>")),
+        payloads.iter().any(|p| p.contains("</scRipt>")),
         "should contain script breakout"
     );
 }
@@ -631,7 +631,7 @@ fn test_get_dom_payloads_javascript_context_carries_string_breakouts() {
         }
         // The expression breakouts come before the `</script>` tag breakouts,
         // and the whole catalog stays far below the per-param safety cap.
-        let first_tag = payloads.iter().position(|p| p.contains("</script>"));
+        let first_tag = payloads.iter().position(|p| p.contains("</scRipt>"));
         let last_expr = payloads.iter().rposition(|p| wants.contains(&p.as_str()));
         assert!(last_expr < first_tag, "expression breakouts must lead");
         assert!(payloads.len() < crate::cmd::scan::DEFAULT_PAYLOAD_SAFETY_CAP / 2);
@@ -663,22 +663,22 @@ fn test_get_dom_payloads_javascript_string_breakouts_are_raw_and_bounded_ahead_o
         crate::encoding::apply_encoders_to_payloads(&get_js_breakout_payloads(), &args.encoders);
     assert_eq!(
         payloads.len(),
-        get_jsonp_callback_payloads().len() + expression.len() + tags.len(),
+        get_jsonp_callback_payloads(false).len() + expression.len() + tags.len(),
         "only the tag breakouts go through the encoders"
     );
 
     // A `</script>`-exploitable string must reach the tag breakouts after at
     // most one form per joiner (the JSONP verifiers lead the whole list).
-    let jsonp = get_jsonp_callback_payloads().len();
+    let jsonp = get_jsonp_callback_payloads(false).len();
     let first_tag = payloads
         .iter()
-        .position(|p| p.contains("</script>"))
+        .position(|p| p.contains("</scRipt>"))
         .expect("tag breakouts present");
     assert!(first_tag <= jsonp + 5, "tag breakouts start at {first_tag}");
 
     // A JS-escaped delimiter quote defeats every raw-quote breakout.
     let payloads = dom(Some(vec!['"']));
-    assert!(payloads[jsonp].contains("</script>"));
+    assert!(payloads[jsonp].contains("</scRipt>"));
 }
 
 #[test]
@@ -1099,6 +1099,52 @@ fn test_prune_keeps_positional_pad_bypass_despite_blocked_angles() {
         !pruned.iter().any(|p| p == "<svg onload=alert(1)>"),
         "ordinary raw-angle payloads must still be dropped"
     );
+}
+
+#[test]
+fn whole_tag_filter_bypasses_survive_the_prune_and_lead() {
+    // `<[^>]*>` eats the probe's `<>`, so angles read as blocked although an
+    // unterminated tag passes.
+    let param = |invalid: &[char]| Param {
+        injection_context: Some(InjectionContext::Html(None)),
+        invalid_specials: Some(invalid.to_vec()),
+        ..Param::new("q".to_string(), "seed".to_string(), Location::Query)
+    };
+    let args = default_scan_args();
+    let is_bypass = crate::payload::synthesis::is_tag_filter_bypass;
+
+    let blocked = param(&['<', '>']);
+    let dom = get_dom_payloads(&blocked, &args).unwrap();
+    assert_eq!(dom.iter().filter(|p| is_bypass(p)).count(), 3);
+    let kept = hoist_angle_free_payloads(prune_blocked_raw_angles(dom, &['<', '>']), &['<', '>']);
+    let last = kept.iter().rposition(|p| is_bypass(p)).unwrap();
+    assert_eq!(kept.iter().filter(|p| is_bypass(p)).count(), 3);
+    assert!(
+        kept[..last].iter().all(|p| p.contains('<')),
+        "only the other raw-angle bypasses may come before them"
+    );
+
+    // An open parameter still leads with the plain shape.
+    let dom = get_dom_payloads(&param(&[]), &args).unwrap();
+    assert!(!is_bypass(&dom[0]));
+}
+
+#[test]
+fn jsonp_payloads_avoid_parentheses_only_when_they_are_blocked() {
+    let param = |invalid: &[char]| Param {
+        injection_context: Some(InjectionContext::Javascript(None)),
+        invalid_specials: Some(invalid.to_vec()),
+        ..Param::new("callback".to_string(), "cb".to_string(), Location::Query)
+    };
+    let args = default_scan_args();
+    let tagged = |invalid: &[char]| {
+        get_dom_payloads(&param(invalid), &args)
+            .unwrap()
+            .iter()
+            .any(|p| p == "alert`1`//")
+    };
+    assert!(tagged(&['(', ')']));
+    assert!(!tagged(&['"']));
 }
 
 #[test]
