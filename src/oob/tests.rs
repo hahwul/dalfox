@@ -163,19 +163,17 @@ fn aes_blob(plaintext: &[u8]) -> String {
 /// `base64(IV ‖ ciphertext)`. Returns `(data, aes_key)`.
 fn server_encrypt(public_key_pem_b64: &str, plaintext: &[u8]) -> (String, String) {
     use ctr::cipher::{KeyIvInit, StreamCipher};
-    use rand::rngs::OsRng;
     use rsa::pkcs8::DecodePublicKey;
-    use rsa::{Oaep, RsaPublicKey};
-    use sha2_oaep::Sha256;
+    use rsa::{Oaep, PublicKey};
+    use sha2::Sha256;
     type Aes256Ctr = ctr::Ctr128BE<aes::Aes256>;
 
     let pem = String::from_utf8(B64.decode(public_key_pem_b64).unwrap()).unwrap();
-    let pubkey = RsaPublicKey::from_public_key_pem(&pem).unwrap();
+    let pubkey = PublicKey::from_public_key_pem(&pem).unwrap();
 
     let aes_key = [0x11u8; 32];
-    let mut rng = OsRng;
     let wrapped = pubkey
-        .encrypt(&mut rng, Oaep::new::<Sha256>(), &aes_key)
+        .encrypt(&mut rand::rng(), Oaep::<Sha256>::new(), &aes_key)
         .unwrap();
     let aes_key_b64 = B64.encode(&wrapped);
 
@@ -522,6 +520,55 @@ fn interaction_reads_null_and_missing_fields_as_empty() {
     assert_eq!(it.protocol, "dns");
     assert_eq!(it.full_id, "abc.oast.fun");
     assert!(it.remote_address.is_empty() && it.timestamp.is_empty());
+}
+
+#[tokio::test]
+async fn registration_error_names_the_server_by_origin() {
+    for (server, name) in [
+        (
+            "http://OOBUSER:OOBPASS@127.0.0.1:1/OOBPATH",
+            "http://127.0.0.1:1",
+        ),
+        // Not a URL: the port is out of range, or the password has a raw `/`.
+        ("http://OOBUSER:OOBPASS@127.0.0.1:99999/", "invalid server"),
+        ("http://OOBUSER:OOB/PASS@127.0.0.1:1", "invalid server"),
+    ] {
+        let err = OobSession::start(
+            &OobConfig {
+                servers: vec![server.to_string()],
+                secret: None,
+                wait_secs: 1,
+                timeout: 2,
+                proxy: None,
+                insecure: true,
+            },
+            std::future::pending(),
+        )
+        .await
+        .err()
+        .expect("port 1 refuses, and the others are no address")
+        .to_string()
+        .to_ascii_uppercase();
+        assert!(err.contains(&name.to_ascii_uppercase()), "{err}");
+        for secret in ["OOBUSER", "OOBPASS", "OOBPATH"] {
+            assert!(!err.contains(secret), "{err}");
+        }
+    }
+}
+
+#[test]
+fn interaction_fields_are_bounded() {
+    let long = "é".repeat(100_000);
+    let it: crate::oob::OobInteraction = serde_json::from_value(serde_json::json!({
+        "protocol": long,
+        "full-id": long,
+        "remote-address": long,
+        "timestamp": long,
+    }))
+    .expect("oversized interaction parse");
+    for field in [&it.protocol, &it.full_id, &it.remote_address, &it.timestamp] {
+        assert!(!field.is_empty() && field.capacity() <= 512);
+    }
 }
 
 /// Start the mock and a session registered against it.

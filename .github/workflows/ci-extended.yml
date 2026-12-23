@@ -28,6 +28,9 @@ on:
   workflow_dispatch:
 # A new push to a PR cancels the run of the previous one. Every other run
 # (push to main, schedule, manual) gets a group of its own and always finishes.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-extended-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
@@ -38,7 +41,7 @@ jobs:
     name: MSRV (rust-version in Cargo.toml)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read MSRV from Cargo.toml
         id: msrv
         run: |
@@ -46,7 +49,7 @@ jobs:
           echo "version=$rv" >> "$GITHUB_OUTPUT"
           echo "Declared MSRV: $rv"
       - name: Install pinned MSRV toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
       - name: Build at MSRV (locked deps)
@@ -64,7 +67,7 @@ jobs:
     # MSRV here keeps that combination covered no matter what the image ships.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read MSRV from Cargo.toml
         id: msrv
         shell: bash
@@ -73,13 +76,13 @@ jobs:
           echo "version=$rv" >> "$GITHUB_OUTPUT"
           echo "Declared MSRV: $rv"
       - name: Install pinned MSRV toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
       # Restores compiled dependencies. Only runs on main write the cache, so a
       # PR reads main's entry and cannot fill the cache quota (10 GB by default)
       # with its own.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run tests at MSRV (locked deps)
@@ -88,9 +91,11 @@ jobs:
     name: Ignored / functional tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run normally-ignored tests
@@ -124,13 +129,15 @@ jobs:
     # Both harness jobs drive the same release binary. Building it here once
     # and handing it over saves a second ~4 minute LTO build per run.
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dalfox-release
           path: target/release/dalfox
@@ -141,11 +148,11 @@ jobs:
     needs: harness-binary
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # install-crystal apt-installs its build deps without refreshing the
       # index; a stale runner image then 404s on superseded .debs.
       - run: sudo apt-get update -q
-      - uses: crystal-lang/install-crystal@v1
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
       # Reads files only (no binary needed), so it runs first and fails fast:
       # every version-bearing file must agree, catching a partial bump before
       # a release rather than after publishing.
@@ -158,7 +165,7 @@ jobs:
       # The harnesses look for target/release/dalfox. Artifacts do not keep
       # the executable bit. Running it once makes a binary this runner image
       # cannot execute fail here instead of inside a harness.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dalfox-release
           path: target/release
@@ -196,15 +203,15 @@ jobs:
     needs: harness-binary
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # install-crystal apt-installs its build deps without refreshing the
       # index; a stale runner image then 404s on superseded .debs.
       - run: sudo apt-get update -q
-      - uses: crystal-lang/install-crystal@v1
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
       # The harnesses look for target/release/dalfox. Artifacts do not keep
       # the executable bit. Running it once makes a binary this runner image
       # cannot execute fail here instead of inside a harness.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dalfox-release
           path: target/release

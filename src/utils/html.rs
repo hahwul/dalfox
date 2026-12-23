@@ -28,6 +28,9 @@ that point. Browsers do the same thing — Blink and Gecko both cap HTML parser
 tree depth in the same ballpark (512) and flatten anything deeper — so markup
 past the bound does not nest the way it claims in a real browser either.
 
+The estimate is only the first of two guards. The parser itself then runs
+under the budgets in [`budget`], which count what it really builds.
+
 Only the tree-based analyses are bounded by this. The byte/text-level
 reflection checks never parse HTML and always see the full body.
 */
@@ -35,6 +38,7 @@ reflection checks never parse HTML and always see the full body.
 pub(crate) use super::search::find_ascii_case_insensitive;
 use std::borrow::Cow;
 
+mod budget;
 pub(crate) mod segments;
 
 /// Maximum element nesting depth handed to html5ever. Matches the order of the
@@ -514,13 +518,14 @@ pub(crate) fn bound_html_nesting(html: &str) -> Cow<'_, str> {
     }
 }
 
-/// `scraper::Html::parse_document` with the nesting guard applied. Use this
-/// anywhere the input is (or could be) a response body.
+/// `scraper::Html::parse_document` with the nesting guard and the parse
+/// budgets applied. Use this anywhere the input is (or could be) a response
+/// body.
 pub(crate) fn parse_document_bounded(html: &str) -> scraper::Html {
-    scraper::Html::parse_document(&bound_html_nesting(html))
+    budget::parse_document(&bound_html_nesting(html))
 }
 
-/// `scraper::Html::parse_fragment` with the same nesting guard.
+/// `scraper::Html::parse_fragment` with the same guards.
 ///
 /// html5ever's tree building is O(depth^2), so an unbounded parse of a deeply
 /// nested fragment is a denial of service against the scanner itself. Measured
@@ -537,7 +542,18 @@ pub(crate) fn parse_document_bounded(html: &str) -> scraper::Html {
 /// from a third party. One pathological entry in either is enough, because the
 /// callers parse *per payload*.
 pub(crate) fn parse_fragment_bounded(html: &str) -> scraper::Html {
-    scraper::Html::parse_fragment(&bound_html_nesting(html))
+    budget::parse_fragment(&bound_html_nesting(html))
+}
+
+/// The text a `<script>` or `<style>` runs: its own text children, not those
+/// of elements inside it. Only the SVG ones can hold elements, and gathering
+/// the text below each of 500 nested scripts copies the innermost one 500
+/// times.
+pub(crate) fn own_text(element: scraper::ElementRef<'_>) -> String {
+    element
+        .children()
+        .filter_map(|child| child.value().as_text().map(|text| &**text))
+        .collect()
 }
 
 #[cfg(test)]

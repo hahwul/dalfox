@@ -227,7 +227,7 @@ debug = false
 | `rate_limit` | int | `0` | 모든 워커/대상이 공유하는 전역 요청 속도 상한 (req/sec); `0` = 무제한, 최대 `100000` |
 | `retries` | int | `0` | 5xx / 일시적 전송 오류를 이 횟수만큼 재시도 (`0` = 끔, 최대 `100`; 429는 항상 재시도) |
 | `retry_delay` | int | `1000` | `retries` 시도 사이의 기본 백오프 (ms, 지수 증가; 최대 `60000`) |
-| `proxy` | string |  | 프록시 URL (스킴: `http`, `https`, `socks4`, `socks4a`, `socks5`, `socks5h`); 원격 페이로드/워드리스트를 가져올 때도 사용 |
+| `proxy` | string |  | 프록시 URL (스킴: `http`, `https`, `socks4`, `socks4a`, `socks5`, `socks5h`. `socks5h`와 `socks4a`는 호스트 이름도 프록시에서 조회); 원격 페이로드/워드리스트를 가져올 때도 사용 |
 | `insecure` | bool | `true` | TLS 인증서 검증 건너뜀; 검증을 강제하려면 `false`로 설정. 스캔 대상과 `--blind-oob=`로 지정한 OAST 서버에 적용되며, 공개 interactsh 메시는 항상 검증 |
 | `follow_redirects` | bool | `false` | 3xx 응답 추적 |
 | `ignore_return` | array | `[]` | 무시할 HTTP 상태 코드, 정수로 지정 (`[302, 403]`) |

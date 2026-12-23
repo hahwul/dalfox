@@ -14,6 +14,9 @@ on:
         required: true
         default: false
         type: boolean
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 jobs:
@@ -64,7 +67,7 @@ jobs:
             use_cross: false
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Determine version
         shell: bash
@@ -83,8 +86,9 @@ jobs:
           fi
           printf 'VERSION=%s\n' "$version" >> "$GITHUB_ENV"
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
       - name: Verify release tag matches Cargo version
         if: github.event_name == 'release' || github.event.inputs.upload == 'true'
@@ -99,7 +103,7 @@ jobs:
           fi
       - name: Install cross-compilation tools
         if: matrix.use_cross == true
-        uses: taiki-e/install-action@v2.91.3
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cross
       - name: Install musl tools
@@ -121,9 +125,9 @@ jobs:
         shell: bash
         run: |
           if [[ "${{ matrix.use_cross }}" == "true" ]]; then
-            cross build --verbose --release --target ${{ matrix.target }}
+            cross build --verbose --locked --release --target ${{ matrix.target }}
           else
-            cargo build --verbose --release --target ${{ matrix.target }}
+            cargo build --verbose --locked --release --target ${{ matrix.target }}
           fi
 
       # Build and upload the binary archive first, so a packaging-tool
@@ -160,7 +164,7 @@ jobs:
           fi
       - name: Upload release archive
         if: github.event_name == 'release' || github.event.inputs.upload == 'true'
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           # Pin the target release so manual workflow_dispatch runs (where
           # github.ref is a branch, not a tag) still upload to VERSION.
@@ -175,8 +179,8 @@ jobs:
           matrix.target == 'x86_64-unknown-linux-gnu' ||
           matrix.target == 'aarch64-unknown-linux-gnu'
         run: |
-          cargo install cargo-deb --locked
-          cargo install cargo-generate-rpm --locked
+          cargo install cargo-deb --version 3.8.0 --locked
+          cargo install cargo-generate-rpm --version 0.21.1 --locked
 
       # Copy the cross-compiled binary to the default location the packaging tools expect
       - name: Prepare binary for packaging tools
@@ -265,7 +269,7 @@ jobs:
         if: |
           (github.event_name == 'release' || github.event.inputs.upload == 'true') &&
           (matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-unknown-linux-gnu')
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ env.VERSION }}
           files: |

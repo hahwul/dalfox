@@ -26,7 +26,7 @@ jobs:
   filter-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 scripts/spec/test_filter_contributor_mural.py -v
   contributors:
     if: github.event_name != 'pull_request'
@@ -36,8 +36,8 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: crystal-actions/contributor-mural@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: crystal-actions/contributor-mural@21ba2673606ab7a3d0557c8c35ace4bb3124f414 # v1.8.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           config: .github/contributor-mural.yml
@@ -47,7 +47,7 @@ jobs:
         run: |
           git show HEAD:docs/static/images/CONTRIBUTORS.svg |
             python3 scripts/filter_contributor_mural.py docs/static/images/CONTRIBUTORS.svg
-      - uses: peter-evans/create-pull-request@v8.1.4
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           commit-message: "chore: update contributors"

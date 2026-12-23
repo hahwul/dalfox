@@ -88,8 +88,19 @@ pub struct OobInteraction {
     pub timestamp: String,
 }
 
+/// Longest field kept from an interaction. The values are a DNS name, an
+/// address, a timestamp and a protocol name; findings copy them, so an OAST
+/// server must not decide how much memory a scan holds.
+const MAX_INTERACTION_FIELD_BYTES: usize = 512;
+
 fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+    let s = Option::<String>::deserialize(d)?.unwrap_or_default();
+    if s.len() <= MAX_INTERACTION_FIELD_BYTES {
+        return Ok(s);
+    }
+    // Copied, not truncated in place: the original allocation must go too.
+    let end = s.floor_char_boundary(MAX_INTERACTION_FIELD_BYTES);
+    Ok(s[..end].to_string())
 }
 
 /// A live OOB session: a registered interactsh client plus the correlation

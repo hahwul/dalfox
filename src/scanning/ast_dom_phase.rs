@@ -238,8 +238,9 @@ pub(crate) async fn run_ast_dom_analysis(
             // of that would emit a double-injection POC.
             ast_result.poc_url_complete = source_uses_url_surface;
             if !source_uses_url_surface {
-                ast_result.request = Some(build_request_text(target, param, &payload));
-                ast_result.wire_payload = (wire_payload != payload).then_some(wire_payload);
+                ast_result.request =
+                    Some(evidence_request_text(target, param, &payload, scan_args));
+                ast_result.wire_payload = kept_wire_payload(wire_payload, &payload, scan_args);
             }
             // Lightweight runtime verification (non-headless), once per
             // distinct payload and only up to the per-call cap / until cancel.
@@ -424,6 +425,7 @@ pub(crate) async fn fetch_and_analyze_external_js(
             skips.limit += crate::scanning::ast_integration::push_same_origin_module_dependencies(
                 &body,
                 &script_url,
+                &target.url,
                 &import_map,
                 &mut seen_script_urls,
                 &mut imported_urls,
@@ -502,13 +504,18 @@ enum ExternalJs {
     Oversized,
 }
 
-/// GET one external script, `None` when the request fails.
+/// GET one external script, `None` when the request fails or `url` is not on
+/// the target's origin. The URL comes from the page and the request carries the
+/// operator's headers and cookies, so the check is repeated here.
 async fn fetch_external_js(
     client: &reqwest::Client,
     target: &Target,
     url: url::Url,
     scan_args: &EngineOptions,
 ) -> Option<ExternalJs> {
+    if !crate::utils::http::is_same_origin(&url, &target.url) {
+        return None;
+    }
     let rb = crate::utils::build_request(client, target, reqwest::Method::GET, url, None);
     let send_result =
         crate::utils::send_with_retry(rb, scan_args.retries, scan_args.retry_delay).await;

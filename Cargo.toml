@@ -35,6 +35,9 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 #
 # `main` only exists to build scraper's own CLI binary (it pulls `getopts`).
 scraper = { version = "0.29", default-features = false }
+# The parser under `scraper`, driven directly to bound what a hostile page can
+# make it build (`src/utils/html/budget.rs`). Must be the version `scraper` uses.
+html5ever = "0.40"
 roxmltree = "0.21.1"
 tokio = { version = "1.49", features = ["full"] }
 # `join_all` for bounded within-parameter request concurrency (scanning phases).
@@ -77,17 +80,13 @@ oxc_span = "0.133.0"
 
 # OOB / OAST (interactsh) blind-XSS support. interactsh needs RSA-OAEP(SHA-256)
 # to unwrap the per-poll AES key and AES-256-CTR to decrypt each interaction.
-# `rsa` 0.9 is built against the digest/sha2 0.10 line, so the OAEP digest comes
-# from an aliased `sha2 0.10` (`sha2_oaep`) — the existing `sha2 0.11` above is
-# left untouched for response fingerprinting.
-# `rand` is kept at 0.8 (rsa 0.9 binds rand_core 0.6); aes/ctr can be newer
-# (we use the modern cipher 0.5+ KeyIvInit API for AES-256-CTR).
-rsa = { version = "0.9", features = ["pem"] }
+# `rsa` must match the `rand` and `sha2` lines used here (rand_core 0.10, digest
+# 0.11).
+rsa = "0.10"
 aes = "0.9"
 ctr = "0.10"
-rand = "0.8"
+rand = "0.10"
 uuid = { version = "1", features = ["v4"] }
-sha2_oaep = { package = "sha2", version = "0.10" }
 clap_mangen = "0.3"
 clap_complete = "4"
 tempfile = "3.27.0"
@@ -123,9 +122,6 @@ assets = [
 
 [dev-dependencies]
 tokio = { version = "1.49", features = ["test-util"] }
-# Already in the tree through `scraper`; named here so the HTML segmenter can
-# be compared with a real tokenizer (`src/utils/html/segments/tests.rs`).
-html5ever = "0.40"
 
 [package.metadata.generate-rpm]
 license = "MIT"

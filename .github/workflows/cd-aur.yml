@@ -15,6 +15,9 @@ on:
   workflow_run:
     workflows: ["Release"]
     types: [completed]
+permissions:
+  contents: read
+
 jobs:
   publish-aur:
     if: >-
@@ -24,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # On manual dispatch, read the (possibly hotfixed) PKGBUILD from the
           # branch the workflow runs on (e.g. main) rather than the release tag,
@@ -51,10 +54,13 @@ jobs:
           cat packaging/aur/PKGBUILD
 
       - name: Publish to AUR
-        uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
+        uses: KSXGitHub/github-actions-deploy-aur@084b0d9b15415bf9cdb65d44dad1efe37a354050 # v4.2.0
         with:
           pkgname: dalfox
           pkgbuild: packaging/aur/PKGBUILD
+          # The committed PKGBUILD says SKIP: the tarball exists only after the
+          # tag. Fill in its real checksum for the published copy.
+          updpkgsums: true
           commit_username: hahwul
           commit_email: hahwul@gmail.com
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}

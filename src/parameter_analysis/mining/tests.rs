@@ -1504,23 +1504,26 @@ async fn test_probe_multipart_params_seeds_explicit_field() {
     let mut args = default_scan_args();
     args.method = "POST".to_string();
     args.data = Some("file=a&other=b".to_string());
-    args.param = vec!["file:multipart".to_string()];
+    // The second one is not in the body: it is added to it.
+    args.param = vec!["file:multipart".to_string(), "extra:multipart".to_string()];
 
     let reflection_params = Arc::new(Mutex::new(Vec::<Param>::new()));
     let semaphore = Arc::new(tokio::sync::Semaphore::new(2));
     probe_multipart_params(&target, &args, reflection_params.clone(), semaphore, None).await;
 
     let params = reflection_params.lock().await.clone();
-    assert!(
-        params
-            .iter()
-            .any(|p| p.name == "file" && p.location == Location::MultipartBody),
-        "explicit -p file:multipart must seed a MultipartBody param, got {:?}",
-        params
-            .iter()
-            .map(|p| (&p.name, &p.location))
-            .collect::<Vec<_>>()
-    );
+    for name in ["file", "extra"] {
+        assert!(
+            params
+                .iter()
+                .any(|p| p.name == name && p.location == Location::MultipartBody),
+            "explicit -p {name}:multipart must seed a MultipartBody param, got {:?}",
+            params
+                .iter()
+                .map(|p| (&p.name, &p.location))
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 #[tokio::test]

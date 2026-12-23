@@ -565,3 +565,55 @@ fn baseline_from_preflight_records_whether_the_check_marker_matched() {
     let miss = baseline_from_preflight(&req, &req, 200, &headers, "Welcome", Some(&re));
     assert_eq!(miss.check_marker_present, Some(false));
 }
+
+/// stderr ends up in CI logs, so a session line must not carry the target
+/// URL's userinfo, path or query.
+#[test]
+fn session_log_label_names_only_the_origin() {
+    let target = crate::target_parser::parse_target(
+        "https://user:hunter2@app.test:8443/reset/PATHTOKEN?sid=QUERYTOKEN",
+    )
+    .unwrap();
+    assert_eq!(log_label(&target), "GET https://app.test:8443");
+}
+
+/// The reason is also stored in the report and a job's `error_message`.
+#[test]
+fn session_reasons_keep_the_path_but_no_query_or_userinfo() {
+    let b = baseline(200, "https://u:PASS@app.test/home?sid=BASETOKEN", false);
+    let p = probe(302, "https://app.test/login?next=PROBETOKEN#FRAG", "");
+    let state = verdict(&b, &p);
+    let reason = lost_reason(&state);
+    assert!(reason.contains("https://app.test/login)"), "{reason}");
+    assert!(reason.contains("https://app.test/home"), "{reason}");
+    for secret in ["PASS", "BASETOKEN", "PROBETOKEN", "FRAG"] {
+        assert!(!reason.contains(secret), "{secret} leaked: {reason}");
+    }
+
+    let mut b = baseline(302, "https://app.test/login?next=TOKEN", false);
+    assert!(!baseline_warning(&b).unwrap().contains("TOKEN"));
+    b.check_marker_present = Some(false);
+    assert!(!baseline_warning(&b).unwrap().contains("TOKEN"));
+}
+
+#[test]
+fn landing_label_drops_session_ids_kept_in_the_path() {
+    for (landing, label) in [
+        (
+            "https://u:p@app.test/a;jsessionid=SECRET/login;x=SECRET?t=SECRET#SECRET",
+            "https://app.test/a/login",
+        ),
+        (
+            "https://app.test/(S(SECRET))/login.aspx",
+            "https://app.test/(...)/login.aspx",
+        ),
+        (
+            "https://app.test/%28S%28SECRET%29%29/",
+            "https://app.test/(...)/",
+        ),
+        ("/login;jsessionid=SECRET?next=SECRET", "/login"),
+        ("https://app.test/login", "https://app.test/login"),
+    ] {
+        assert_eq!(landing_label(landing), label);
+    }
+}

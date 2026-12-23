@@ -17,10 +17,10 @@ dalfox server
 Common options:
 
 ```bash
+export DALFOX_API_KEY="$(openssl rand -hex 16)"
 dalfox server \
   --port 6664 \
   --host 0.0.0.0 \
-  --api-key "8f2b1c6d4a9e7053b8c1f4d2e6a09b73" \
   --log-file /var/log/dalfox.log
 ```
 
@@ -36,7 +36,7 @@ opened, the server exits with an error instead of starting.
 If `--api-key` is set (or `DALFOX_API_KEY` is exported), every request must include:
 
 ```
-X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73
+X-API-KEY: <key>
 ```
 
 `Authorization: Bearer <key>` carries the same key, for clients and gateways
@@ -71,10 +71,19 @@ The server therefore refuses requests that a browser identifies as cross-site:
 Both are answered with `403`. Non-browser clients (curl, the CLI, agents, your
 CI job) send neither header and are unaffected.
 
+Without an API key, `GET /scan` also refuses a browser that opens the URL
+directly, typed or bookmarked, because a site can redirect an ordinary link
+there and the browser still reports it as typed. Start the scan with curl or
+`POST /scan` instead. Opening the read-only routes in a browser still works.
+The same applies to a web UI you serve from the same address over plain HTTP on
+a LAN, where browsers don't say which site a request came from: let it use
+`POST /scan`, and list its origin in `--allowed-origins`.
+
 The `Host` header is checked the same way, which is what blocks DNS rebinding
 (a hostname the attacker controls, re-resolved to your machine, which the
-browser then treats as same-origin). IP literals, `localhost` and the `--host`
-you bound to are always accepted; any other hostname must be listed:
+browser then treats as same-origin). `localhost`, the `--host` you bound to and
+IP literals are accepted, except `0.0.0.0`, `[::]` and IPv4-mapped IPv6
+addresses. Any other hostname must be listed:
 
 ```bash
 # only needed when a proxy forwards a public hostname to dalfox
@@ -170,7 +179,7 @@ bare `404` / `405`. Every envelope also carries `Cache-Control: no-store` and
 
 ```bash
 curl -X POST http://127.0.0.1:6664/scan \
-  -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" \
+  -H "X-API-KEY: $DALFOX_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "target": "https://target.app?q=test",
@@ -211,7 +220,7 @@ more than the server allows can see what it got.
 ### Poll status
 
 ```bash
-curl -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" http://127.0.0.1:6664/scan/9f2c…
+curl -H "X-API-KEY: $DALFOX_API_KEY" http://127.0.0.1:6664/scan/9f2c…
 ```
 
 Response (while running):
@@ -275,7 +284,7 @@ Response (while running):
 ### List scans
 
 ```bash
-curl -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" 'http://127.0.0.1:6664/scans?status=running'
+curl -H "X-API-KEY: $DALFOX_API_KEY" 'http://127.0.0.1:6664/scans?status=running'
 ```
 
 `status` is one of `queued`, `running`, `done`, `error`, `cancelled`, in any
@@ -317,7 +326,7 @@ died still shows its `SESSION_LOST:` line in the list.
 ### Cancel a scan
 
 ```bash
-curl -X DELETE -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" http://127.0.0.1:6664/scan/9f2c…
+curl -X DELETE -H "X-API-KEY: $DALFOX_API_KEY" http://127.0.0.1:6664/scan/9f2c…
 ```
 
 The response data is `{scan_id, target, cancelled, previous_status}`.
@@ -336,7 +345,7 @@ becomes purgeable.
 
 ```bash
 curl -X POST http://127.0.0.1:6664/preflight \
-  -H "X-API-KEY: 8f2b1c6d4a9e7053b8c1f4d2e6a09b73" \
+  -H "X-API-KEY: $DALFOX_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"target":"https://target.app"}'
 ```
@@ -700,8 +709,11 @@ Description=Dalfox scanner service
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/dalfox server --port 6664 --host 127.0.0.1 --log-file /var/log/dalfox.log
-Environment=DALFOX_API_KEY=8f2b1c6d4a9e7053b8c1f4d2e6a09b73
+ExecStart=/usr/local/bin/dalfox server --port 6664 --host 127.0.0.1 --log-file /var/log/dalfox/dalfox.log
+EnvironmentFile=/etc/dalfox/server.env
+LogsDirectory=dalfox
+LogsDirectoryMode=0700
+NoNewPrivileges=true
 Restart=on-failure
 User=dalfox
 
@@ -709,7 +721,13 @@ User=dalfox
 WantedBy=multi-user.target
 ```
 
+Keep the API key in a file only root can read. Every local user can read an
+`Environment=` value in the unit with `systemctl show`.
+
 ```bash
+sudo useradd --system --shell /usr/sbin/nologin dalfox
+sudo install -d -m 0700 /etc/dalfox
+printf 'DALFOX_API_KEY=%s\n' "$(openssl rand -hex 16)" | sudo install -m 0600 /dev/stdin /etc/dalfox/server.env
 sudo systemctl enable --now dalfox
 ```
 

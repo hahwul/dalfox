@@ -256,7 +256,9 @@ pub(crate) fn baseline_warning(baseline: &SessionBaseline) -> Option<String> {
     if baseline.body_complete && baseline.check_marker_present == Some(false) {
         return Some(format!(
             "--session-check pattern did not match the baseline response (HTTP {}, {} bytes from {}) — the marker is wrong, is on a different page, or the credentials are already invalid",
-            baseline.status, baseline.body_len, baseline.landing
+            baseline.status,
+            baseline.body_len,
+            landing_label(&baseline.landing)
         ));
     }
     // A *redirect* onto an unambiguous login URL, not merely living at one, and
@@ -281,7 +283,8 @@ pub(crate) fn baseline_warning(baseline: &SessionBaseline) -> Option<String> {
     if baseline.status == 401 || baseline.has_login_form || redirected_to_login {
         return Some(format!(
             "preflight response already looks unauthenticated (HTTP {}, landed on {}) — no later probe can detect a change from this baseline, so check the supplied credentials",
-            baseline.status, baseline.landing
+            baseline.status,
+            landing_label(&baseline.landing)
         ));
     }
     None
@@ -312,7 +315,7 @@ pub(crate) fn baseline_advisory(baseline: &SessionBaseline) -> Option<String> {
     ambiguous_redirect.then(|| {
         format!(
             "preflight redirects to an auth-shaped URL ({}) — normal for an app whose authenticated home lives there, but it is also what an expired SSO session looks like, and dalfox cannot tell the two apart. If the credentials are stale this run cannot detect it; pass --session-check '<marker>' to make the check exact",
-            baseline.landing
+            landing_label(&baseline.landing)
         )
     })
 }
@@ -444,7 +447,7 @@ pub(crate) fn classify(
         if waf_detected {
             crate::dbg_log!(
                 "session: ignoring HTTP 403 on {} — a WAF is fingerprinted on this target, so a block is the likelier cause than an expired session",
-                probe.landing
+                landing_label(&probe.landing)
             );
         } else {
             return SessionState::Lost(format!(
@@ -460,7 +463,8 @@ pub(crate) fn classify(
     {
         return SessionState::Lost(format!(
             "request now lands on a login URL ({}); baseline landed on {}",
-            probe.landing, baseline.landing
+            landing_label(&probe.landing),
+            landing_label(&baseline.landing)
         ));
     }
 
@@ -617,17 +621,13 @@ impl SessionMonitor {
         let waf_detected = target.waf_info.as_ref().is_some_and(|w| !w.is_empty());
         match classify(&baseline, &probe, self.check_re.as_ref(), waf_detected) {
             SessionState::Alive => {
-                crate::dbg_log!("session alive ({:?}): {}", phase, target.url);
+                crate::dbg_log!("session alive ({:?}): {}", phase, log_label(target));
                 None
             }
             SessionState::Lost(reason) => {
                 self.lost.lock().await.insert(key.clone(), reason.clone());
                 if !self.silence {
-                    report_loss(
-                        &format!("{} {}", target.method, target.url),
-                        &reason,
-                        self.abort_on_loss,
-                    );
+                    report_loss(target, &reason, self.abort_on_loss);
                 }
                 Some(reason)
             }
@@ -685,14 +685,54 @@ pub(crate) async fn capture_baseline(target: &Target, args: &ScanArgs) -> Option
     .await
 }
 
+/// A landing URL as a session message shows it: the path is the evidence, while
+/// userinfo, query and fragment (`?token=`, `?next=`, `#access_token=`) can hold
+/// credentials. So can two shapes of path segment that servers use when cookies
+/// are off: `;jsessionid=…` and ASP.NET's `/(S(…))/`. The message reaches
+/// stderr, the report and a job's `error_message`.
+fn landing_label(landing: &str) -> String {
+    let segment = |segment: &str| {
+        let name = segment.split(';').next().unwrap_or_default();
+        let lower = name.to_ascii_lowercase();
+        if name.starts_with('(') || lower.starts_with("%28") {
+            "(...)".to_string()
+        } else {
+            name.to_string()
+        }
+    };
+    let path = |path: &str| path.split('/').map(segment).collect::<Vec<_>>().join("/");
+    let Ok(mut url) = url::Url::parse(landing) else {
+        return path(landing.split(['?', '#']).next().unwrap_or_default());
+    };
+    let cleaned = path(url.path());
+    url.set_path(&cleaned);
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.to_string()
+}
+
+/// How a session diagnostic names its target: method and origin. The path and
+/// query can carry tokens, and stderr ends up in CI logs; the report on stdout
+/// has the full URL.
+fn log_label(target: &Target) -> String {
+    crate::utils::log::sanitize_log_message(&format!(
+        "{} {}",
+        target.method,
+        target.url.origin().ascii_serialization()
+    ))
+    .to_string()
+}
+
 /// The single `SESSION LOST` stderr line, shared by the mid-scan probes and the
 /// preflight baseline check so both read identically.
 ///
 /// stderr, not stdout, so the warning reaches the operator without corrupting
 /// the JSON/JSONL/SARIF payload a script is parsing. Both interpolations are
 /// sanitized: `reason` embeds a `Location` header the origin controls, and the
-/// URL can come from a target list of arbitrary provenance.
-pub(crate) fn report_loss(target_url: &str, reason: &str, abort_on_loss: bool) {
+/// method can come from a target list of arbitrary provenance.
+pub(crate) fn report_loss(target: &Target, reason: &str, abort_on_loss: bool) {
     let action = if abort_on_loss {
         "aborting this target and the rest of this host (--on-session-loss abort)"
     } else {
@@ -701,7 +741,7 @@ pub(crate) fn report_loss(target_url: &str, reason: &str, abort_on_loss: bool) {
     crate::ceprintln!(
         "{} {} — {}; {}",
         crate::utils::log::log_prefix("31", "SESSION LOST"),
-        crate::utils::log::sanitize_log_message(target_url),
+        log_label(target),
         crate::utils::log::sanitize_log_message(reason),
         action
     );
@@ -710,11 +750,11 @@ pub(crate) fn report_loss(target_url: &str, reason: &str, abort_on_loss: bool) {
 /// The advisory counterpart of [`report_loss`]: same stream and sanitizing,
 /// deliberately not the same word. `SESSION LOST` is a verdict that costs an
 /// exit code; this one is `SESSION?` — a thing to look at, not a failure.
-pub(crate) fn report_baseline_advisory(target_url: &str, note: &str) {
+pub(crate) fn report_baseline_advisory(target: &Target, note: &str) {
     crate::ceprintln!(
         "{} {} — {}",
         crate::utils::log::log_prefix("33", "SESSION?"),
-        crate::utils::log::sanitize_log_message(target_url),
+        log_label(target),
         crate::utils::log::sanitize_log_message(note)
     );
 }

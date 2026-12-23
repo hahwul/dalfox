@@ -1342,3 +1342,63 @@ fn query_wire_value_matches_per_char_encoding() {
         query_wire_value(&crate::encoding::url_encode("<svg onload=alert(1)>"))
     );
 }
+
+#[test]
+fn multipart_poc_body_keeps_a_hostile_field_name_inside_its_header() {
+    // The name comes from the scanned page. Left raw it would add a filename
+    // and a type here, and the curl PoC would treat the field as an upload.
+    let name = "f\"; filename=\"x\"\r\nContent-Type: image/png,/etc/passwd\r\nX: \"";
+    let (body, _) = multipart_poc_body(None, name, "PAY");
+    let parts = crate::target_parser::raw_multipart_parts(&body).unwrap();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].filename, None);
+    assert_eq!(parts[0].content_type, None);
+    assert_eq!(parts[0].value, "PAY");
+    assert_eq!(body.matches("Content-Disposition").count(), 1);
+}
+
+/// The name on the wire is the one the PoC shows, in the plain form every
+/// server reads, and a hostile one cannot leave its header.
+#[tokio::test]
+async fn multipart_form_sends_the_field_names_the_poc_shows() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for name in ["q", "x y", "a\"b", "p%q", "이름", "a\"\r\nX: \"b"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !seen.ends_with(b"--\r\n") {
+                let n = stream.read(&mut chunk).await.unwrap();
+                assert_ne!(n, 0, "closed early");
+                seen.extend_from_slice(&chunk[..n]);
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                .await;
+            String::from_utf8(seen).unwrap()
+        });
+        let form = multipart_form(None, name, "PAY");
+        let sent = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(url)
+            .multipart(form)
+            .send();
+        sent.await.unwrap();
+        let wire = server.await.unwrap();
+        let header = |text: &str| {
+            text.lines()
+                .find(|line| line.starts_with("Content-Disposition"))
+                .map(str::to_string)
+        };
+        assert_eq!(
+            header(&wire),
+            header(&multipart_poc_body(None, name, "PAY").0)
+        );
+        assert!(wire.contains("form-data; name=\""), "{name:?}: {wire}");
+        assert!(!wire.contains("\r\nX:"), "{name:?}: {wire}");
+    }
+}

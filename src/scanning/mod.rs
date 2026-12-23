@@ -1756,7 +1756,12 @@ impl ScanWorkerCtx {
             .build();
         result.set_injection_point(&self.target, param);
         result.filter = param.filter.clone();
-        result.request = Some(build_request_text(&self.target, param, probe));
+        result.request = Some(evidence_request_text(
+            &self.target,
+            param,
+            probe,
+            &self.args,
+        ));
         result.response = Some(crate::scanning::result::bound_evidence_body(
             body.text, probe,
         ));
@@ -2020,9 +2025,13 @@ impl ScanWorkerCtx {
                     result.set_injection_point(&self.target, param);
                     result.filter = param.filter.clone();
                     result.wire_payload =
-                        (poc_payload != reflection_payload).then_some(poc_payload);
-                    result.request =
-                        Some(build_request_text(&self.target, param, reflection_payload));
+                        kept_wire_payload(poc_payload, reflection_payload, &self.args);
+                    result.request = Some(evidence_request_text(
+                        &self.target,
+                        param,
+                        reflection_payload,
+                        &self.args,
+                    ));
                     // Report the observed text even when it isn't renderable:
                     // the redirect stand-in is an honest `HTTP 302 Location: …`
                     // line, which is the real evidence for that vector. Only
@@ -2281,8 +2290,14 @@ impl ScanWorkerCtx {
                                 .build();
                         result.set_injection_point(&self.target, param);
                         result.filter = param.filter.clone();
-                        result.wire_payload = (poc_payload != **dom_payload).then_some(poc_payload);
-                        result.request = Some(build_request_text(&self.target, param, dom_payload));
+                        result.wire_payload =
+                            kept_wire_payload(poc_payload, dom_payload, &self.args);
+                        result.request = Some(evidence_request_text(
+                            &self.target,
+                            param,
+                            dom_payload,
+                            &self.args,
+                        ));
                         result.response = response_text
                             .map(|t| crate::scanning::result::bound_evidence_body(t, dom_payload));
 

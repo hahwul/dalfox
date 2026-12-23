@@ -3,21 +3,26 @@ name: Release Assets
 on:
   release:
     types: [published]
+permissions:
+  contents: read
+
 jobs:
   generate-sbom:
     runs-on: ubuntu-latest
     name: Generate and Upload SBOM
+    permissions:
+      contents: write # Required to upload the SBOM
     env:
       SBOM_PATH: dalfox.cdx.xml
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
       - name: Install cargo-cyclonedx
-        run: cargo install cargo-cyclonedx
+        run: cargo install cargo-cyclonedx --version 0.5.10 --locked
       - name: Generate SBOM
         shell: bash
         run: |
@@ -27,9 +32,7 @@ jobs:
             exit 1
           fi
       - name: Upload SBOM to release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: ${{ env.SBOM_PATH }}
           fail_on_unmatched_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.DALFOX_PUBLISH_TOKEN }}

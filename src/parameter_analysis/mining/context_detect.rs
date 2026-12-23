@@ -218,10 +218,7 @@ pub(crate) fn detect_injection_context_with_marker(text: &str, marker: &str) -> 
     {
         let sel = selectors::script();
         for el in document.select(sel) {
-            let s = el.text().fold(String::new(), |mut acc, t| {
-                acc.push_str(t);
-                acc
-            });
+            let s = crate::utils::html::own_text(el);
             if s.contains(marker) {
                 let delim = infer_quote_delimiter(&s, marker);
                 return InjectionContext::Javascript(delim);
@@ -233,10 +230,7 @@ pub(crate) fn detect_injection_context_with_marker(text: &str, marker: &str) -> 
     {
         let sel = selectors::style();
         for el in document.select(sel) {
-            let s = el.text().fold(String::new(), |mut acc, t| {
-                acc.push_str(t);
-                acc
-            });
+            let s = crate::utils::html::own_text(el);
             if s.contains(marker) {
                 let delim = infer_quote_delimiter(&s, marker);
                 return InjectionContext::Css(delim);

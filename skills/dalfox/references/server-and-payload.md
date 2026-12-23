@@ -28,7 +28,7 @@ Runs an async HTTP API (axum) that exposes the same scanning engine.
 ### Endpoints (axum paths)
 
 - `POST /scan` — submit scan. Body is `{"target": "https://…", "options": {…}}`; a flat option dict is an unknown field → `400`
-- `GET /scan` — submit via query params (JSONP friendly)
+- `GET /scan` — submit via query params (JSONP friendly). Without an API key, a browser opening the URL gets `403`; use curl or `POST /scan`
 - `GET /scan/{id}` — status + results; `?partial=1` adds the findings so far (`"partial": true`) while the scan is still running. `results` comes with `pagination` `{total, offset, limit, returned, has_more}`; page with `?offset=&limit=`. A response carries at most 16 MiB of findings (`truncated_by_size`), so read `has_more` and continue from `offset + returned`
 - `DELETE /scan/{id}` — cancel
 - After cancellation, poll `GET /scan/{id}` until `settled: true`. A scan can report `cancelled` while its worker is still saving partial results. Follow `progress.suggested_poll_interval_ms` while the worker finishes.

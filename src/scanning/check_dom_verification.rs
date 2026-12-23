@@ -215,7 +215,7 @@ fn element_carries_surviving_sink(node: scraper::ElementRef, armed: bool) -> boo
         }
     }
     if v.name().eq_ignore_ascii_case("script") {
-        let text: String = node.text().collect();
+        let text = crate::utils::html::own_text(node);
         if value_carries_js_sink(&text) {
             return true;
         }
@@ -684,7 +684,7 @@ fn has_html_structural_evidence_in_doc(payload: &str, document: &scraper::Html) 
 
         // (b) <script> element whose text body came from the payload.
         if tag.eq_ignore_ascii_case("script") {
-            let text: String = node.text().collect();
+            let text = crate::utils::html::own_text(node);
             let trimmed = text.trim();
             if !trimmed.is_empty()
                 && crate::scanning::js_context_verify::payload_carries_js_sink(trimmed)
@@ -973,8 +973,9 @@ fn xml_node_is_marker(node: roxmltree::Node<'_, '_>, flags: &MarkerFlags) -> boo
         || (flags.legacy_id && id_is("dalfox"))
 }
 
+/// The XML counterpart of [`own_text`](crate::utils::html::own_text).
 fn xml_node_text(node: roxmltree::Node<'_, '_>) -> String {
-    node.descendants()
+    node.children()
         .filter(|child| child.is_text())
         .filter_map(|child| child.text())
         .collect()
@@ -1557,6 +1558,7 @@ pub(crate) async fn check_dom_verification_with_evidence(
                 upload_urls = crate::scanning::check_reflection::uploaded_file_urls(
                     target,
                     param,
+                    args,
                     &response_url,
                     &headers,
                     &text,

@@ -4,6 +4,49 @@
 
 use super::*;
 
+/// [`build_request_text`] as kept on a finding: whole for the CLI, and with
+/// head and body each capped for a REST/MCP job.
+pub(crate) fn evidence_request_text(
+    target: &Target,
+    param: &Param,
+    payload: &str,
+    args: &EngineOptions,
+) -> String {
+    use crate::scanning::result::{MAX_EVIDENCE_BODY_BYTES, bound_evidence_around};
+    let text = build_request_text(target, param, payload);
+    if !args.bound_request_evidence || text.len() <= MAX_EVIDENCE_BODY_BYTES {
+        return text;
+    }
+    // The body carries the payload form-, JSON- or XML-encoded, so look for
+    // where the request differs from one with no payload, not for the payload.
+    let blank = build_request_text(target, param, "");
+    let bound = |part: &str, blank: &str| {
+        let start = part.bytes().zip(blank.bytes()).position(|(a, b)| a != b);
+        bound_evidence_around(part.to_string(), start.unwrap_or(0))
+    };
+    match (text.split_once("\r\n\r\n"), blank.split_once("\r\n\r\n")) {
+        (Some((head, body)), Some((blank_head, blank_body))) => format!(
+            "{}\r\n\r\n{}",
+            bound(head, blank_head),
+            bound(body, blank_body)
+        ),
+        _ => bound(&text, &blank),
+    }
+}
+
+/// [`Result::wire_payload`] for a finding: the as-sent value when it differs
+/// from `payload`. Only the CLI renders PoCs from it, and for a GraphQL or XML
+/// parameter it is the whole request body, so a REST/MCP job drops it.
+///
+/// [`Result::wire_payload`]: crate::scanning::result::Result::wire_payload
+pub(crate) fn kept_wire_payload(
+    wire: String,
+    payload: &str,
+    args: &EngineOptions,
+) -> Option<String> {
+    (!args.bound_request_evidence && wire != payload).then_some(wire)
+}
+
 pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) -> String {
     use crate::parameter_analysis::Location;
     use std::fmt::Write as _;

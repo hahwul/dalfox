@@ -118,18 +118,19 @@ pub async fn probe_multipart_params(
                 let form = if let Some(data) = raw_data.as_deref() {
                     crate::scanning::url_inject::multipart_form(Some(data), &field, marker)
                 } else {
-                    let mut form = reqwest::multipart::Form::new();
+                    use crate::scanning::url_inject::{
+                        empty_multipart_form, escape_multipart_name,
+                    };
+                    let mut form = empty_multipart_form();
                     let mut placed = false;
                     for (k, v) in pairs_clone.iter() {
-                        if *k == field {
-                            form = form.text(k.clone(), marker.to_string());
-                            placed = true;
-                        } else {
-                            form = form.text(k.clone(), v.clone());
-                        }
+                        let probed = *k == field;
+                        placed |= probed;
+                        let value = if probed { marker } else { v };
+                        form = form.text(escape_multipart_name(k), value.to_string());
                     }
                     if !placed {
-                        form = form.text(field.clone(), marker.to_string());
+                        form = form.text(escape_multipart_name(&field), marker.to_string());
                     }
                     form
                 };
