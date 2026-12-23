@@ -5,7 +5,7 @@ WORKDIR /usr/src/project
 
 RUN set -eux; \
     apk add --no-cache build-base musl-dev openssl-dev openssl-libs-static perl pkgconf; \
-    cargo install cargo-chef; \
+    cargo install cargo-chef --version 0.1.79 --locked; \
     rm -rf $CARGO_HOME/registry
 
 FROM chef as planner
@@ -16,10 +16,10 @@ RUN cargo chef prepare --recipe-path recipe.json
 FROM chef AS builder
 
 COPY --from=planner /usr/src/project/recipe.json .
-RUN cargo chef cook --release --recipe-path recipe.json
+RUN cargo chef cook --locked --release --recipe-path recipe.json
 
 COPY . .
-RUN cargo build --release
+RUN cargo build --locked --release
 
 FROM alpine:3.25
 

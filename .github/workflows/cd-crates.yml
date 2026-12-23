@@ -3,15 +3,37 @@ name: Crates Publish
 on:
   release:
     types: [published]
+permissions:
+  contents: read
+
 jobs:
+  # `cargo publish` compiles every dependency to verify the package, and each
+  # build script would see CARGO_REGISTRY_TOKEN. Verify here, without the token,
+  # and publish below without compiling.
+  verify:
+    runs-on: ubuntu-latest
+    name: verify
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - run: cargo publish --dry-run --locked
+
   crates-releaser:
+    needs: verify
     runs-on: ubuntu-latest
     name: crates-releaser
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
-      - uses: katyo/publish-crates@v2
+      - uses: katyo/publish-crates@02cc2f1ad653fb25c7d1ff9eb590a8a50d06186b # v2
         with:
           registry-token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          no-verify: true

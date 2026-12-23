@@ -1,9 +1,13 @@
 version: 2
+# `cooldown` waits a week before proposing a new release, so a hijacked one has
+# time to be noticed and pulled. Security updates are not delayed.
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     # One PR for the week's minor and patch action bumps instead of one each.
     # A major bump (new runtime, changed inputs) still gets a PR of its own.
     groups:
@@ -17,11 +21,15 @@ updates:
     directory: /packaging/docker
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: cargo
     directory: "/"
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     target-branch: "main"
     # A dependency joins the first group it matches.
     groups:
