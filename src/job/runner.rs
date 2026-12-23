@@ -205,6 +205,10 @@ impl ScanRun {
         append_note: bool,
     ) -> JobStatus {
         job.results = Some(results);
+        // A worker aborted while another thread was polling it runs on to its
+        // next await and may still push a finding. Detach the raw list so that
+        // finding goes with the worker instead of staying on the job record.
+        job.progress.live_results = Arc::default();
         if job.status != JobStatus::Cancelled {
             job.status = if self.was_cancelled {
                 JobStatus::Cancelled
