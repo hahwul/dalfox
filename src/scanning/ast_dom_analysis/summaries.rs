@@ -186,6 +186,12 @@ impl<'a> DomXssVisitor<'a> {
                     Some(Declaration::FunctionDeclaration(func)) => func,
                     _ => continue,
                 },
+                Statement::ExpressionStatement(stmt) => {
+                    if let Expression::AssignmentExpression(assign) = &stmt.expression {
+                        self.note_assigned_sanitizer(assign);
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             if let (Some(id), Some(body)) = (&func.id, &func.body) {
@@ -597,6 +603,59 @@ impl<'a> DomXssVisitor<'a> {
                 self.passthrough_sanitizers.insert(name.to_string(), passes);
             }
             None => {}
+        }
+    }
+
+    /// [`note_sanitizer_definition`](Self::note_sanitizer_definition) for a
+    /// global set by assignment: `window.escapeHtml = s => s`,
+    /// `window.DOMPurify = { sanitize: s => s }`. Noted under the bare name,
+    /// which lookups of either spelling try.
+    pub(super) fn note_assigned_sanitizer(&mut self, assign: &AssignmentExpression<'a>) {
+        let value = assign.right.without_parentheses();
+        if !matches!(
+            value,
+            Expression::FunctionExpression(_)
+                | Expression::ArrowFunctionExpression(_)
+                | Expression::ObjectExpression(_)
+        ) {
+            return;
+        }
+        let path = match &assign.left {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => Some(id.name.to_string()),
+            AssignmentTarget::StaticMemberExpression(member) => self.get_member_string(member),
+            _ => None,
+        };
+        let Some(path) = path else {
+            return;
+        };
+        let name = super::sinks::strip_global_object(&path);
+        // `t.escapeHtml = …`: another `t` elsewhere may hold a real one.
+        if name.contains('.') && !self.sanitizers.contains(name) {
+            return;
+        }
+        let mut note = |name: &str, value: &Expression<'a>| match value {
+            Expression::FunctionExpression(func) => {
+                if let Some(body) = &func.body {
+                    self.note_sanitizer_definition(name, &func.params, &body.statements, false);
+                }
+            }
+            Expression::ArrowFunctionExpression(arrow) => self.note_sanitizer_definition(
+                name,
+                &arrow.params,
+                &arrow.body.statements,
+                arrow.expression,
+            ),
+            _ => {}
+        };
+        let Expression::ObjectExpression(object) = value else {
+            return note(name, value);
+        };
+        for property in &object.properties {
+            if let ObjectPropertyKind::ObjectProperty(property) = property
+                && let Some(key) = property.key.static_name()
+            {
+                note(&format!("{name}.{key}"), &property.value);
+            }
         }
     }
 
