@@ -358,7 +358,7 @@ fn httpie_poc_tokenizes_exactly_despite_hostile_param_names() {
                 "http://h:8899/x".to_string(),
                 // httpie's own item grammar needs its separators escaped
                 // inside the field name; the shell still delivers one word.
-                format!("{}={}", httpie_escape_name(param), r.payload),
+                httpie_item(param, '=', &r.payload).expect("expressible"),
             ],
             "param {param:?} rendered as {rendered:?}"
         );
@@ -417,15 +417,69 @@ fn synthesized_query_percent_encodes_the_param_name() {
 }
 
 #[test]
-fn httpie_escape_name_escapes_request_item_separators() {
+fn httpie_item_escapes_what_httpie_would_split_on() {
     // httpie splits each item on the first unescaped separator, so a mined
     // name carrying one has to be escaped or httpie rejects the whole item
     // ("Invalid item") and the POC reproduces nothing.
-    assert_eq!(httpie_escape_name("x=y:z@w;v"), "x\\=y\\:z\\@w\\;v");
-    assert_eq!(httpie_escape_name("a\\b"), "a\\\\b");
-    // Ordinary names are untouched.
-    assert_eq!(httpie_escape_name("q"), "q");
-    assert_eq!(httpie_escape_name("user_id"), "user_id");
+    let item = |name, value| httpie_item(name, '=', value);
+    assert_eq!(item("x=y:z@w;v", "1").as_deref(), Some(r"x\=y\:z\@w\;v=1"));
+    // Ordinary names are untouched, and so is a backslash httpie leaves alone.
+    assert_eq!(item("user_id", "1").as_deref(), Some("user_id=1"));
+    assert_eq!(item(r"a\b", r"c\d").as_deref(), Some(r"a\b=c\d"));
+    assert_eq!(item(r"a\\", "1").as_deref(), Some(r"a\\=1"));
+    // Before a separator httpie would drop it: there is no way to write these.
+    for (name, value) in [
+        (r"a\", "1"),
+        (r"a\=b", "1"),
+        ("a", r"\=1"),
+        ("a", r"x\\\@y"),
+    ] {
+        assert_eq!(item(name, value), None, "{name} {value}");
+    }
+}
+
+#[test]
+fn httpie_poc_never_takes_a_field_name_for_an_option() {
+    // `<input name="-o/some/path">`: httpie would save the response there.
+    for location in ["Header", "Body", "MultipartBody", "JsonBody"] {
+        let mut r = hostile_result(location, "-o/tmp/x");
+        r.request = None;
+        let out = render_httpie_poc(&r, "http://h/u");
+        assert!(
+            out.contains("'http://h/u' -- '-o/tmp/x"),
+            "{location}: {out}"
+        );
+    }
+    let r = hostile_result("Body", "q");
+    assert!(!render_httpie_poc(&r, "http://h/u").contains(" -- "));
+}
+
+#[test]
+fn curl_poc_turns_url_globbing_off_only_when_the_url_would_glob() {
+    for location in ["Query", "Header", "Body", "MultipartBody", "JsonBody"] {
+        let r = hostile_result(location, "q");
+        let globbed = render_curl_poc(&r, "http://h/up?x={aa,bb}&n=[1-3]");
+        assert!(globbed.contains("curl -g -X "), "{location}: {globbed}");
+        assert!(!render_curl_poc(&r, "http://h/up").contains(" -g "));
+    }
+}
+
+#[test]
+fn multipart_poc_replays_text_parts_curl_would_read_differently() {
+    // `--form-string a=b=v` is field `a`, and curl doubles a backslash.
+    for name in ["a=b", r"a\b"] {
+        let mut r = wire_finding("MultipartBody", "http://h/u", name, "<svg>");
+        let (body, content_type) =
+            crate::scanning::url_inject::multipart_poc_body(None, name, "<svg>");
+        r.request = Some(format!(
+            "POST /u HTTP/1.1\r\nContent-Type: {content_type}\r\n\r\n{body}"
+        ));
+        let out = generate_poc(&r, "curl");
+        assert!(out.contains("--data-binary @-"), "{name}: {out}");
+        assert!(!out.contains("--form-string"), "{name}: {out}");
+    }
+    let r = wire_finding("MultipartBody", "http://h/u", "ab", "<svg>");
+    assert!(generate_poc(&r, "curl").contains("--form-string 'ab=<svg>'"));
 }
 
 // Terminal control bytes — findings quote target-controlled bytes
