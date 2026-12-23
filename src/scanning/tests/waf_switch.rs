@@ -279,6 +279,46 @@ async fn budgets_spent_before_the_switch_do_not_cost_variants() {
     }
 }
 
+/// The batch that shows the first block can also be the one that ends the DOM
+/// phase: here a whole window is redirected. The variants are still owed.
+#[tokio::test]
+async fn a_first_block_that_also_trips_an_early_exit_still_switches() {
+    let args = || crate::engine_options::EngineOptions {
+        max_payloads_per_param: 150,
+        ..args()
+    };
+    // 404 for everything: not a block, and no verdict the DOM phase can reuse.
+    let missing_page = |_: &str, v: &str| (StatusCode::NOT_FOUND, stripped(v)).into_response();
+    let always = scan(Waf::Active, args(), &["q"], missing_page).await;
+
+    let mut target = parse_target("http://127.0.0.1/?q=a").unwrap();
+    target.reflection_params = vec![Param {
+        injection_context: Some(InjectionContext::Html(None)),
+        ..Param::new("q", "a", Location::Query)
+    }];
+    let (jobs, _) = generate_param_jobs(&target, &args(), None, &[]);
+    let (reflection, dom) = (jobs[0].1.len(), jobs[0].2.len());
+    assert!(dom > 2 * DEFAULT_WORKERS, "{dom} DOM payloads");
+    // The first payload goes alone, then a window ramps up; the one after it
+    // is a single batch (`payload_chunk_size`).
+    let from = reflection + 1 + DEFAULT_WORKERS;
+    let seen = Arc::new(AtomicUsize::new(0));
+    let switched = scan(Waf::Passive, args(), &["q"], move |name: &str, v: &str| {
+        let harmless = v == crate::scanning::markers::bracketed_marker();
+        if !harmless
+            && (from..from + DEFAULT_WORKERS).contains(&seen.fetch_add(1, Ordering::Relaxed))
+        {
+            (StatusCode::FOUND, [("location", "/blocked")]).into_response()
+        } else {
+            missing_page(name, v)
+        }
+    })
+    .await;
+    assert!(switched.bypass_ran());
+    let lost = missing(&always.sent, &switched.sent);
+    assert!(lost.is_empty(), "{} lost, {lost:?}", lost.len());
+}
+
 /// A filter that only a mutated payload gets past: found after the switch, not
 /// without bypass.
 #[tokio::test]

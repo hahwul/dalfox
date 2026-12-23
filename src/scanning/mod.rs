@@ -2248,6 +2248,12 @@ impl ScanWorkerCtx {
                     early_exit = Some((inert_echo_count, blocked_streak, redirect_streak));
                 }
             }
+            i = end;
+            if self.waf_engaged() && !state.bypass_applied {
+                // The first block may be what tripped the exit. The variants
+                // are still owed, on fresh budgets: back to the top for them.
+                continue;
+            }
             if let Some((inert, blocked, redirects)) = early_exit {
                 crate::dbg_log!(
                     "dom phase early-exit (param={}): inert_echo={}, blocked_streak={}, redirect_streak={} — no verification in fetched responses, skipping remaining payloads",
@@ -2259,7 +2265,6 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - done) as u64);
                 break;
             }
-            i = end;
             if proof.complete(&mut dom_payloads, i) {
                 crate::dbg_log!(
                     "dom phase early-exit (param={}): every payload came back escaped, one per tag included — skipping remaining payloads",
