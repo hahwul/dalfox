@@ -751,10 +751,11 @@ pub(crate) fn multipart_form(
     name: &str,
     value: &str,
 ) -> reqwest::multipart::Form {
-    let mut form = reqwest::multipart::Form::new();
+    let mut form = empty_multipart_form();
     for part in multipart_fields(data, name, value) {
+        let field = escape_multipart_name(&part.name);
         let Some(filename) = part.filename else {
-            form = form.text(part.name, part.value);
+            form = form.text(field, part.value);
             continue;
         };
         let untyped =
@@ -765,7 +766,7 @@ pub(crate) fn multipart_form(
             .as_deref()
             .and_then(|ct| untyped().mime_str(ct).ok())
             .unwrap_or_else(untyped);
-        form = form.part(part.name, file);
+        form = form.part(field, file);
     }
     form
 }
@@ -776,12 +777,20 @@ pub(crate) fn multipart_form(
 /// copy-pasteable.
 const MULTIPART_POC_BOUNDARY: &str = "----DalfoxBoundary7MA4YWxkTrZu0gW";
 
+/// An empty form that sends field names as given. By default reqwest writes a
+/// name with a space, a quote or a `%` as `name*=utf-8''…`, which RFC 7578
+/// forbids in form data and servers ignore: the field never arrives. Names must
+/// go through [`escape_multipart_name`] instead.
+pub(crate) fn empty_multipart_form() -> reqwest::multipart::Form {
+    reqwest::multipart::Form::new().percent_encode_noop()
+}
+
 /// Escape a field name for a `Content-Disposition` header the way browsers do.
 ///
 /// The name comes from the scanned page. Left raw, a quote or a line break in
-/// it adds a `filename`, a `Content-Type` or a whole part to the PoC body, and
-/// the curl PoC is built by parsing that body back.
-fn escape_multipart_name(name: &str) -> String {
+/// it adds a `filename`, a `Content-Type` or a whole part to the request and to
+/// the PoC body, and the curl PoC is built by parsing that body back.
+pub(crate) fn escape_multipart_name(name: &str) -> String {
     name.replace('"', "%22")
         .replace('\r', "%0D")
         .replace('\n', "%0A")

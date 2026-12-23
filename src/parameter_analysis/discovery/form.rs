@@ -188,13 +188,13 @@ pub(crate) async fn check_form_discovery_with(
                 fields.iter().enumerate().take(MAX_FORM_FIELDS)
             {
                 let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
-                let mut form = reqwest::multipart::Form::new();
+                let mut form = crate::scanning::url_inject::empty_multipart_form();
                 for (i, (n, v)) in fields.iter().enumerate() {
-                    if i == field_idx {
-                        form = form.text(n.clone(), test_value.to_string());
-                    } else {
-                        form = form.text(n.clone(), v.clone());
-                    }
+                    let value = if i == field_idx { test_value } else { v };
+                    form = form.text(
+                        crate::scanning::url_inject::escape_multipart_name(n),
+                        value.to_string(),
+                    );
                 }
                 let rb = crate::utils::build_body_request_base(
                     &client,

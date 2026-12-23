@@ -1356,3 +1356,49 @@ fn multipart_poc_body_keeps_a_hostile_field_name_inside_its_header() {
     assert_eq!(parts[0].value, "PAY");
     assert_eq!(body.matches("Content-Disposition").count(), 1);
 }
+
+/// The name on the wire is the one the PoC shows, in the plain form every
+/// server reads, and a hostile one cannot leave its header.
+#[tokio::test]
+async fn multipart_form_sends_the_field_names_the_poc_shows() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for name in ["q", "x y", "a\"b", "p%q", "이름", "a\"\r\nX: \"b"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !seen.ends_with(b"--\r\n") {
+                let n = stream.read(&mut chunk).await.unwrap();
+                assert_ne!(n, 0, "closed early");
+                seen.extend_from_slice(&chunk[..n]);
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                .await;
+            String::from_utf8(seen).unwrap()
+        });
+        let form = multipart_form(None, name, "PAY");
+        let sent = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(url)
+            .multipart(form)
+            .send();
+        sent.await.unwrap();
+        let wire = server.await.unwrap();
+        let header = |text: &str| {
+            text.lines()
+                .find(|line| line.starts_with("Content-Disposition"))
+                .map(str::to_string)
+        };
+        assert_eq!(
+            header(&wire),
+            header(&multipart_poc_body(None, name, "PAY").0)
+        );
+        assert!(wire.contains("form-data; name=\""), "{name:?}: {wire}");
+        assert!(!wire.contains("\r\nX:"), "{name:?}: {wire}");
+    }
+}
