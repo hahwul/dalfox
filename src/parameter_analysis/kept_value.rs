@@ -91,7 +91,9 @@ pub(super) async fn probe_checked_params(
             crate::dbg_log!("param {}: reflected only next to a valid value", found.name);
             let mut params = params.lock().await;
             params.retain(|p| {
-                !(only_digits_came_back(p) && p.name == found.name && p.location == found.location)
+                !((only_digits_came_back(p) || never_came_back(p))
+                    && p.name == found.name
+                    && p.location == found.location)
             });
             params.push(found);
         }
@@ -110,6 +112,17 @@ struct Candidate {
 fn only_digits_came_back(p: &Param) -> bool {
     p.location == Location::Query
         && matches!(&p.injection_context, Some(ctx) if *ctx != InjectionContext::AttributeUrl(None))
+        && p.valid_specials.is_none()
+        && p.invalid_specials.is_none()
+        && p.pre_encoding.is_none()
+        && p.pre_encoding_pipeline.is_none()
+}
+
+/// Mining kept this query parameter because the page changed with its marker,
+/// which did not come back: what a page that checks the value does too.
+fn never_came_back(p: &Param) -> bool {
+    p.location == Location::Query
+        && p.injection_context.is_none()
         && p.valid_specials.is_none()
         && p.invalid_specials.is_none()
         && p.pre_encoding.is_none()
@@ -139,7 +152,7 @@ fn candidates(target: &Target, args: &EngineOptions, found: &[Param]) -> Vec<Can
     let (wanted, ignored) = (names(&args.param), names(&args.ignore_param));
     // Whether every parameter found in a slot had only its digits come back.
     let mut known: HashMap<(&str, &Location), bool> = HashMap::new();
-    for p in found {
+    for p in found.iter().filter(|p| !never_came_back(p)) {
         *known
             .entry((p.effective_wire_name(), &p.location))
             .or_insert(true) &= only_digits_came_back(p);

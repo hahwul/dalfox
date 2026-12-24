@@ -203,6 +203,22 @@ async fn takes_over_a_parameter_found_by_its_digits_only() {
     assert_eq!(sent(&found[0]), "X");
 }
 
+/// The page changed with mining's marker, and did not show it.
+#[tokio::test]
+async fn takes_over_a_parameter_whose_marker_never_came_back() {
+    let changed = || vec![Param::new("q", "marker", Location::Query)];
+    let (mut target, hits) = start(starts_with_number, "<p>{}</p>", "?q=12").await;
+    let (found, _) = run_on(&mut target, &hits, changed()).await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(sent(&found[0]), "12X");
+
+    // Nothing the page accepts is shown either.
+    let (mut target, hits) = start(starts_with_number, "<p>ok</p>", "?q=12").await;
+    let (found, _) = run_on(&mut target, &hits, changed()).await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(sent(&found[0]), "X");
+}
+
 /// The same name in the query and in the body is two parameters.
 #[tokio::test]
 async fn a_body_parameter_does_not_replace_the_query_one() {
