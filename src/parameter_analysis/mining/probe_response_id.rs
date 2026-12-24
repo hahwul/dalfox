@@ -130,7 +130,8 @@ fn is_plain_param_name(name: &str) -> bool {
 
 /// Append the bundle names (recorded on the target by the external-JS pass)
 /// that `names` does not hold yet: plain names first, then the rest, cut at
-/// [`MAX_BUNDLE_MINING_PARAMS`]. The sort is stable, so the cut is the same
+/// [`MAX_BUNDLE_MINING_PARAMS`]. Also used for the names that inline scripts
+/// give a string ([`assigned_names`]), which are as noisy. The sort is stable, so the cut is the same
 /// on every run. Appending after the page's own names keeps `cap_dom_params`
 /// from ever evicting an input or inline-script name for a bundle one.
 pub(super) fn append_bundle_names(names: &mut Vec<String>, bundle: &[String]) {
@@ -149,13 +150,52 @@ pub(super) fn append_bundle_names(names: &mut Vec<String>, bundle: &[String]) {
     names.extend(add);
 }
 
+/// The names a script gives a string, as a variable or a key: `tab = "home"`,
+/// `{"tab":"home"}`. A server that writes a parameter there often uses its name.
+fn assigned_names(js: &str) -> impl Iterator<Item = String> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r#"\b([A-Za-z_][A-Za-z0-9_\-]{0,63})["']?\s*[:=]\s*["']"#)
+            .expect("assigned_names is a valid pattern")
+    });
+    re.captures_iter(js).map(|found| found[1].to_string())
+}
+
+/// Most links of one page that are read for parameter names.
+const MAX_NAMED_LINKS: usize = 10_000;
+
+/// The parameters of links to `page` itself, those in comments included.
+fn link_param_names(text: &str, page: &url::Url) -> Vec<String> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r#"(?i)\bhref\s*=\s*["']?([^"'\s<>?]*\?[^"'\s<>]{1,2048})"#)
+            .expect("link_param_names is a valid pattern")
+    });
+    let mut names = Vec::new();
+    for found in re.captures_iter(text).take(MAX_NAMED_LINKS) {
+        let href = crate::scanning::check_reflection::decode_html_entities(&found[1]);
+        let Ok(url) = page.join(&href) else {
+            continue;
+        };
+        if url.origin() == page.origin()
+            && url.path() == page.path()
+            && !crate::scanning::stored_pages::acts_when_loaded(&url)
+        {
+            let keys = url.query_pairs().map(|(name, _)| name.into_owned());
+            names.extend(keys.filter(|name| (1..=64).contains(&name.len())));
+        }
+    }
+    names
+}
+
 /// Distinct candidate names in document order: `<input>` id/name values
 /// first, then names the page's JavaScript references (see
-/// [`js_param_candidates`]). Order matters: the result is truncated by
+/// [`js_param_candidates`]), then those of links to the page and of strings in
+/// its scripts. Order matters: the result is truncated by
 /// `cap_dom_params`, which keeps the front, so a JS-heavy page can never evict
 /// an input name; and a hash-order set made the kept subset differ from run to
 /// run. The `scraper::Html` (which is `!Send`) stays inside this function.
-pub(super) fn dom_candidate_names(text: &str) -> Vec<String> {
+pub(super) fn dom_candidate_names(text: &str, page: &url::Url) -> Vec<String> {
     let document = crate::utils::html::parse_document_bounded(text);
     let selector = selectors::input_with_id_or_name();
     let mut seen: HashSet<String> = HashSet::new();
@@ -170,13 +210,20 @@ pub(super) fn dom_candidate_names(text: &str) -> Vec<String> {
             }
         }
     }
-    for js in crate::scanning::ast_integration::js_blocks_from_document(&document) {
-        for name in js_param_candidates(&js) {
-            if seen.insert(name.clone()) {
-                names.push(name);
-            }
+    let scripts = crate::scanning::ast_integration::js_blocks_from_document(&document);
+    let referenced = scripts.iter().flat_map(|js| js_param_candidates(js));
+    for name in referenced.chain(link_param_names(text, page)) {
+        if seen.insert(name.clone()) {
+            names.push(name);
         }
     }
+    let mut assigned = HashSet::new();
+    let assigned: Vec<String> = scripts
+        .iter()
+        .flat_map(|js| assigned_names(js))
+        .filter(|name| assigned.insert(name.clone()))
+        .collect();
+    append_bundle_names(&mut names, &assigned);
     names
 }
 
@@ -211,7 +258,7 @@ pub async fn probe_response_id_params(
 
     // Scope the scraper::Html (which is !Send) strictly to this block so the
     // owned candidate list is all that crosses the subsequent async engine.
-    let mut params_to_check = dom_candidate_names(text);
+    let mut params_to_check = dom_candidate_names(text, &target.url);
     append_bundle_names(&mut params_to_check, &target.bundle_param_names);
 
     // Cap the DOM candidate set so a hostile/huge response body cannot fan

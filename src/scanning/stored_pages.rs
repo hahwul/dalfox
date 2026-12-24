@@ -346,7 +346,7 @@ const ACTS_WHEN_LOADED: &str = "\
 
 /// Whether loading `url` may log the visitor out or change data. Browsers do not
 /// follow links on their own, so sites have such links.
-fn acts_when_loaded(url: &Url) -> bool {
+pub(crate) fn acts_when_loaded(url: &Url) -> bool {
     let address = [url.path(), url.query().unwrap_or("")].join("?");
     let address = urlencoding::decode(&address).unwrap_or_default();
     let mut words: Vec<String> = Vec::new();

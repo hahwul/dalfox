@@ -91,6 +91,15 @@ pub(crate) fn replace_nonempty_path_segment(
     (idx < segment_idx).then_some(result)
 }
 
+/// [`replace_nonempty_path_segment`], where the segment after the last one is
+/// put at the end: what `/index.php` is given as in `/index.php/more`.
+pub(crate) fn with_path_segment(path: &str, idx: usize, segment: &str) -> Option<String> {
+    replace_nonempty_path_segment(path, idx, segment).or_else(|| {
+        let count = path.split('/').filter(|part| !part.is_empty()).count();
+        (idx == count).then(|| format!("{}/{segment}", path.trim_end_matches('/')))
+    })
+}
+
 /// Selectively encode a path segment for readability while preserving most characters
 /// for exploit clarity. This mirrors prior inline logic (space, '#', '?', '%').
 /// If more rigorous encoding is desired, enhance or replace this function centrally.
@@ -308,9 +317,7 @@ pub(crate) fn build_injected_url(base: &url::Url, param: &Param, injected: &str)
                 let original_path = url.path().to_string();
                 if original_path != "/" {
                     let encoded = selective_path_segment_encode(injected);
-                    if let Some(new_path) =
-                        replace_nonempty_path_segment(&original_path, idx, &encoded)
-                    {
+                    if let Some(new_path) = with_path_segment(&original_path, idx, &encoded) {
                         url.set_path(&new_path);
                     }
                 }

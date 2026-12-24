@@ -586,6 +586,43 @@ async fn test_check_path_discovery_discovers_reflected_segments() {
     assert!(params.iter().all(|p| p.location == Location::Path));
 }
 
+/// The segment that is written by a script that shows its own path.
+#[tokio::test]
+async fn a_script_gets_a_segment_after_its_name() {
+    async fn names(path: &str, write: fn(String) -> String) -> Vec<String> {
+        // Any other path is not found, and says nothing of it.
+        let page = move |uri: axum::http::Uri| async move {
+            let path = urlencoding::decode(uri.path()).unwrap().into_owned();
+            let form = format!("<form action=\"{}\">", write(path.clone()));
+            match path.split('/').nth(1) {
+                Some("list.php" | "list") => (axum::http::StatusCode::OK, Html(form)),
+                _ => (axum::http::StatusCode::NOT_FOUND, Html(String::new())),
+            }
+        };
+        let app = Router::new().fallback(page);
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let target = parse_target(&format!("http://{addr}{path}")).unwrap();
+        let params = Arc::new(Mutex::new(Vec::<Param>::new()));
+        check_path_discovery(&target, params.clone(), Arc::new(Semaphore::new(1))).await;
+        let params = params.lock().await;
+        let url = |p: &Param| {
+            let url = crate::scanning::url_inject::build_injected_url(&target.url, p, "\"x");
+            url::Url::parse(&url).unwrap().path().to_string()
+        };
+        params.iter().map(url).collect()
+    }
+    let found = ["/list.php/%22x"];
+    assert_eq!(names("/list.php", |path| path).await, found);
+    assert_eq!(names("/list.php/", |path| path).await, found);
+    assert!(names("/list", |path| path).await.is_empty());
+    let escape = |path: String| path.replace('<', "&lt;");
+    assert!(names("/list.php", escape).await.is_empty());
+}
+
 #[tokio::test]
 async fn test_check_discovery_skip_discovery_true_keeps_empty() {
     let addr = start_discovery_mock_server().await;

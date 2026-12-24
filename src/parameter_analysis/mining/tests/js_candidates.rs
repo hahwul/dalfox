@@ -82,14 +82,30 @@ fn append_bundle_names_ranks_plain_names_first_and_caps() {
     assert_eq!(names.iter().filter(|n| *n == "q").count(), 1);
 }
 
+fn page() -> url::Url {
+    url::Url::parse("https://h.test/list").unwrap()
+}
+
 /// Input names come first even when the script precedes them in the
 /// document, and a JS name that repeats an input name is not added twice.
 #[test]
 fn dom_candidate_names_puts_inputs_before_js_names() {
     let html = r#"<script>fetch('/s?jsfirst=1&formfield=2')</script><input name=formfield><script>u.get('jssecond')</script>"#;
     assert_eq!(
-        dom_candidate_names(html),
+        dom_candidate_names(html, &page()),
         ["formfield", "jsfirst", "jssecond"]
+    );
+}
+
+#[test]
+fn dom_candidate_names_reads_links_to_the_page_and_named_strings() {
+    let html = r#"<a href="?cat=1&amp;sort=asc">s</a><a href="/other?no=1">o</a>
+        <a href="https://else.test/list?no=1">e</a><a href='/list?logout=1'>x</a>
+        <!-- <a href="/list?debug=1">d</a> -->
+        <script>var cfg={"tab":"home",count:3}; var q = ''; if (kind == "a") {}</script>"#;
+    assert_eq!(
+        dom_candidate_names(html, &page()),
+        ["cat", "sort", "debug", "tab", "q"]
     );
 }
 
@@ -101,7 +117,7 @@ fn js_names_never_evict_input_names_at_the_cap() {
         .map(|i| format!("<input name=n{i}>"))
         .collect();
     let html = format!("<script>fetch('/a?jsonly=1')</script>{inputs}");
-    let (kept, capped) = cap_dom_params(dom_candidate_names(&html));
+    let (kept, capped) = cap_dom_params(dom_candidate_names(&html, &page()));
     assert_eq!(capped, Some(MAX_DOM_MINING_PARAMS + 1));
     assert_eq!(kept.len(), MAX_DOM_MINING_PARAMS);
     assert!(!kept.iter().any(|n| n == "jsonly"));

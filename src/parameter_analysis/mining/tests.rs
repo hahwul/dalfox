@@ -88,7 +88,7 @@ fn dom_candidate_names_are_document_ordered_under_the_cap() {
     let html: String = (0..n)
         .map(|i| format!("<input id=i{i} name=n{i}>"))
         .collect();
-    let names = dom_candidate_names(&html);
+    let names = dom_candidate_names(&html, &url::Url::parse("https://h.test/").unwrap());
     assert_eq!(names.len(), 2 * n);
     let (kept, capped) = cap_dom_params(names);
     assert_eq!(capped, Some(2 * n));
