@@ -2011,6 +2011,8 @@ pub(crate) struct AstSkips {
     pub download: usize,
     /// In-scope external scripts past the per-page fetch cap, never fetched.
     pub limit: usize,
+    /// The page itself did not arrive in full, with whatever scripts it has.
+    pub page: usize,
 }
 
 impl AstSkips {
@@ -2031,6 +2033,7 @@ impl AstSkips {
         self.work += other.work;
         self.download += other.download;
         self.limit += other.limit;
+        self.page += other.page;
     }
     /// How many scripts each reason kept from being read, and the reason as
     /// `meta.ast_skipped` and as the log of a scan name it.
@@ -2043,6 +2046,7 @@ impl AstSkips {
             (self.work, "work", "cut off at the analysis limit"),
             (self.download, "download", "not downloaded in full"),
             (self.limit, "limit", "past the external-script cap"),
+            (self.page, "page", "in a page that did not arrive in full"),
         ]
         .into_iter()
         .filter(|(count, ..)| *count > 0)

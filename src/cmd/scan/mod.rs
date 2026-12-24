@@ -69,7 +69,7 @@ pub(crate) use file_report::{FileReport, FileStatus, check_report_paths, report_
 pub(crate) use input::file_read_error_code;
 pub(crate) use logging::log_info;
 pub(crate) use postprocess::{ast_dedup_parts, dedupe_ast_results_for_model};
-pub(crate) use preflight::finish_waf_detection;
+pub(crate) use preflight::{PREFLIGHT_BODY_BYTES, finish_waf_detection};
 // Shared with `job::normalize_proxy` so REST/MCP refuse the same unroutable
 // proxy values the CLI startup gate does. The CLI wrapper that also rejects
 // empty lives in `validation::validate_proxy_url`.

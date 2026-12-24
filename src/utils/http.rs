@@ -653,18 +653,98 @@ pub(crate) fn build_preflight_request(
 /// outdated-library and technology detection, the `<meta>` CSP — then sees
 /// only the first 8 KiB. One more GET without the `Range` fixes that, and is
 /// only sent on that one status. `None` when it fails or is not a 2xx.
-pub(crate) async fn fetch_full_page_after_partial(
+async fn fetch_full_page_after_partial(client: &Client, target: &Target) -> Option<String> {
+    let page = get_landing_page(client, target, None, LANDING_PAGE_ATTEMPTS).await;
+    page.ok()
+        .filter(|page| page.status.is_success())
+        .and_then(|page| page.first)
+}
+
+/// The landing page as preflight read it.
+pub(crate) struct LandingPage {
+    pub(crate) status: reqwest::StatusCode,
+    pub(crate) headers: reqwest::header::HeaderMap,
+    /// Where the request ended up, after any redirects that were followed.
+    pub(crate) url: Url,
+    /// What the ranged request returned. The session baseline is measured
+    /// against this prefix.
+    pub(crate) first: Option<String>,
+    /// The page without the range, when that request returned only a part.
+    full: Option<String>,
+    /// The body did not arrive, or no more than its first bytes.
+    pub(crate) cut_short: bool,
+}
+
+impl LandingPage {
+    pub(crate) fn into_body(self) -> Option<String> {
+        self.full.or(self.first)
+    }
+    pub(crate) fn body(&self) -> Option<&str> {
+        self.full.as_deref().or(self.first.as_deref())
+    }
+}
+
+/// Everything found on the page itself (DOM XSS, the CSP, the WAF) depends on
+/// this one answer, so a dropped connection gets a second try.
+pub(crate) const LANDING_PAGE_ATTEMPTS: u32 = 2;
+
+/// GET the landing page, at first only `range_bytes` of it. `Err` if the server
+/// never answered.
+pub(crate) async fn fetch_landing_page(
     client: &Client,
     target: &Target,
-) -> Option<String> {
-    let rb = build_preflight_request(client, target, false, None);
-    let _aside = target.session.stand_aside(target).await;
-    crate::record_outbound_request().await;
-    let resp = rb.send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
+    range_bytes: usize,
+    attempts: u32,
+) -> Result<LandingPage, reqwest::Error> {
+    let mut page = get_landing_page(client, target, Some(range_bytes), attempts).await?;
+    page.cut_short = page.first.is_none();
+    if page.status == reqwest::StatusCode::PARTIAL_CONTENT && !page.cut_short {
+        page.full = fetch_full_page_after_partial(client, target).await;
+        page.cut_short = page.full.is_none();
     }
-    read_body_counted(resp).await.ok()
+    Ok(page)
+}
+
+async fn get_landing_page(
+    client: &Client,
+    target: &Target,
+    range_bytes: Option<usize>,
+    attempts: u32,
+) -> Result<LandingPage, reqwest::Error> {
+    let mut attempt = 1;
+    loop {
+        let request = build_preflight_request(client, target, false, range_bytes);
+        crate::record_outbound_request().await;
+        let answer = {
+            let _aside = target.session.stand_aside(target).await;
+            request.send().await
+        };
+        let last = attempt >= attempts;
+        match answer {
+            Ok(resp) => {
+                let (status, headers) = (resp.status(), resp.headers().clone());
+                let url = resp.url().clone();
+                let first = read_body_counted(resp).await.ok();
+                if first.is_none() && !last {
+                    crate::untick_request_failure();
+                } else {
+                    return Ok(LandingPage {
+                        status,
+                        headers,
+                        url,
+                        first,
+                        full: None,
+                        cut_short: false,
+                    });
+                }
+            }
+            Err(e) if last => return Err(e),
+            Err(_) => {}
+        }
+        attempt += 1;
+        crate::dbg_log!("the landing page did not arrive in full: trying once more");
+        tokio::time::sleep(std::time::Duration::from_millis(target.delay.max(200))).await;
+    }
 }
 
 /// Absolute ceiling on any single retry backoff sleep (ms), applied to both

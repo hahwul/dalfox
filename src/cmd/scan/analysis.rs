@@ -349,6 +349,7 @@ pub(crate) async fn preflight_and_analyze_target(
         csp_present: __preflight_csp_present,
         csp_header: __preflight_csp_header,
         response_body: preflight_response_body,
+        page_cut_short,
         response_content_type: preflight_response_content_type,
         passive_waf_observation,
     } = run_target_preflight(
@@ -441,6 +442,10 @@ pub(crate) async fn preflight_and_analyze_target(
     // the names its bundles reference on the target, and DOM mining reads them
     // instead of fetching each bundle a second time. Reads only preflight
     // state (url, method, CSP, the preflight body), none of what mining sets.
+    if page_cut_short && !args_clone.skip_ast_analysis {
+        let mut skipped = ast_skipped_clone.lock().await;
+        skipped.entry(target.state_key()).or_default().page = 1;
+    }
     run_initial_ast_pass(
         &mut target,
         &args_clone,
@@ -667,6 +672,8 @@ pub(crate) struct PreflightCapture {
     pub(crate) csp_header: Option<(String, String)>,
     /// The landing-page body, reused by the AST DOM pass so it is fetched once.
     pub(crate) response_body: Option<String>,
+    /// See [`crate::utils::http::LandingPage::cut_short`].
+    pub(crate) page_cut_short: bool,
     /// Content-Type paired with `response_body`, taken from the GET response.
     pub(crate) response_content_type: String,
     pub(crate) passive_waf_observation: Option<crate::waf::report::PassiveWafObservation>,
@@ -696,6 +703,7 @@ async fn run_target_preflight(
     let mut __preflight_csp_present = false;
     let mut __preflight_csp_header: Option<(String, String)> = None;
     let mut preflight_response_body: Option<String> = None;
+    let mut page_cut_short = false;
     let mut preflight_response_content_type = String::new();
     // Preflight probe: fetch the landing page for content-type, CSP,
     // WAF, and tech detection, and capture the body (which feeds the
@@ -749,10 +757,12 @@ async fn run_target_preflight(
             PreflightOutcome::NoContentType {
                 session_baseline: baseline,
                 response_body,
+                page_cut_short: cut_short,
                 response_content_type,
                 ..
             } => {
                 preflight_response_body = response_body;
+                page_cut_short = cut_short;
                 preflight_response_content_type = response_content_type;
                 if let Some(baseline) = baseline {
                     record_session_baseline(
@@ -774,6 +784,7 @@ async fn run_target_preflight(
         let mut content_type_mismatch = false;
         if let Some(preflight) = __preflight_info {
             preflight_response_body = preflight.response_body;
+            page_cut_short = preflight.page_cut_short;
             preflight_response_content_type = preflight.response_content_type;
             // Authenticated-state fingerprint for mid-scan
             // session-loss detection. Present only when the target
@@ -930,6 +941,7 @@ async fn run_target_preflight(
         csp_present: __preflight_csp_present,
         csp_header: __preflight_csp_header,
         response_body: preflight_response_body,
+        page_cut_short,
         response_content_type: preflight_response_content_type,
         passive_waf_observation,
     })
@@ -1037,7 +1049,12 @@ async fn run_initial_ast_pass(
             .await;
         }
         if skips.total() > 0 {
-            ast_skipped.lock().await.insert(target.state_key(), skips);
+            ast_skipped
+                .lock()
+                .await
+                .entry(target.state_key())
+                .or_default()
+                .add(skips);
         }
     }
 }
