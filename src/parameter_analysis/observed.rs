@@ -1,8 +1,9 @@
 //! Payloads for the exact place a value came back in, sent before the catalog.
 //!
 //! The catalog answers a context (`'…'` in a script) and the characters that come
-//! through. These need more than that: where the script is, or what else is on
-//! the line. All of them are for a string whose quote does not come through.
+//! through. These need more than that. For a script string whose quote does not
+//! come through: where the script is, or what else is on the line. For a value
+//! that the page checks: what the check wants to see beside the payload.
 
 use super::*;
 use crate::scanning::markers;
