@@ -247,6 +247,14 @@ impl<'a> DomXssVisitor<'a> {
             return false;
         }
         let global = super::sinks::strip_global_object(name);
+        // Only the browser's `escape`: a page's own may do anything.
+        if global == "escape"
+            && (self.page_defined_methods.contains(global)
+                || self.is_local_name(global)
+                || self.builtin_class_name_is_shadowed(global))
+        {
+            return false;
+        }
         ![Some(name), Some(global), summary_key]
             .into_iter()
             .flatten()

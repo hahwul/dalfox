@@ -632,7 +632,8 @@ struct DomXssVisitor<'a> {
     /// Variables that only ever hold a URI encoder (see [`encoder_aliases`]).
     uri_encoder_aliases: HashMap<String, EncoderAlias>,
     /// Built-in collection constructors shadowed by script-level bindings.
-    /// These names must not make custom `.size` values look numeric.
+    /// These names must not make custom `.size` values look numeric. Also
+    /// `escape`, which a library may be imported as.
     shadowed_builtin_class_names: HashSet<String>,
     /// Precomputed byte offsets of line starts for O(log n) span → line/column lookup
     line_starts: Vec<usize>,
@@ -850,6 +851,8 @@ type CallResults = HashMap<(*const (), SinkCtx), (bool, Option<String>)>;
 enum SinkCtx {
     /// Parsed as markup: every recognised sanitizer applies.
     Html,
+    /// The same, but percent-decoded first, which undoes `escape`.
+    DecodedHtml,
     /// Used as a URL: only a number or `encodeURIComponent` (which encodes
     /// the `:` a scheme needs) is safe.
     Url,
@@ -1077,6 +1080,7 @@ const DOM_SANITIZERS: &[&str] = &[
     "$sanitize",
     "encodeURIComponent",
     "encodeURI",
+    "escape",
     "encodeHTML",
     "escapeHTML",
     "document.createTextNode",
@@ -1112,7 +1116,7 @@ const URI_ENCODERS: &[&str] = &["encodeURIComponent", "encodeURI"];
 
 /// Globals behind sanitizer entries that `window.` may prefix, as long as the
 /// script does not write the name itself (see `page_defined_methods`).
-const GLOBAL_SANITIZERS: &[&str] = &["encodeURIComponent", "encodeURI", "DOMPurify"];
+const GLOBAL_SANITIZERS: &[&str] = &["encodeURIComponent", "encodeURI", "escape", "DOMPurify"];
 
 /// Sanitizer entries that are built-ins whose result cannot carry markup: a
 /// number (or NaN), a boolean, or — for `btoa` — base64 text, so
@@ -1519,7 +1523,7 @@ impl AstDomAnalyzer {
         visitor.shadowed_builtin_class_names.retain(|name| {
             matches!(
                 name.as_str(),
-                "URLSearchParams" | "Map" | "Set" | "DOMParser" | "JSON"
+                "URLSearchParams" | "Map" | "Set" | "DOMParser" | "JSON" | "escape"
             )
         });
         DomXssVisitor::collect_declared_names(
@@ -1539,7 +1543,7 @@ impl AstDomAnalyzer {
                         .insert(local.name.to_string());
                     if matches!(
                         local.name.as_str(),
-                        "URLSearchParams" | "Map" | "Set" | "DOMParser" | "JSON"
+                        "URLSearchParams" | "Map" | "Set" | "DOMParser" | "JSON" | "escape"
                     ) {
                         visitor
                             .shadowed_builtin_class_names
