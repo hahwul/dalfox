@@ -123,7 +123,7 @@ Dalfox는 모든 AST 탐지 결과에 완성된 POC URL을 출력합니다. 랜�
 | 입력이 정하는 부분 | POC 값 | `confidence` |
 |------|--------|--------|
 | URL 전체: `fetch(url)` | `data:,<img src=x onerror=…>` | `high`. `connect-src`가 요청을 제한하면 `low` |
-| 경로 일부: `fetch('/api/items/' + id)`, `import('/js/' + id)` | `../../../../dlx…?` | `low`. 이용할 엔드포인트를 직접 찾아야 합니다 |
+| 경로 일부: `fetch('/api/items/' + id)`, `import('/js/' + id)`. 또는 자기 호스트인지 페이지가 확인하는 URL(`url.startsWith('/api/')`, `url.origin === location.origin`) | `../../../../dlx…?` | `low`. 이용할 엔드포인트를 직접 찾아야 합니다 |
 
 두 번째 POC는 네트워크 패널을 켜고 여세요. `/dlx…` 요청이 보이면 경로가 바뀐 것입니다. `fetch`, `XMLHttpRequest`, `axios`, `$http`, `ky`와 jQuery의 `$.get`, `$.post`, `$.ajax`, `$.getJSON`, `.load()`를 읽습니다. `?` 뒤에 들어가거나 `encodeURIComponent()`를 거친 값은 요청을 옮길 수 없으므로 응답만 소스로 표시합니다.
 

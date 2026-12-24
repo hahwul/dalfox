@@ -46,7 +46,7 @@ PoC links also set the URL values the page tests before the flow runs;
 the page writes a response as HTML and a parameter picks the request's address
 (client-side path traversal), the finding names that parameter: `high` with a
 `data:` URL when it is the whole address, `low` with `../../../../dlx…?` when it
-is only part of the path. For the latter, look for a same-origin URL that
+is only part of the path or the page checks the host. For the latter, look for a same-origin URL that
 answers with your text.
 
 AST analysis follows optional calls/member access (`?.`), statically resolved

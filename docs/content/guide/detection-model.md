@@ -123,7 +123,7 @@ A flow often runs only when the URL carries something else too: `if (params.get(
 | The input picks | POC value | `confidence` |
 |------|--------|--------|
 | The whole URL: `fetch(url)` | `data:,<img src=x onerror=…>` | `high`, or `low` when `connect-src` limits the requests |
-| Part of the path: `fetch('/api/items/' + id)`, `import('/js/' + id)` | `../../../../dlx…?` | `low`: you still have to find the endpoint |
+| Part of the path: `fetch('/api/items/' + id)`, `import('/js/' + id)`, or a URL the page checks to be on its own host (`url.startsWith('/api/')`, `url.origin === location.origin`) | `../../../../dlx…?` | `low`: you still have to find the endpoint |
 
 Open the second kind of POC with the network panel: the request for `/dlx…` shows that the path moved. `fetch`, `XMLHttpRequest`, `axios`, `$http`, `ky` and jQuery's `$.get`, `$.post`, `$.ajax`, `$.getJSON` and `.load()` are read. A value after `?`, or inside `encodeURIComponent()`, cannot move the request, so such a finding names only the response.
 
