@@ -454,13 +454,13 @@ impl EscaperProof {
     }
 
     /// Fold in one response: `escaped` when `payload` came back whole and
-    /// escaped everywhere it landed.
-    fn observe(&mut self, payload: &str, escaped: bool) {
+    /// escaped everywhere it landed, `raw` when it came back as it is.
+    fn observe(&mut self, payload: &str, escaped: bool, raw: bool) {
         if !self.holds || !Self::counts(payload) {
             return;
         }
         // A list of the latest entries drops one like it for each new one.
-        if !escaped && check_reflection::sxss_was_shown_before(payload) {
+        if !escaped && !raw && check_reflection::sxss_was_shown_before(payload) {
             return;
         }
         if escaped {
@@ -1671,6 +1671,7 @@ impl ScanWorkerCtx {
                 proof.observe(
                     reflection_payload,
                     inert_echo == Some(check_reflection::InertEcho::Escaped),
+                    reflected_kind.is_some(),
                 );
                 proof.holds &= reflected_kind.is_none();
                 traceless &= reflected_kind.is_none()
@@ -2492,7 +2493,8 @@ impl ScanWorkerCtx {
                 // response that did not record above (another worker got there
                 // first, `should_add == false`) must not be miscounted.
                 let sampling = proof.sampling();
-                proof.observe(dom_payload, reflected && !live_reflection && !dom_verified);
+                let is_raw = live_reflection || dom_verified;
+                proof.observe(dom_payload, reflected && !is_raw, is_raw);
                 if !dom_verified {
                     inert_echo_count =
                         next_inert_echo_count(inert_echo_count, reflected && !sampling);

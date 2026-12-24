@@ -1326,14 +1326,9 @@ async fn test_partial_reflection_prefix_strip() {
     let addr = start_test_server().await;
     let mut args = base_scan_args();
     args.targets = vec![format!("http://{addr}/strip/prefix4?q=test")];
-    let (_findings, count) = run_scan_and_count(args).await;
-    assert!(
-        count > PARTIAL_REFLECTION_BASELINE_REQUESTS,
-        "[prefix-strip] expected scan to progress past the no-reflection \
-         short-circuit (>{} requests), got {}",
-        PARTIAL_REFLECTION_BASELINE_REQUESTS,
-        count
-    );
+    let (findings, _) = run_scan_and_count(args).await;
+    // Too few requests to tell by: a payload that repeats itself soon runs.
+    assert_has_type(&findings, "V", "prefix-strip: expected DOM-verified");
 }
 
 /// Mirror of the above: trailing 4 chars stripped. The bracketed probe
