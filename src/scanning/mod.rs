@@ -498,14 +498,16 @@ impl EscaperProof {
     }
 }
 
-/// Issue #1156 — *consecutive* dead-server responses that end the DOM phase.
+/// Issue #1156 — *consecutive* dead-server responses that end the DOM phase,
+/// when a harmless value gets one as well.
 ///
 /// Scoped to **server errors (`status >= 500`) only**, deliberately *excluding*
 /// 4xx WAF blocks (`403`/`406`/`429`): a payload *variant* can bypass a WAF
 /// filter, so early-exiting on a 4xx block would risk cutting a working bypass
 /// (those are handled by the reflection-path WAF backoff instead). A 5xx that
 /// tells us nothing back is the server failing — no payload variant "bypasses"
-/// it — so a long consecutive run is a safe, recall-neutral stop. A single
+/// it — so a long consecutive run is a safe, recall-neutral stop, unless it is
+/// a filter that fails on attack payloads only (`harmless_status` tells). A single
 /// response that does not qualify resets the streak, so a transient blip cannot
 /// abandon a recoverable parameter.
 ///
@@ -521,8 +523,9 @@ impl EscaperProof {
 const BLOCKED_STREAK_LIMIT: u32 = 64;
 
 /// *Consecutive* 3xx-redirect responses that end the DOM phase, or the
-/// reflection phase when none of their `Location:` headers echoed the payload
-/// and a harmless value is redirected as well.
+/// reflection phase when none of their `Location:` headers echoed the payload.
+/// Only when a harmless value is redirected as well: a filter may redirect what
+/// it refuses.
 ///
 /// A redirect can never produce a DOM verification: browsers do not render a
 /// 3xx response body (only `Location:` drives navigation), and DOM verification
@@ -2178,6 +2181,8 @@ impl ScanWorkerCtx {
         // Consecutive 3xx redirects — a redirecting response can never
         // DOM-verify (see `REDIRECT_STREAK_LIMIT`).
         let mut redirect_streak: u32 = 0;
+        // Off once a harmless value showed that a streak is a filter's doing.
+        let mut check_streaks = true;
         let mut proof =
             EscaperProof::new(!state.escaping_disproved && self.escaper_candidate(param));
         if let Some(rebuilt) = state.bypass_dom.take() {
@@ -2435,8 +2440,11 @@ impl ScanWorkerCtx {
                     // The strict, byte-exact signal — not the widened
                     // `reflected` that also counts escaped echoes. See
                     // `DomVerifyOutcome::live_reflection`.
-                    blocked_streak = next_blocked_streak(blocked_streak, status, live_reflection);
-                    redirect_streak = next_redirect_streak(redirect_streak, status);
+                    if check_streaks {
+                        blocked_streak =
+                            next_blocked_streak(blocked_streak, status, live_reflection);
+                        redirect_streak = next_redirect_streak(redirect_streak, status);
+                    }
                 }
                 if early_exit.is_none()
                     && dom_phase_should_early_exit(
@@ -2463,6 +2471,22 @@ impl ScanWorkerCtx {
                 continue;
             }
             if let Some((inert, blocked, redirects)) = early_exit {
+                if inert < INERT_ECHO_BUDGET {
+                    // A filter that answers attack payloads only this way is not a
+                    // dead or redirecting endpoint: a later payload may get past it.
+                    let harmless = self.harmless_status(param, state, waf_streak).await;
+                    let same = if blocked >= BLOCKED_STREAK_LIMIT {
+                        is_blocking_dom_status(harmless)
+                    } else {
+                        is_redirect_dom_status(harmless)
+                    };
+                    if !same {
+                        check_streaks = false;
+                        blocked_streak = 0;
+                        redirect_streak = 0;
+                        continue;
+                    }
+                }
                 crate::dbg_log!(
                     "dom phase early-exit (param={}): inert_echo={}, blocked_streak={}, redirect_streak={} — no verification in fetched responses, skipping remaining payloads",
                     param.name,
