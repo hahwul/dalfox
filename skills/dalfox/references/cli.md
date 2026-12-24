@@ -137,8 +137,8 @@ Payload batches start small and grow toward `--workers`, so an early hit avoids 
 
 | Flag | Notes |
 |------|-------|
-| `--sxss` | Enable stored XSS mode |
-| `--sxss-url` | Where to look for the stored reflection, absolute `http(s)://`; repeatable, checked before the auto-detected pages; only used with `--sxss` |
+| `--sxss` | Enable stored XSS mode. Without `--sxss-url` it first submits a number per parameter and follows same-origin links until it finds the page that shows it (at most 30 pages per search, links that look like logout/delete skipped) |
+| `--sxss-url` | Where to look for the stored reflection, absolute `http(s)://`; repeatable; turns the search off; only used with `--sxss` |
 | `--sxss-method` | GET/POST for the check |
 | `--sxss-retries` | 3 (increase for slow propagation) |
 

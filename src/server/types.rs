@@ -307,7 +307,7 @@ pub(crate) struct ScanOptions {
     /// Probe this URL instead of the target when checking the session.
     pub(crate) session_check_url: Option<String>,
     /// Stored-XSS mode: inject at the target, then look for the payload on
-    /// `sxss_url` and on the pages discovery ties to the injected form.
+    /// `sxss_url`, or without it on the pages found to show the stored value.
     pub(crate) sxss: Option<bool>,
     /// Absolute http(s) URLs to check for the stored payload. Needs `sxss`.
     pub(crate) sxss_url: Option<Vec<String>>,

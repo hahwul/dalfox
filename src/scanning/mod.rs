@@ -104,6 +104,7 @@ mod param_jobs;
 mod payload_families;
 mod progress;
 mod request_render;
+pub mod stored_pages;
 mod waf_strategy;
 
 pub(crate) use ast_dom_phase::*;
@@ -1551,15 +1552,12 @@ impl ScanWorkerCtx {
                 // via the crate-private status-aware fetch; `0` (a request
                 // error) is treated as non-4xx.
                 //
-                // `--sxss` is excluded for the same reason the DOM phase's
-                // early exit is: verification fans out across secondary
-                // retrieval URLs, so the single injection status is `0` for
-                // every payload and an escaped echo on one retrieval page says
-                // nothing about the rest. Without this the budget it was meant
-                // to stay out of would retire a stored run after 256 payloads.
+                // Under `--sxss` an escaped echo on one page says nothing about
+                // the others, so there `inert_echo` is set only when every page
+                // known to show the value has it escaped
+                // (`stored_pages::is_escaped_everywhere`).
                 let sampling = proof.sampling();
                 if !self.args.deep_scan
-                    && !self.args.sxss
                     && reflected_kind.is_none()
                     && !(400..500).contains(&status)
                     && inert_echo.is_some()
@@ -1765,6 +1763,7 @@ impl ScanWorkerCtx {
             .build();
         result.set_injection_point(&self.target, param);
         result.filter = param.filter.clone();
+        result.stored_on = stored_pages::shown_on(param);
         result.request = Some(evidence_request_text(
             &self.target,
             param,
@@ -2033,6 +2032,7 @@ impl ScanWorkerCtx {
                         .build();
                     result.set_injection_point(&self.target, param);
                     result.filter = param.filter.clone();
+                    result.stored_on = stored_pages::shown_on(param);
                     result.wire_payload =
                         kept_wire_payload(poc_payload, reflection_payload, &self.args);
                     result.request = Some(evidence_request_text(
@@ -2299,6 +2299,7 @@ impl ScanWorkerCtx {
                                 .build();
                         result.set_injection_point(&self.target, param);
                         result.filter = param.filter.clone();
+                        result.stored_on = stored_pages::shown_on(param);
                         result.wire_payload =
                             kept_wire_payload(poc_payload, dom_payload, &self.args);
                         result.request = Some(evidence_request_text(
@@ -2634,10 +2635,17 @@ pub async fn run_scanning(
     if args.skip_xss_scanning {
         return ScanRunReport::default();
     }
-    let arc_target = Arc::new(target.clone());
     if let Some(cancel) = &cancel {
-        arc_target.session.stop_on(cancel.clone());
+        target.session.stop_on(cancel.clone());
     }
+    let located;
+    let target = if args.sxss {
+        located = Box::pin(stored_pages::locate(target, &args)).await;
+        &located
+    } else {
+        target
+    };
+    let arc_target = Arc::new(target.clone());
     let shared_client = Arc::new(arc_target.build_client_or_default());
     let effective_workers = if args.sxss { 1 } else { target.workers };
     // Two budgets share the same `workers` size but govern different things:

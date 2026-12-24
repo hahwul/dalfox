@@ -1243,6 +1243,23 @@ fn test_render_finding_block_filter_line_only_on_reflected() {
 }
 
 #[test]
+fn test_render_finding_block_names_the_page_that_showed_a_stored_payload() {
+    let mut r = reflected_result("https://example.com", "q", "<x>");
+    r.stored_on = Some("https://example.com/board\x1b[2J".to_string());
+    let block = render_finding_block(&r, "plain", false, false);
+    assert!(
+        block.contains("└──\x1b[0m \x1b[38;5;247mStored on:"),
+        "got: {}",
+        block
+    );
+    assert!(
+        block.contains("https://example.com/board") && !block.contains("\x1b[2J"),
+        "got: {}",
+        block
+    );
+}
+
+#[test]
 fn test_render_finding_block_verified_with_context_and_response() {
     let mut r = reflected_result("https://example.com", "q", "PAYZ");
     r.result_type = FindingType::Verified;

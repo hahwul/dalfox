@@ -500,8 +500,9 @@ WAF 관련 다섯 개 필드는 CLI의 WAF 플래그와 대응되며 모두 선�
 `400`입니다.
 
 `sxss`는 [저장형 XSS](../../guide/stored-xss/) 모드를 켭니다. 대상에 페이로드를 주입한 뒤
-`sxss_url`(절대 `http(s)` URL 목록)과, 탐색이 주입한 폼과 연결한 페이지에서 그 페이로드를
-찾습니다. `sxss_method`(기본값 `GET`)는 그 조회 요청의 메서드이고, `sxss_retries`(기본값
+`sxss_url`(절대 `http(s)` URL 목록)에서 그 페이로드를 찾습니다. `sxss_url`을 생략하면 스캔이
+페이지를 직접 찾습니다. 찾은 페이지는 각 결과의 `stored_on`에 나오고, 어느 페이지에도
+나타나지 않으면 `warnings`로 알립니다. `sxss_method`(기본값 `GET`)는 그 조회 요청의 메서드이고, `sxss_retries`(기본값
 `3`)는 늦게 보이는 저장소를 위해 조회를 반복하는 횟수입니다. `sxss: true` 없이 `sxss_url`만
 보내면 그 URL을 읽을 일이 없으므로 `400`입니다.
 

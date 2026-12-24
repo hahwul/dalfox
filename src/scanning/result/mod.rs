@@ -272,6 +272,10 @@ pub struct Result {
     /// HPP, stored-XSS and OOB findings, and when the probe gave no verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<FilterFingerprint>,
+    /// The page that showed the stored payload (`--sxss`). `None` when it was in
+    /// the answer to the injection itself, and outside `--sxss`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_on: Option<String>,
 }
 
 /// Stamp `origin_target` (a target's `state_key`) on findings that don't
@@ -469,6 +473,7 @@ impl Result {
                 request: None,
                 response: None,
                 filter: None,
+                stored_on: None,
             },
         }
     }
@@ -601,6 +606,10 @@ pub(crate) struct SanitizedResult {
     /// Filter verdict for the parameter. See [`Result::filter`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<FilterFingerprint>,
+    /// The page that showed the stored payload (`--sxss`). Absent when the answer to
+    /// the injection did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_on: Option<String>,
 }
 
 /// `skip_serializing_if` predicate: leave a zero count out of the envelope
@@ -717,6 +726,7 @@ impl Result {
                 None
             },
             filter: self.filter.clone(),
+            stored_on: self.stored_on.clone(),
         }
     }
 

@@ -1642,6 +1642,7 @@ fn dummy_finding(id: u32) -> SanitizedResult {
         request: None,
         response: None,
         filter: None,
+        stored_on: None,
     }
 }
 

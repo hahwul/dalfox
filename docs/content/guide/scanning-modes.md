@@ -218,7 +218,7 @@ dalfox scan https://target.app/post-comment \
   --sxss-url https://target.app/comments
 ```
 
-Dalfox injects into the first URL, then fetches the second to check whether the payload landed. It also checks the page the form was found on, the form's `action` (only on the same origin, or the same host upgraded from `http` to `https`), and the injection target itself, so `--sxss-url` is optional. Because a stored sink does not echo in the immediate response, `--sxss` also tests the fields of discovered forms and, when `-p` is not set, the request's own query and `-d` body parameters, even when they don't reflect during discovery. See the [Stored XSS guide](../stored-xss/) for the full flow.
+Dalfox injects into the first URL, then fetches the second to check whether the payload landed. Without `--sxss-url` it looks for the page itself: it submits a number through each parameter and follows links from the form until the number turns up. Because a stored sink does not echo in the immediate response, `--sxss` also tests the fields of discovered forms and, when `-p` is not set, the request's own query and `-d` body parameters, even when they don't reflect during discovery. See the [Stored XSS guide](../stored-xss/) for the full flow.
 
 ## Blind XSS
 

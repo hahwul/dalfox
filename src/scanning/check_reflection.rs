@@ -16,6 +16,7 @@
 //! tags (textarea, noscript, style, xmp, plaintext, title).
 
 use crate::parameter_analysis::{Location, Param};
+use crate::scanning::stored_pages;
 use crate::scanning::url_inject::cookie_jar;
 use crate::target_parser::{Target, session};
 use crate::utils::search::{find_ascii_case_insensitive, find_byte, find_str};
@@ -2506,7 +2507,8 @@ fn ascii_ci_contains(haystack: &str, needle: &str) -> bool {
     find_ascii_case_insensitive(haystack.as_bytes(), 0, needle.as_bytes()).is_some()
 }
 
-/// Resolve SXSS check URLs with priority:
+/// The pages found to show what is stored through `param` (see
+/// [`stored_pages`]). Without any, SXSS check URLs with priority:
 /// 1. --sxss-url (explicit, repeatable) -> each URL in order
 /// 2. param.form_origin_url -> page where form was discovered
 /// 3. param.form_action_url -> form action (GET to check stored output)
@@ -2518,6 +2520,9 @@ pub(crate) fn resolve_sxss_check_urls(
     param: &Param,
     args: &crate::engine_options::EngineOptions,
 ) -> Vec<url::Url> {
+    if let Some(found) = param.stored.as_ref().and_then(|stored| stored.found()) {
+        return found;
+    }
     let mut seen = std::collections::HashSet::new();
     let mut urls = Vec::new();
 
@@ -2851,7 +2856,7 @@ fn injection_response_suppressed(
 /// browser. JavaScript is kept for the separate JS-AST/JSONP verifier; other
 /// types must resolve to an active markup document (including valid XHTML/SVG
 /// and HTML-sniffable responses with no usable Content-Type).
-fn response_body_supports_xss(content_type: &str, body: &str) -> bool {
+pub(crate) fn response_body_supports_xss(content_type: &str, body: &str) -> bool {
     crate::utils::is_javascript_content_type(content_type)
         || crate::utils::response_has_markup_document(content_type, body)
 }
@@ -2982,6 +2987,20 @@ pub(crate) fn sxss_injection_credited(body: &str, payload: &str) -> bool {
     }
 }
 
+/// Under `--sxss`, whether `body` shows `payload` whole but escaped, and more often
+/// than before this parameter injected anything: the same payload sent through
+/// another one may be there too.
+pub(crate) fn sxss_shows_escaped(body: &str, payload: &str) -> bool {
+    let shown = |body: &str| decode_html_entities(body).matches(payload).count();
+    is_escaped_echo(&Echo::new(body, payload))
+        && SXSS_BASELINE
+            .try_with(|snapshot| {
+                let before = snapshot.iter().map(|body| shown(body)).max();
+                shown(body) > before.unwrap_or(0)
+            })
+            .unwrap_or(false)
+}
+
 /// Test-only record of credit-gate calls that ran *without* a baseline in
 /// scope, for attack payloads (the Stage-0 probe markers are expected to be
 /// un-gated and are skipped). Only bodies carrying the guard test's sentinel
@@ -3006,6 +3025,23 @@ fn record_sxss_gate_fail_open(body: &str, payload: &str) {
     }
 }
 
+/// Whether a payload in this answer to an injection could run, going by all but the
+/// payload.
+pub(crate) fn answer_renders(
+    status: u16,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+    param: &Param,
+    args: &crate::engine_options::EngineOptions,
+) -> bool {
+    let content_type = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    !injection_response_suppressed(status, headers, param, args)
+        && response_body_supports_xss(content_type, body)
+}
+
 /// Capture the pre-injection baseline for `param`'s stored-XSS retrieval URLs:
 /// one GET of each candidate the reflection/DOM phases will later read, so a
 /// payload already present before this parameter injects is not credited to it.
@@ -3027,6 +3063,7 @@ pub(crate) async fn capture_sxss_baseline(
             bodies.push(text);
         }
     }
+    bodies.extend(stored_pages::before_first_submission(client, target, param, args).await);
     bodies
 }
 
@@ -3099,7 +3136,7 @@ pub(crate) async fn sxss_store_probe(
         // response itself. Check it before the retrieval fan-out, mirroring the
         // inline fallback in the reflection path — otherwise a reflecting-but-
         // not-separately-stored sink would be judged non-storing and skipped.
-        let mut upload_urls = Vec::new();
+        let mut new_pages = Vec::new();
         if let Ok(resp) = inject_resp {
             let headers = resp.headers().clone();
             let response_url = resp.url().clone();
@@ -3112,13 +3149,17 @@ pub(crate) async fn sxss_store_probe(
                         synchronous: true,
                     };
                 }
-                upload_urls =
-                    uploaded_file_urls(target, param, args, &response_url, &headers, &text);
+                let answer = (&response_url, &headers, &*text);
+                new_pages =
+                    stored_pages::pages_of_submission(client, target, param, args, answer).await;
             }
         }
-        let check_urls = with_extra_urls(check_urls.clone(), upload_urls);
+        let check_urls = with_extra_urls(check_urls.clone(), new_pages);
 
         for attempt in 0u64..attempts {
+            if check_urls.is_empty() {
+                break;
+            }
             if attempt > 0 {
                 sleep(Duration::from_millis(
                     (500 * attempt).min(crate::cmd::scan::MAX_SXSS_BACKOFF_MS),
@@ -3292,7 +3333,8 @@ async fn fetch_injection_response(
             ))
         }
 
-        let mut upload_urls = Vec::new();
+        stored_pages::note_shown(param, None);
+        let mut new_pages = Vec::new();
         let inject_body: Option<(ReflectionBody, bool, bool)> = match inject_resp {
             Ok(resp) => {
                 // Mirror the normal path's WAF accounting on the stored-write
@@ -3310,8 +3352,10 @@ async fn fetch_injection_response(
                 let followed_redirect = is_followed_redirect(&resp);
                 match crate::utils::http::read_body_counted(resp).await {
                     Ok(text) => {
-                        upload_urls =
-                            uploaded_file_urls(target, param, args, &response_url, &headers, &text);
+                        let answer = (&response_url, &headers, &*text);
+                        new_pages =
+                            stored_pages::pages_of_submission(client, target, param, args, answer)
+                                .await;
                         if injection_response_suppressed(status_code, &headers, param, args) {
                             None
                         } else {
@@ -3331,7 +3375,11 @@ async fn fetch_injection_response(
             Err(_) => None,
         };
 
-        let check_urls = with_extra_urls(resolve_sxss_check_urls(target, param, args), upload_urls);
+        let check_urls = with_extra_urls(
+            resolve_sxss_check_urls(target, param, args),
+            new_pages.clone(),
+        );
+        let mut escaped_on = Vec::new();
         let retries = args.sxss_retries.max(1) as u64;
         let skip_payload_retries = sxss_payload_retries_skipped();
         let mut fallback_body: Option<(ReflectionBody, bool, bool)> = None;
@@ -3339,6 +3387,10 @@ async fn fetch_injection_response(
         // over the check URLs, not just one URL: retries exist for
         // propagation delay, and delay affects every retrieval URL alike.
         'retry: for attempt in 0u64..retries {
+            // The payload may have kept its page from being made.
+            if check_urls.is_empty() {
+                break;
+            }
             if attempt > 0 {
                 // Clamped: the ramp is quadratic in total, so the tail of a
                 // long retry run would otherwise sleep for minutes at a time.
@@ -3384,11 +3436,7 @@ async fn fetch_injection_response(
                         // `--sxss` fans retrieval across secondary URLs, so a
                         // single injection status is meaningless here; report `0`
                         // (mirroring `DomVerifyOutcome`'s sxss handling).
-                        //
-                        // `0` does *not* by itself keep the stored path out of
-                        // the reflection-phase inert-echo budget — that gate
-                        // treats `0` as non-4xx. The caller excludes `--sxss`
-                        // explicitly instead (see `run_reflection_phase`).
+                        stored_pages::note_shown(param, Some(sxss_url));
                         return FetchedInjection {
                             body: Some(body.0),
                             kind: None,
@@ -3398,6 +3446,9 @@ async fn fetch_injection_response(
                             inline_blocked: body.2,
                             dom: None,
                         };
+                    }
+                    if sxss_shows_escaped(&body.0.text, payload) {
+                        escaped_on.push(sxss_url.clone());
                     }
                     if fallback_body.is_none() {
                         fallback_body = Some(body);
@@ -3437,6 +3488,14 @@ async fn fetch_injection_response(
                 dom: None,
             };
         }
+        let in_answer = || {
+            inject_body
+                .as_ref()
+                .is_some_and(|(body, ..)| sxss_shows_escaped(&body.text, payload))
+        };
+        let inert_echo =
+            stored_pages::is_escaped_everywhere(param, &escaped_on, &new_pages, in_answer)
+                .then_some(InertEcho::Escaped);
         let (body, xml_content_type, inline_blocked) = fallback_body
             .or(inject_body)
             .map_or((None, false, false), |(body, is_xml, blocked)| {
@@ -3445,7 +3504,7 @@ async fn fetch_injection_response(
         FetchedInjection {
             body,
             kind: None,
-            inert_echo: None,
+            inert_echo,
             status: 0,
             xml_content_type,
             inline_blocked,
@@ -3693,7 +3752,8 @@ pub async fn check_reflection_with_response(
 /// The last value says whether the response hands the payload back inert. It is
 /// what the reflection phase counts toward its early-exit budgets, so it is
 /// decided, and can be `Some`, only for a rendered non-4xx body without a
-/// reported reflection, outside `--sxss` and `--deep-scan`.
+/// reported reflection, outside `--deep-scan`. Under `--sxss` it speaks for every
+/// page that shows the value.
 pub(crate) async fn check_reflection_with_dom_outcome(
     client: &Client,
     target: &Target,

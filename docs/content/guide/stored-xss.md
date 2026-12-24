@@ -1,6 +1,6 @@
 +++
 title = "Stored XSS"
-description = "Use Dalfox to inject stored XSS on one URL and verify execution on a different retrieval URL."
+description = "Use Dalfox to inject stored XSS on one URL, find the page that shows it, and verify execution there."
 weight = 5
 toc = true
 +++
@@ -10,18 +10,17 @@ A Stored XSS lives on the server: you submit it once (a comment, a profile field
 ## The basic flow
 
 ```bash
-dalfox scan https://target.app/post-comment \
-  --sxss \
-  --sxss-url https://target.app/comments
+dalfox scan https://target.app/post-comment --sxss
 ```
 
 Dalfox will:
 
-1. **Inject** each payload into the first URL (`post-comment`).
-2. **Retrieve** the second URL (`comments`) with a GET (configurable via `--sxss-method`).
-3. **Verify** whether the payload reflects in the retrieval response, and whether it produced a real DOM element.
+1. **Find** the page that shows what you submit. If you know it, pass it with `--sxss-url` and this step is skipped.
+2. **Inject** each payload into the target (`post-comment`).
+3. **Retrieve** that page with a GET (configurable via `--sxss-method`).
+4. **Verify** whether the payload reflects in the retrieval response, and whether it produced a real DOM element.
 
-A payload that comes back on a retrieval page is reported as `R`; one that also forms a real DOM element there is `V`. Stored findings carry an `inject_type` prefixed with `sxss-` (`sxss-inHTML`), so reports keep them apart from reflected ones.
+A payload that comes back on a retrieval page is reported as `R`; one that also forms a real DOM element there is `V`. Stored findings carry an `inject_type` prefixed with `sxss-` (`sxss-inHTML`), so reports keep them apart from reflected ones. `stored_on` names the page that showed the payload.
 
 Stored mode is strictly serial: one parameter at a time, one request at a time, because write ordering and the retrieval retries assume it. `--workers` does not speed it up.
 
@@ -34,9 +33,27 @@ Every field gets the same payloads, and a stored value stays on the page, so bef
 
 The probe also shows *when* the store becomes visible. If it is visible at once, Dalfox checks each payload with a single retrieval pass. If it shows up only after a delay (a write-behind store), every payload keeps the full retrieval retries. For a target that stores slower than that, raise `--sxss-retries` (default `3`, maximum `20`); retry *n* waits 500 ms × *n*, at most 5 s per wait. `--deep-scan` skips the store probe and runs every payload on every field.
 
+Once every page that shows a field has returned some hundred payloads escaped, the rest are skipped, as in a normal scan. `--deep-scan` sends them all.
+
+## How the page is found
+
+Before the payloads, Dalfox submits a number of its own through every parameter (ten digits, starting with `9`). Then it reads pages until the numbers turn up. It starts at the page of the form, the form's `action`, the target, the `Referer` you passed and the site's front page, goes where the submission redirects or links to, and follows links from there.
+
+- **A list that shows every value** (`/board`) is checked after each payload.
+- **A page made for each submission** (`/post/31`, then `/post/32`) has a new address every time. Dalfox gets there the way it did the first time: through the redirect or link in the submit response, or through the new link on the list page.
+
+One search reads at most 30 pages, up to three links away. Links beyond the first step are followed only while a number is still missing. When no number turned up, Dalfox waits as long as `--sxss-retries` allows and searches once more.
+
+The search sends your cookies and headers, so it stays careful:
+
+- It loads pages of the target's origin only, and respects `--include-url` and `--exclude-url`.
+- It skips links that look like they do something: a word such as `logout`, `delete`, `remove`, `cancel` or `buy` in the address, or a link that asks for confirmation. An address that hides what it does (`/a?x=17`) is still loaded, so scan with a test account, or give the page with `--sxss-url`.
+
+Links added by JavaScript are not seen. If no page showed a stored value, Dalfox says so: a warning on stderr, `warnings` in REST and MCP. The report then has no finding, but that does not make the target clean. Find the page yourself and pass it with `--sxss-url`.
+
 ## Choosing the retrieval URL
 
-Pick the page the stored value **reads** from. Examples:
+`--sxss-url` turns the search off. Use it when you know the page, when the search did not find it, or when the scan should load nothing else. Pick the page the stored value **reads** from. Examples:
 
 | Injection URL | Retrieval URL |
 |---------------|---------------|
@@ -44,7 +61,7 @@ Pick the page the stored value **reads** from. Examples:
 | `PATCH /profile` | `GET /u/myself` |
 | `POST /support/ticket` | `GET /admin/tickets` (if you have admin access) |
 
-Dalfox reads every candidate retrieval page, in this order: each `--sxss-url` (when set), the page the form was found on, the form's `action` endpoint (only when it is on the target's origin, or the same host upgraded to HTTPS), and the injection target itself. Duplicates are fetched once. Without `--sxss-url` the last three are all it has, so set it whenever the stored value is rendered somewhere they don't cover. `--sxss-url` does nothing without `--sxss`; Dalfox warns when you pass it alone.
+With `--sxss-url`, Dalfox reads these pages in this order: each `--sxss-url`, the page the form was found on, the form's `action` endpoint (only when it is on the target's origin, or the same host upgraded to HTTPS), and the injection target itself. Duplicates are fetched once. The last three are also what it reads when the search found nothing. `--sxss-url` does nothing without `--sxss`; Dalfox warns when you pass it alone.
 
 Repeat `--sxss-url` when the value shows up in more than one place, such as a list view and a detail view:
 
@@ -82,7 +99,7 @@ dalfox scan https://target.app/form --sxss \
   --sxss-method GET
 ```
 
-`GET` is the default. Use `POST` or another method if the retrieval endpoint needs it.
+`GET` is the default. Use `POST` or another method if the retrieval endpoint needs it. With any method but `GET` there is no search, so give the page with `--sxss-url`.
 
 ## Authentication
 

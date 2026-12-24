@@ -259,7 +259,7 @@ These keys control session-loss detection during a scan. See [Session monitoring
 | `skip_xss_scanning` | bool | `false` | Discovery without attack |
 | `deep_scan` | bool | `false` | Continue after first finding |
 | `sxss` | bool | `false` | Enable Stored XSS mode |
-| `sxss_url` | string or array |  | Retrieval URL, or a list of them |
+| `sxss_url` | string or array |  | Retrieval URL, or a list of them. Without it the scan looks for the page |
 | `sxss_method` | string | `"GET"` | Retrieval method (same set as `method`) |
 | `sxss_retries` | int | `3` | Retries when fetching the retrieval URL (max `20`) |
 | `max_payloads_per_param` | int | `0` | Cap base payloads tested per parameter (`0` applies a built-in safety cap of 3000 per set unless `deep_scan` is set) |

@@ -135,8 +135,13 @@ dalfox scan -i postman api.postman_collection.json
 ### F. Stored XSS (SXSS)
 
 ```bash
-dalfox scan https://target/submit --sxss --sxss-url https://target/view --sxss-retries 5
+dalfox scan https://target/submit --sxss                                  # finds the page that shows the value
+dalfox scan https://target/submit --sxss --sxss-url https://target/view   # you know the page
 ```
+
+The search follows same-origin links with your cookies. It skips links that look
+like logout/delete, but use a test account. A warning that no page showed a stored
+value means "not tested", not "clean": pass the page with `--sxss-url`.
 
 ### G. Server Mode (when user wants a persistent API)
 
@@ -179,6 +184,7 @@ Key points for agents:
 - The parameter *location* (query/body/header/...) is in the `location` field.
 - `filter` (`allowed` / `encoded` / `blocked` / `escaped` chars) explains why an
   `R` didn't verify; absent = no probe verdict, not "nothing allowed".
+- `stored_on` (`--sxss`) is the page that showed the stored payload.
 - `include_request` / `include_response` are opt-in only — never enable them by default.
 - **Check coverage before summarizing a zero-finding report.**
 

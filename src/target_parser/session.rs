@@ -61,6 +61,8 @@ pub struct TargetSession {
     /// Set when the scan is to stop.
     cancel: OnceLock<Arc<AtomicBool>>,
     submissions: Mutex<BTreeMap<String, Submissions>>,
+    /// See [`Self::store_unseen`].
+    store_unseen: AtomicBool,
 }
 
 /// The lock of each login in use, see [`TargetSession::visit`].
@@ -173,6 +175,10 @@ impl CookieJar {
         }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        lock(&self.0).is_empty()
+    }
+
     /// Go on as the visitor `other` belongs to.
     pub(crate) fn take_over(&self, other: &CookieJar) {
         let cookies = lock(&other.0).clone();
@@ -259,6 +265,19 @@ impl TargetSession {
     pub(crate) fn is_cancelled(&self) -> bool {
         let cancel = self.cancel.get();
         cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+    }
+
+    /// `--sxss` stored values, and none of them turned up on a page.
+    pub(crate) fn set_store_unseen(&self) {
+        self.store_unseen.store(true, Ordering::Relaxed);
+    }
+
+    /// What to tell the operator after [`Self::set_store_unseen`].
+    pub(crate) fn store_unseen(&self) -> Option<&'static str> {
+        self.store_unseen.load(Ordering::Relaxed).then_some(
+            "--sxss: no page the scan could find showed a stored value; if one does, \
+             pass its address with --sxss-url",
+        )
     }
 
     pub(crate) fn data_form(&self) -> Option<&Arc<FormContext>> {

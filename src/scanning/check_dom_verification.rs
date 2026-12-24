@@ -738,6 +738,7 @@ fn has_handler_breakout(element: &Element, payload: &str) -> bool {
 // The injection request builders live in `url_inject` so the reflection,
 // light-verify, and DOM-verify paths cannot drift apart again (they had:
 // light-verify was omitting the urlencoded `Content-Type`).
+use crate::scanning::stored_pages;
 use crate::scanning::url_inject::{cookie_jar, send_injection};
 
 /// Verify DOM evidence in a stored XSS scenario by checking secondary URLs.
@@ -747,17 +748,22 @@ async fn verify_sxss_dom(
     param: &Param,
     payload: &str,
     args: &crate::engine_options::EngineOptions,
-    upload_urls: Vec<url::Url>,
-) -> (bool, Option<String>, Option<DomEvidenceKind>, bool) {
+    new_pages: Vec<url::Url>,
+) -> DomVerifyEvidenceOutcome {
+    stored_pages::note_shown(param, None);
     let check_urls = crate::scanning::check_reflection::with_extra_urls(
         crate::scanning::check_reflection::resolve_sxss_check_urls(target, param, args),
-        upload_urls,
+        new_pages.clone(),
     );
+    let mut escaped_on = Vec::new();
     let retries = args.sxss_retries.max(1) as u64;
     let skip_payload_retries = crate::scanning::check_reflection::sxss_payload_retries_skipped();
     // Attempt-major, mirroring the reflection retrieval loop, so the retry-skip
     // can weigh the whole first pass over the check URLs.
     'retry: for attempt in 0u64..retries {
+        if check_urls.is_empty() {
+            break;
+        }
         if attempt > 0 {
             // Clamped; see the twin loop in check_reflection.rs.
             sleep(Duration::from_millis(
@@ -807,7 +813,19 @@ async fn verify_sxss_dom(
                             classify_dom_evidence_for_response(payload, &text, ct)
                     {
                         let blocked = super::confidence::inline_blocked(&headers, payload);
-                        return (true, Some(text), Some(evidence_kind), blocked);
+                        stored_pages::note_shown(param, Some(sxss_url));
+                        return DomVerifyEvidenceOutcome {
+                            outcome: DomVerifyOutcome {
+                                verified: true,
+                                response_text: Some(text),
+                                ..Default::default()
+                            },
+                            evidence_kind: Some(evidence_kind),
+                            inline_blocked: blocked,
+                        };
+                    }
+                    if crate::scanning::check_reflection::sxss_shows_escaped(&text, payload) {
+                        escaped_on.push(sxss_url.clone());
                     }
                 }
             }
@@ -820,7 +838,15 @@ async fn verify_sxss_dom(
             break 'retry;
         }
     }
-    (false, None, None, false)
+    // The answer to the injection is not looked at here, so it has no say.
+    let reflected = stored_pages::is_escaped_everywhere(param, &escaped_on, &new_pages, || true);
+    DomVerifyEvidenceOutcome {
+        outcome: DomVerifyOutcome {
+            reflected,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 /// Richer result of a single DOM-verification injection (issue #1156).
@@ -842,8 +868,8 @@ pub struct DomVerifyOutcome {
     /// *escaped* echo of the same bytes — but not necessarily in an executable
     /// context. Distinguishes a "reflected-but-inert echo" from a
     /// non-reflecting, sanitized, or blocked response. Always `false` for
-    /// redirects, request errors, and `--sxss` (where it is not meaningfully
-    /// observable).
+    /// redirects and request errors. Under `--sxss`: an escaped echo on every
+    /// page known to show the value.
     pub reflected: bool,
     /// The payload came back **byte-exact** (`classify_reflection`), i.e. the
     /// server echoed it live rather than escaping it away.
@@ -1075,44 +1101,23 @@ pub(crate) async fn check_dom_verification_with_evidence(
     }
 
     if args.sxss {
-        // Stored-XSS verification fans out across secondary check URLs; its
-        // reflected/status signals are not meaningfully observable from the
-        // single injection above, so leave them at their conservative defaults
-        // (the DOM-phase early exit therefore never engages under --sxss).
-        let mut upload_urls = Vec::new();
+        // Stored-XSS verification fans out across secondary check URLs, so the
+        // status of the single injection above says nothing and stays `0`.
+        // `reflected` is set only when every page known to show the value has the
+        // payload escaped, which is what the DOM-phase early exit counts.
+        let mut new_pages = Vec::new();
         if let Ok(resp) = inject_resp
-            && crate::scanning::url_inject::multipart_file_target(
-                target.data.as_deref(),
-                &param.name,
-            )
-            .is_some()
+            && stored_pages::reads_answer(target, param)
         {
             let headers = resp.headers().clone();
             let response_url = resp.url().clone();
             if let Ok(text) = crate::utils::http::read_body_counted(resp).await {
-                upload_urls = crate::scanning::check_reflection::uploaded_file_urls(
-                    target,
-                    param,
-                    args,
-                    &response_url,
-                    &headers,
-                    &text,
-                );
+                let answer = (&response_url, &headers, &*text);
+                new_pages =
+                    stored_pages::pages_of_submission(client, target, param, args, answer).await;
             }
         }
-        let (verified, response_text, evidence_kind, inline_blocked) =
-            verify_sxss_dom(client, target, param, payload, args, upload_urls).await;
-        DomVerifyEvidenceOutcome {
-            outcome: DomVerifyOutcome {
-                verified,
-                response_text,
-                reflected: false,
-                live_reflection: false,
-                status: 0,
-            },
-            evidence_kind,
-            inline_blocked,
-        }
+        verify_sxss_dom(client, target, param, payload, args, new_pages).await
     } else if let Ok(resp) = inject_resp {
         verify_normal_dom(resp, payload, &args.ignore_return).await
     } else {

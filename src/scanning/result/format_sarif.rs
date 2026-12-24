@@ -168,6 +168,10 @@ impl Result {
                     }
                 }
 
+                if let Some(page) = &r.stored_on {
+                    properties["stored_on"] = json!(page);
+                }
+
                 if let Some(filter) = &r.filter {
                     properties["filter"] = json!(filter);
                 }

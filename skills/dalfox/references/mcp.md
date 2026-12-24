@@ -108,8 +108,8 @@ Terminal jobs auto-purge after 1 hour.
   "blind_oob_wait": 30,                            // sec to keep polling for callbacks after the scan (0–600; counts against scan_timeout)
   "session_check": "Sign out",                     // regex that must keep matching an authed response; a lost session → status "error", error_message "SESSION_LOST: …"
   "session_check_url": "https://app/me",           // probe this instead of the target when checking the session
-  "sxss": true,                                    // stored-XSS mode: inject at target, look for the payload on sxss_url
-  "sxss_url": ["https://app/comments"],            // where the stored value is shown (needs sxss=true); sxss_method / sxss_retries tune the check
+  "sxss": true,                                    // stored-XSS mode: inject at target, look for the payload on the page that shows it
+  "sxss_url": ["https://app/comments"],            // where the stored value is shown (needs sxss=true); omit it and the scan finds the page; sxss_method / sxss_retries tune the check
   "ignore_param": ["csrf_token"],                  // parameter names to leave untested
   "ignore_return": [302, 404],                     // skip responses with these status codes
   "retries": 0,                                    // retry 5xx / transient transport errors (0-5); retry_delay ms backoff (0-10000)
