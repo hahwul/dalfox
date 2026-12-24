@@ -191,3 +191,49 @@ async fn a_guessed_name_with_its_own_place_is_kept() {
         assert_eq!(names, expected);
     }
 }
+
+fn fields_of_its_own(pairs: &Pairs, known: impl Fn(&str) -> bool) -> String {
+    let field = |(i, (k, v)): (usize, &(String, String))| match known(k) {
+        true => format!("<input name=\"{k}\" value=\"{v}\">"),
+        false => format!("<input type=\"hidden\" id=\"f{i}\" name=\"{k}\" value=\"{v}\">"),
+    };
+    pairs.iter().enumerate().map(field).collect()
+}
+
+/// A search page with a dozen fields, all of which come first in the list.
+#[tokio::test]
+async fn a_page_may_know_a_dozen_names() {
+    let known = |name: &str| name == "kw" || (name.len() == 4 && name.starts_with("an_"));
+    let (names, _) = mined(63, move |pairs| {
+        Html(fields_of_its_own(pairs, known)).into_response()
+    })
+    .await;
+    assert_eq!(names.len(), 12, "{names:?}");
+    assert!(names.contains(&"kw".to_string()));
+}
+
+/// The page lists the first parameters it gets, whatever their names.
+#[tokio::test]
+async fn the_first_names_of_a_list_are_not_known_ones() {
+    let (names, _) = mined(63, |pairs| {
+        let mut pairs = pairs.clone();
+        pairs.sort();
+        let shown = pairs.iter().take(18).map(|(k, v)| format!("<li>{k}: {v}"));
+        Html(shown.collect::<String>()).into_response()
+    })
+    .await;
+    assert_eq!(names, ["any"]);
+}
+
+/// IIS takes 2 KB of query. Every bucket of the first round is refused.
+#[tokio::test]
+async fn a_long_list_gets_through_a_limit_on_the_query() {
+    let (names, _) = mined(2600, |pairs| {
+        if canonical(pairs).len() > 2300 {
+            return axum::http::StatusCode::NOT_FOUND.into_response();
+        }
+        Html(format!("{}<p>{}</p>", canonical(pairs), value(pairs, "kw"))).into_response()
+    })
+    .await;
+    assert_eq!(names, ["any", "kw"]);
+}

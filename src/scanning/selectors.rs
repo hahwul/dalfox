@@ -64,6 +64,11 @@ pub(crate) fn media_frame_link_with_id() -> &'static Selector {
     })
 }
 
+pub(crate) fn form_button() -> &'static Selector {
+    static SEL: OnceLock<Selector> = OnceLock::new();
+    SEL.get_or_init(|| Selector::parse("input, button").expect("valid CSS button selector"))
+}
+
 pub(crate) fn input_textarea_select() -> &'static Selector {
     static SEL: OnceLock<Selector> = OnceLock::new();
     // `button[name]` is part of the HTML form-submitter set per the

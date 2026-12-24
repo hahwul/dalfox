@@ -333,7 +333,9 @@ enum PhaseFlow {
 ///    payload never surfaces whole in any decoded view, so `is_escaped_echo` is
 ///    false and `inert_echo_count` does not advance. That is what keeps a late
 ///    whitelisted verifier (sanitizer-level3's `<a href=javascript:>`) from
-///    being cut. The same gate abstains on truncated/partial echoes,
+///    being cut. (Not on a page that shows the value a second time, escaped, as
+///    a search box does. There [`tag_probe`] asks for the elements that pass
+///    before the budget is spent.) The same gate abstains on truncated/partial echoes,
 ///    `+`→space-only form decoding, event-handler and URL-valued-attribute
 ///    contexts (where an escaped echo still executes), and on 4xx responses (a
 ///    WAF block page that echoes the payload is a block, not an inert echo —
@@ -406,7 +408,7 @@ const REFLECTION_INERT_ECHO_BUDGET: u32 = 256;
 /// [`INERT_ECHO_BUDGET`] / [`REFLECTION_INERT_ECHO_BUDGET`]. Counting raw
 /// payloads only keeps the sampled shapes the same whatever encoder variants
 /// (`--encoders`, parameter location) sit between them.
-const ESCAPED_PAYLOAD_BUDGET: u32 = 48;
+pub(crate) const ESCAPED_PAYLOAD_BUDGET: u32 = 48;
 
 /// Decides, for one phase, that a parameter escapes whatever it is sent, so the
 /// rest of the catalog cannot fire.
@@ -446,10 +448,19 @@ impl EscaperProof {
             .map(|m| m.as_str().to_ascii_lowercase())
     }
 
+    /// Whether `payload` needs one of the four characters.
+    fn counts(payload: &str) -> bool {
+        payload.contains(['<', '>', '"', '\''])
+    }
+
     /// Fold in one response: `escaped` when `payload` came back whole and
-    /// escaped everywhere it landed.
-    fn observe(&mut self, payload: &str, escaped: bool) {
-        if !self.holds || !payload.contains(['<', '>', '"', '\'']) {
+    /// escaped everywhere it landed, `raw` when it came back as it is.
+    fn observe(&mut self, payload: &str, escaped: bool, raw: bool) {
+        if !self.holds || !Self::counts(payload) {
+            return;
+        }
+        // A list of the latest entries drops one like it for each new one.
+        if !escaped && !raw && check_reflection::sxss_was_shown_before(payload) {
             return;
         }
         if escaped {
@@ -493,14 +504,16 @@ impl EscaperProof {
     }
 }
 
-/// Issue #1156 — *consecutive* dead-server responses that end the DOM phase.
+/// Issue #1156 — *consecutive* dead-server responses that end the DOM phase,
+/// when a harmless value gets one as well.
 ///
 /// Scoped to **server errors (`status >= 500`) only**, deliberately *excluding*
 /// 4xx WAF blocks (`403`/`406`/`429`): a payload *variant* can bypass a WAF
 /// filter, so early-exiting on a 4xx block would risk cutting a working bypass
 /// (those are handled by the reflection-path WAF backoff instead). A 5xx that
 /// tells us nothing back is the server failing — no payload variant "bypasses"
-/// it — so a long consecutive run is a safe, recall-neutral stop. A single
+/// it — so a long consecutive run is a safe, recall-neutral stop, unless it is
+/// a filter that fails on attack payloads only (`harmless_status` tells). A single
 /// response that does not qualify resets the streak, so a transient blip cannot
 /// abandon a recoverable parameter.
 ///
@@ -516,8 +529,9 @@ impl EscaperProof {
 const BLOCKED_STREAK_LIMIT: u32 = 64;
 
 /// *Consecutive* 3xx-redirect responses that end the DOM phase, or the
-/// reflection phase when none of their `Location:` headers echoed the payload
-/// and a harmless value is redirected as well.
+/// reflection phase when none of their `Location:` headers echoed the payload.
+/// Only when a harmless value is redirected as well: a filter may redirect what
+/// it refuses.
 ///
 /// A redirect can never produce a DOM verification: browsers do not render a
 /// 3xx response body (only `Location:` drives navigation), and DOM verification
@@ -539,6 +553,11 @@ const BLOCKED_STREAK_LIMIT: u32 = 64;
 /// first few of every catalog
 /// (`redirect_streak_window_samples_every_location_echo`).
 const REDIRECT_STREAK_LIMIT: u32 = 32;
+
+/// The limit of both streaks once a harmless value showed that a filter answers
+/// attack payloads that way. One that lets a payload through did so after 640 at
+/// the latest in a trial of thirty; the catalog has some thousand more.
+const FILTER_STREAK_LIMIT: u32 = 1024;
 
 /// True for statuses that signal the endpoint will not yield a DOM verification
 /// *and* that no payload variant could turn around: any 5xx server error. 4xx
@@ -603,11 +622,19 @@ fn dom_phase_should_early_exit(
     inert_echo_count: u32,
     blocked_streak: u32,
     redirect_streak: u32,
+    is_filter: bool,
 ) -> bool {
+    let limit = |limit| {
+        if is_filter {
+            FILTER_STREAK_LIMIT
+        } else {
+            limit
+        }
+    };
     !deep_scan
         && (inert_echo_count >= INERT_ECHO_BUDGET
-            || blocked_streak >= BLOCKED_STREAK_LIMIT
-            || redirect_streak >= REDIRECT_STREAK_LIMIT)
+            || blocked_streak >= limit(BLOCKED_STREAK_LIMIT)
+            || redirect_streak >= limit(REDIRECT_STREAK_LIMIT))
 }
 
 /// Bypass held back because the WAF is only known from passive evidence
@@ -955,26 +982,33 @@ impl ScanWorkerCtx {
     /// Whether [`EscaperProof`] may be tried on `param`. Only for plain HTML text
     /// and attribute values: an escaped echo in a JS, URL, CSS, comment or
     /// framework-HTML sink, or behind an extra decoding step, can still fire.
+    ///
+    /// Under `--sxss` the pages that show the value decide, not the answer to the
+    /// submission that `param` was analyzed with.
     fn escaper_candidate(&self, param: &Param) -> bool {
         use crate::parameter_analysis::InjectionContext;
-        !self.args.deep_scan
-            && !self.args.sxss
-            && !self.args.only_custom_payload
-            && !self.waf_active()
-            && matches!(
+        let escapes_as_text = || {
+            matches!(
                 param.injection_context,
                 Some(InjectionContext::Html(None) | InjectionContext::Attribute(_))
-            )
-            && param.framework_sink.is_none()
+            ) && param.framework_sink.is_none()
+                && !param.in_js_exec_sink
+                && param
+                    .filter
+                    .as_ref()
+                    .is_some_and(|f| ['<', '>', '"', '\''].iter().all(|c| f.encoded.contains(c)))
+        };
+        !self.args.deep_scan
+            && !self.args.only_custom_payload
+            && !self.waf_active()
             && param.allowed_tag.is_none()
-            && !param.in_js_exec_sink
             && param.pre_encoding.is_none()
             && param.pre_encoding_pipeline.is_none()
             && param.xml_namespace_candidate.is_none()
-            && param
-                .filter
-                .as_ref()
-                .is_some_and(|f| ['<', '>', '"', '\''].iter().all(|c| f.encoded.contains(c)))
+            && match self.args.sxss {
+                true => stored_pages::is_shown_as_text(param),
+                false => escapes_as_text(),
+            }
     }
 
     /// The status `param` answers to a harmless value, asked at most once. `0`
@@ -1035,6 +1069,27 @@ impl ScanWorkerCtx {
         let mut batch = std::mem::take(local_results);
         crate::scanning::result::stamp_origin(&mut batch, &self.target.state_key());
         accumulate_findings(&self.results, &self.findings_count, batch, &self.args).await;
+    }
+
+    /// The payloads for a stored value are made for any context, since the search for
+    /// its pages does not say which one it is. If the probe saw text only, start with
+    /// what [`EscaperProof`] goes by: between two of these lie five others. One that
+    /// another parameter left on a page proves nothing.
+    fn in_sending_order(&self, param: &Param, payloads: PayloadList) -> Vec<Payload> {
+        let payloads = payloads.into_vec();
+        if !self.args.sxss || !self.escaper_candidate(param) {
+            return payloads;
+        }
+        let mut wanted = ESCAPED_PAYLOAD_BUDGET;
+        let (mut ordered, rest): (Vec<_>, Vec<_>) = payloads.into_iter().partition(|payload| {
+            let is_first = wanted > 0
+                && EscaperProof::counts(payload)
+                && !check_reflection::sxss_was_shown_before(payload);
+            wanted -= u32::from(is_first);
+            is_first
+        });
+        ordered.extend(rest);
+        ordered
     }
 
     /// Scan a single parameter end-to-end: acquire a worker permit, probe
@@ -1177,7 +1232,7 @@ impl ScanWorkerCtx {
                 if let PhaseFlow::Abort = self
                     .run_reflection_phase(
                         &param,
-                        reflection_payloads.into_vec(),
+                        self.in_sending_order(&param, reflection_payloads),
                         &dom_payloads,
                         &mut state,
                         &waf_streak,
@@ -1192,8 +1247,16 @@ impl ScanWorkerCtx {
                 // framework was fingerprinted. Cheap (at most one request) and
                 // never preempts a higher-signal reflection finding.
                 self.run_csti_phase(&param, &mut state, &waf_streak).await;
+                // DOM verification reads the pages that show a stored value, never
+                // the answer to the submission.
+                let dom_payloads = if stored_pages::is_only_in_answer(&param) {
+                    self.inc_progress(dom_payloads.len() as u64);
+                    Vec::new()
+                } else {
+                    self.in_sending_order(&param, dom_payloads)
+                };
                 if let PhaseFlow::Abort = self
-                    .run_dom_phase(&param, dom_payloads.into_vec(), &mut state, &waf_streak)
+                    .run_dom_phase(&param, dom_payloads, &mut state, &waf_streak)
                     .await
                 {
                     self.flush_results(&mut state.local_results).await;
@@ -1441,8 +1504,17 @@ impl ScanWorkerCtx {
         let mut proof = EscaperProof::new(self.escaper_candidate(param));
         // No payload has come back in any form.
         let mut traceless = !state.asked_for_tags && self.may_filter_tags(param);
+        let mut redirected = false;
+        // Where a lone `<` comes back raw, an escaped payload is a second copy
+        // next to the filtered one, and says nothing about the filter.
+        let other_copy = param
+            .filter
+            .as_ref()
+            .is_none_or(|f| !f.encoded.contains(&'<'));
         // Where the payloads end that are to be sent before the learner asks.
         let mut learn_from = 0usize;
+        // A payload that came back changed runs all the same.
+        let mut verified = false;
         let mut i = 0usize;
         loop {
             // Also reached after the last batch, whose own blocks count.
@@ -1485,8 +1557,14 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - i) as u64);
                 break;
             }
-            if traceless && i >= tag_probe::PAYLOADS_BEFORE_ASKING {
-                traceless = false;
+            let mut ask = traceless && i >= tag_probe::PAYLOADS_BEFORE_ASKING;
+            traceless &= !ask;
+            if ask && redirected {
+                // A page that redirects every value has no filter to ask.
+                let harmless = self.harmless_status(param, state, waf_streak).await;
+                ask = !is_redirect_dom_status(harmless);
+            }
+            if ask {
                 state.asked_for_tags = true;
                 let found = Box::pin(self.payloads_for_allowed_tags(param, waf_streak)).await;
                 self.resize_progress(0, found.len());
@@ -1555,6 +1633,7 @@ impl ScanWorkerCtx {
                     dom.outcome.response_text = dom.outcome.response_text.take().map(|t| {
                         crate::scanning::result::bound_evidence_body(t, reflection_payload)
                     });
+                    verified |= dom.outcome.verified;
                     state.dom_reuse.insert(reflection_payload.clone(), dom);
                 }
                 // A plain R must not hide a V in responses we already paid for.
@@ -1592,11 +1671,16 @@ impl ScanWorkerCtx {
                 proof.observe(
                     reflection_payload,
                     inert_echo == Some(check_reflection::InertEcho::Escaped),
+                    reflected_kind.is_some(),
                 );
                 proof.holds &= reflected_kind.is_none();
                 traceless &= reflected_kind.is_none()
-                    && inert_echo.is_none()
-                    && !is_redirect_dom_status(status);
+                    && match inert_echo {
+                        None => true,
+                        Some(check_reflection::InertEcho::Escaped) => other_copy,
+                        Some(check_reflection::InertEcho::Verbatim) => false,
+                    };
+                redirected |= is_redirect_dom_status(status);
                 redirect_streak = if reflected_kind.is_some() {
                     0
                 } else {
@@ -1616,6 +1700,11 @@ impl ScanWorkerCtx {
             if self.restore_left_out(param, &mut reflection_payloads, i, true, state) {
                 total = reflection_payloads.len();
                 inert_echo_count = 0;
+            }
+            if verified && !self.args.deep_scan {
+                // The DOM phase starts with it.
+                self.inc_progress((total - i) as u64);
+                break;
             }
             state.escaping_disproved = !proof.holds;
             if proof.complete(&mut reflection_payloads, i) {
@@ -1657,7 +1746,7 @@ impl ScanWorkerCtx {
             }
         }
         self.end_learning_phase(param, true, &mut state.learner);
-        if self.waf_dormant() {
+        if self.waf_switch.is_some() && !state.bypass_applied {
             reflection_payloads.truncate(i);
             state.reflection_sent = reflection_payloads;
         }
@@ -2140,6 +2229,8 @@ impl ScanWorkerCtx {
         // Consecutive 3xx redirects — a redirecting response can never
         // DOM-verify (see `REDIRECT_STREAK_LIMIT`).
         let mut redirect_streak: u32 = 0;
+        // A harmless value showed that a streak is a filter's doing.
+        let mut is_filter = false;
         let mut proof =
             EscaperProof::new(!state.escaping_disproved && self.escaper_candidate(param));
         if let Some(rebuilt) = state.bypass_dom.take() {
@@ -2149,10 +2240,22 @@ impl ScanWorkerCtx {
         // is refused.
         let mut for_allowed_tags = std::mem::take(&mut state.for_allowed_tags);
         if !state.reflection_found_locally {
-            for_allowed_tags.clear();
+            // A verified one may have come back written another way.
+            for_allowed_tags.retain(|p| {
+                let verdict = state.dom_reuse.get(p);
+                verdict.is_some_and(|dom| dom.outcome.verified)
+            });
         }
         self.resize_progress(0, for_allowed_tags.len());
         dom_payloads.splice(0..0, for_allowed_tags.iter().cloned());
+        // Known to run, so it goes first and costs nothing.
+        let known = dom_payloads.iter().position(|p| {
+            let verdict = state.dom_reuse.get(p);
+            verdict.is_some_and(|dom| dom.outcome.verified)
+        });
+        if let Some(at) = known {
+            dom_payloads[..=at].rotate_right(1);
+        }
         let body_dropped = std::sync::atomic::AtomicBool::new(false);
         let mut total = dom_payloads.len();
         let concurrency = self.request_concurrency();
@@ -2162,7 +2265,7 @@ impl ScanWorkerCtx {
         let mut done = 0usize;
         let mut i = 0usize;
         'outer: loop {
-            if self.waf_engaged() && !state.bypass_applied {
+            if self.waf_engaged() && !state.bypass_applied && (known.is_none() || i > 0) {
                 let (reflection, mut dom) = self.bypass_payloads(param);
                 dom.splice(0..0, std::mem::take(&mut for_allowed_tags));
                 self.replace_unsent(&mut dom_payloads, i, dom);
@@ -2390,7 +2493,8 @@ impl ScanWorkerCtx {
                 // response that did not record above (another worker got there
                 // first, `should_add == false`) must not be miscounted.
                 let sampling = proof.sampling();
-                proof.observe(dom_payload, reflected && !live_reflection && !dom_verified);
+                let is_raw = live_reflection || dom_verified;
+                proof.observe(dom_payload, reflected && !is_raw, is_raw);
                 if !dom_verified {
                     inert_echo_count =
                         next_inert_echo_count(inert_echo_count, reflected && !sampling);
@@ -2406,6 +2510,7 @@ impl ScanWorkerCtx {
                         inert_echo_count,
                         blocked_streak,
                         redirect_streak,
+                        is_filter,
                     )
                 {
                     // Stop future requests, but inspect the rest of this
@@ -2425,6 +2530,20 @@ impl ScanWorkerCtx {
                 continue;
             }
             if let Some((inert, blocked, redirects)) = early_exit {
+                if inert < INERT_ECHO_BUDGET && !is_filter {
+                    // A filter that answers attack payloads only this way is not a
+                    // dead or redirecting endpoint: a later payload may get past it.
+                    let harmless = self.harmless_status(param, state, waf_streak).await;
+                    let same = if blocked >= BLOCKED_STREAK_LIMIT {
+                        is_blocking_dom_status(harmless)
+                    } else {
+                        is_redirect_dom_status(harmless)
+                    };
+                    if !same {
+                        is_filter = true;
+                        continue;
+                    }
+                }
                 crate::dbg_log!(
                     "dom phase early-exit (param={}): inert_echo={}, blocked_streak={}, redirect_streak={} — no verification in fetched responses, skipping remaining payloads",
                     param.name,

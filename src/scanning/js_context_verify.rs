@@ -1404,10 +1404,15 @@ pub(crate) fn handler_runs<'a>(handler: &str, whole: impl IntoIterator<Item = &'
     })
 }
 
-/// [`handler_runs`] for the text of a `<script>` element.
+/// [`handler_runs`] for the text of a `<script>` element. Nothing decodes the
+/// references that are left in it: `'aler'+'t&#40;1&#41;'` never becomes a call.
 pub(crate) fn script_runs<'a>(source: &str, whole: impl IntoIterator<Item = &'a str>) -> bool {
+    let decoded = |code: &str| super::decode_html_entities(code) == code;
     script_spans(source).is_some_and(|spans| {
-        !spans.sinks.is_empty() || whole.into_iter().any(|code| source.contains(code))
+        !spans.sinks.is_empty()
+            || whole
+                .into_iter()
+                .any(|code| source.contains(code) && decoded(code))
     })
 }
 

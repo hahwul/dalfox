@@ -2151,3 +2151,37 @@ fn a_returned_url_with_an_open_host_reports_only_where_it_loads_script() {
         "const u = x => '//' + x; var f = document.createElement('iframe'); f.src = u(location.hash.slice(1));",
     ]);
 }
+
+/// `escape` leaves letters, digits, `@*_+-./` and `%`: no markup.
+#[test]
+fn the_builtin_escape_helps_an_html_sink_only() {
+    assert_clean(&[
+        "document.write(escape(location.hash));",
+        "document.write('<a title=\"' + window.escape(document.referrer) + '\">x</a>');",
+        "var n = escape(window.name); el.innerHTML = n;",
+    ]);
+    assert_reported(&[
+        "location.href = escape(location.hash.slice(1));",
+        "eval(escape(location.hash));",
+        "el.setAttribute('onclick', escape(location.hash));",
+        // Decoded again.
+        "document.write(unescape(escape(location.hash)));",
+        "document.write(window.unescape('<b>' + escape(location.hash)));",
+        "var e = escape(location.hash); el.innerHTML = unescape(e);",
+        "el.innerHTML = decodeURIComponent(escape(atob(location.hash.slice(1))));",
+        "var e = escape(location.hash); el.innerHTML = decodeURIComponent(e);",
+        "el.innerHTML = [escape(location.hash)].map(unescape);",
+        // By the browser, in a URL.
+        "document.write('<a href=\"javascript:go(\\'' + escape(location.hash) + '\\')\">x</a>');",
+        // Not the browser's.
+        "function escape(s) { return s.trim() } el.innerHTML = escape(location.hash);",
+        "var escape = s => s + ''; el.innerHTML = escape(location.hash);",
+        "window.escape = s => s + ''; el.innerHTML = window.escape(location.hash);",
+        "const { escape } = lib; el.innerHTML = escape(location.hash);",
+        "import { escape } from './lib.js'; el.innerHTML = escape(location.hash);",
+        "(function (escape) { el.innerHTML = escape(location.hash) })(lib.escape);",
+        "function f() { const { escape } = lib; el.innerHTML = escape(location.hash) } f();",
+        "{ const { escape } = lib; el.innerHTML = escape(location.hash) }",
+        "el.innerHTML = lib.escape(location.hash);",
+    ]);
+}

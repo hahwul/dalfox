@@ -172,6 +172,112 @@ fn events_reach_only_the_elements_that_get_them() {
     }
 }
 
+/// Observed in Chrome: loaded, then used with the mouse and the keyboard.
+#[test]
+fn an_event_of_one_kind_of_element_reaches_no_other() {
+    for (html, yes, no) in [
+        (
+            "<input value=x>",
+            "wheel auxclick contextmenu dblclick input beforeinput copy cut paste",
+            "toggle beforetoggle close cancel formdata submit reset slotchange loadstart \
+             loadeddata abort play securitypolicyviolation hashchange message resize",
+        ),
+        (
+            "<input type=checkbox>",
+            "wheel input dblclick",
+            "beforeinput copy cut paste",
+        ),
+        (
+            "<input type=submit>",
+            "wheel auxclick",
+            "input beforeinput copy cut paste submit",
+        ),
+        ("<input type=file>", "cancel", "copy"),
+        (
+            "<select><option>x</select>",
+            "wheel input",
+            "beforeinput copy cut paste",
+        ),
+        (
+            "<textarea>x</textarea>",
+            "input beforeinput paste",
+            "toggle",
+        ),
+        (
+            "<img src=x>",
+            "wheel auxclick contextmenu dblclick",
+            "input beforeinput copy cut paste loadstart",
+        ),
+        (
+            "<a href=/>x</a>",
+            "wheel copy cut paste",
+            "input beforeinput",
+        ),
+        (
+            "<b contenteditable>x</b>",
+            "input beforeinput paste",
+            "play",
+        ),
+        (
+            "<b contenteditable=false>x</b>",
+            "copy",
+            "input beforeinput",
+        ),
+        // These bubble.
+        ("<div><p><input></p></div>", "input beforeinput", "submit"),
+        (
+            "<div><form><button>x</form></div>",
+            "submit formdata reset",
+            "input",
+        ),
+        ("<form><button>x</form>", "submit formdata reset", "toggle"),
+        ("<details><summary>x</details>", "toggle", "beforetoggle"),
+        ("<div popover id=x>y</div>", "toggle beforetoggle", "close"),
+        // Opened by a script of the page, which closes it again.
+        ("<dialog>x</dialog>", "close cancel toggle", "submit"),
+        ("<dialog open>x</dialog>", "wheel", "close cancel"),
+        (
+            "<dialog open closedby=any>x</dialog>",
+            "close cancel",
+            "submit",
+        ),
+        (
+            "<dialog open><form method=dialog><button>x</dialog>",
+            "close",
+            "cancel",
+        ),
+        ("<dialog open><form><button>x</dialog>", "submit", "close"),
+        (
+            "<video src=x></video>",
+            "loadstart loadeddata play resize",
+            "copy submit",
+        ),
+        ("<audio src=x></audio>", "loadstart suspend", "resize"),
+        ("<slot>x</slot>", "slotchange", "toggle"),
+        ("<svg></svg>", "wheel resize", "copy hashchange"),
+        // Nothing is known against it.
+        ("<div>x</div>", "animationstart scroll select", "pageshow"),
+    ] {
+        for (events, expected) in [(yes, true), (no, false)] {
+            for event in events.split_ascii_whitespace() {
+                assert_eq!(
+                    with_element(html, |e| e.can_fire(&format!("on{event}"))),
+                    expected,
+                    "{event} on {html}"
+                );
+            }
+        }
+    }
+    let body = scraper::Html::parse_document("<body><p>x</body>");
+    let body = body
+        .select(&scraper::Selector::parse("body").unwrap())
+        .next()
+        .unwrap();
+    for event in ["onhashchange", "onmessage", "onpageshow", "onResize"] {
+        assert!(Element::html(body).can_fire(event), "{event}");
+    }
+}
+
 #[test]
 fn a_handler_runs_only_as_far_as_its_code_survived() {
     let tag = "<svg onload=alert(1) class={M}>";

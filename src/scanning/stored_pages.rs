@@ -20,7 +20,8 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, LOCATION};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tokio::time::sleep;
 use url::Url;
@@ -62,8 +63,60 @@ pub struct StoredPages {
     /// So did the answer to the submission.
     in_answer: bool,
     seen: Arc<Seen>,
+    /// What the store probe saw, before the first payload.
+    probed: OnceLock<Probed>,
     /// Where the payload checked last was found.
     shown_on: Mutex<Option<Url>>,
+    /// Payloads checked so far.
+    tries: AtomicUsize,
+    /// One of them was on a page that did not show the value of the store probe.
+    woke: AtomicBool,
+}
+
+/// Where a harmless value sent through a parameter came back.
+#[derive(Debug)]
+pub(crate) struct Probed {
+    /// The pages to check that showed it.
+    pub(crate) pages: Vec<Url>,
+    /// Those that have it, but had it before as well: one that shows the last value
+    /// only, or that of another parameter.
+    pub(crate) unsure: Vec<Url>,
+    /// Those without it.
+    pub(crate) silent: Vec<Url>,
+    /// A page made for that submission showed it.
+    pub(crate) on_new_page: bool,
+    /// The answer to the submission did.
+    pub(crate) in_answer: bool,
+    /// All of these had it as text or in an attribute, where an escaped payload does
+    /// nothing.
+    as_text: bool,
+}
+
+impl Probed {
+    pub(crate) fn new() -> Self {
+        Self {
+            pages: Vec::new(),
+            unsure: Vec::new(),
+            silent: Vec::new(),
+            on_new_page: false,
+            in_answer: false,
+            as_text: true,
+        }
+    }
+
+    /// Note how `page` shows `marker`.
+    pub(crate) fn saw(&mut self, page: &str, marker: &str) {
+        self.as_text =
+            self.as_text && crate::parameter_analysis::copies::are_plain_text(page, marker);
+    }
+
+    pub(crate) fn on_a_page(&self) -> bool {
+        !self.pages.is_empty() || self.on_new_page
+    }
+
+    fn is_only_in_answer(&self) -> bool {
+        self.in_answer && !self.on_a_page() && self.unsure.is_empty()
+    }
 }
 
 /// Links that were there before the submission at hand, as hashes: the target
@@ -112,11 +165,21 @@ impl StoredPages {
     }
 }
 
-/// Note the page the payload just sent through `param` was found on. `None`: in
-/// the answer to the injection itself.
+/// Note the page the payload just sent through `param` was found on. `None`, which
+/// comes first for each payload: in the answer to the injection itself, if at all.
 pub(crate) fn note_shown(param: &Param, page: Option<&Url>) {
-    if let Some(stored) = &param.stored {
-        *lock(&stored.shown_on) = page.cloned();
+    let Some(stored) = &param.stored else {
+        return;
+    };
+    *lock(&stored.shown_on) = page.cloned();
+    match page {
+        None => {
+            stored.tries.fetch_add(1, Relaxed);
+        }
+        Some(page) if stored.probed.get().is_some_and(|p| p.silent.contains(page)) => {
+            stored.woke.store(true, Relaxed);
+        }
+        Some(_) => {}
     }
 }
 
@@ -128,6 +191,50 @@ pub(crate) fn shown_on(param: &Param) -> Option<String> {
     Some(page.into())
 }
 
+/// Note where the store probe saw its value.
+pub(crate) fn note_probed(param: &Param, probed: Probed) {
+    if let Some(stored) = &param.stored {
+        // A parameter is probed once.
+        let _ = stored.probed.set(probed);
+    }
+}
+
+fn probed(param: &Param) -> Option<&Probed> {
+    param.stored.as_ref()?.probed.get()
+}
+
+/// Whether to wait for a page to show the value although the answer to the
+/// submission has it: the operator or the search named one.
+pub(crate) fn expects_page(param: &Param, args: &EngineOptions) -> bool {
+    !args.sxss_url.is_empty() || param.stored.as_ref().is_some_and(|s| s.found().is_some())
+}
+
+/// Whether to read the page at `url` no more: it showed neither the value of the
+/// store probe nor any of the first payloads. A handler can take those and not the
+/// harmless value, which it may find too short, or show only what it refuses.
+pub(crate) fn is_silent(param: &Param, url: &Url) -> bool {
+    probed(param).is_some_and(|probed| probed.silent.contains(url)) && gave_up_on_silent(param)
+}
+
+/// Whether nothing but the answer to a submission shows the value of `param`, after
+/// as many payloads.
+pub(crate) fn is_only_in_answer(param: &Param) -> bool {
+    probed(param).is_some_and(Probed::is_only_in_answer) && gave_up_on_silent(param)
+}
+
+fn gave_up_on_silent(param: &Param) -> bool {
+    let enough = crate::scanning::ESCAPED_PAYLOAD_BUDGET as usize;
+    param
+        .stored
+        .as_ref()
+        .is_some_and(|stored| stored.tries.load(Relaxed) >= enough && !stored.woke.load(Relaxed))
+}
+
+/// Whether all that shows the value of `param` has it as text or in an attribute.
+pub(crate) fn is_shown_as_text(param: &Param) -> bool {
+    probed(param).is_some_and(|probed| probed.as_text)
+}
+
 /// Whether every page known to show the value of `param` has the payload just sent
 /// escaped, given the pages that do. One that strips it instead may let a later
 /// payload through. `in_answer` says it for the answer to the injection.
@@ -137,15 +244,25 @@ pub(crate) fn is_escaped_everywhere(
     new_pages: &[Url],
     in_answer: impl FnOnce() -> bool,
 ) -> bool {
-    let Some(stored) = param.stored.as_ref().filter(|_| !escaped_on.is_empty()) else {
+    let Some(stored) = &param.stored else {
         return false;
     };
-    let mut fixed = stored.pages.iter().chain(&stored.others).peekable();
-    let is_known = fixed.peek().is_some() || stored.reads_answer();
+    let probed = stored.probed.get();
+    let answer_shows = stored.in_answer || probed.is_some_and(|p| p.in_answer);
+    let new_page_shows = stored.reads_answer() || probed.is_some_and(|p| p.on_new_page);
+    let mut fixed = stored
+        .pages
+        .iter()
+        .chain(&stored.others)
+        .chain(probed.iter().flat_map(|p| p.pages.iter().chain(&p.unsure)))
+        .peekable();
+    // The answer alone will do only if the probe has looked for a page.
+    let only_in_answer = probed.is_some_and(Probed::is_only_in_answer);
+    let is_known = fixed.peek().is_some() || new_page_shows || only_in_answer;
     is_known
         && fixed.all(|page| escaped_on.contains(page))
-        && (!stored.reads_answer() || new_pages.iter().any(|page| escaped_on.contains(page)))
-        && (!stored.in_answer || in_answer())
+        && (!new_page_shows || new_pages.iter().any(|page| escaped_on.contains(page)))
+        && (!answer_shows || in_answer())
 }
 
 /// Whether the answer to an injection has to be read for [`pages_of_submission`].
@@ -348,11 +465,40 @@ const ACTS_WHEN_LOADED: &str = "\
 /// follow links on their own, so sites have such links.
 pub(crate) fn acts_when_loaded(url: &Url) -> bool {
     let address = [url.path(), url.query().unwrap_or("")].join("?");
-    names_an_action(&urlencoding::decode(&address).unwrap_or_default())
+    // Any encoding: `/logout?msg=%B7%CE` is not UTF-8.
+    let address = urlencoding::decode_binary(address.as_bytes());
+    names_an_action(&String::from_utf8_lossy(&address))
 }
 
 /// Whether one of the words in `text` is what such a link is called.
 pub(crate) fn names_an_action(text: &str) -> bool {
+    has_word(text, |word| {
+        ACTS_WHEN_LOADED.split(' ').any(|w| w == word)
+            || ACTS_ANYWHERE.iter().any(|w| word.contains(w))
+    })
+}
+
+/// Whether `text` is what a site calls the end of a session.
+pub(crate) fn names_logout(text: &str) -> bool {
+    has_word(text, |word| {
+        ["logout", "logoff", "signout"].iter().any(|name| {
+            let rest = word.strip_prefix(name);
+            // `logoutput.txt` is a file.
+            word.ends_with(name) || rest.is_some_and(|rest| !rest.starts_with("put"))
+        })
+    })
+}
+
+/// Whether `text` says nothing else than that: `log-out`, not `how-to-log-out`.
+pub(crate) fn is_logout(text: &str) -> bool {
+    let letters = text.chars().filter(|c| c.is_alphanumeric());
+    let word: String = letters.flat_map(char::to_lowercase).take(9).collect();
+    matches!(&*word, "logout" | "logoff" | "signout")
+}
+
+/// Whether `is_one` holds for a word in `text`, or for "log out" and the like
+/// written as one.
+fn has_word(text: &str, is_one: impl Fn(&str) -> bool) -> bool {
     let mut words: Vec<String> = Vec::new();
     let mut last = ' ';
     for c in text.chars() {
@@ -367,14 +513,13 @@ pub(crate) fn names_an_action(text: &str) -> bool {
         }
         last = c;
     }
-    let acts = |word: &str| {
-        ACTS_WHEN_LOADED.split(' ').any(|w| w == word)
-            || ACTS_ANYWHERE.iter().any(|w| word.contains(w))
-    };
-    words.iter().any(|word| acts(word))
-        || words
-            .windows(2)
-            .any(|pair| matches!(&*pair[0], "log" | "sign") && acts(&pair.concat()))
+    words.iter().any(|word| is_one(word))
+        || words.windows(2).any(|pair| {
+            // Not "log output" or "sign outgoing".
+            matches!(&*pair[0], "log" | "sign")
+                && matches!(&*pair[1], "out" | "off")
+                && is_one(&pair.concat())
+        })
 }
 
 /// Files that show nothing a visitor wrote.
@@ -780,7 +925,7 @@ impl Search<'_> {
         // Go on with the session of the submissions before.
         param.form = param.form.map(|form| form.in_new_session(target));
         match &param.form {
-            Some(form) if !self.visitor.is_empty() => form.join_session(&self.visitor),
+            Some(form) if !self.visitor.is_empty() => form.continue_as(&self.visitor),
             Some(_) => {}
             None => {
                 let jar = CookieJar::default();

@@ -404,6 +404,7 @@ impl<'a> DomXssVisitor<'a> {
                     target_name,
                     &assign.right,
                     assign.operator != AssignmentOperator::Assign,
+                    false,
                 );
 
                 // No sink check here: a bare `href = tainted` assigns a plain
@@ -568,7 +569,11 @@ impl<'a> DomXssVisitor<'a> {
         };
         let value = match method.as_str() {
             "wrap" | "wrapAll" | "wrapInner" | "replaceWith" => call.arguments.first(),
-            "load" => return self.handle_jquery_load(call),
+            "load" => {
+                self.report_jquery_load(call);
+                // Its callbacks have flows of their own.
+                return false;
+            }
             "attr" | "prop" if call.arguments.len() >= 2 => {
                 let receiver_tag = self
                     .get_callee_object_expr(&call.callee)
@@ -624,19 +629,17 @@ impl<'a> DomXssVisitor<'a> {
         true
     }
     /// `$('#panel').load(url)` writes the page it loads as HTML.
-    fn handle_jquery_load(&mut self, call: &CallExpression<'a>) -> bool {
+    fn report_jquery_load(&mut self, call: &CallExpression<'a>) {
         let request = call
             .arguments
             .first()
             .and_then(Argument::as_expression)
             .filter(|_| Self::callee_receiver_is_jquery_chain(&call.callee))
             .and_then(|url| self.requested_url(url));
-        let Some(request) = request.filter(|request| request.reach != UrlReach::Query) else {
-            return false;
-        };
-        let source = request.label("Response.text");
-        self.report_vulnerability_with_source(call.span(), "jQuery.load", Some(source));
-        true
+        if let Some(request) = request.filter(|request| request.reach != UrlReach::Query) {
+            let source = request.label("Response.text");
+            self.report_vulnerability_with_source(call.span(), "jQuery.load", Some(source));
+        }
     }
     /// `write` / `writeln` on a document other than the page's own: a popup
     /// (`w.document.write`) or a frame (`frame.contentDocument.write`). The

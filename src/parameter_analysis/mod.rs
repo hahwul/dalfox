@@ -23,7 +23,7 @@
 //! likely WAF tripwire on the dense payload that per-char probes can sidestep.
 //! All work runs under `target.workers` semaphore gating.
 
-mod copies;
+pub(crate) mod copies;
 pub mod discovery;
 pub(crate) mod form_context;
 mod kept_value;
@@ -227,6 +227,11 @@ pub struct Param {
     /// starts out `false`, i.e. gets the pre-existing behaviour.
     #[serde(default, skip)]
     pub marker_echoed: bool,
+    /// What tells the page of the active probe from others (`copies::page_traits`).
+    /// Set where another parameter has the same name, and scan-internal, like
+    /// `marker_echoed`.
+    #[serde(default, skip)]
+    pub page_traits: Option<Arc<std::collections::BTreeSet<u64>>>,
     /// Page slots (element attributes / text, CSS custom properties) that
     /// held the pre-scan probe's marker, when that probe echoed on a page with
     /// script. The AST phase reads it as proof that the page's JS reading
@@ -429,6 +434,7 @@ impl Param {
             js_breakout: None,
             in_js_exec_sink: false,
             marker_echoed: false,
+            page_traits: None,
             reflected_markup: None,
             xml_namespace_candidate: None,
             is_cookie: None,
@@ -1142,18 +1148,20 @@ fn transport_invalid_chars(target: &Target, param: &Param) -> Vec<char> {
 }
 
 pub async fn active_probe_param(target: &Target, param: Param, semaphore: Arc<Semaphore>) -> Param {
-    active_probe_param_shared(&Arc::new(target.clone()), param, semaphore).await
+    active_probe_param_shared(&Arc::new(target.clone()), param, semaphore, false).await
 }
 
 /// [`active_probe_param`] on a target the caller already shares. Stage 3 runs
 /// one of these per discovered parameter, before the parameter cap, and the
 /// per-character fallback spawns a task per character: with its own copy of
 /// the target (headers, cookies, body) each, 2,000 parameters in fallback
-/// against a 500 KiB body held a gigabyte.
+/// against a 500 KiB body held a gigabyte. `is_compared` asks for
+/// [`Param::page_traits`].
 async fn active_probe_param_shared(
     target: &Arc<Target>,
     mut param: Param,
     semaphore: Arc<Semaphore>,
+    is_compared: bool,
 ) -> Param {
     // A fragment never reaches the wire, so a probe could not reflect and would
     // only burn ~2 requests per fragment key. The scan phase skips these too.
@@ -1189,6 +1197,9 @@ async fn active_probe_param_shared(
     param.marker_echoed =
         batched.actionable && batched.text.as_deref().is_some_and(body_has_probe_marker);
     if param.marker_echoed {
+        param.page_traits = (batched.text.as_deref())
+            .filter(|_| is_compared)
+            .map(|page| Arc::new(copies::page_traits(page)));
         param.reflected_markup = batched
             .text
             .as_deref()
@@ -1200,7 +1211,7 @@ async fn active_probe_param_shared(
         .text
         .as_deref()
         .filter(|_| batched.markup_document)
-        .and_then(|text| detect_inert_closer(text, crate::scanning::markers::open_marker()));
+        .and_then(copies::inert_closer);
     let xml_text_context = !matches!(
         param.injection_context.as_ref(),
         Some(InjectionContext::Javascript(_) | InjectionContext::Css(_))
@@ -1629,6 +1640,12 @@ pub async fn analyze_parameters(
     )));
     let probe_target = Arc::new(target.clone());
     let found = std::mem::take(&mut target.reflection_params);
+    let mut with_name: std::collections::HashMap<String, usize> = Default::default();
+    for p in found.iter().filter(|p| p.location == Location::Query) {
+        *with_name
+            .entry(p.effective_wire_name().to_string())
+            .or_default() += 1;
+    }
     let mut probed = Vec::with_capacity(found.len());
     let mut found = found.into_iter().peekable();
     while found.peek().is_some() {
@@ -1638,9 +1655,11 @@ pub async fn analyze_parameters(
             .map(|p| {
                 let target_ref = probe_target.clone();
                 let sem = probe_semaphore.clone();
+                let is_compared = p.location == Location::Query
+                    && with_name.get(p.effective_wire_name()).is_some_and(|n| *n > 1);
                 tokio::spawn(crate::with_job_scopes(
                     crate::JobScopes::capture(),
-                    async move { active_probe_param_shared(&target_ref, p, sem).await },
+                    async move { active_probe_param_shared(&target_ref, p, sem, is_compared).await },
                 ))
             })
             .collect();
@@ -1669,8 +1688,11 @@ pub async fn analyze_parameters(
         for p in probed.iter_mut() {
             p.filter = None;
         }
-    } else if !args.only_custom_payload {
-        observed::pair_script_strings(target, &mut probed).await;
+    } else {
+        discovery::fold_alike(&mut probed, &target.url);
+        if !args.only_custom_payload {
+            observed::pair_script_strings(target, &mut probed).await;
+        }
     }
     target.reflection_params = probed;
 

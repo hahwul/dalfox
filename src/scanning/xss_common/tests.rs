@@ -41,7 +41,7 @@ fn test_generate_dynamic_payloads_attribute() {
 #[test]
 fn test_generate_dynamic_payloads_attribute_none_has_autotriggers() {
     // The unquoted-attribute branch must include marker-carrying self-
-    // triggering handlers (`autofocus`, `popover`, …) so reflections in
+    // triggering handlers (`autofocus`, …) so reflections in
     // the "free attribute slot" position (e.g. `<div id='x' MARKER>`)
     // promote to V instead of stalling at R — `onabort=alert(1)` never
     // fires on a static div.
@@ -54,12 +54,19 @@ fn test_generate_dynamic_payloads_attribute_none_has_autotriggers() {
         "expected an `autofocus`-carrying marker payload, got: {:?}",
         &payloads[..payloads.len().min(8)]
     );
-    assert!(
-        payloads
-            .iter()
-            .any(|p| p.contains("ontoggle") && p.contains("popover")),
-        "expected an `ontoggle=… popover` payload (auto-fires on popover open)"
-    );
+    // A user fires these on any element, and nothing on a page does the others.
+    let has = |event: &str| payloads.contains(&format!("{event}=alert(1) id={id}"));
+    for (event, expected) in [
+        ("onwheel", true),
+        ("onauxclick", true),
+        ("oncopy", true),
+        ("onsecuritypolicyviolation", false),
+        ("onformdata", false),
+        ("onslotchange", false),
+    ] {
+        assert_eq!(has(event), expected, "{event}");
+    }
+    assert!(!payloads.iter().any(|p| p.contains("popover")));
     // Modern auto-firing handler (shared `AUTOFIRING_EVENTS*` consts): fires on
     // the initial layout pass of off-screen content, no interaction needed.
     assert!(

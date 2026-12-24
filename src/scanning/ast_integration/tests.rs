@@ -2581,7 +2581,7 @@ fn flow_poc(script: &str) -> (String, String) {
     assert_eq!(found.len(), 1, "one flow expected in {script}");
     let link = build_flow_poc_url("https://a.test/p?x=1", &found[0].vuln, &found[0].payload);
     let marker = found[0].payload.split("class=").nth(1).unwrap_or_default();
-    let marker = marker.trim_end_matches('>');
+    let marker = marker.split('>').next().unwrap_or_default();
     (
         link.replace(marker, "M"),
         found[0].payload.replace(marker, "M"),
@@ -2647,6 +2647,66 @@ fn a_fragment_parameter_gets_its_payload_in_the_fragment() {
         dom_source_param_label("URLSearchParams(location.hash).get(msg)"),
         "msg"
     );
+    // It stays a parameter next to what the page looks for in the fragment.
+    let encoded = "%3Cimg%20src=x%20onerror=alert(1)%20class=M%3E";
+    for (test, sink, link) in [
+        (
+            "h.get('mode') === 'a b'",
+            "h.get('msg')",
+            format!("?x=1#mode=a+b&msg={encoded}"),
+        ),
+        (
+            "h.has('on')",
+            "location.hash",
+            format!("?x=1#on=1&{encoded}"),
+        ),
+        (
+            "location.hash.includes('error=')",
+            "h.get('error_text')",
+            format!("?x=1#error=1&error_text={encoded}"),
+        ),
+        (
+            "location.hash.includes('error=') && h.get('error') === 'no'",
+            "h.get('error_text')",
+            format!("?x=1#error=no&error_text={encoded}"),
+        ),
+        (
+            "location.hash.startsWith('#token') && h.has('on')",
+            "h.get('state')",
+            format!("?x=1#token&on=1&state={encoded}"),
+        ),
+        (
+            "location.hash.startsWith('#/find?')",
+            "h.get('q')",
+            format!("?x=1#/find?q={encoded}"),
+        ),
+        // It ends in the payload's own parameter.
+        (
+            "location.hash.startsWith('#/find?q=') && h.get('on') === '1'",
+            "h.get('q')",
+            format!("?x=1#/find?q={encoded}&on=1"),
+        ),
+        (
+            "location.hash.startsWith('#/find')",
+            "h.get('q')",
+            format!("?x=1#/find?q={encoded}"),
+        ),
+        (
+            "h.get('mode') === 'x'",
+            "new URLSearchParams(location.search).get('x')",
+            "?x=%3Cimg+src%3Dx+onerror%3Dalert%281%29+class%3DM%3E#mode=x".into(),
+        ),
+    ] {
+        let script = format!(
+            "const h = new URLSearchParams(location.hash.slice(1)); \
+             if ({test}) document.body.innerHTML = {sink};"
+        );
+        assert_eq!(
+            flow_poc(&script).0,
+            format!("https://a.test/p{link}"),
+            "{script}"
+        );
+    }
 }
 
 /// The flows of `script` as `param grade link`, the marker written as `M`.
@@ -2764,6 +2824,96 @@ fn a_request_the_input_picks_is_named() {
             "{script}"
         );
     }
+}
+
+/// A test that keeps the request on a host the page picks leaves its path.
+#[test]
+fn a_tested_url_can_only_pick_a_path() {
+    let load = "fetch(id).then(r => r.text()).then(t => { o.innerHTML = t })";
+    let grade = |script: &str| {
+        let flows = request_flows(script, Default::default());
+        assert_eq!(flows.len(), 1, "{script}");
+        flows[0].split(' ').nth(1).unwrap().to_string()
+    };
+    for test in [
+        "id.startsWith('/api/')",
+        "id.startsWith('https://cdn.test/')",
+        "/^\\/[a-z]/.test(id)",
+        "/^\\/api\\//.test(id)",
+        "new URL(id, location.href).origin === location.origin",
+        "location.host == new URL(id, location).host",
+        "p.has('x') && id.startsWith('/api/')",
+    ] {
+        for script in [
+            format!("if ({test}) {load}"),
+            format!("(() => {{ if (!({test})) return; {load} }})()"),
+            format!("const ok = {test}; if (ok) {load}"),
+            format!("function show(id) {{ {load} }} if ({test}) show(id)"),
+        ] {
+            assert_eq!(grade(&script), "Low", "{script}");
+        }
+    }
+    for test in [
+        // `//host` passes these, a longer host or a `data:` URL the next ones.
+        "id.startsWith('/')",
+        "/^\\//.test(id)",
+        "id.startsWith('https://')",
+        "id.startsWith('https://cdn.test')",
+        "id.includes('/api/')",
+        "/^\\/api|x/.test(id)",
+        "/^\\/[a-z]*/.test(id)",
+        "/^\\/[\\w/]+/.test(id)",
+        // Browsers read `/\\host` as `//host`.
+        "/^\\/[^/]/.test(id)",
+        "id.startsWith('/\\\\')",
+        "id.startsWith('/api/') || id.startsWith('http')",
+        "new URL(id).protocol === 'https:'",
+        "new URL(p.get('x')).origin === location.origin",
+        "/^\\/[A-z]/.test(id)",
+        "id.startsWith('https:///')",
+        // Another part of the URL, or one side of two.
+        "new URL(id, location.href).pathname.startsWith('/api/')",
+        "id.replace(/^https?:\\/\\/[^\\/]+/, '').startsWith('/api/')",
+        "id.startsWith('/api/') || p.get('x') === '1'",
+    ] {
+        assert_eq!(grade(&format!("if ({test}) {load}")), "High", "{test}");
+    }
+    // What is requested is not what was tested, or not only.
+    for script in [
+        "if (id.startsWith('/go/')) fetch(id.slice(4))SHOW",
+        "if (id.startsWith('/go/')) { let u = id.slice(4); fetch(u)SHOW }",
+        "const u = new URL(id, location); if (u.host === location.host) fetch(u.hash.slice(1))SHOW",
+        "let u = id; if (u.startsWith('/api/')) { u = u + '?v=1' } fetch(u)SHOW",
+        "let u = id, t; if (!u.startsWith('/api/')) t = u; else t = u.trim(); fetch(t)SHOW",
+        "let u = id; const ok = u.startsWith('/api/'); u = u.slice(5); if (ok) fetch(u)SHOW",
+        "let u = id; if (u.startsWith('/go/')) { u = u.replace('/go/', ''); fetch(u)SHOW }",
+    ] {
+        let script = script.replace(
+            "SHOW",
+            ".then(r => r.text()).then(t => { o.innerHTML = t })",
+        );
+        assert_eq!(grade(&script), "High", "{script}");
+    }
+    // Copies of it are as good.
+    for script in [
+        "const u = new URL(id, location); if (u.origin === location.origin) fetch(u.href)SHOW",
+        "const u = new URL(id, location); if (u.origin === location.origin) fetch(id + '&x=1')SHOW",
+        "const u = id.trim(); if (id.startsWith('/api/')) fetch(new Request(u))SHOW",
+        "if (p.get('u').startsWith('/api/')) fetch(p.get('u'))SHOW",
+        "if (id.startsWith('/api/')) { const u = new URL(id, location); fetch(u)SHOW }",
+    ] {
+        let script = script.replace(
+            "SHOW",
+            ".then(r => r.text()).then(t => { o.innerHTML = t })",
+        );
+        assert_eq!(grade(&script), "Low", "{script}");
+    }
+    let after = format!("if (id.startsWith('/api/')) {{ ok() }} {load}");
+    assert_eq!(grade(&after), "High", "{after}");
+    let inside = "function show(u) { const url = new URL(u, location.href); \
+        if (url.origin !== location.origin) return; \
+        fetch(u).then(r => r.text()).then(t => { o.innerHTML = t }) } show(id)";
+    assert_eq!(grade(inside), "Low", "{inside}");
 }
 
 /// Only the response is attacker-influenced here: the page chose the address.

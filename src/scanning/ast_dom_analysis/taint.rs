@@ -40,10 +40,31 @@ impl<'a> DomXssVisitor<'a> {
         }
     }
     /// Determine whether a call expression yields tainted data and provide source hint.
+    ///
+    /// The rules below ask for the taint of a receiver or argument and then
+    /// for its source, and each answer evaluates the calls in it again: 18
+    /// chained `.replace()` took the whole step budget. So a call is evaluated
+    /// once per evaluation of the outermost call, which changes no state.
     pub(super) fn call_taint_and_source(
         &self,
         call: &CallExpression<'a>,
     ) -> (bool, Option<String>) {
+        let key = (std::ptr::from_ref(call).cast(), self.sink_ctx.get());
+        if let Some(known) = self.call_results.borrow().get(&key) {
+            return known.clone();
+        }
+        let depth = self.call_depth.get();
+        self.call_depth.set(depth + 1);
+        let result = self.evaluate_call(call);
+        self.call_depth.set(depth);
+        if depth == 0 {
+            self.call_results.take();
+        } else {
+            self.call_results.borrow_mut().insert(key, result.clone());
+        }
+        result
+    }
+    fn evaluate_call(&self, call: &CallExpression<'a>) -> (bool, Option<String>) {
         // `f.bind(thisArg, …)` is the function `f`, whatever it is bound to:
         // `setTimeout(location.reload.bind(location), 1000)`.
         if self.get_callee_property_name(&call.callee).as_deref() == Some("bind")
@@ -1109,9 +1130,7 @@ impl<'a> DomXssVisitor<'a> {
             .get_callee_object_expr(&call.callee)
             .map(Expression::without_parentheses)
         {
-            Some(Expression::Identifier(id)) => {
-                !self.source_code.contains(&format!("{}.set(", id.name))
-            }
+            Some(Expression::Identifier(id)) => !self.set_receivers.contains(id.name.as_str()),
             _ => true,
         }
     }
@@ -1362,6 +1381,18 @@ impl<'a> DomXssVisitor<'a> {
     }
 }
 
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The `m` of every `m.set(` in the script: collected once, because each
+/// `m.get()` asks.
+pub(super) fn set_receivers(src: &str) -> HashSet<&str> {
+    src.match_indices(".set(")
+        .map(|(end, _)| &src[src[..end].trim_end_matches(is_ident).len()..end])
+        .collect()
+}
+
 /// Names of [`INERT_RESULT_METHODS`] (plus `test`/`has`/`search`/`get`/`concat`
 /// and [`GLOBAL_SANITIZERS`]) that the script itself defines, so a call to one
 /// is not assumed built-in.
@@ -1370,7 +1401,6 @@ impl<'a> DomXssVisitor<'a> {
 /// `['name']`. Per script: a definition in another `<script>` is not seen.
 /// A false text match can also disable the rule for that name.
 pub(super) fn page_defined_methods(src: &str) -> HashSet<&'static str> {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     INERT_RESULT_METHODS
         .iter()
         .chain(&["test", "has", "search", "get", "concat"])
@@ -1380,6 +1410,12 @@ pub(super) fn page_defined_methods(src: &str) -> HashSet<&'static str> {
             // A global is also replaced by `var DOMPurify = …` and by
             // `defineProperty(window, 'DOMPurify', …)`.
             let global = GLOBAL_SANITIZERS.contains(name);
+            // These give the text back, maybe by way of a variable. So does the
+            // browser for a `javascript:` URL.
+            const DECODES: &[&str] = &["unescape", "decodeURI", "fromCharCode", "javascript:"];
+            if *name == "escape" && DECODES.iter().any(|word| src.contains(word)) {
+                return true;
+            }
             src.match_indices(name).any(|(i, _)| {
                 let before = src[..i].chars().next_back();
                 let rest = &src[i + name.len()..];

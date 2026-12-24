@@ -173,16 +173,17 @@ pub(crate) fn detect_inert_closer(text: &str, marker: &str) -> Option<String> {
             continue;
         }
         // Its own tag ended, a value in an attribute is in the element itself.
-        let around: String = std::iter::once(node)
+        let mut around = std::iter::once(node)
             .chain(node.ancestors())
             .filter_map(ElementRef::wrap)
             .filter(is_inert)
-            .map(|element| format!("</{}>", element.value().name()))
-            .collect();
-        if around.is_empty() {
-            return None;
-        }
-        closer.get_or_insert(around);
+            .peekable();
+        around.peek()?;
+        closer.get_or_insert_with(|| {
+            around
+                .map(|element| format!("</{}>", element.value().name()))
+                .collect()
+        });
     }
     closer
 }

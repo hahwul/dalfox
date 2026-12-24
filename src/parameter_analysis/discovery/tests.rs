@@ -898,6 +898,7 @@ fn test_dedupe_collapses_same_name_location_pair() {
             valid_specials: Some(vec!['<', '/']),
             invalid_specials: Some(vec!['"']),
             form_action_url: Some("https://x/y".to_string()),
+            form_fields: Some(Arc::from("q=1&query=")),
             ..Param::new("query".to_string(), String::new(), Location::Query)
         },
     ];
@@ -905,7 +906,7 @@ fn test_dedupe_collapses_same_name_location_pair() {
     assert_eq!(params.len(), 1, "duplicates must collapse");
     // injection_context filled in from the second entry
     assert!(params[0].injection_context.is_some());
-    // form_action_url filled in from the second entry
+    // The form sends what the page's own parameter does.
     assert_eq!(params[0].form_action_url.as_deref(), Some("https://x/y"));
     // valid_specials union: {<, >, /}
     let v = params[0].valid_specials.as_ref().unwrap();
@@ -984,17 +985,38 @@ fn test_dedupe_keeps_same_name_at_different_form_actions_distinct() {
     dedupe_reflection_params(&mut params, &page_url());
     assert_eq!(params.len(), 2, "{params:?}");
 
-    // Extra fields do not turn the page's own parameter into a second slot.
-    let mut params = vec![
-        Param::new("q".to_string(), "1".to_string(), Location::Query),
-        Param {
-            form_fields: Some(Arc::from("q=&go=Go")),
-            ..form("https://x/y", Location::Query)
-        },
-    ];
+    // A form that sends what the page was asked for is the page's own parameter.
+    // One that asks for more, or less, may be answered in another way.
+    let other = |fields: &str| Param {
+        form_fields: Some(Arc::from(fields)),
+        ..form("https://x/y", Location::Query)
+    };
+    for (page, own) in [
+        ("https://x/y?q=1", "q="),
+        ("https://x/y?q=1&page=news", "page=news&q="),
+    ] {
+        let page = url::Url::parse(page).unwrap();
+        let mut params = vec![
+            Param::new("q".to_string(), "1".to_string(), Location::Query),
+            other(own),
+            other("q=&go=Go"),
+            other("q=&page=search"),
+        ];
+        if page.query_pairs().count() > 1 {
+            // Too long a form to send more than the parameter.
+            params.push(form("https://x/y", Location::Query));
+        }
+        let expected = page.query_pairs().count() + 2;
+        for _ in 0..2 {
+            dedupe_reflection_params(&mut params, &page);
+            assert_eq!(params.len(), expected, "{params:?}");
+        }
+    }
+
+    // An empty field may be why the server showed the form again.
+    let mut params = vec![other("q=&mail="), other("q=&mail=a%40example.com")];
     dedupe_reflection_params(&mut params, &page_url());
-    assert_eq!(params.len(), 1);
-    assert_eq!(params[0].form_fields.as_deref(), Some("q=&go=Go"));
+    assert_eq!(params.len(), 2);
 
     // Same route on both forms: one slot.
     let mut params = vec![
@@ -1003,6 +1025,68 @@ fn test_dedupe_keeps_same_name_at_different_form_actions_distinct() {
     ];
     dedupe_reflection_params(&mut params, &page_url());
     assert_eq!(params.len(), 1);
+}
+
+/// A form asks the page for something else than the address the user gave. Each is
+/// probed, and only one whose value comes back in another way is worth a scan.
+#[test]
+fn forms_probed_alike_are_folded_into_one() {
+    let page = url::Url::parse("https://x/y?q=1&page=news").unwrap();
+    // `page=search` shows the value in one more place.
+    let probed = |fields: Option<&str>, valid: &str| Param {
+        page_traits: Some(Arc::new(match fields {
+            Some("q=&page=search") => [1, 2].into(),
+            _ => [1].into(),
+        })),
+        form_action_url: fields.map(|_| "https://x/y".to_string()),
+        form_fields: fields.map(Arc::from),
+        valid_specials: Some(valid.chars().collect()),
+        marker_echoed: true,
+        ..Param::new("q".to_string(), String::new(), Location::Query)
+    };
+    let left = |mut params: Vec<Param>| -> Vec<String> {
+        fold_alike(&mut params, &page);
+        let fields = params.iter().map(|p| p.form_fields.as_deref());
+        fields.map(|f| f.unwrap_or("-").to_string()).collect()
+    };
+    // The page's own may be found last, by mining, or through a form.
+    for own in [None, Some("q=1&page=news")] {
+        let mut params = vec![
+            probed(Some("q=&color=1"), "("),
+            probed(Some("q=&size=1"), "("),
+            probed(Some("q=&raw=1"), "(<"),
+            probed(Some("q=&raw=2"), "(<"),
+            probed(Some("q=&page=search"), "("),
+            probed(own, "("),
+        ];
+        let own = own.unwrap_or("-");
+        assert_eq!(left(params.clone()), ["q=&raw=1", "q=&page=search", own]);
+        // Without a parameter of the page they are folded into the first one.
+        params.pop();
+        let first = ["q=&color=1", "q=&raw=1", "q=&page=search"];
+        assert_eq!(left(params), first);
+    }
+
+    // Not another address, and not one that the probe says nothing about.
+    let own = || probed(None, "(");
+    let elsewhere = Param {
+        form_action_url: Some("https://x/search".to_string()),
+        ..probed(Some("q="), "(")
+    };
+    let alike = Param {
+        form_fields: Some("q=&size=1".into()),
+        ..elsewhere.clone()
+    };
+    assert_eq!(left(vec![own(), elsewhere, alike]), ["-", "q="]);
+    let mute = Param {
+        marker_echoed: false,
+        ..probed(Some("q="), "(")
+    };
+    let own_mute = Param {
+        marker_echoed: false,
+        ..own()
+    };
+    assert_eq!(left(vec![own_mute, mute]), ["-", "q="]);
 }
 
 #[test]
@@ -1794,7 +1878,7 @@ async fn test_check_form_discovery_keeps_unreflected_fields_only_when_asked() {
 
 /// `--exclude-url` / `--include-url` say which URLs may be scanned. A form's
 /// action is a URL the scan would POST probes (and later payloads) to, so an
-/// excluded one — the classic being a navbar logout form — must not be touched.
+/// excluded one must not be touched.
 #[tokio::test]
 async fn test_check_form_discovery_respects_url_scope() {
     use axum::{Router, response::Html, routing::get};
@@ -1805,11 +1889,11 @@ async fn test_check_form_discovery_respects_url_scope() {
         .route(
             "/",
             get(|| async {
-                Html(r#"<form action="/logout" method="post"><input name="c"></form>"#)
+                Html(r#"<form action="/account" method="post"><input name="c"></form>"#)
             }),
         )
         .route(
-            "/logout",
+            "/account",
             axum::routing::post(move || {
                 let counter = counter.clone();
                 async move {
@@ -1829,7 +1913,7 @@ async fn test_check_form_discovery_respects_url_scope() {
 
     for args in [
         EngineOptions {
-            exclude_url: vec!["/logout".to_string()],
+            exclude_url: vec!["/account".to_string()],
             ..Default::default()
         },
         EngineOptions {
@@ -1912,6 +1996,19 @@ async fn test_check_form_discovery_folds_repeated_forms_and_caps_distinct_ones()
         .collect();
     let probed = probe_count_for_page(format!("<html><body>{distinct}</body></html>")).await;
     assert_eq!(probed, 200, "100 distinct forms x (field + JSON probe)");
+
+    // A hidden field can say that they differ, but one per product is enough.
+    for (field, probes) in [("value=item", 2 * 4), ("value=1", 2)] {
+        let products: String = (b'a'..=b'z')
+            .map(|c| {
+                let hidden = format!("<input type=hidden name=p {field}{}>", c as char);
+                format!("<form action=\"/s\">{hidden}<input name=\"a\"></form>")
+            })
+            .collect();
+        let probed = probe_count_for_page(format!("<html><body>{products}</body></html>")).await;
+        // Two fields and the JSON body.
+        assert_eq!(probed, probes / 2 * 3, "{field}");
+    }
 
     let json = format!(
         "<html><body>{}<script>{}</script></body></html>",

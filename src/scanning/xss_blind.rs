@@ -376,6 +376,7 @@ pub async fn blind_scan_forms_with(
     source: CallbackSource<'_>,
     args: &crate::engine_options::EngineOptions,
 ) {
+    use crate::parameter_analysis::discovery::{SeenForms, is_left_out, logs_out, submit_button};
     use crate::parameter_analysis::form_context::{FormContext, is_token_field};
     use crate::parameter_analysis::{Location, Param};
     use tokio::time::{Duration, sleep};
@@ -421,6 +422,7 @@ pub async fn blind_scan_forms_with(
         name: String,
         value: String,
         injectable: bool,
+        hidden: bool,
         token: bool,
     }
     struct FormInfo {
@@ -430,7 +432,7 @@ pub async fn blind_scan_forms_with(
     // Bounds matching form discovery (`discovery/form.rs`): each injectable
     // field is a POST whose body re-serializes every field, so one hostile
     // page with 100 000 inputs (or forms) was that many multi-MB requests.
-    // Identical forms (same action and field names) are folded first.
+    // Repeated forms (`SeenForms`) are folded first.
     const MAX_FORM_FIELDS: usize = 200;
     const MAX_DISTINCT_FORMS: usize = 100;
     let forms: Vec<FormInfo> = {
@@ -439,8 +441,7 @@ pub async fn blind_scan_forms_with(
         let input_sel = crate::scanning::selectors::input_textarea_select();
 
         let mut out = Vec::new();
-        let mut seen_forms: std::collections::HashSet<(String, Vec<String>)> =
-            std::collections::HashSet::new();
+        let mut seen_forms = SeenForms::default();
         for form in document.select(form_sel) {
             if out.len() >= MAX_DISTINCT_FORMS {
                 break;
@@ -462,10 +463,14 @@ pub async fn blind_scan_forms_with(
                 continue;
             };
 
+            if logs_out(&action_url, form) {
+                continue;
+            }
             let mut fields: Vec<FormField> = Vec::new();
+            let submit = submit_button(form);
             for input in form.select(input_sel) {
                 let name = input.value().attr("name").unwrap_or("").to_string();
-                if name.is_empty() {
+                if name.is_empty() || is_left_out(&input, submit.as_ref()) {
                     continue;
                 }
                 let value = crate::parameter_analysis::discovery::control_value(&input);
@@ -479,16 +484,16 @@ pub async fn blind_scan_forms_with(
                     name,
                     value,
                     injectable,
+                    hidden,
                 });
             }
             if !fields.iter().any(|f| f.injectable) {
                 continue;
             }
-            let form_key = (
-                action_url.to_string(),
-                fields.iter().map(|f| f.name.clone()).collect(),
-            );
-            if !seen_forms.insert(form_key) {
+            let names: Vec<&str> = fields.iter().map(|f| &*f.name).collect();
+            let shape = format!("{action_url} {names:?}");
+            let hidden = fields.iter().filter(|f| f.hidden && !f.token);
+            if !seen_forms.is_new(shape, hidden.map(|f| (&*f.name, &*f.value))) {
                 continue;
             }
 

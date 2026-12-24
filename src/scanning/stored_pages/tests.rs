@@ -44,6 +44,8 @@ fn an_address_that_does_something_is_told_by_its_words() {
         "/userdelete.php",
         "/comment.php?c=3&action=trashcomment",
         "/member/logoutProc.do",
+        // EUC-KR.
+        "/logout?msg=%B7%CE",
     ] {
         assert!(acts_when_loaded(&url(path)), "{path}");
     }
@@ -59,6 +61,36 @@ fn an_address_that_does_something_is_told_by_its_words() {
         "/post/3?page=2",
     ] {
         assert!(!acts_when_loaded(&url(path)), "{path}");
+    }
+}
+
+#[test]
+fn the_end_of_a_session_goes_by_a_few_names() {
+    for text in [
+        "logout",
+        "sign_out",
+        "LogOff",
+        "userLogout",
+        "logout.php",
+        "logoutProc",
+        "Log out",
+        "Log out now",
+    ] {
+        assert!(names_logout(text), "{text}");
+    }
+    for text in [
+        "blog-outline",
+        "log_output",
+        "logoutput.php",
+        "Log outage",
+        "sign outgoing",
+        "login",
+        "delete",
+        "checkout",
+        "signup",
+        "outlook",
+    ] {
+        assert!(!names_logout(text), "{text}");
     }
 }
 
@@ -226,6 +258,53 @@ fn a_value_is_escaped_everywhere_only_if_every_known_page_escapes_it() {
 
     // Nothing is known about where it shows up, as with `--sxss-url`.
     assert!(!on(StoredPages::default(), &[&board], true));
+}
+
+/// A page without the harmless value is read for the first payloads. If one of them
+/// is on it, it stays.
+#[test]
+fn a_silent_page_is_given_up_after_a_while() {
+    let (board, me) = (url("/board"), url("/me"));
+    for wakes in [false, true] {
+        let param = param_shown_on(StoredPages::default());
+        note_probed(
+            &param,
+            Probed {
+                in_answer: true,
+                silent: vec![me.clone()],
+                ..Probed::new()
+            },
+        );
+        note_shown(&param, None);
+        assert!(!is_silent(&param, &me) && !is_only_in_answer(&param));
+        if wakes {
+            note_shown(&param, Some(&me));
+        }
+        for _ in 0..crate::scanning::ESCAPED_PAYLOAD_BUDGET {
+            note_shown(&param, None);
+        }
+        assert_eq!(is_silent(&param, &me), !wakes);
+        assert_eq!(is_only_in_answer(&param), !wakes);
+        assert!(!is_silent(&param, &board));
+    }
+}
+
+/// One that had the value before the probe as well may be this parameter's.
+#[test]
+fn an_unsure_page_has_to_escape_the_value_too() {
+    let (board, me) = (url("/board"), url("/me"));
+    let param = param_shown_on(StoredPages::default());
+    note_probed(
+        &param,
+        Probed {
+            pages: vec![board.clone()],
+            unsure: vec![me.clone()],
+            ..Probed::new()
+        },
+    );
+    let only_board = std::slice::from_ref(&board);
+    assert!(!is_escaped_everywhere(&param, only_board, &[], || false));
+    assert!(is_escaped_everywhere(&param, &[board, me], &[], || false));
 }
 
 #[test]

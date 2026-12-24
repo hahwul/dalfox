@@ -659,3 +659,24 @@ fn jquery_src_is_a_sink_only_for_executable_element_types() {
         assert!(found(js).is_empty(), "{js}");
     }
 }
+
+/// `.load(url, callback)` used to end at its own finding.
+#[test]
+fn jquery_load_keeps_the_flows_around_it() {
+    for (js, want) in [
+        (
+            "$('#x').load('/a/' + location.hash.slice(1), function () { document.write(location.search) });",
+            &["jQuery.load", "document.write"][..],
+        ),
+        (
+            "$(location.hash.slice(1)).load(location.hash.slice(1));",
+            &["jQuery.load", "jQuery$"],
+        ),
+        (
+            "$('#x').load('/a/' + location.hash.slice(1));",
+            &["jQuery.load"],
+        ),
+    ] {
+        assert_eq!(sinks(js), want, "{js}");
+    }
+}

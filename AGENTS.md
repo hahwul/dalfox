@@ -146,10 +146,22 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   target. With a shared one, a payload stored in the session through one
   parameter was reported as verified on parameters that reflect nothing.
 - A token is reused only when the page shows the same one after a submission the
-  server took (`FormContext::see_if_token_lasts`): one whose marker came back, or
-  the operator's own body. Every parameter of the form inherits that. Do not
-  infer it from a payload, which may fail validation and leave a single-use
-  token unspent, nor from two answers looking alike.
+  server took (`FormContext::token_lasts`): one whose marker came back, or
+  the operator's own body. Every parameter of the form inherits that, unless the
+  marker came back in the field it was sent in: that may be a refusal, and counts
+  for that parameter alone. Do not infer it from a payload, which may fail
+  validation and leave a single-use token unspent, nor from two answers looking
+  alike.
+- A form that logs out is never submitted (`discovery::logs_out`), nor is a button
+  that does (`discovery::is_left_out`). A new place that submits forms has to ask
+  both, and take `SeenForms` to fold repeated ones: forms with the same fields may
+  do different things by a hidden value.
+- A `GET` form replaces the page's query, so its request is another one than the
+  page's with the same parameter. Before the active probe only equal requests are
+  folded into one `Param`, after it those that came back alike
+  (`discovery::fold_alike`) on a page without another place or script
+  (`copies::page_traits`): only the pages of a scanned parameter are read for
+  DOM XSS.
 - The operator's cookies make everything sent to a host one visitor, and loading
   a page may void the token a form is about to submit. So every request that is
   not a form submission goes through `session::send_aside`, or holds
@@ -165,8 +177,12 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 - `stored_pages::locate` loads links with the operator's cookies. A new source of
   links goes through `Scope::page`, which keeps to the target's origin and URL
   scope and leaves out links that act when loaded (logout, delete).
-- Under `--sxss` an escaped echo ends a phase early only when every page known to
-  show the value escapes it (`stored_pages::is_escaped_everywhere`).
+- Under `--sxss` the store probe reads every page and notes which show the value
+  and how (`stored_pages::Probed`). An answer that repeats it does not end the wait
+  for a page that the operator or the search named. A page without the harmless
+  value may still show a payload, so it is read for the first ones
+  (`stored_pages::is_silent`). An escaped echo ends a phase early only when all that
+  shows the value escapes it (`stored_pages::is_escaped_everywhere`).
 - Futures on this path that rarely run are boxed. Inlining them overflowed the
   worker stack in debug builds.
 

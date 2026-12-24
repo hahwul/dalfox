@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;
 
 const VERIFIED: &str = "<svg onload=alert(1)>";
+/// Removed by the test server from the payload it is in front of.
+const CHANGED: &str = "x\"";
 /// Echoed raw in `Location:` by the redirecting test server.
 const LOCATION_ECHO: &str = "<svg onload=alert(2)>";
 
@@ -26,8 +28,18 @@ pub(super) async fn worker(
             async move {
                 count.fetch_add(1, Ordering::Relaxed);
                 let q = params.get("q").map(String::as_str).unwrap_or_default();
-                let always = params.contains_key("always") && q == markers::bracketed_marker();
-                if redirects && (always || q.starts_with("miss") || q == LOCATION_ECHO) {
+                let q = match params.get("always") {
+                    Some(miss) if q == markers::bracketed_marker() => miss.as_str(),
+                    _ => q,
+                };
+                if redirects && q.starts_with("fail") {
+                    return (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        [(axum::http::header::LOCATION, String::new())],
+                        Html(String::new()),
+                    );
+                }
+                if redirects && (q.starts_with("miss") || q == LOCATION_ECHO) {
                     let next = if q == LOCATION_ECHO { q } else { "home" };
                     return (
                         axum::http::StatusCode::FOUND,
@@ -35,7 +47,13 @@ pub(super) async fn worker(
                         Html(String::new()),
                     );
                 }
-                let body = if q == VERIFIED || q == "echo" || q == markers::bracketed_marker() {
+                let changed = q.strip_prefix(CHANGED);
+                let q = changed.unwrap_or(q);
+                let body = if changed.is_some()
+                    || q == VERIFIED
+                    || q == "echo"
+                    || q == markers::bracketed_marker()
+                {
                     format!("<html><body>{q}</body></html>")
                 } else {
                     "<html><body>filtered</body></html>".to_owned()
@@ -79,8 +97,19 @@ pub(super) async fn worker(
     (ctx, param, requests, server)
 }
 
+/// Runs in the page, which does not show it as it was sent.
+pub(super) fn changed_payload() -> String {
+    let class = markers::class_marker();
+    format!("{CHANGED}<svg onload=alert(1) class={class}>")
+}
+
 fn catalog() -> Vec<String> {
-    (0..150).map(|i| format!("miss{i}")).collect()
+    catalog_of("miss")
+}
+
+/// Payloads the redirecting server redirects (`miss`) or fails on (`fail`).
+fn catalog_of(miss: &str) -> Vec<String> {
+    (0..150).map(|i| format!("{miss}{i}")).collect()
 }
 
 #[tokio::test]
@@ -155,6 +184,25 @@ async fn prefetched_reflections_still_deduplicate() {
     assert_eq!(requests.load(Ordering::Relaxed), 4);
 }
 
+/// The page changes the payload, so it counts as no reflection, but it runs. The
+/// DOM phase has that verdict already and must not go through its list first.
+#[tokio::test]
+async fn a_payload_verified_by_the_reflection_phase_ends_both() {
+    let (ctx, param, requests, server) = worker(false).await;
+    let changed = changed_payload();
+    let mut payloads = catalog();
+    payloads[1] = changed.clone();
+    let mut dom = catalog();
+    dom.reverse();
+    dom.push(changed);
+    ctx.scan_param(param, payloads, dom).await;
+    server.abort();
+    let results = ctx.results.lock().await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].result_type, FindingType::Verified);
+    assert_eq!(requests.load(Ordering::Relaxed), 4);
+}
+
 #[tokio::test]
 async fn dom_budget_preserves_prefetched_verification() {
     let (ctx, param, requests, server) = worker(true).await;
@@ -174,11 +222,35 @@ async fn dom_budget_preserves_prefetched_verification() {
 
 #[tokio::test]
 async fn dom_budget_still_stops_when_prefetched_responses_do_not_verify() {
-    let (ctx, param, requests, server) = worker(true).await;
-    ctx.scan_param(param, vec![], catalog()).await;
-    server.abort();
-    assert!(ctx.results.lock().await.is_empty());
-    assert_eq!(requests.load(Ordering::Relaxed), 52);
+    // The harmless value is redirected, or fails, like every other.
+    for (miss, sent) in [("miss", 52), ("fail", 102)] {
+        let (mut ctx, mut param, requests, server) = worker(true).await;
+        redirect_the_marker(&mut ctx, &mut param, miss);
+        ctx.scan_param(param, vec![], catalog_of(miss)).await;
+        server.abort();
+        assert!(ctx.results.lock().await.is_empty());
+        // Batches of 1, 2, 4, 8, 16, 20 (and 1, 2, 4, 8, 16, 19 after a streak
+        // of 64 at most) + 1 harmless value.
+        assert_eq!(requests.load(Ordering::Relaxed), sent, "{miss}");
+    }
+}
+
+/// A filter that answers attack payloads with a redirect or a server error, but
+/// not harmless values, is no dead endpoint: a late payload may get past it.
+#[tokio::test]
+async fn a_filter_that_redirects_or_fails_payloads_keeps_the_dom_catalog() {
+    for miss in ["miss", "fail"] {
+        let (ctx, param, requests, server) = worker(true).await;
+        let mut payloads = catalog_of(miss);
+        payloads[140] = VERIFIED.to_owned();
+        ctx.scan_param(param, vec![], payloads).await;
+        server.abort();
+        let results = ctx.results.lock().await;
+        assert_eq!(results.len(), 1, "{miss}");
+        assert_eq!(results[0].result_type, FindingType::Verified);
+        // The probe already told what a harmless value gets.
+        assert_eq!(requests.load(Ordering::Relaxed), 151, "{miss}");
+    }
 }
 
 #[tokio::test]
@@ -191,17 +263,17 @@ async fn deep_scan_keeps_the_full_unsuccessful_catalog() {
     assert_eq!(requests.load(Ordering::Relaxed), 151);
 }
 
-/// Make the test server redirect the harmless marker too.
-fn redirect_the_marker(ctx: &mut ScanWorkerCtx, param: &mut Param) {
+/// Make the test server answer the harmless marker like a `miss` payload.
+pub(super) fn redirect_the_marker(ctx: &mut ScanWorkerCtx, param: &mut Param, miss: &str) {
     let target = Arc::make_mut(&mut ctx.target);
-    target.url.query_pairs_mut().append_pair("always", "1");
+    target.url.query_pairs_mut().append_pair("always", miss);
     param.marker_echoed = true;
 }
 
 #[tokio::test]
 async fn reflection_phase_stops_on_a_redirect_streak() {
     let (mut ctx, mut param, requests, server) = worker(true).await;
-    redirect_the_marker(&mut ctx, &mut param);
+    redirect_the_marker(&mut ctx, &mut param, "miss");
     ctx.scan_param(param, catalog(), vec![]).await;
     server.abort();
     assert!(ctx.results.lock().await.is_empty());
@@ -224,14 +296,15 @@ async fn a_filter_that_redirects_payloads_keeps_the_reflection_catalog() {
             .iter()
             .any(|r| r.result_type == FindingType::Verified)
     );
-    // Probe + whole catalog; the probe already told what a harmless value gets.
-    assert_eq!(requests.load(Ordering::Relaxed), 151);
+    // Probe + whole catalog + 1 and 26 to ask which elements pass; the probe
+    // already told what a harmless value gets.
+    assert_eq!(requests.load(Ordering::Relaxed), 178);
 }
 
 #[tokio::test]
 async fn a_rendered_response_resets_the_reflection_redirect_streak() {
     let (mut ctx, mut param, requests, server) = worker(true).await;
-    redirect_the_marker(&mut ctx, &mut param);
+    redirect_the_marker(&mut ctx, &mut param, "miss");
     let mut payloads = catalog();
     payloads[40] = "rendered".to_owned();
     payloads[60] = VERIFIED.to_owned();
@@ -243,8 +316,8 @@ async fn a_rendered_response_resets_the_reflection_redirect_streak() {
             .iter()
             .any(|r| r.result_type == FindingType::Verified)
     );
-    // Batches up to 101, no control: the streak never reached the limit.
-    assert_eq!(requests.load(Ordering::Relaxed), 101);
+    // Batches up to 101 + 1 harmless value, before any element is asked for.
+    assert_eq!(requests.load(Ordering::Relaxed), 102);
 }
 
 #[tokio::test]
@@ -264,7 +337,7 @@ async fn a_location_echo_inside_the_redirect_streak_is_still_reported() {
 #[tokio::test]
 async fn deep_scan_keeps_the_full_reflection_catalog_on_redirects() {
     let (mut ctx, mut param, requests, server) = worker(true).await;
-    redirect_the_marker(&mut ctx, &mut param);
+    redirect_the_marker(&mut ctx, &mut param, "miss");
     Arc::make_mut(&mut ctx.args).deep_scan = true;
     ctx.scan_param(param, catalog(), vec![]).await;
     server.abort();

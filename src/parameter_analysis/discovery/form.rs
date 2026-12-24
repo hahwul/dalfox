@@ -3,7 +3,7 @@
 use super::*;
 use crate::parameter_analysis::fetch_injection;
 use crate::parameter_analysis::form_context::{FormContext, is_token_field};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Discover POST form parameters by parsing HTML forms from the GET response,
 /// under the scan's `args`, which can keep form fields whose submission did
@@ -69,9 +69,9 @@ pub(crate) async fn check_form_discovery_with(
     /// Most distinct forms probed per page, and most distinct inline-JSON /
     /// `JSON.stringify` key sets. Each costs a probe per field, and nothing
     /// else bounded how many a page could declare: a page of 400 000 tiny
-    /// forms was 800 000 discovery requests. Identical forms (same action,
-    /// method, encoding and field names — a product grid's add-to-cart forms)
-    /// are folded first, so the cap only bites on genuinely distinct ones.
+    /// forms was 800 000 discovery requests. Forms alike (a product grid's
+    /// add-to-cart forms, see [`SeenForms`]) are folded first, so the cap only
+    /// bites on genuinely distinct ones.
     const MAX_DISTINCT_FORMS: usize = 100;
 
     // Fully-owned form descriptor extracted from the HTML. Keeping these as
@@ -91,7 +91,7 @@ pub(crate) async fn check_form_discovery_with(
         let form_sel = selectors::form();
 
         let mut out = Vec::new();
-        let mut seen_forms: HashSet<(String, bool, bool, Vec<String>)> = HashSet::new();
+        let mut seen_forms = SeenForms::default();
         for form in document.select(form_sel) {
             if out.len() >= MAX_DISTINCT_FORMS {
                 crate::dbg_log!(
@@ -118,7 +118,7 @@ pub(crate) async fn check_form_discovery_with(
             };
 
             let controls = controls_of(form);
-            if controls.is_empty() {
+            if controls.is_empty() || logs_out(&form_url, form) {
                 continue;
             }
             // Cap the field list. Probing a form is O(fields²) in work *and* in
@@ -145,15 +145,10 @@ pub(crate) async fn check_form_discovery_with(
                 );
             }
 
-            // The same form repeated (one per product row, per comment, …)
-            // probes the same slots with the same request shape.
-            let form_key = (
-                form_url.to_string(),
-                is_post,
-                is_multipart,
-                controls.iter().map(|c| c.name.clone()).collect(),
-            );
-            if !seen_forms.insert(form_key) {
+            let names: Vec<&str> = controls.iter().map(|c| &*c.name).collect();
+            let shape = format!("{form_url} {is_post} {is_multipart} {names:?}");
+            let hidden = controls.iter().filter(|c| c.hidden && !c.token);
+            if !seen_forms.is_new(shape, hidden.map(|c| (&*c.name, &*c.value))) {
                 continue;
             }
 
@@ -180,7 +175,7 @@ pub(crate) async fn check_form_discovery_with(
     } in forms
     {
         let found_before = batch.len();
-        // Whether a token outlives the submission it was used in.
+        // Whether it is known if a token outlives the submission it was used in.
         let mut knows_token = false;
         let has_password = controls.iter().any(|c| c.kind == ControlKind::Password);
         // A stored value is asked for by name (`--sxss`), and the handler that
@@ -218,10 +213,12 @@ pub(crate) async fn check_form_discovery_with(
             )
         };
         let fill_required = keep_unreflected || !has_password;
+        let mut only_in_fields = true;
         for filled in [false, true] {
             if filled {
-                // Nothing came back: the handler may want every field. One
-                // request tells, except where it could open an account.
+                // Nothing came back, or only in the form that is shown once more:
+                // the handler may want every field. One request tells, except where
+                // it could open an account.
                 let sent = || controls.iter().filter(|c| c.kind != ControlKind::Unsent);
                 let all: Vec<_> = sent()
                     .map(|c| match (&c.kind, c.typed_value()) {
@@ -235,11 +232,12 @@ pub(crate) async fn check_form_discovery_with(
                     .filter(|c| c.filled_value() != c.value && !c.required)
                     .count();
                 let same = empty < 2 && !controls.iter().any(|c| c.unticked && !c.required);
-                if batch.len() > found_before || has_password || keep_unreflected || same {
+                if !only_in_fields || has_password || keep_unreflected || same {
                     break;
                 }
-                // The first field once more, with the value it has among all.
-                let (Some(first), Some(&(_, value))) = (sent().next(), all.first()) else {
+                // One field once more, with the value it has among all. Not the
+                // token, which would go out as the page had it.
+                let Some((first, &(_, value))) = sent().zip(&all).find(|(c, _)| !c.token) else {
                     break;
                 };
                 let all_fields = shared_fields(encode_pairs(all.iter().copied()));
@@ -249,26 +247,44 @@ pub(crate) async fn check_form_discovery_with(
                 if target.delay > 0 {
                     sleep(Duration::from_millis(target.delay)).await;
                 }
-                if !text.is_some_and(|text| crate::scanning::markers::probe_reflected(&text)) {
+                // What came back for the incomplete form is tested as well: the page
+                // with the complaint is another one.
+                let has_more = |text: &str| match batch.len() > found_before {
+                    true => !has_markers_in_fields_only(text),
+                    false => crate::scanning::markers::probe_reflected(text),
+                };
+                if !text.is_some_and(|text| has_more(&text)) {
                     break;
                 }
                 fields = submitted_fields(&controls, true);
             }
             for control in controls.iter().take(MAX_FORM_FIELDS) {
                 let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
-                let param = param_of(control, &fields);
+                let mut param = param_of(control, &fields);
                 let text = Box::pin(fetch_injection(&client, target, &param, test_value)).await;
                 if !knows_token
                     && let Some(form) = param
                         .form
-                        .as_ref()
+                        .clone()
                         .filter(|f| f.has_token_beside(&param.name))
                     && let Some(text) = &text
                     && crate::scanning::markers::probe_reflected(text)
                 {
-                    knows_token = true;
-                    Box::pin(form.see_if_token_lasts(&client, target)).await;
+                    let lasts = Box::pin(form.token_lasts(&client, target)).await;
+                    // With the value still in its field, this may be the complaint
+                    // about it, and the token unspent. That says nothing about the
+                    // other parameters.
+                    let refused = lasts && markers_in_fields(text, Some(&param.name)) > 0;
+                    knows_token = !refused;
+                    if refused {
+                        param.form = Some(form.in_new_session(target));
+                    }
+                    if let Some(form) = param.form.as_ref().filter(|_| lasts) {
+                        form.reuse_token();
+                    }
                 }
+                only_in_fields =
+                    only_in_fields && text.as_deref().is_none_or(has_markers_in_fields_only);
                 batch.extend(form_field_param(text, keep_unreflected, param));
                 if target.delay > 0 {
                     sleep(Duration::from_millis(target.delay)).await;
@@ -463,6 +479,7 @@ struct Control {
     unticked: bool,
     /// What an empty field takes, where its type or name says so.
     sample: Option<&'static str>,
+    hidden: bool,
     /// It carries a token the server issued for this rendering of the page.
     token: bool,
 }
@@ -495,33 +512,179 @@ impl Control {
     }
 }
 
+/// The forms taken from a page so far.
+#[derive(Default)]
+pub(crate) struct SeenForms(HashMap<String, HashSet<Vec<String>>>);
+
+impl SeenForms {
+    /// Most forms of one shape that are taken. Each costs what the first one does.
+    const MAX_ALIKE: usize = 4;
+
+    /// Whether a form is not one of those before once more, as there is one per
+    /// product or comment. `shape` has its action and field names. Forms alike in
+    /// that can still do different things, and `hidden` fields say so.
+    pub(crate) fn is_new<'a>(
+        &mut self,
+        shape: String,
+        hidden: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> bool {
+        let purpose = hidden
+            .filter(|(_, value)| is_purpose(value))
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        let alike = self.0.entry(shape).or_default();
+        alike.len() < Self::MAX_ALIKE && alike.insert(purpose)
+    }
+}
+
+/// Whether the value of a field can say what its form is for: `set_name`,
+/// `user.login`. One with a digit rather tells a row from the next.
+pub(super) fn is_purpose(value: &str) -> bool {
+    value.len() <= 40
+        && value.starts_with(|c: char| c.is_ascii_alphabetic())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || "_-.:".contains(c))
+}
+
+/// Whether `form`, which goes to `action`, is there to end the session, and with it
+/// all that a scan behind a login can reach.
+pub(crate) fn logs_out(action: &url::Url, form: scraper::ElementRef) -> bool {
+    use crate::scanning::stored_pages::{is_logout, names_logout};
+    let path = action.path().trim_end_matches('/');
+    let is_typed_in = form
+        .select(selectors::input_textarea_select())
+        .any(|field| kind_of(&field) == ControlKind::Text);
+    // Visitors and loans are signed out too, by a name.
+    let signs_out = |text: &str| is_typed_in && text.to_ascii_lowercase().contains("sign");
+    let names_logout = |text: &str| names_logout(text) && !signs_out(text);
+    let is_logout = |text: &str| is_logout(text) && !signs_out(text);
+    let mut buttons = form
+        .select(selectors::form_button())
+        .filter(submits)
+        .peekable();
+    path.rsplit('/').next().is_some_and(names_logout)
+        || path.split('/').any(is_logout)
+        // Not the page to go to afterwards.
+        || action.query_pairs().any(|(name, value)| {
+            names_logout(&value) && !value.contains('/') || name.eq_ignore_ascii_case("logout")
+        })
+        || form.select(selectors::input_textarea_select()).any(|field| {
+            let attr = |name| field.value().attr(name).unwrap_or_default();
+            let value = attr("value");
+            attr("type").eq_ignore_ascii_case("hidden")
+                && (is_purpose(value) && names_logout(value)
+                    || is_logout(attr("name")) && !matches!(value, "" | "0" | "false"))
+        })
+        // One form may hold the whole page.
+        || !is_typed_in
+            && buttons.peek().is_some()
+            && buttons.all(|button| is_logout_button(&button))
+}
+
+/// Whether `node` is a button that logs out, by its name or by what it says.
+pub(crate) fn is_logout_button(node: &scraper::ElementRef) -> bool {
+    use crate::scanning::stored_pages::names_logout;
+    is_button(node)
+        && (["name", "value", "alt", "title"].iter())
+            .filter_map(|attr| node.value().attr(attr))
+            .chain(node.text())
+            .any(names_logout)
+}
+
+fn is_button(node: &scraper::ElementRef) -> bool {
+    submits(node)
+        || node.value().name() == "button"
+        || (node.value().attr("type"))
+            .is_some_and(|t| t.eq_ignore_ascii_case("button") || t.eq_ignore_ascii_case("reset"))
+}
+
+/// Whether `node` is a button that submits its form.
+fn submits(node: &scraper::ElementRef) -> bool {
+    let input_type = node.value().attr("type").unwrap_or_default();
+    match node.value().name() {
+        "button" => {
+            !input_type.eq_ignore_ascii_case("button") && !input_type.eq_ignore_ascii_case("reset")
+        }
+        "input" => {
+            input_type.eq_ignore_ascii_case("submit") || input_type.eq_ignore_ascii_case("image")
+        }
+        _ => false,
+    }
+}
+
+/// The button that submits `form`: the first one, named or not, that does not log out.
+pub(crate) fn submit_button(form: scraper::ElementRef) -> Option<scraper::ElementRef> {
+    form.select(selectors::form_button())
+        .find(|node| submits(node) && !is_logout_button(node))
+}
+
+/// Whether a browser that submits the form with the button `submit` leaves out `node`,
+/// or it logs out.
+pub(crate) fn is_left_out(
+    node: &scraper::ElementRef,
+    submit: Option<&scraper::ElementRef>,
+) -> bool {
+    is_logout_button(node) || is_button(node) && submit != Some(node)
+}
+
+/// The `type` of a form control in lower case, or the name of its element.
+fn control_type(node: &scraper::ElementRef) -> String {
+    let element = node.value();
+    match element.name() {
+        "input" => element.attr("type").unwrap_or("text"),
+        "button" => element.attr("type").unwrap_or("submit"),
+        other => other,
+    }
+    .to_ascii_lowercase()
+}
+
+fn kind_of(node: &scraper::ElementRef) -> ControlKind {
+    match control_type(node).as_str() {
+        "submit" | "image" => ControlKind::Submit,
+        "button" | "reset" => ControlKind::Unsent,
+        "password" => ControlKind::Password,
+        "hidden" | "checkbox" | "radio" | "file" | "select" | "color" => ControlKind::Fixed,
+        _ => ControlKind::Text,
+    }
+}
+
+/// How often `html` has the marker as the value of a form field, of the one called
+/// `name` if given.
+fn markers_in_fields(html: &str, name: Option<&str>) -> usize {
+    let marker = crate::scanning::markers::inner_marker();
+    let document = crate::utils::html::parse_document_bounded(html);
+    document
+        .select(selectors::input_textarea_select())
+        .filter(|field| name.is_none_or(|name| field.value().attr("name") == Some(name)))
+        .map(|field| control_value(&field).matches(marker).count())
+        .sum()
+}
+
+/// Whether `html` shows the marker nowhere but in form fields.
+fn has_markers_in_fields_only(html: &str) -> bool {
+    let shown = html
+        .matches(crate::scanning::markers::inner_marker())
+        .count();
+    shown == 0 || shown <= markers_in_fields(html, None)
+}
+
 /// The named controls of `form`, each name once: of the radio buttons the
-/// checked one, else the first.
+/// checked one, else the first. Without the buttons that log out.
 fn controls_of(form: scraper::ElementRef) -> Vec<Control> {
     let mut out: Vec<Control> = Vec::new();
-    let mut index_of: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut has_submit = false;
+    let mut index_of: HashMap<String, usize> = HashMap::new();
+    let submit = submit_button(form);
     for node in form.select(selectors::input_textarea_select()) {
         let element = node.value();
         let name = element.attr("name").unwrap_or("");
-        if name.is_empty() {
+        if name.is_empty() || is_logout_button(&node) {
             continue;
         }
-        let input_type = match element.name() {
-            "input" => element.attr("type").unwrap_or("text"),
-            "button" => element.attr("type").unwrap_or("submit"),
-            other => other,
-        }
-        .to_ascii_lowercase();
-        let kind = match input_type.as_str() {
-            "submit" | "image" if !has_submit => {
-                has_submit = true;
-                ControlKind::Submit
-            }
-            "submit" | "image" | "button" | "reset" => ControlKind::Unsent,
-            "password" => ControlKind::Password,
-            "hidden" | "checkbox" | "radio" | "file" | "select" | "color" => ControlKind::Fixed,
-            _ => ControlKind::Text,
+        let input_type = control_type(&node);
+        let kind = match kind_of(&node) {
+            ControlKind::Submit if submit != Some(node) => ControlKind::Unsent,
+            kind => kind,
         };
         let value = control_value(&node);
         if let Some(&index) = index_of.get(name) {
@@ -536,6 +699,7 @@ fn controls_of(form: scraper::ElementRef) -> Vec<Control> {
             sample: (kind == ControlKind::Text)
                 .then(|| crate::parameter_analysis::kept_value::sample_for_field(&input_type, name))
                 .flatten(),
+            hidden: input_type == "hidden",
             token: input_type == "hidden" && is_token_field(name, &value),
             name: name.to_string(),
             value,

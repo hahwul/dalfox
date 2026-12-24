@@ -908,6 +908,9 @@ impl<'a> DomXssVisitor<'a> {
                 }
             }
             if !requests.is_empty() {
+                // The widest first.
+                requests.sort_by(|a, b| (b.1, &a.0).cmp(&(a.1, &b.0)));
+                requests.truncate(MAX_NAMED_REQUESTS);
                 summary.param_requests.insert(idx, requests);
             }
             param_reports.push((

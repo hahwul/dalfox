@@ -45,7 +45,7 @@ pub struct FormContext {
     /// Held alone from reading a token to submitting it. A newer token may void
     /// the older one, so nothing else may load the page in between.
     visit: Arc<RwLock<()>>,
-    /// A token is good for further submissions, see [`Self::see_if_token_lasts`].
+    /// A token is good for further submissions, see [`Self::token_lasts`].
     reusable: AtomicBool,
     /// A submission with a used token was refused, which may have been for the
     /// payload. If the server takes the next one, tokens are reused again.
@@ -233,6 +233,16 @@ impl FormContext {
         if let Some(cookies) = &self.cookies {
             cookies.take_over(visitor);
             let _ = self.loaded.set(());
+        }
+    }
+
+    /// Go on as `visitor`, who has not seen the tokens here: they were issued to
+    /// another session, so a form that has some loads its page first.
+    pub(crate) fn continue_as(&self, visitor: &CookieJar) {
+        if self.tokens().is_empty() {
+            self.join_session(visitor);
+        } else if let Some(cookies) = &self.cookies {
+            cookies.take_over(visitor);
         }
     }
 
@@ -538,21 +548,22 @@ impl FormContext {
 
     /// Load the page after a submission that the server took, and see whether it
     /// still shows the token of that submission. Then later ones can go out at
-    /// once and without a page load each.
+    /// once and without a page load each, see [`Self::reuse_token`].
     ///
     /// Only after one that was taken: a value that fails validation leaves a
     /// single-use token unspent, and the page shows that one again as well.
-    pub(crate) async fn see_if_token_lasts(&self, client: &Client, target: &Target) {
+    pub(crate) async fn token_lasts(&self, client: &Client, target: &Target) -> bool {
         // Another form may be about to submit the token that this page replaces.
         let _alone = self.visit.write().await;
-        if let Some(html) = self.load_page(client, target).await
-            && self.adopt(&html) == Some(false)
-        {
-            self.reusable.store(true, Relaxed);
-        }
+        let html = self.load_page(client, target).await;
+        html.is_some_and(|html| self.adopt(&html) == Some(false))
     }
 
-    /// [`Self::see_if_token_lasts`] for the operator's `body`, sent as it is but for
+    pub(crate) fn reuse_token(&self) {
+        self.reusable.store(true, Relaxed);
+    }
+
+    /// [`Self::token_lasts`] for the operator's `body`, sent as it is but for
     /// the token. If the server does not take that, it takes nothing.
     async fn try_token(&self, client: &Client, target: &Target, body: &str) {
         let build = || {
@@ -566,8 +577,10 @@ impl FormContext {
         };
         crate::record_outbound_request().await;
         let answer = Box::pin(self.submit(client, target, "", None, build)).await;
-        if answer.is_ok_and(|answer| !is_refusal(answer.status().as_u16())) {
-            self.see_if_token_lasts(client, target).await;
+        if answer.is_ok_and(|answer| !is_refusal(answer.status().as_u16()))
+            && self.token_lasts(client, target).await
+        {
+            self.reuse_token();
         }
     }
 

@@ -48,6 +48,7 @@ pub(super) struct BodyFrame {
     url_needs: usize,
     url_flags: scoped_state::Checkpoint,
     url_reaches: scoped_state::Checkpoint,
+    same_urls: scoped_state::Checkpoint,
     source_needs: scoped_state::Checkpoint,
 }
 
@@ -505,6 +506,7 @@ impl<'a> DomXssVisitor<'a> {
             url_needs: self.url_needs.len(),
             url_flags: self.url_flags.checkpoint(),
             url_reaches: self.url_reaches.checkpoint(),
+            same_urls: self.same_urls.checkpoint(),
             source_needs: self.source_needs.checkpoint(),
         };
         self.branch_base = self.branch_depth;
@@ -518,6 +520,7 @@ impl<'a> DomXssVisitor<'a> {
         self.url_needs.truncate(frame.url_needs);
         self.url_flags.rollback(frame.url_flags);
         self.url_reaches.rollback(frame.url_reaches);
+        self.same_urls.rollback(frame.same_urls);
         self.source_needs.rollback(frame.source_needs);
         for name in self.body_guarded_globals.split_off(frame.guarded_globals) {
             self.global_taints.insert(name);

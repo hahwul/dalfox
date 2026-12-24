@@ -1427,7 +1427,8 @@ fn test_next_blocked_streak_spares_reflecting_error_pages() {
         false,
         0,
         next_blocked_streak(63, 500, true),
-        0
+        0,
+        false
     ));
 }
 
@@ -1449,7 +1450,8 @@ fn test_dom_phase_early_exit_disabled_under_deep_scan() {
         true,
         INERT_ECHO_BUDGET * 10,
         BLOCKED_STREAK_LIMIT * 10,
-        REDIRECT_STREAK_LIMIT * 10
+        REDIRECT_STREAK_LIMIT * 10,
+        false
     ));
 }
 
@@ -1460,14 +1462,22 @@ fn test_dom_phase_early_exit_inert_echo_threshold() {
         false,
         INERT_ECHO_BUDGET - 1,
         0,
-        0
+        0,
+        false
     ));
-    assert!(dom_phase_should_early_exit(false, INERT_ECHO_BUDGET, 0, 0));
+    assert!(dom_phase_should_early_exit(
+        false,
+        INERT_ECHO_BUDGET,
+        0,
+        0,
+        false
+    ));
     assert!(dom_phase_should_early_exit(
         false,
         INERT_ECHO_BUDGET + 1,
         0,
-        0
+        0,
+        false
     ));
 }
 
@@ -1477,33 +1487,44 @@ fn test_dom_phase_early_exit_blocked_streak_threshold() {
         false,
         0,
         BLOCKED_STREAK_LIMIT - 1,
-        0
+        0,
+        false
     ));
     assert!(dom_phase_should_early_exit(
         false,
         0,
         BLOCKED_STREAK_LIMIT,
-        0
+        0,
+        false
     ));
 }
 
 #[test]
 fn test_dom_phase_no_early_exit_without_signal() {
     // No inert echoes and no block streak → run the full (capped) set.
-    assert!(!dom_phase_should_early_exit(false, 0, 0, 0));
-    assert!(!dom_phase_should_early_exit(false, 10, 5, 0));
+    assert!(!dom_phase_should_early_exit(false, 0, 0, 0, false));
+    assert!(!dom_phase_should_early_exit(false, 10, 5, 0, false));
+    // A filter gets more of them before it is given up.
+    for (blocked, redirects) in [(1, 0), (0, 1)] {
+        let exits = |streak| {
+            dom_phase_should_early_exit(false, 0, blocked * streak, redirects * streak, true)
+        };
+        assert!(!exits(FILTER_STREAK_LIMIT - 1) && exits(FILTER_STREAK_LIMIT));
+    }
     // Redirect streak alone triggers the exit at its own threshold.
     assert!(!dom_phase_should_early_exit(
         false,
         0,
         0,
-        REDIRECT_STREAK_LIMIT - 1
+        REDIRECT_STREAK_LIMIT - 1,
+        false
     ));
     assert!(dom_phase_should_early_exit(
         false,
         0,
         0,
-        REDIRECT_STREAK_LIMIT
+        REDIRECT_STREAK_LIMIT,
+        false
     ));
 }
 
@@ -5850,7 +5871,8 @@ fn test_dom_phase_early_exit_redirect_streak_disabled_under_deep_scan() {
         true,
         0,
         0,
-        REDIRECT_STREAK_LIMIT * 10
+        REDIRECT_STREAK_LIMIT * 10,
+        false
     ));
 }
 

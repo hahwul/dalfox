@@ -54,16 +54,20 @@ impl<'a> DomXssVisitor<'a> {
                     });
                 }
                 self.branch_depth -= 1;
-                // `if (!ok(x)) return;` — past it, the test held.
-                if self.branch_depth == self.branch_base {
-                    if Self::always_exits(&if_stmt.consequent) {
+                // `if (!ok(x)) return;` — past it, the test held: for the rest
+                // of the body, or of the branch that this is in.
+                let in_body = self.branch_depth == self.branch_base;
+                if Self::always_exits(&if_stmt.consequent) {
+                    if in_body {
                         self.untaint_for_rest_of_body(&when_false);
-                        self.assume(&condition, false);
                     }
-                    if if_stmt.alternate.as_ref().is_some_and(Self::always_exits) {
+                    self.assume(&condition, false);
+                }
+                if if_stmt.alternate.as_ref().is_some_and(Self::always_exits) {
+                    if in_body {
                         self.untaint_for_rest_of_body(&when_true);
-                        self.assume(&condition, true);
                     }
+                    self.assume(&condition, true);
                 }
             }
             Statement::WhileStatement(while_stmt) => {
@@ -306,7 +310,10 @@ impl<'a> DomXssVisitor<'a> {
                 // `catch`/`finally` are conditional; the `try` block may also
                 // abort partway, so treat the whole construct as a branch.
                 self.branch_depth += 1;
+                let needs = self.url_needs.len();
                 self.walk_block(&try_stmt.block.body);
+                // A test that threw is what `catch` runs for.
+                self.url_needs.truncate(needs);
                 if let Some(handler) = &try_stmt.handler {
                     let mut bound = HashSet::new();
                     if let Some(param) = &handler.param {

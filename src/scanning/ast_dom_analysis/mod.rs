@@ -373,6 +373,10 @@ impl DomXssVulnerability {
 /// A finding's place and sink: `(line, column, sink)`.
 type Report = (u32, u32, String);
 
+/// Sinks of a helper that get the request behind their response named. Every
+/// call of it looks at each; the rest are reported without the request.
+const MAX_NAMED_REQUESTS: usize = 64;
+
 /// Lightweight summary for a function declaration.
 /// Maps parameter index to a sink reached when that parameter is tainted.
 #[derive(Default)]
@@ -629,10 +633,13 @@ struct DomXssVisitor<'a> {
     /// Built-in method names the script defines itself (see
     /// [`taint::page_defined_methods`]), which #1663's inert-result rule skips.
     page_defined_methods: HashSet<&'static str>,
+    /// Names the script calls `.set()` on.
+    set_receivers: HashSet<&'a str>,
     /// Variables that only ever hold a URI encoder (see [`encoder_aliases`]).
     uri_encoder_aliases: HashMap<String, EncoderAlias>,
     /// Built-in collection constructors shadowed by script-level bindings.
-    /// These names must not make custom `.size` values look numeric.
+    /// These names must not make custom `.size` values look numeric. Also
+    /// `escape`, which a library may be imported as.
     shadowed_builtin_class_names: HashSet<String>,
     /// Precomputed byte offsets of line starts for O(log n) span → line/column lookup
     line_starts: Vec<usize>,
@@ -757,6 +764,12 @@ struct DomXssVisitor<'a> {
     recursion_depth: Rc<Cell<u32>>,
     /// The kind of sink the expression being evaluated lands in.
     sink_ctx: Cell<SinkCtx>,
+    /// Calls inside the one being evaluated, by address and [`sink_ctx`], and
+    /// how many are open (see `call_taint_and_source`).
+    ///
+    /// [`sink_ctx`]: DomXssVisitor::sink_ctx
+    call_results: RefCell<CallResults>,
+    call_depth: Cell<u32>,
     /// Steps taken so far by this walk, against [`work_budget`].
     /// Counted in [`DomXssVisitor::enter_recursion`], so once the budget is
     /// spent every recursive analysis fn bails with the same safe default the
@@ -786,10 +799,14 @@ struct DomXssVisitor<'a> {
     /// What the tests around the current statement ask of the page's URL
     /// (see `url_needs`), outermost first.
     url_needs: Vec<UrlNeed>,
-    /// Variables holding the result of such a test.
+    /// Variables holding the result of such a test, or changed URL text.
     url_flags: ScopedMap<String, url_needs::Condition>,
     /// How much of a URL a tainted variable is (see `request_url`).
     url_reaches: ScopedMap<String, UrlReach>,
+    /// What tainted variables hold a copy of, for `url_identity`, and a count to
+    /// tell those apart that hold something new.
+    same_urls: ScopedMap<String, String>,
+    urls_seen: usize,
     /// `XMLHttpRequest` variables opened on a URL the attacker picks.
     xhr_requests: HashMap<String, RequestedUrl>,
     /// The inputs that callers pass to a function which requests them and
@@ -833,11 +850,14 @@ struct DomXssVisitor<'a> {
     default_tt_policy: Option<TtPolicyInfo>,
 }
 
+/// Whether a call's result is tainted, and by which source.
+type CallResults = HashMap<(*const (), SinkCtx), (bool, Option<String>)>;
+
 /// What a sink does with its value, which decides the sanitizers that help.
 /// HTML escaping leaves `javascript:alert(1)` and `alert(1)` untouched, so
 /// `location.href = escapeHtml(u)` and `eval(DOMPurify.sanitize(c))` are as
 /// exploitable as the bare forms.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum SinkCtx {
     /// Parsed as markup: every recognised sanitizer applies.
     Html,
@@ -1068,6 +1088,7 @@ const DOM_SANITIZERS: &[&str] = &[
     "$sanitize",
     "encodeURIComponent",
     "encodeURI",
+    "escape",
     "encodeHTML",
     "escapeHTML",
     "document.createTextNode",
@@ -1103,7 +1124,7 @@ const URI_ENCODERS: &[&str] = &["encodeURIComponent", "encodeURI"];
 
 /// Globals behind sanitizer entries that `window.` may prefix, as long as the
 /// script does not write the name itself (see `page_defined_methods`).
-const GLOBAL_SANITIZERS: &[&str] = &["encodeURIComponent", "encodeURI", "DOMPurify"];
+const GLOBAL_SANITIZERS: &[&str] = &["encodeURIComponent", "encodeURI", "escape", "DOMPurify"];
 
 /// Sanitizer entries that are built-ins whose result cannot carry markup: a
 /// number (or NaN), a boolean, or — for `btoa` — base64 text, so
@@ -1192,6 +1213,7 @@ impl<'a> DomXssVisitor<'a> {
             url_lead_write_epoch: 0,
             return_url_lead: None,
             page_defined_methods: taint::page_defined_methods(source_code),
+            set_receivers: taint::set_receivers(source_code),
             uri_encoder_aliases: HashMap::new(),
             shadowed_builtin_class_names: HashSet::new(),
             source_code,
@@ -1230,6 +1252,8 @@ impl<'a> DomXssVisitor<'a> {
             url_needs: Vec::new(),
             url_flags: Default::default(),
             url_reaches: Default::default(),
+            same_urls: Default::default(),
+            urls_seen: 0,
             xhr_requests: HashMap::new(),
             named_requests: HashMap::new(),
             source_needs: Default::default(),
@@ -1240,6 +1264,8 @@ impl<'a> DomXssVisitor<'a> {
             current_class: None,
             recursion_depth: Rc::new(Cell::new(0)),
             sink_ctx: Cell::new(SinkCtx::Html),
+            call_results: Default::default(),
+            call_depth: Cell::new(0),
             work_steps: Cell::new(0),
             work_budget: max_work_steps(source_code.len()),
             trusted_types_enforced: false,
@@ -1508,7 +1534,7 @@ impl AstDomAnalyzer {
         visitor.shadowed_builtin_class_names.retain(|name| {
             matches!(
                 name.as_str(),
-                "URLSearchParams" | "Map" | "Set" | "DOMParser" | "JSON"
+                "URLSearchParams" | "Map" | "Set" | "DOMParser" | "JSON" | "escape"
             )
         });
         DomXssVisitor::collect_declared_names(
@@ -1528,7 +1554,7 @@ impl AstDomAnalyzer {
                         .insert(local.name.to_string());
                     if matches!(
                         local.name.as_str(),
-                        "URLSearchParams" | "Map" | "Set" | "DOMParser" | "JSON"
+                        "URLSearchParams" | "Map" | "Set" | "DOMParser" | "JSON" | "escape"
                     ) {
                         visitor
                             .shadowed_builtin_class_names

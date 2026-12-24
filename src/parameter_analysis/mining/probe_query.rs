@@ -46,10 +46,14 @@ const CANARY_ID_LEN: usize = 17; // `m` + 16 lower-case hex characters
 const CONTROLS: usize = 2;
 /// Long enough for [`control_name`] to start with a word no page has.
 const CONTROL_NAME_LEN: usize = 28;
-/// Names of one bucket that may stand out by the place of their value alone.
-/// With more, the page writes every name a little differently.
+/// Names of one bucket that may stand out by the place of their value alone, or a
+/// quarter of them. With more, the page writes every name a little differently.
 const MAX_BY_PLACE: usize = 8;
-/// Buckets that may come back without the made-up names before the rest is left.
+/// Copies of a made-up name above which places are not compared.
+const MAX_USUAL_COPIES: usize = 64;
+/// Buckets in a row that may come back without the made-up names, after the first
+/// round, before the rest is left. That whole round is too much for a server that
+/// takes 2 KB of query, and the smaller buckets that follow are not.
 const MAX_CONTROLS_MISSING: usize = 32;
 /// How far back the text before a value is read.
 const PLACE_WINDOW: usize = 256;
@@ -409,6 +413,8 @@ async fn run_buckets(
     // Set once the target refuses harmless requests as well: names not tested.
     let mut untested: Option<usize> = None;
     let mut controls_missing = 0;
+    let may_miss = pending.len() + MAX_CONTROLS_MISSING;
+    let mut left_to_any = 0;
 
     // A single queue is shared by initial buckets and bisection children. This
     // keeps independent buckets from waiting for a whole level to finish and
@@ -471,11 +477,17 @@ async fn run_buckets(
         }
         pending.extend(result.children);
 
-        controls_missing += usize::from(result.controls_missing);
-        if evidence != Evidence::Reflection && controls_missing >= MAX_CONTROLS_MISSING {
-            // `any` stands for these names; no more requests for them.
-            pending.clear();
-            continue;
+        if evidence != Evidence::Reflection {
+            controls_missing = if result.controls_missing {
+                controls_missing + 1
+            } else {
+                0
+            };
+            if left_to_any > 0 || controls_missing >= may_miss {
+                // `any` stands for these names; no more requests for them.
+                left_to_any += pending.drain(..).map(|bucket| bucket.len()).sum::<usize>();
+                continue;
+            }
         }
 
         if !result.refused {
@@ -516,6 +528,12 @@ async fn run_buckets(
                 untested = Some(dropped.len() + pending.drain(..).map(|b| b.len()).sum::<usize>());
             }
         }
+    }
+    if left_to_any > 0 && !silence {
+        crate::ceprintln!(
+            "[mining] the page does not show names sent together: left {left_to_any} \
+             {stage_label} names to 'any'"
+        );
     }
     if let Some(untested) = untested.filter(|&n| n > 0 && !silence) {
         crate::ceprintln!(
@@ -952,7 +970,7 @@ fn ids_with_own_place(
         let at = &positions[id];
         if at.len() > usual {
             own.insert((*id).to_string());
-        } else if !at.is_empty() && is_plain_name(name) {
+        } else if !at.is_empty() && usual <= MAX_USUAL_COPIES && is_plain_name(name) {
             let name = plain(name);
             let expected: HashSet<String> = usual_places
                 .iter()
@@ -967,7 +985,12 @@ fn ids_with_own_place(
             }
         }
     }
-    if by_place.len() <= MAX_BY_PLACE {
+    let few = MAX_BY_PLACE.max(named.len() / 4);
+    // A page that lists the first dozen names, whichever they are.
+    if usual == 0 && own.len() > few {
+        own.clear();
+    }
+    if by_place.len() <= few {
         own.extend(by_place);
     }
     (own, usual > 0)

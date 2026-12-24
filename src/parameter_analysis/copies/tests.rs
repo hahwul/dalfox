@@ -152,3 +152,90 @@ fn many_copies_stay_cheap() {
     assert_eq!(best(&body, InjectionContext::Html(None)), None);
     assert!(start.elapsed().as_secs() < 2);
 }
+
+/// `<title>` shows the term raw and the input escaped: the page as a whole is no
+/// reason to try without `</title>`.
+#[test]
+fn a_shut_copy_does_not_count_as_one_in_the_open() {
+    let raw = probe(SENT);
+    let escaped = html_escaped();
+    let title = format!("<title>{raw}</title>");
+    for (body, expected) in [
+        (
+            format!("{title}<input value=\"{escaped}\">"),
+            Some("</title>"),
+        ),
+        (format!("{title}<p>{escaped}</p>"), Some("</title>")),
+        (
+            format!("<title>{escaped}</title><textarea>{raw}</textarea>"),
+            Some("</textarea>"),
+        ),
+        (format!("{title}<p>{raw}</p>"), None),
+        (format!("<title>{escaped}</title>"), None),
+        // Too many to look at each.
+        (title.repeat(MAX_COPIES + 1), Some("</title>")),
+        (title.repeat(MAX_COPIES) + &format!("<p>{raw}</p>"), None),
+    ] {
+        assert_eq!(inert_closer(&body).as_deref(), expected, "{body}");
+    }
+}
+
+/// An escaped payload runs wherever the browser or a script decodes the value.
+#[test]
+fn a_page_shows_plain_text_only_if_every_copy_is() {
+    for (body, expected) in [
+        ("<p>M</p>", true),
+        (
+            "<title>M</title><!-- M --><input value=\"M\"><p>M</p>",
+            true,
+        ),
+        ("<input value=M>", false),
+        ("<input value='M'>", true),
+        ("<svg><a><animate attributeName=href values=\"M\">", false),
+        ("<input value=\"M\"><div v-html=\"M\">", false),
+        ("<input value=\"M\"><div :title=\"M\">", false),
+        ("<input value=\"M\"><a href=\"M\">", false),
+        ("<input value=\"M\"><b onclick=\"f('M')\">", false),
+        ("<input value=\"M\"><iframe srcdoc=\"M\">", false),
+        ("<p>M</p><script>x='M'</script>", false),
+        ("<p>M</p><div M>", false),
+        ("<p>nothing</p>", false),
+    ] {
+        assert_eq!(are_plain_text(body, "M"), expected, "{body}");
+    }
+}
+
+#[test]
+fn a_page_goes_by_its_places_and_scripts() {
+    let probe = format!(
+        "{}'\"<>{}",
+        crate::scanning::markers::open_marker(),
+        crate::scanning::markers::close_marker()
+    );
+    let traits = |page: &str| page_traits(&page.replace("{M}", &probe));
+    let page = "<title>{M}</title><h1>Red: {M}</h1><input value=\"{M}\">\
+                <script>var a = 'x1', t = 17; f(a)</script><script src=/a.js?v=1></script>";
+    let base = traits(page);
+    for alike in [
+        page.replace("Red", "Rot"),
+        page.replace("x1", "it\\'s").replace("17", "18"),
+        page.replace("v=1", "v=2"),
+        format!("{page}<p>12 more</p><h1>{{M}}</h1>"),
+        page.replace("<title>{M}", "<title>Shop"),
+    ] {
+        assert!(traits(&alike).is_subset(&base), "{alike}");
+    }
+    for other in [
+        page.replace("f(a)", "g(a)"),
+        page.replace("a.js", "b.js"),
+        page.replace("<h1>Red: {M}", "<h1><b>{M}"),
+        page.replace("<h1>Red", "<textarea>Red"),
+        page.replace("input value", "input name"),
+        format!("{page}<!-- {{M}} -->"),
+    ] {
+        assert!(!traits(&other).is_subset(&base), "{other}");
+    }
+    // The rest of the page is not one more copy, wherever the echo was cut.
+    let cut = format!("<p>{}'", crate::scanning::markers::open_marker());
+    assert_eq!(page_traits(&cut.repeat(3)).len(), 1);
+}
