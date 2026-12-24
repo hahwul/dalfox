@@ -1824,6 +1824,28 @@ async fn test_scan_with_dalfox_rejects_workers_over_max() {
 }
 
 #[tokio::test]
+async fn test_scan_and_preflight_cap_the_body_fields() {
+    let mcp = DalfoxMcp::new();
+    let target = "http://127.0.0.1:1/";
+    let data = vec!["a="; crate::job::MAX_REQUEST_FIELDS + 1].join("&");
+    let scan = mcp
+        .scan_with_dalfox(Parameters(ScanWithDalfoxParams {
+            data: Some(data.clone()),
+            ..default_scan_params(target)
+        }))
+        .await;
+    let preflight = serde_json::json!({ "target": target, "data": data });
+    let preflight = mcp
+        .preflight_dalfox(Parameters(serde_json::from_value(preflight).unwrap()))
+        .await;
+    for result in [scan, preflight] {
+        let err = result.expect_err("over the cap");
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(err.message.contains("body fields"), "{}", err.message);
+    }
+}
+
+#[tokio::test]
 async fn test_scan_with_dalfox_accepts_workers_at_max() {
     let mcp = DalfoxMcp::new();
     let params = ScanWithDalfoxParams {

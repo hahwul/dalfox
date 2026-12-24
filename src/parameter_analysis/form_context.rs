@@ -22,7 +22,8 @@ use url::Url;
 /// are, and every payload sends them. Room for a sizeable `__VIEWSTATE`.
 const MAX_TOKEN_BYTES: usize = 256 * 1024;
 
-/// Most tokens renewed per form. The page decides how many fields look like one.
+/// Most tokens renewed per form. The page, or the operator's body, decides how
+/// many fields look like one, and every request writes them all anew.
 const MAX_TOKENS: usize = 32;
 
 #[derive(Debug)]
@@ -115,6 +116,11 @@ impl RenderedForm {
         self.fields
             .iter()
             .find_map(|(n, value)| value.as_deref().filter(|_| n == name))
+    }
+
+    fn hidden_names(&self) -> impl Iterator<Item = &str> {
+        let hidden = self.fields.iter().filter(|(_, value)| value.is_some());
+        hidden.map(|(name, _)| &**name)
     }
 }
 
@@ -296,8 +302,12 @@ impl FormContext {
             let forms = rendered_post_forms(&html, &form.page);
             if let Some(rendered) = form.find_in(&forms) {
                 // The rest only sounds like one (`token_type`).
-                form.tokens()
-                    .retain(|(name, _)| rendered.hidden(name).is_some());
+                let shown: HashSet<&str> = rendered.hidden_names().collect();
+                {
+                    let mut tokens = form.tokens();
+                    tokens.retain(|(name, _)| shown.contains(&**name));
+                    tokens.truncate(MAX_TOKENS);
+                }
                 form.try_token(&client, target, data).await;
                 return Some(Arc::new(form));
             }
@@ -582,8 +592,9 @@ impl FormContext {
     /// by a hidden field (`action` in WordPress, `form_id` in Drupal), each with
     /// a token of its own.
     fn find_in<'f>(&self, forms: &'f [RenderedForm]) -> Option<&'f RenderedForm> {
-        let tokens: Vec<String> = self.tokens().iter().map(|(name, _)| name.clone()).collect();
-        // Sets, because the page decides how many fields there are to compare.
+        // Sets, because the page decides how many fields there are to compare, and
+        // the operator's body how many look like a token.
+        let tokens: HashSet<String> = self.tokens().iter().map(|(name, _)| name.clone()).collect();
         let names: HashSet<&str> = self.fields.iter().map(|(name, _)| &**name).collect();
         let pairs: HashSet<(&str, &str)> = self.fields.iter().map(|(n, v)| (&**n, &**v)).collect();
         let likeness = |form: &RenderedForm| {
@@ -598,7 +609,7 @@ impl FormContext {
         forms
             .iter()
             .rev()
-            .filter(|form| tokens.iter().any(|name| form.hidden(name).is_some()))
+            .filter(|form| form.hidden_names().any(|name| tokens.contains(name)))
             .max_by_key(|form| likeness(form))
     }
 

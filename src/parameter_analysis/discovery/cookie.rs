@@ -72,6 +72,7 @@ pub async fn check_cookie_discovery(
             },
         );
         handles.push(handle);
+        join_full_chunk(&reflection_params, &mut handles).await;
     }
 
     extend_with_joined(&reflection_params, handles).await;

@@ -485,6 +485,74 @@ pub(crate) fn normalize_session_check(
     Ok(())
 }
 
+/// Most body fields, cookies or headers one request may carry, each counted on
+/// its own. Every one of them becomes a probe that sends the whole request
+/// again, and a short field grows on the wire: 200,000 `a=` pairs, a 600 KB
+/// body, are 24 MB as multipart, and `workers` of those are alive at once. PHP
+/// reads 1,000 fields by default.
+pub(crate) const MAX_REQUEST_FIELDS: usize = 10_000;
+
+/// Refuse a request over [`MAX_REQUEST_FIELDS`]. The query needs no count: a
+/// URL over 64 KiB cannot be sent at all.
+fn validate_request_fields(
+    data: Option<&str>,
+    headers: &[String],
+    cookies: &[String],
+    params: &[String],
+) -> Result<(), String> {
+    let headers: Vec<(String, String)> = headers
+        .iter()
+        .filter_map(|h| crate::utils::http::parse_header_line(h))
+        .collect();
+    let cookie_headers = headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+        .map(|(_, value)| value);
+    let cookies = cookies
+        .iter()
+        .chain(cookie_headers)
+        .map(|c| split_cookie_pairs(c).len())
+        .sum();
+    let fields = data.map_or(0, |data| count_body_fields(data, &headers, params));
+    for (what, count) in [
+        ("body fields", fields),
+        ("cookies", cookies),
+        ("headers", headers.len()),
+    ] {
+        if count > MAX_REQUEST_FIELDS {
+            return Err(format!(
+                "too many {what}: {count}; at most {MAX_REQUEST_FIELDS} are accepted"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The fields of `data` the way discovery reads them. JSON and XML are no
+/// form, however many `&` their text holds, unless a `name:multipart` spec asks
+/// for one. XML and GraphQL leaves have caps of their own.
+fn count_body_fields(data: &str, headers: &[(String, String)], params: &[String]) -> usize {
+    use serde_json::Value;
+    if let Some(parts) = crate::target_parser::raw_multipart_parts(data) {
+        return parts.len();
+    }
+    let form = || url::form_urlencoded::parse(data.as_bytes()).count();
+    let structured = match serde_json::from_str::<Value>(data) {
+        Ok(Value::Object(keys)) => keys.len(),
+        Ok(Value::Array(_)) => 0,
+        _ if crate::parameter_analysis::mining::body_is_xml(headers, data) => 0,
+        _ => return form(),
+    };
+    if params
+        .iter()
+        .any(|p| p.split(':').nth(1) == Some("multipart"))
+    {
+        structured.max(form())
+    } else {
+        structured
+    }
+}
+
 /// Cap on [`Job::warnings`] entries; past it further warnings are dropped (the
 /// server/MCP log still records them).
 pub(crate) const MAX_JOB_WARNINGS: usize = 32;
@@ -536,6 +604,7 @@ pub(crate) struct ScanOptionChecks<'a, F = f32> {
     pub headers: &'a [String],
     pub user_agent: Option<&'a str>,
     pub cookies: &'a [String],
+    pub data: Option<&'a str>,
     /// `name[:type]` param specs.
     pub params: &'a [String],
     pub proxy: Option<&'a mut Option<String>>,
@@ -668,6 +737,7 @@ impl<F: Copy + Into<f64> + fmt::Display> ScanOptionChecks<'_, F> {
                 "param names {named} parameters; a scan tests at most {max_params}"
             ));
         }
+        validate_request_fields(self.data, self.headers, self.cookies, self.params)?;
         if let Some(p) = self.proxy {
             *p = p.as_deref().map(normalize_proxy).transpose()?.flatten();
         }
@@ -838,8 +908,12 @@ pub(crate) fn lift_cookie_headers(
         return;
     }
     cookies.clear();
+    // A set, not a scan of `cookies` per pair: one header can carry 150,000
+    // pairs, and this runs before the job reaches its first await, where
+    // neither a cancel nor `scan_timeout` can stop it.
+    let mut seen = std::collections::HashSet::new();
     for (name, value) in lifted {
-        if !cookies.iter().any(|(n, _)| *n == name) {
+        if seen.insert(name.clone()) {
             cookies.push((name, value));
         }
     }

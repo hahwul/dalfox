@@ -205,6 +205,32 @@ fn a_page_cannot_make_every_payload_carry_megabytes() {
     assert_eq!(size(&form), 3 * MAX_TOKENS);
 }
 
+/// A REST or MCP caller writes the body. Every request used to go through it once
+/// per field that looked like a token, which no timeout or cancel interrupts.
+#[tokio::test]
+async fn a_body_of_tokens_does_not_slow_every_request() {
+    let names: Vec<String> = (0..3000).map(|i| format!("token{i}")).collect();
+    let input = |name: &String| format!("<input type=hidden name={name} value=new>");
+    let inputs: String = names.iter().map(input).collect();
+    let page = format!("<form method=post>{inputs}</form>");
+    let app = axum::Router::new().fallback(move || std::future::ready(page.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let mut target = crate::target_parser::parse_target(&url).unwrap();
+    let part =
+        |name| format!("--B\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\nold\r\n");
+    let body = names.iter().map(part).collect::<String>() + "--B--\r\n";
+    target.data = Some(body.clone());
+    let args = crate::cmd::scan::ScanArgs::default();
+    let args = crate::engine_options::EngineOptions::from(&args);
+    let form = FormContext::of_request_body(&target, &args).await.unwrap();
+    assert_eq!(form.tokens().len(), MAX_TOKENS);
+    let sent = form.with_tokens(&body);
+    assert_eq!(sent.matches("\r\n\r\nnew").count(), MAX_TOKENS);
+}
+
 /// A small form is also tried as JSON. Its token goes along there as well.
 #[test]
 fn a_json_body_gets_the_token() {

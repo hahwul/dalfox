@@ -596,8 +596,8 @@ fields are that endpoint's too. `results` is the first page that endpoint
 serves, under the same 16 MiB budget: when `pagination.has_more` is `true`,
 fetch the rest from `GET /scan/{id}?offset=`. `url` repeats `target` for subscribers written
 against the older body. The POST goes through the
-scan's own proxy and TLS settings, times out after 10 seconds, and is not
-retried.
+scan's own proxy, always verifies the receiver's TLS certificate (`insecure`
+covers only the target), times out after 10 seconds, and is not retried.
 
 ### Server flags worth setting
 
@@ -670,6 +670,10 @@ discovered set is truncated and the scan still ends `done`, with a
 `discovered params capped to 512 (dropped N)` entry in `warnings` and in the
 server log. Split such a target with `param` if every parameter matters. A
 `param` list longer than 512 names is refused with `400`.
+
+`/scan` and `/preflight` also refuse a request with more than 10,000 body
+fields, cookies or headers (each counted on its own) with `400`. Body fields are
+form pairs, multipart parts or the top-level keys of a JSON object.
 
 A `deep_scan` scan, which records one finding per reflecting payload, stops once
 it has about 2000 findings (requests already in flight can add a few more). It

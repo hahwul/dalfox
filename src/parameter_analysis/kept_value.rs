@@ -10,6 +10,7 @@
 use super::*;
 use crate::encoding::pipeline::{EncodingPipeline, EncodingStep};
 use crate::encoding::pre_encoding::apply_param_encoding;
+use std::collections::{HashMap, HashSet};
 
 /// Longer values are tokens and documents, not something a page checks by shape.
 const MAX_VALUE_LEN: usize = 256;
@@ -65,18 +66,26 @@ pub(super) async fn probe_checked_params(
         page.is_some_and(|page| shows(page, &param.value))
     };
     let shared = Arc::new(target.clone());
-    let handles: Vec<_> = candidates
-        .into_iter()
-        .filter(|c| !c.must_show || shown(&c.param))
-        .take(MAX_PARAMS)
-        .map(|Candidate { param, .. }| {
-            let (target, semaphore) = (shared.clone(), semaphore.clone());
-            tokio::spawn(crate::with_job_scopes(
-                crate::JobScopes::capture(),
-                async move { find_wrapping(&target, param, &semaphore).await },
-            ))
-        })
-        .collect();
+    let mut handles = Vec::new();
+    for Candidate { param, must_show } in candidates {
+        if must_show {
+            // Reads the whole page. The request sets how many values there are
+            // and the target how long the page is, so let a cancel or the scan
+            // budget in between two of them.
+            tokio::task::yield_now().await;
+            if !shown(&param) {
+                continue;
+            }
+        }
+        let (target, semaphore) = (shared.clone(), semaphore.clone());
+        handles.push(tokio::spawn(crate::with_job_scopes(
+            crate::JobScopes::capture(),
+            async move { find_wrapping(&target, param, &semaphore).await },
+        )));
+        if handles.len() == MAX_PARAMS {
+            break;
+        }
+    }
     for handle in handles {
         if let Ok(Some(found)) = handle.await {
             crate::dbg_log!("param {}: reflected only next to a valid value", found.name);
@@ -119,36 +128,42 @@ fn candidates(target: &Target, args: &EngineOptions, found: &[Param]) -> Vec<Can
         .into_iter()
         .flat_map(|data| url::form_urlencoded::parse(data.as_bytes()))
         .map(|(name, value)| (name.into_owned(), value.into_owned(), Location::Body));
-    let named = |specs: &[String], name: &str| {
+    // Sets and a map: a request can carry 100,000 names, and nothing here awaits.
+    let names = |specs: &[String]| -> HashSet<String> {
         specs
             .iter()
-            .any(|spec| spec == name || spec.split(':').next() == Some(name))
+            .flat_map(|spec| [spec.as_str(), spec.split(':').next().unwrap_or(spec)])
+            .map(str::to_string)
+            .collect()
     };
+    let (wanted, ignored) = (names(&args.param), names(&args.ignore_param));
+    // Whether every parameter found in a slot had only its digits come back.
+    let mut known: HashMap<(&str, &Location), bool> = HashMap::new();
+    for p in found {
+        *known
+            .entry((p.effective_wire_name(), &p.location))
+            .or_insert(true) &= only_digits_came_back(p);
+    }
 
     let data_form = target.session.data_form();
     // The value it came with is spent.
     let is_token = |name: &str| data_form.is_some_and(|form| form.is_token(name));
 
+    let mut seen = HashSet::new();
     let mut out: Vec<Candidate> = Vec::new();
     for (name, value, location) in query.chain(body) {
-        if (!args.param.is_empty() && !named(&args.param, &name))
-            || named(&args.ignore_param, &name)
+        if (!wanted.is_empty() && !wanted.contains(&name))
+            || ignored.contains(&name)
             || value.len() > MAX_VALUE_LEN
             || location == Location::Body && is_token(&name)
-            || out
-                .iter()
-                .any(|c| c.param.name == name && c.param.location == location)
+            || seen.contains(&(name.clone(), location.clone()))
         {
             continue;
         }
-        let mut known = found
-            .iter()
-            .filter(|p| p.effective_wire_name() == name && p.location == location)
-            .peekable();
-        let digits = known.peek().is_some();
-        if !known.all(only_digits_came_back) {
-            continue;
-        }
+        let digits = match known.get(&(name.as_str(), &location)) {
+            Some(false) => continue,
+            digits => digits.is_some(),
+        };
         let (value, must_show) = if digits {
             let number = value.starts_with(|c: char| c.is_ascii_digit());
             (if number { value } else { "1".to_string() }, false)
@@ -160,6 +175,7 @@ fn candidates(target: &Target, args: &EngineOptions, found: &[Param]) -> Vec<Can
         } else {
             (value, true)
         };
+        seen.insert((name.clone(), location.clone()));
         out.push(Candidate {
             // For the token and session that go with the operator's body.
             param: Param {

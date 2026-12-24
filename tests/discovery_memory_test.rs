@@ -7,7 +7,8 @@
 //! `dalfox server` past 4 GiB in two seconds, one request), and every sweep
 //! captured a copy of the request body per item (2,000 headers × a 500 KiB
 //! body ≈ 1 GiB). The probes now read both from the shared target when they
-//! get their permit, so the peak is bounded by `workers`.
+//! get their permit, so the peak is bounded by `workers`. The tasks themselves
+//! are spawned a chunk at a time.
 //!
 //! Measured with a counting allocator rather than RSS so the bound is exact
 //! and the test is not at the mercy of the system allocator. One `#[test]`,
@@ -67,7 +68,13 @@ async fn discovery_peak(url: &str, cookies: usize, body_bytes: usize) -> usize {
     let options = dalfox::engine_options::EngineOptions::from(&args);
     let before = LIVE.load(Relaxed);
     PEAK.store(before, Relaxed);
-    analyze_parameters(&mut target, &options, None).await;
+    // The peak comes while the tasks are spawned, so a sweep too long for a test
+    // can be cut off.
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        analyze_parameters(&mut target, &options, None),
+    )
+    .await;
     PEAK.load(Relaxed).saturating_sub(before)
 }
 
@@ -93,6 +100,7 @@ async fn discovery_memory_is_bounded_by_workers_not_by_item_count() {
     // (label, url, cookies, body bytes, peak before the fix)
     let cases = [
         ("3000 cookies", format!("{base}/?q=1"), 3000, 0, "470 MiB"),
+        ("30000 cookies", format!("{base}/"), 30_000, 0, "101 MiB"),
         (
             "200 query params x 1 MiB body",
             format!("{base}/?{query}"),
@@ -119,8 +127,7 @@ async fn discovery_memory_is_bounded_by_workers_not_by_item_count() {
         let peak = discovery_peak(&url, cookies, body_bytes).await;
         assert!(
             peak < 32 * MIB,
-            "{label}: discovery peaked at {} MiB (was {before_fix} when every probe task \
-             captured its own copy at spawn time)",
+            "{label}: discovery peaked at {} MiB (was {before_fix} before the fix)",
             peak / MIB
         );
     }
