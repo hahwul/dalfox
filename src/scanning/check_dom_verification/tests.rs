@@ -2663,6 +2663,33 @@ fn an_unmarked_handler_verifies_where_it_can_fire() {
     }
 }
 
+/// A browser decodes a reference in an attribute and in an SVG script, not in an
+/// HTML one.
+#[test]
+fn a_script_with_references_left_in_it_calls_nothing() {
+    let code = "location='javas'+'cript:ale'+'rt&#x0028;1&#x0029;'";
+    let class = crate::scanning::markers::class_marker();
+    for (payload, runs) in [
+        (format!("<script>{code}</script>"), false),
+        (format!("<script class={class}>{code}</script>"), false),
+        (
+            format!("<svg><script class={class}>{code}</script></svg>"),
+            true,
+        ),
+        (
+            format!("<img src=x onerror=\"{code}\" class={class}>"),
+            true,
+        ),
+    ] {
+        let page = format!("<html><body>{payload}</body></html>");
+        assert_eq!(
+            classify_dom_evidence(&payload, &page).is_some(),
+            runs,
+            "{payload}"
+        );
+    }
+}
+
 /// Nothing closes an injected dialog but a form of its own.
 #[test]
 fn a_dialog_payload_brings_what_closes_it() {
