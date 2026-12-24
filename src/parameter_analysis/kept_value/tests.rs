@@ -266,6 +266,16 @@ async fn many_names_are_collected_in_linear_time() {
     assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
 }
 
+/// The request says how many names there are, and each costs requests of its own.
+#[tokio::test]
+async fn a_long_query_does_not_have_every_name_tried() {
+    let query: Vec<String> = (0..MAX_PARAMS + 50).map(|i| format!("a{i}=12")).collect();
+    let (found, requests) = run(|_| true, &query.join("&"), "<p>12</p>").await;
+    assert!(found.is_empty());
+    // The page once, then two tries for each name.
+    assert_eq!(requests, 1 + 2 * MAX_PARAMS);
+}
+
 /// The page is read once per value, and both sizes come from outside. Without an
 /// await in between, a cancel or `scan_timeout` waited for all of them.
 #[tokio::test]
