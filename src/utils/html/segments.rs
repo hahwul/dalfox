@@ -285,6 +285,50 @@ fn scan_tag<'a>(
     }
 }
 
+/// A start tag as [`any_possible_tag`] reads it.
+pub(crate) enum TagPart<'a> {
+    /// An attribute with a value: its name and the value as written.
+    Attr(&'a str, &'a str),
+    /// The end of the tag: the element name and what follows the `>`.
+    End(&'a str, &'a str),
+}
+
+/// Whether `found` answers `true` for a part of any start tag that `html` can
+/// have, whatever state the tokenizer is in where the tag begins: every `<` and
+/// letter counts, those in a script, a comment or an attribute value too. A tree
+/// builder sees a subset of these tags, with the same attributes.
+///
+/// `true` as well when the tags overlap so much that reading all of them is not
+/// worth it.
+pub(crate) fn any_possible_tag(html: &str, mut found: impl FnMut(TagPart) -> bool) -> bool {
+    let bytes = html.as_bytes();
+    let mut budget = html.len().saturating_mul(4).saturating_add(4096);
+    for (lt, _) in html.match_indices('<') {
+        if !bytes.get(lt + 1).is_some_and(u8::is_ascii_alphabetic) {
+            continue;
+        }
+        let name_len = bytes[lt + 1..]
+            .iter()
+            .position(|&b| ends_tag_name(b))
+            .unwrap_or(bytes.len() - lt - 1);
+        let from = lt + 1 + name_len;
+        let mut hit = false;
+        let tag = scan_tag(html, from, |name, start, end| {
+            hit = hit || found(TagPart::Attr(name, &html[start..end]));
+        });
+        // No tag comes of one that never ends.
+        let end = tag.as_ref().map_or(html.len(), |tag| tag.end);
+        if tag.is_some() && (hit || found(TagPart::End(&html[lt + 1..from], &html[end..]))) {
+            return true;
+        }
+        match budget.checked_sub(end - lt) {
+            Some(left) => budget = left,
+            None => return true,
+        }
+    }
+    false
+}
+
 /// Offset of the `</name` that ends an RCDATA / RAWTEXT element whose content
 /// starts at `from`.
 fn raw_text_end(bytes: &[u8], from: usize, name: &str) -> Option<usize> {

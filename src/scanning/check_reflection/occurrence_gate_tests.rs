@@ -219,8 +219,6 @@ fn url_positions_that_execute_or_are_read_back_are_live() {
         // The page can read these URLs back.
         r#"<script src="/boot.js?msg=alert(1)"></script>"#,
         r#"<iframe src="/frame?msg=alert(1)"></iframe>"#,
-        // A refresh target navigates.
-        r#"<meta http-equiv="refresh" content="0;url=/next?q=alert(1)">"#,
     ] {
         let html = format!("<p>alert(1)</p>{tag}");
         assert!(!inert(&html, "alert(1)"), "{tag}");
@@ -448,12 +446,127 @@ fn reflection_probes_are_never_suppressed() {
     assert!(!inert("<p>hello world</p>", "hello world"));
 }
 
+/// A template that escapes quotes in the field and `<` in the script.
 #[test]
-fn schemes_templates_and_short_payloads_are_out_of_scope() {
-    assert!(!inert("<p>javascript:alert(1)</p>", "javascript:alert(1)"));
+fn a_copy_that_a_script_keeps_escaped_is_inert() {
+    let marker = crate::scanning::markers::class_marker();
+    let p = format!("</script><svg onload=alert(1) class={marker}>");
+    let field = format!("<input value=\"{p}\">");
+    let page = |script: &str| format!("{field}<script>{script}</script>");
+    let (unicode, slash) = (p.replace('<', "\\u003c"), p.replace("</", "<\\/"));
+    for script in [
+        format!("var q = \"{unicode}\";"),
+        format!("var a = 1, q = '{slash}';"),
+    ] {
+        assert!(inert(&page(&script), &p), "{script}");
+    }
+    for script in [
+        // The payload is not whole: what is missing may have run.
+        format!("var q = \"</b><svg onload=alert(1) class={marker}>\";"),
+        // Not a string.
+        format!("/* {unicode} */"),
+        format!("var q = {marker};"),
+        // The script writes it to the page, or may do so.
+        format!("load('{unicode}', 1);"),
+        format!("window.__STATE__ = {{\"q\": \"{slash}\"}};"),
+        format!("box.innerHTML = \"{unicode}\";"),
+        format!("document.write(\"{slash}\");"),
+        // It does not parse.
+        format!("var q = \"{unicode}\" x y;"),
+    ] {
+        assert!(!inert(&page(&script), &p), "{script}");
+    }
+}
+
+#[test]
+fn every_call_the_scan_sends_is_judged() {
+    for call in js_calls() {
+        let quote = if call.contains('"') { '\'' } else { '"' };
+        let p = format!("{quote}-{call}-{quote}");
+        let kept = p
+            .replace('\\', "\\\\")
+            .replace(quote, &format!("\\{quote}"));
+        let page = format!("<h1>{p}</h1><script>var a={quote}{kept}{quote};</script>");
+        // A tag in the heading is live.
+        let judged = !p.contains('<') && !TEMPLATE_DELIMITERS.iter().any(|d| p.contains(d));
+        assert_eq!(inert(&page, &p), judged, "{page}");
+        for live in [
+            format!("<h1>{p}</h1><script>var a={quote}{p}{quote};</script>"),
+            // Without its quotes.
+            format!(
+                "<h1>{p}</h1><b onclick='go({})'>x</b>",
+                call.replace('\'', "")
+            ),
+        ] {
+            assert!(!inert(&live, &p), "{live}");
+        }
+    }
+}
+
+#[test]
+fn an_upper_cased_echo_is_a_report_unless_it_is_text() {
+    let marker = crate::scanning::markers::class_marker();
+    let p = format!("<img class={marker} src=x onerror=alert(1)><p class={marker}>");
+    let (raw, escaped) = (p.to_uppercase(), p.replace('<', "&lt;").to_uppercase());
+    let kind = |html: String| reportable_kind(&Echo::new(&html, &p), true);
+    assert_eq!(kind(format!("<p>{escaped}</p><b>{escaped}</b>")), None);
+    let quoted = format!("' onerror=alert(1) class={marker} src=x '");
+    let page = format!("<p>{}</p>", quoted.to_uppercase());
+    assert_eq!(reportable_kind(&Echo::new(&page, &quoted), true), None);
+    // Decoded by the server.
+    let encoded = urlencoding::encode(&p).into_owned();
+    let page = format!("<p>{escaped}</p>");
+    assert_eq!(reportable_kind(&Echo::new(&page, &encoded), true), None);
+    let page = format!("<input value='{}'>", quoted.to_uppercase());
+    assert!(reportable_kind(&Echo::new(&page, &quoted), true).is_some());
+    for live in [
+        format!("<p>{raw}</p>"),
+        format!("<p>{escaped}</p><p>{raw}</p>"),
+        // One copy without its `<`, in a tag.
+        format!("<p>{escaped}</p><b {}>", raw.replace(['<', '>'], "")),
+        format!("<iframe srcdoc='{escaped}'></iframe>"),
+        format!("<iframe srcdoc='&lt;p&gt;{escaped}&lt;/p&gt;'></iframe>"),
+    ] {
+        assert!(kind(live.clone()).is_some(), "{live}");
+    }
+}
+
+#[test]
+fn templates_and_short_payloads_are_out_of_scope() {
     assert!(!inert("<p>{{alert(1)}}</p>", "{{alert(1)}}"));
     assert!(!inert("<p>${alert(1)}</p>", "${alert(1)}"));
     assert!(!inert("<p>alert()</p>", "alert()"));
+}
+
+#[test]
+fn a_url_payload_is_live_where_a_browser_goes_to_it() {
+    for (payload, live) in [
+        (
+            "javascript:alert(1)",
+            ["<a href=\"@\">x</a>", "<script>var next = \"@\";</script>"],
+        ),
+        (
+            "data:text/html,<script>alert(1)</script>",
+            ["<iframe src=\"@\"></iframe>", "<p>@</p>"],
+        ),
+    ] {
+        for page in live {
+            let html = page.replace('@', payload);
+            assert!(!inert(&html, payload), "{html}");
+        }
+        for page in [
+            "<input value=\"@\">",
+            "<div data-props='{\"q\":\"@\"}'></div>",
+            "<a href=\"/s?q=@\">x</a>",
+            "<link rel=canonical href=\"https://a.test/?q=@\">",
+            // Browsers refuse both schemes here.
+            "<meta http-equiv=refresh content=\"0;url=@\">",
+            "<!-- @ -->",
+        ] {
+            let html = page.replace('@', payload);
+            assert!(inert(&html, payload), "{html}");
+        }
+    }
 }
 
 #[test]
@@ -547,7 +660,7 @@ fn attr_echo_reports_absence_without_an_echo() {
         ("input", "value", "something"),
     ] {
         assert_eq!(
-            attr_echo(element, name, value, &variants, "alert", false),
+            attr_echo(element, name, value, &variants, "alert", false, true),
             AttrEcho::Absent,
             "{name}"
         );
@@ -558,7 +671,7 @@ fn attr_echo_reports_absence_without_an_echo() {
 fn attr_echo_names_are_case_insensitive() {
     let variants = vec!["alert(1)".to_string()];
     assert_eq!(
-        attr_echo("A", "HREF", "alert(1)", &variants, "alert", true),
+        attr_echo("A", "HREF", "alert(1)", &variants, "alert", true, true),
         AttrEcho::Live
     );
     assert_eq!(
@@ -568,6 +681,7 @@ fn attr_echo_names_are_case_insensitive() {
             "/a.js?x=alert(1)",
             &variants,
             "alert",
+            true,
             true
         ),
         AttrEcho::Live
@@ -579,12 +693,21 @@ fn attr_echo_names_are_case_insensitive() {
             "0; URL=/a?x=alert(1)",
             &variants,
             "alert",
+            true,
             true
         ),
-        AttrEcho::Live
+        AttrEcho::Inert
     );
     assert_eq!(
-        attr_echo("a", "xlink:href", "/a?x=alert(1)", &variants, "alert", true),
+        attr_echo(
+            "a",
+            "xlink:href",
+            "/a?x=alert(1)",
+            &variants,
+            "alert",
+            true,
+            true
+        ),
         AttrEcho::Inert
     );
 }

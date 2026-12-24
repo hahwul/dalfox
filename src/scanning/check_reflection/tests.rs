@@ -2156,6 +2156,22 @@ fn test_scheme_fp_keeps_scheme_in_script_navigation_sink() {
     }
 }
 
+/// The state a framework puts in a page, with the query in it.
+#[test]
+fn a_scheme_in_a_data_block_is_inert() {
+    let payload = "javascript:alert(1)/*dlx*/";
+    let state = format!("{{\"query\":{{\"q\":\"{payload}\"}}}}");
+    let block = format!("<script id=__NEXT_DATA__ type=application/json>{state}</script>");
+    assert!(is_in_safe_context_decoded(&block, payload));
+    for live in [
+        format!("<script>window.__STATE__ = {state}</script>"),
+        format!("{block}<script>location = \"{payload}\"</script>"),
+        format!("{block}<a href=\"{payload}\">back</a>"),
+    ] {
+        assert!(!is_in_safe_context_decoded(&live, payload), "{live}");
+    }
+}
+
 #[test]
 fn test_scheme_fp_non_javascript_schemes_keep_at_scheme_start() {
     // The other dangerous-scheme families (`data:text/html`, `data:image/svg`,
@@ -3637,4 +3653,51 @@ fn decode_form_urlencoded_like_returns_none_when_nothing_changes() {
     assert_eq!(decode_form_urlencoded_like("%zz"), None);
     // Decodes to a byte sequence that is not UTF-8.
     assert_eq!(decode_form_urlencoded_like("%FF"), None);
+}
+
+/// The server escapes the payload for the string, and nothing for what the script
+/// does with it.
+#[test]
+fn a_tag_in_a_string_that_a_script_writes_as_html_is_reflected() {
+    let class = crate::scanning::markers::class_marker();
+    let payload = format!("</scRipt><svg onload=alert(1) class={class}>");
+    let kind = |string: &str, script: &str| {
+        let html = format!(
+            "<html><body><p>{}</p><script>var term = \"{string}\";</script>\
+             <script>{script}</script></body></html>",
+            payload.replace('<', "&lt;")
+        );
+        reportable_kind(&Echo::new(&html, &payload), true)
+    };
+    let slashes = payload.replace("</", "<\\/");
+    let unicode = payload.replace('<', "\\u003c").replace('>', "\\u003e");
+    let write = "document.getElementById('r').innerHTML = 'Results for ' + term;";
+    for string in [&slashes, &unicode] {
+        for script in [
+            write,
+            "$('#r').html(term)",
+            "var line = '<b>' + term + '</b>'; r.innerHTML = line;",
+            "jQuery(function ($) { $('#r').append('<b>' + term + '</b>') })",
+        ] {
+            assert_eq!(
+                kind(string, script),
+                Some(ReflectionKind::ScriptString),
+                "{script}"
+            );
+        }
+        for script in [
+            "track(term)",
+            "r.textContent = term",
+            "r.innerHTML = escapeHtml(term)",
+            "r.innerHTML = other",
+            "function show(term) { r.innerHTML = term }",
+            "list.map(term => { r.innerHTML += term })",
+        ] {
+            assert_eq!(kind(string, script), None, "{script}");
+        }
+    }
+    let entities = payload.replace('<', "&lt;").replace('>', "&gt;");
+    assert_eq!(kind(&entities, write), None);
+    let twice = unicode.replace("\\u003c", "\\u0026lt;");
+    assert_eq!(kind(&twice, write), None);
 }

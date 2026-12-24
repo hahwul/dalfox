@@ -74,6 +74,9 @@ pub(crate) fn reflection_kind_note(
         crate::scanning::check_reflection::ReflectionKind::HtmlThenUrlDecoded => {
             "reflected after HTML-entity and URL/form decoding"
         }
+        crate::scanning::check_reflection::ReflectionKind::ScriptString => {
+            "reflected in a string that a script of the page writes as HTML"
+        }
     }
 }
 /// Drop payloads whose raw bytes carry an HTML-structural character the

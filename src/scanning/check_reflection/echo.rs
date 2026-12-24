@@ -30,6 +30,9 @@ impl View {
 pub(crate) struct Echo<'a> {
     pub(crate) body: &'a str,
     pub(crate) payload: &'a str,
+    /// Whether an address that the document loaded from it can read is a live
+    /// place. See [`super::is_only_read_back`].
+    pub(super) read_back_is_live: bool,
     variants: OnceCell<Vec<String>>,
     payload_at: OnceCell<Option<usize>>,
     raw_hits: OnceCell<Vec<Option<usize>>>,
@@ -38,6 +41,7 @@ pub(crate) struct Echo<'a> {
     html_url: OnceCell<Option<View>>,
     form: OnceCell<Option<View>>,
     in_event_handler: OnceCell<bool>,
+    in_written_string: OnceCell<bool>,
     kind: OnceCell<Option<ReflectionKind>>,
     inert_when_escaped: OnceCell<bool>,
     inert_everywhere: OnceCell<bool>,
@@ -48,6 +52,7 @@ impl<'a> Echo<'a> {
         Self {
             body,
             payload,
+            read_back_is_live: true,
             variants: OnceCell::new(),
             payload_at: OnceCell::new(),
             raw_hits: OnceCell::new(),
@@ -56,6 +61,7 @@ impl<'a> Echo<'a> {
             html_url: OnceCell::new(),
             form: OnceCell::new(),
             in_event_handler: OnceCell::new(),
+            in_written_string: OnceCell::new(),
             kind: OnceCell::new(),
             inert_when_escaped: OnceCell::new(),
             inert_everywhere: OnceCell::new(),
@@ -197,6 +203,13 @@ impl<'a> Echo<'a> {
                 || self.html().is_some_and(View::holds_variant))
                 && super::html_entity_reflection_in_unsafe_context(self.body, self.variants())
         })
+    }
+
+    /// See [`super::is_in_written_string`].
+    pub(super) fn in_written_string(&self) -> bool {
+        *self
+            .in_written_string
+            .get_or_init(|| super::is_in_written_string(self))
     }
 
     /// The payload is a tag that came back escaped in an attribute whose value a

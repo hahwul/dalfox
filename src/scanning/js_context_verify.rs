@@ -23,6 +23,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+mod sink_names;
+use sink_names::SinkNames;
+pub(crate) use sink_names::{Harm, PageSinks};
+
 /// Identifier or member-property names whose call we treat as an XSS sink.
 /// Includes the obvious dialog/eval/timer family plus the DOM mutation sinks
 /// most commonly reached through reflected JavaScript injection
@@ -232,6 +236,8 @@ struct SpanIndex {
     /// The same running maximum over `sinks`, for "is this range inside a
     /// sink call or assignment".
     sinks_max_end: Vec<u32>,
+    /// See [`PageSinks`]. Worked out when first asked for.
+    names: OnceLock<SinkNames>,
 }
 
 /// Running maximum of span ends, for containment queries on spans sorted by
@@ -271,6 +277,7 @@ impl SpanIndex {
             strings,
             strings_max_end,
             sinks_max_end,
+            names: OnceLock::new(),
         }
     }
 
@@ -1263,11 +1270,11 @@ pub(crate) fn script_payload_hits_sink(src: &str, payload: &str) -> bool {
     })
 }
 
-/// Whether the string literal starting at `lit_start` sits where a script only
-/// *keeps* a string: the right-hand side of an assignment to a bare identifier
-/// (`var q = "…"`, `q = "…"`), or the first argument of a `console.*` call.
+/// The variable that the string literal starting at `lit_start` is assigned to
+/// (`var q = "…"`, `q = "…"`), or an empty name if it is the first argument of a
+/// `console.*` call. There a script only *keeps* the string.
 ///
-/// Everything else is refused, because the literal may be handed to something
+/// Everything else is `None`, because the literal may be handed to something
 /// that interprets it and the span index only knows the sinks it models: a
 /// member assignment (`s.text = "…"`), any other call argument
 /// (`$.globalEval("…")`, `el.setAttribute("onclick", "…")`,
@@ -1276,7 +1283,7 @@ pub(crate) fn script_payload_hits_sink(src: &str, payload: &str) -> bool {
 ///
 /// Textual on purpose: it reads the bytes before the literal, so it needs no
 /// knowledge of which callee names are dangerous.
-fn literal_is_kept_not_used(src: &str, lit_start: usize) -> bool {
+fn variable_of_literal(src: &str, lit_start: usize) -> Option<&str> {
     let bytes = src.as_bytes();
     let skip_space_back = |mut i: usize| {
         while i > 0 && bytes[i - 1].is_ascii_whitespace() {
@@ -1287,13 +1294,13 @@ fn literal_is_kept_not_used(src: &str, lit_start: usize) -> bool {
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
     let i = skip_space_back(lit_start.min(bytes.len()));
     if i == 0 {
-        return false;
+        return None;
     }
     match bytes[i - 1] {
         b'=' => {
             // `==`, `!=`, `<=`, `+=` and friends are not a plain assignment.
             if i >= 2 && !is_ident(bytes[i - 2]) && !bytes[i - 2].is_ascii_whitespace() {
-                return false;
+                return None;
             }
             let name_end = skip_space_back(i - 1);
             let mut name_start = name_end;
@@ -1301,11 +1308,12 @@ fn literal_is_kept_not_used(src: &str, lit_start: usize) -> bool {
                 name_start -= 1;
             }
             if name_start == name_end {
-                return false;
+                return None;
             }
             // A member (`a.b = …`) is not a bare identifier.
             let before_name = skip_space_back(name_start);
-            before_name == 0 || bytes[before_name - 1] != b'.'
+            let member = before_name > 0 && bytes[before_name - 1] == b'.';
+            (!member).then(|| &src[name_start..name_end])
         }
         b'(' => {
             let callee_end = skip_space_back(i - 1);
@@ -1317,40 +1325,131 @@ fn literal_is_kept_not_used(src: &str, lit_start: usize) -> bool {
             }
             src[callee_start..callee_end]
                 .strip_prefix("console.")
-                .is_some_and(|method| !method.is_empty() && method.bytes().all(is_ident))
+                .filter(|method| !method.is_empty() && method.bytes().all(is_ident))
+                .map(|_| "")
         }
-        _ => false,
+        _ => None,
     }
 }
 
-/// True when `block` — the body of an inline script — parses, and every
-/// occurrence of `payload` in it sits strictly inside a string literal the
-/// script only keeps: assigned to a bare identifier or logged
-/// ([`literal_is_kept_not_used`]), and outside every sink call or sink
-/// assignment the walk records.
+/// Whether every occurrence of `text` in `block`, the body of an inline script, is
+/// in a string literal that `is_kept` accepts, given its span, and that is outside
+/// every sink call or sink assignment. The script assigns it to a variable or logs
+/// it ([`variable_of_literal`]), and no sink of the page has that variable.
 ///
 /// Stricter than "no sink call in the payload range": a block that does not
 /// parse, an echo the walk did not see as a string (a comment, a template
 /// literal, a position the walk does not descend into), and a literal passed
 /// to anything answers `false`.
-pub(crate) fn echo_is_string_data(block: &str, payload: &str) -> bool {
-    if payload.is_empty() {
+fn is_only_in_kept_strings(
+    block: &str,
+    text: &str,
+    reaches_sink: impl Fn(&str) -> bool,
+    is_kept: impl Fn(u32, u32) -> bool,
+) -> bool {
+    if text.is_empty() {
         return false;
     }
-    let mut occurrences = block.match_indices(payload).peekable();
+    let mut occurrences = block.match_indices(text).peekable();
     if occurrences.peek().is_none() {
         return false;
     }
     let Some(spans) = script_spans(block) else {
         return false;
     };
+    // A literal may have the text many times.
+    let mut kept = None;
     occurrences.all(|(start, _)| {
-        let (start, end) = (start as u32, (start + payload.len()) as u32);
-        !spans.range_inside_sink(start, end)
-            && spans
-                .enclosing_string(start, end)
-                .is_some_and(|(lit_start, _)| literal_is_kept_not_used(block, lit_start as usize))
+        let (start, end) = (start as u32, (start + text.len()) as u32);
+        if spans.range_inside_sink(start, end) {
+            return false;
+        }
+        let Some(literal) = spans.enclosing_string(start, end) else {
+            return false;
+        };
+        kept == Some(literal) || {
+            kept = Some(literal);
+            variable_of_literal(block, literal.0 as usize).is_some_and(|name| !reaches_sink(name))
+                && is_kept(literal.0, literal.1)
+        }
     })
+}
+
+/// [`is_only_in_kept_strings`] for a `payload` that came back as it is.
+pub(crate) fn echo_is_string_data(
+    block: &str,
+    payload: &str,
+    reaches_sink: impl Fn(&str) -> bool,
+) -> bool {
+    is_only_in_kept_strings(block, payload, reaches_sink, |_, _| true)
+}
+
+/// [`is_only_in_kept_strings`] for `anchor`, a part of the payload, in literals
+/// whose value has all of the payload: one of `variants`, escaped by the server
+/// (`<\/script>`, `\u003csvg`, `\"`) and kept in one piece.
+pub(crate) fn echo_is_escaped_string_data(
+    block: &str,
+    anchor: &str,
+    variants: &[String],
+    reaches_sink: impl Fn(&str) -> bool,
+) -> bool {
+    is_only_in_kept_strings(block, anchor, reaches_sink, |start, end| {
+        block
+            .get(start as usize + 1..(end as usize).saturating_sub(1))
+            .and_then(js_string_value)
+            .is_some_and(|value| variants.iter().any(|v| value.contains(v.as_str())))
+    })
+}
+
+/// The variables of `block` that get a string literal with one of `variants` in its
+/// value, whatever the server escaped for the string. `anchor` is a part of the
+/// payload that is never escaped.
+pub(crate) fn variables_with<'a>(
+    block: &'a str,
+    anchor: &str,
+    variants: &[&str],
+) -> impl Iterator<Item = &'a str> {
+    let spans = script_spans(block);
+    block.match_indices(anchor).filter_map(move |(at, found)| {
+        let (start, end) = (at as u32, (at + found.len()) as u32);
+        let (start, end) = spans.as_ref()?.enclosing_string(start, end)?;
+        let (start, end) = (start as usize, end as usize);
+        let value = js_string_value(block.get(start + 1..end.saturating_sub(1))?)?;
+        let whole = variants.iter().any(|v| value.contains(v));
+        variable_of_literal(block, start).filter(|name| whole && !name.is_empty())
+    })
+}
+
+/// The value of a string literal, given what is between its quotes. `None` for an
+/// escape that this does not read.
+fn js_string_value(source: &str) -> Option<String> {
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let hex = |digits: Option<&str>| {
+            digits
+                .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+                .and_then(char::from_u32)
+        };
+        match chars.next()? {
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            escape @ ('u' | 'x') => {
+                let len = if escape == 'u' { 4 } else { 2 };
+                let rest = chars.as_str();
+                out.push(hex(rest.get(..len))?);
+                chars = rest[len..].chars();
+            }
+            'b' | 'f' | 'v' | '0'..='9' => return None,
+            literal => out.push(literal),
+        }
+    }
+    Some(out)
 }
 
 /// True when `payload`, reflected into an inline `on*` handler body, produces a

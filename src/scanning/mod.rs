@@ -99,6 +99,7 @@ pub mod xss_common;
 mod ast_dom_phase;
 mod block_learner;
 mod confidence;
+mod evidence_scan;
 pub(crate) mod live_code;
 mod param_jobs;
 mod payload_families;
@@ -460,7 +461,7 @@ impl EscaperProof {
             return;
         }
         // A list of the latest entries drops one like it for each new one.
-        if !escaped && !raw && check_reflection::sxss_was_shown_before(payload) {
+        if !escaped && !raw && check_reflection::sxss_shown_before()(payload) {
             return;
         }
         if escaped {
@@ -1084,7 +1085,7 @@ impl ScanWorkerCtx {
         let (mut ordered, rest): (Vec<_>, Vec<_>) = payloads.into_iter().partition(|payload| {
             let is_first = wanted > 0
                 && EscaperProof::counts(payload)
-                && !check_reflection::sxss_was_shown_before(payload);
+                && !check_reflection::sxss_shown_before()(payload);
             wanted -= u32::from(is_first);
             is_first
         });
