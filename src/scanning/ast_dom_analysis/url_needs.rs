@@ -151,23 +151,9 @@ impl<'a> DomXssVisitor<'a> {
             around.any(|own| own.is_exact() && own.same_place(need))
         };
         let picked = picked.iter().filter(|need| !settled_here(need));
-        let mut needs: Vec<UrlNeed> = Vec::new();
-        for need in self.url_needs.iter().chain(picked) {
-            // The payload is the parameter's value.
-            if matches!(need, UrlNeed::OwnHost(_))
-                || payload_place
-                    .as_ref()
-                    .is_some_and(|own| own.same_place(need))
-            {
-                continue;
-            }
-            match needs.iter().position(|known| known.same_place(need)) {
-                Some(at) if need.is_exact() => needs[at] = need.clone(),
-                None if needs.len() < MAX_NEEDS => needs.push(need.clone()),
-                _ => {}
-            }
-        }
-        needs
+        // The payload is the parameter's value.
+        let own_place = |need: &&UrlNeed| (payload_place.iter()).any(|own| own.same_place(need));
+        one_per_place((self.url_needs.iter().chain(picked)).filter(|need| !own_place(need)))
     }
 
     /// Report a sink a called function reaches with its parameter: `source`,
@@ -235,12 +221,12 @@ impl<'a> DomXssVisitor<'a> {
                 _ => return,
             };
         for (value, outcome) in picks {
-            let mut needs = self.url_needs.clone();
-            needs.extend_from_slice(if outcome {
+            // Kept for each source, so no more than a finding can have.
+            let needs = one_per_place(self.url_needs.iter().chain(if outcome {
                 &condition.when_true
             } else {
                 &condition.when_false
-            });
+            }));
             if !needs.is_empty()
                 && self.is_tainted(value)
                 && let Some(source) = self.find_source_in_expr(value)
@@ -617,6 +603,19 @@ impl<'a> DomXssVisitor<'a> {
     }
 }
 
+/// One need per place in the URL, the last exact one.
+fn one_per_place<'n>(all: impl Iterator<Item = &'n UrlNeed>) -> Vec<UrlNeed> {
+    let mut needs: Vec<UrlNeed> = Vec::new();
+    for need in all.filter(|need| !matches!(need, UrlNeed::OwnHost(_))) {
+        match needs.iter().position(|known| known.same_place(need)) {
+            Some(at) if need.is_exact() => needs[at] = need.clone(),
+            None if needs.len() < MAX_NEEDS => needs.push(need.clone()),
+            _ => {}
+        }
+    }
+    needs
+}
+
 /// Every URL that starts with `text` is on the same host: `/api/` or
 /// `https://a.test/`, but not `/`, which `//evil.test` starts with too.
 fn fixes_host(text: &str) -> bool {
@@ -728,8 +727,7 @@ fn query_pair_in(pattern: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::AstDomAnalyzer;
-    use super::UrlNeed;
+    use super::super::*;
 
     /// The needs of the flows in `code`, after `const p = new
     /// URLSearchParams(location.search)`, written `key=value` or `#text`, with
@@ -922,6 +920,17 @@ mod tests {
         let found = needs(&format!("(function () {{ {returns} {sink} }})()"));
         assert_eq!(found.len(), super::MAX_NEEDS);
         assert_eq!(found[0], "k0=*");
+
+        // Each source keeps its own.
+        let throws = returns.replace("return", "throw 0");
+        let src =
+            format!("const p = new URLSearchParams(location.search); {throws} x = p.get('q');");
+        let allocator = Allocator::default();
+        let ret = Parser::new(&allocator, &src, SourceType::default()).parse();
+        let mut visitor = DomXssVisitor::new(&src);
+        visitor.walk_statements(&ret.program.body);
+        let kept = visitor.source_needs.get("URLSearchParams.get(q)");
+        assert_eq!(kept.map(Vec::len), Some(super::MAX_NEEDS));
 
         let long = "k".repeat(super::MAX_NEED_LEN + 1);
         assert_eq!(needs(&format!("if (p.has('{long}')) {sink}")), [""; 0]);
