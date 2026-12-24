@@ -18,22 +18,32 @@ pub enum UrlNeed {
     Query(String, Option<String>),
     /// This text at the start of the fragment; `None` stands for any text.
     Fragment(Option<String>),
+    /// This parameter with this value in a fragment written like a query.
+    FragmentParam(String, Option<String>),
 }
 
 impl UrlNeed {
-    fn same_place(&self, other: &Self) -> bool {
-        match (self, other) {
-            (UrlNeed::Query(a, _), UrlNeed::Query(b, _)) => a == b,
-            (UrlNeed::Fragment(_), UrlNeed::Fragment(_)) => true,
-            _ => false,
+    /// Whether it is in the fragment, and the parameter.
+    fn place(&self) -> (bool, Option<&str>) {
+        match self {
+            UrlNeed::Query(key, _) => (false, Some(key)),
+            UrlNeed::Fragment(_) => (true, None),
+            UrlNeed::FragmentParam(key, _) => (true, Some(key)),
         }
     }
 
+    fn text(&self) -> Option<&str> {
+        let (UrlNeed::Query(_, text) | UrlNeed::Fragment(text) | UrlNeed::FragmentParam(_, text)) =
+            self;
+        text.as_deref()
+    }
+
+    fn same_place(&self, other: &Self) -> bool {
+        self.place() == other.place()
+    }
+
     fn is_exact(&self) -> bool {
-        matches!(
-            self,
-            UrlNeed::Query(_, Some(_)) | UrlNeed::Fragment(Some(_))
-        )
+        self.text().is_some()
     }
 }
 
@@ -51,6 +61,8 @@ pub(super) struct Condition {
 enum Subject {
     Param(String),
     Fragment,
+    /// A parameter of `new URLSearchParams(location.hash.slice(1))`.
+    FragmentParam(String),
     /// The query string as a whole.
     Query,
 }
@@ -80,10 +92,7 @@ const MAX_NEED_LEN: usize = 256;
 /// Add `need` to the needs of a condition. Without the limit,
 /// `const b = a && a` doubles them each time it is repeated.
 fn add_need(out: &mut Vec<UrlNeed>, need: UrlNeed) {
-    let len = match &need {
-        UrlNeed::Query(key, value) => key.len() + value.as_ref().map_or(0, String::len),
-        UrlNeed::Fragment(text) => text.as_ref().map_or(0, String::len),
-    };
+    let len = need.place().1.map_or(0, str::len) + need.text().map_or(0, str::len);
     if out.len() < MAX_NEEDS && len <= MAX_NEED_LEN && !out.contains(&need) {
         out.push(need);
     }
@@ -126,7 +135,9 @@ impl<'a> DomXssVisitor<'a> {
     /// place in the URL, the innermost exact one. The source may have been
     /// picked for another sink, so its needs yield to the ones around this one.
     pub(super) fn needs_for(&self, source: &str) -> Vec<UrlNeed> {
-        let payload_place = subject_of_source(source);
+        let payload_place = subject_of_source(source)
+            .filter(|place| *place != Subject::Fragment)
+            .and_then(|place| need_of((place, String::new()), None));
         let picked = self.source_needs.get(source).map_or(&[][..], Vec::as_slice);
         let settled_here = |need: &&UrlNeed| {
             let mut around = self.url_needs.iter();
@@ -136,8 +147,9 @@ impl<'a> DomXssVisitor<'a> {
         let mut needs: Vec<UrlNeed> = Vec::new();
         for need in self.url_needs.iter().chain(picked) {
             // The payload is the parameter's value.
-            if let (Some(Subject::Param(key)), UrlNeed::Query(needed, _)) = (&payload_place, need)
-                && key == needed
+            if payload_place
+                .as_ref()
+                .is_some_and(|own| own.same_place(need))
             {
                 continue;
             }
@@ -288,9 +300,10 @@ impl<'a> DomXssVisitor<'a> {
                 if outcome
                     && let Some(params) = self.get_callee_object_expr(&call.callee)
                     && let Some(source) = self.url_search_params_get_source(call, params)
-                    && let Some(Subject::Param(key)) = subject_of_source(&source)
+                    && let Some(subject) = subject_of_source(&source)
+                    && let Some(need) = need_of((subject, String::new()), None)
                 {
-                    add_need(out, UrlNeed::Query(key, None));
+                    add_need(out, need);
                 }
             }
             Expression::CallExpression(call)
@@ -435,7 +448,8 @@ impl<'a> DomXssVisitor<'a> {
         out: &mut Vec<UrlNeed>,
     ) {
         if let Expression::NumericLiteral(bound) = bound.without_parentheses()
-            && let Some(copied @ (Subject::Param(_), _)) = self.url_subject(subject)
+            && let Some(copied @ (Subject::Param(_) | Subject::FragmentParam(_), _)) =
+                self.url_subject(subject)
             && let Some(need) = need_of(copied, Some(&(bound.value.floor() + 1.0).to_string()))
         {
             add_need(out, need);
@@ -584,6 +598,9 @@ fn regex_start(pattern: &str) -> String {
 fn need_of((subject, cut): Copied, text: Option<&str>) -> Option<UrlNeed> {
     match subject {
         Subject::Param(key) => Some(UrlNeed::Query(key, text.map(|text| cut + text))),
+        Subject::FragmentParam(key) => {
+            Some(UrlNeed::FragmentParam(key, text.map(|text| cut + text)))
+        }
         Subject::Fragment => Some(UrlNeed::Fragment(
             text.map(|text| fragment_text(&(cut + text))),
         )),
@@ -598,12 +615,14 @@ fn need_of((subject, cut): Copied, text: Option<&str>) -> Option<UrlNeed> {
 
 /// The part of the URL a source label names.
 fn subject_of_source(source: &str) -> Option<Subject> {
-    if let Some(key) = source
-        .strip_prefix("URLSearchParams.get(")
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
+    let param = |prefix| source.strip_prefix(prefix)?.strip_suffix(')');
+    let in_fragment = param("URLSearchParams(location.hash).get(");
+    if let Some(key) = in_fragment.or_else(|| param("URLSearchParams.get(")) {
         // `get(a).get(b)` is a parameter inside a parameter.
-        return (!key.contains(").get(")).then(|| Subject::Param(key.to_string()));
+        return (!key.contains(").get(")).then(|| match in_fragment {
+            Some(key) => Subject::FragmentParam(key.to_string()),
+            None => Subject::Param(key.to_string()),
+        });
     }
     let name = ["window.", "self.", "document."]
         .iter()
@@ -655,6 +674,9 @@ mod tests {
             .map(|need| match need {
                 UrlNeed::Query(key, value) => format!("{key}={}", value.as_deref().unwrap_or("*")),
                 UrlNeed::Fragment(text) => format!("#{}", text.as_deref().unwrap_or("*")),
+                UrlNeed::FragmentParam(key, value) => {
+                    format!("#{key}={}", value.as_deref().unwrap_or("*"))
+                }
             })
             .collect()
     }
@@ -739,6 +761,12 @@ mod tests {
             (
                 "let t; if (p.get('a') === '1') t = p.get('q'); if (p.has('a')) SINK",
                 &["a=1"],
+            ),
+            // A parameter of the fragment is not one of the query.
+            (
+                "const h = new URLSearchParams(location.hash.slice(1)); \
+                 if (h.get('a') === '1' && h.has('q') && p.has('a')) SINK",
+                &["#a=1", "#q=*", "a=*"],
             ),
             // In the function that holds the sink.
             (

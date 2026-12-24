@@ -2647,6 +2647,60 @@ fn a_fragment_parameter_gets_its_payload_in_the_fragment() {
         dom_source_param_label("URLSearchParams(location.hash).get(msg)"),
         "msg"
     );
+    // It stays a parameter next to what the page looks for in the fragment.
+    let encoded = "%3Cimg%20src=x%20onerror=alert(1)%20class=M%3E";
+    for (test, sink, link) in [
+        (
+            "h.get('mode') === 'a b'",
+            "h.get('msg')",
+            format!("?x=1#mode=a+b&msg={encoded}"),
+        ),
+        (
+            "h.has('on')",
+            "location.hash",
+            format!("?x=1#on=1&{encoded}"),
+        ),
+        (
+            "location.hash.includes('error=')",
+            "h.get('error_text')",
+            format!("?x=1#error=1&error_text={encoded}"),
+        ),
+        (
+            "location.hash.includes('error=') && h.get('error') === 'no'",
+            "h.get('error_text')",
+            format!("?x=1#error=no&error_text={encoded}"),
+        ),
+        (
+            "location.hash.startsWith('#token') && h.has('on')",
+            "h.get('state')",
+            format!("?x=1#token&on=1&state={encoded}"),
+        ),
+        (
+            "location.hash.startsWith('#/find?')",
+            "h.get('q')",
+            format!("?x=1#/find?q={encoded}"),
+        ),
+        (
+            "location.hash.startsWith('#/find')",
+            "h.get('q')",
+            format!("?x=1#/find?q={encoded}"),
+        ),
+        (
+            "h.get('mode') === 'x'",
+            "new URLSearchParams(location.search).get('x')",
+            "?x=%3Cimg+src%3Dx+onerror%3Dalert%281%29+class%3DM%3E#mode=x".into(),
+        ),
+    ] {
+        let script = format!(
+            "const h = new URLSearchParams(location.hash.slice(1)); \
+             if ({test}) document.body.innerHTML = {sink};"
+        );
+        assert_eq!(
+            flow_poc(&script).0,
+            format!("https://a.test/p{link}"),
+            "{script}"
+        );
+    }
 }
 
 /// The flows of `script` as `param grade link`, the marker written as `M`.

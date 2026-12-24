@@ -1419,13 +1419,28 @@ fn meet_url_needs(
                     parsed.query_pairs_mut().append_pair(key, value);
                 }
             }
-            // A payload in the fragment already starts with it.
-            UrlNeed::Fragment(_) if source_is_in_fragment(vuln.input()) => {}
+            // A payload in the fragment already comes after them.
+            UrlNeed::Fragment(_) | UrlNeed::FragmentParam(..)
+                if source_is_in_fragment(vuln.input()) => {}
             UrlNeed::Fragment(None) if parsed.fragment().is_some_and(|f| !f.is_empty()) => {}
             UrlNeed::Fragment(text) => parsed.set_fragment(Some(text.as_deref().unwrap_or("1"))),
+            UrlNeed::FragmentParam(key, value) => {
+                let pair = fragment_pair(key, value.as_deref());
+                let fragment = match parsed.fragment() {
+                    Some(text) if !text.is_empty() => format!("{text}&{pair}"),
+                    _ => pair,
+                };
+                parsed.set_fragment(Some(&fragment));
+            }
         }
     }
     parsed.into()
+}
+
+fn fragment_pair(key: &str, value: Option<&str>) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair(key, value.unwrap_or("1"))
+        .finish()
 }
 
 /// The payload of a flow from `source` goes in the fragment (see
@@ -1437,23 +1452,45 @@ fn source_is_in_fragment(source: &str) -> bool {
             && (source.contains("location.href") || source.contains("document.URL")))
 }
 
-/// `if (location.hash.startsWith('#msg='))`: the payload follows that text.
+/// `if (location.hash.startsWith('#msg='))`, or a test on another parameter of
+/// the fragment: the payload follows what they look for.
 fn payload_past_fragment_test(
     payload: String,
     vuln: &crate::scanning::ast_dom_analysis::DomXssVulnerability,
 ) -> String {
+    let Some(rest) = payload
+        .strip_prefix('#')
+        .filter(|_| source_is_in_fragment(vuln.input()))
+    else {
+        return payload;
+    };
+    let params: String = vuln
+        .url_needs
+        .iter()
+        .filter_map(|need| match need {
+            UrlNeed::FragmentParam(key, value) => Some(fragment_pair(key, value.as_deref()) + "&"),
+            _ => None,
+        })
+        .collect();
     let wanted = vuln.url_needs.iter().find_map(|need| match need {
         UrlNeed::Fragment(text) => text.as_deref(),
-        UrlNeed::Query(..) => None,
+        _ => None,
     });
-    match (wanted, payload.strip_prefix('#')) {
-        (Some(wanted), Some(rest))
-            if source_is_in_fragment(vuln.input()) && !rest.starts_with(wanted) =>
-        {
-            format!("#{wanted}{rest}")
+    let start = match wanted {
+        Some(wanted) if !rest.starts_with(wanted) && !params.contains(wanted) => {
+            // The payload's parameter must stay one: `#error=1&msg=…`.
+            let between = match wanted.chars().last() {
+                _ if extract_fragment_param_chain(vuln.input()).is_none() => "",
+                Some('?' | '&') => "",
+                Some('=') => "1&",
+                _ if wanted.starts_with(['/', '!']) => "?",
+                _ => "&",
+            };
+            format!("{wanted}{between}")
         }
-        _ => payload,
-    }
+        _ => String::new(),
+    };
+    format!("#{start}{params}{rest}")
 }
 
 /// Grade a flow (see [`grade_ast_finding`]), naming what its PoC link sets
@@ -1496,6 +1533,9 @@ pub(crate) fn grade_flow(
         .map(|need| match need {
             UrlNeed::Query(key, value) => format!("{key}={}", value.as_deref().unwrap_or("1")),
             UrlNeed::Fragment(text) => format!("#{}", text.as_deref().unwrap_or("1")),
+            UrlNeed::FragmentParam(key, value) => {
+                format!("#{key}={}", value.as_deref().unwrap_or("1"))
+            }
         })
         .collect();
     if !needs.is_empty() {
