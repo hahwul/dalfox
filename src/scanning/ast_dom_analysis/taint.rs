@@ -40,10 +40,31 @@ impl<'a> DomXssVisitor<'a> {
         }
     }
     /// Determine whether a call expression yields tainted data and provide source hint.
+    ///
+    /// The rules below ask for the taint of a receiver or argument and then
+    /// for its source, and each answer evaluates the calls in it again: 18
+    /// chained `.replace()` took the whole step budget. So a call is evaluated
+    /// once per evaluation of the outermost call, which changes no state.
     pub(super) fn call_taint_and_source(
         &self,
         call: &CallExpression<'a>,
     ) -> (bool, Option<String>) {
+        let key = (std::ptr::from_ref(call).cast(), self.sink_ctx.get());
+        if let Some(known) = self.call_results.borrow().get(&key) {
+            return known.clone();
+        }
+        let depth = self.call_depth.get();
+        self.call_depth.set(depth + 1);
+        let result = self.evaluate_call(call);
+        self.call_depth.set(depth);
+        if depth == 0 {
+            self.call_results.take();
+        } else {
+            self.call_results.borrow_mut().insert(key, result.clone());
+        }
+        result
+    }
+    fn evaluate_call(&self, call: &CallExpression<'a>) -> (bool, Option<String>) {
         // `f.bind(thisArg, …)` is the function `f`, whatever it is bound to:
         // `setTimeout(location.reload.bind(location), 1000)`.
         if self.get_callee_property_name(&call.callee).as_deref() == Some("bind")

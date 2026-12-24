@@ -157,3 +157,33 @@ fn work_budget_is_far_above_a_large_ordinary_script() {
         src.len()
     );
 }
+
+/// Each level of these doubled the steps, so a small helper with 18 chained
+/// `.replace()` ended the analysis of its script.
+#[test]
+fn chained_and_nested_calls_are_evaluated_once() {
+    let n = 40;
+    for value in [
+        format!("location.hash{}", ".replace(/a/g, 'b')".repeat(n)),
+        format!("location.hash{}", ".split('a')[1]".repeat(n)),
+        format!(
+            "{}location.hash{}",
+            "decodeURIComponent(".repeat(n),
+            ")".repeat(n)
+        ),
+        format!("{}location.hash{}", "f('a' + ".repeat(n), ")".repeat(n)),
+        format!(
+            "JSON.parse(location.hash){}",
+            ".map(v => v.replace(/a/g, 'b'))".repeat(n)
+        ),
+    ] {
+        for script in [
+            format!("x.innerHTML = {value};"),
+            format!("const v = {value}; x.innerHTML = v;"),
+        ] {
+            let (analysis, steps) = walk_with_budget(&script, 100_000);
+            assert_eq!(analysis.unread, None, "{script}");
+            assert_eq!(analysis.flows.len(), 1, "{steps} steps: {script}");
+        }
+    }
+}

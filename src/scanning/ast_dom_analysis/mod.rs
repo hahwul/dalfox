@@ -757,6 +757,12 @@ struct DomXssVisitor<'a> {
     recursion_depth: Rc<Cell<u32>>,
     /// The kind of sink the expression being evaluated lands in.
     sink_ctx: Cell<SinkCtx>,
+    /// Calls inside the one being evaluated, by address and [`sink_ctx`], and
+    /// how many are open (see `call_taint_and_source`).
+    ///
+    /// [`sink_ctx`]: DomXssVisitor::sink_ctx
+    call_results: RefCell<CallResults>,
+    call_depth: Cell<u32>,
     /// Steps taken so far by this walk, against [`work_budget`].
     /// Counted in [`DomXssVisitor::enter_recursion`], so once the budget is
     /// spent every recursive analysis fn bails with the same safe default the
@@ -833,11 +839,14 @@ struct DomXssVisitor<'a> {
     default_tt_policy: Option<TtPolicyInfo>,
 }
 
+/// Whether a call's result is tainted, and by which source.
+type CallResults = HashMap<(*const (), SinkCtx), (bool, Option<String>)>;
+
 /// What a sink does with its value, which decides the sanitizers that help.
 /// HTML escaping leaves `javascript:alert(1)` and `alert(1)` untouched, so
 /// `location.href = escapeHtml(u)` and `eval(DOMPurify.sanitize(c))` are as
 /// exploitable as the bare forms.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum SinkCtx {
     /// Parsed as markup: every recognised sanitizer applies.
     Html,
@@ -1240,6 +1249,8 @@ impl<'a> DomXssVisitor<'a> {
             current_class: None,
             recursion_depth: Rc::new(Cell::new(0)),
             sink_ctx: Cell::new(SinkCtx::Html),
+            call_results: Default::default(),
+            call_depth: Cell::new(0),
             work_steps: Cell::new(0),
             work_budget: max_work_steps(source_code.len()),
             trusted_types_enforced: false,
