@@ -25,8 +25,9 @@ Scope:
 
 Primary modules:
 - `src/main.rs`: CLI entrypoint, global flags, config load/init, subcommand dispatch
-- `src/cmd/scan/`: scan command, split into focused submodules — `mod.rs` (`run_scan` orchestrator + `ScanArgs`-independent glue), `args.rs` (`ScanArgs` + default/cap constants + value parsers), `validation.rs`, `preflight.rs`, `input.rs` (target resolution), `analysis.rs` (preflight/param loop), `scan_loop.rs` (scanning loop), `output.rs` (dry-run/only-discovery/result rendering), `poc.rs`, `postprocess.rs`, `logging.rs`
+- `src/cmd/scan/`: scan command, split into focused submodules — `mod.rs` (`run_scan` orchestrator + `ScanArgs`-independent glue), `args.rs` (`ScanArgs` + default/cap constants + value parsers), `validation.rs`, `preflight.rs`, `input.rs` (target resolution), `analysis.rs` (preflight/param loop), `scan_loop.rs` (scanning loop), `output.rs` (dry-run/only-discovery/result rendering), `poc.rs` (its `html` submodule: `--poc-type html`), `retest.rs` (`--retest`), `postprocess.rs`, `logging.rs`
 - `src/cmd/mod.rs`: shared `error_codes` constants (used by CLI + server + MCP)
+- `src/cmd/analyze.rs`: `dalfox analyze`, the DOM-XSS analyzer run on files on disk (no requests). It shares the per-script walk with the scan (`ast_integration::walk_document_scripts`) and renders through `src/cmd/scan/file_report.rs`
 - `src/engine_options.rs`: `EngineOptions`, the subset of `ScanArgs` the engine (`scanning`, `parameter_analysis`) reads. Built with `EngineOptions::from(&ScanArgs)` where a caller enters the engine (once per run in the scan loop and the job runner); the engine takes no other options type
 - `src/config.rs`: config schema + precedence (`apply_to_scan_args_if_default`)
 - `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
@@ -47,6 +48,7 @@ inside the directory it packs).
 
 Top-level commands:
 - `scan`
+- `analyze`
 - `server`
 - `payload`
 - `mcp`
@@ -92,8 +94,9 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 - JSON/JSONL envelope `meta` includes `target_summary` (per-target status/findings/error_code).
 - All findings include `type_description` alongside the single-letter `type` code.
 - `--dry-run` outputs a preflight summary instead of scan results.
+- `--retest` calls a saved finding `not_found` only when its request was tested to the end; anything less is `not_tested` with a reason, and exits `2`. A new way for a scan to end early must reach `Retest::judge`.
 - `--tier-model` defaults to `legacy`. The opt-in `confidence` view maps high→V/High and low→R/Info before dedup/filtering on CLI, REST and MCP; preserve detection method and informational severity. In that view, `a` selects AST method in both PoC and limit filters. CSP grading uses the evidence response (retrieval response for stored XSS) without changing producer tiers. Direct header/cookie reflections grade low; this delivery rule exempts stored XSS, OOB, AST and informational findings.
-- POC output type (`--poc-type`): `plain`, `curl`, `httpie`, `http-request`.
+- POC output type (`--poc-type`): `plain`, `curl`, `httpie`, `html`, `http-request`.
 
 4. Respect concurrency boundaries.
 - Scan pipeline uses worker and semaphore limits (`workers`, `max_concurrent_targets`, `max_targets_per_host`).

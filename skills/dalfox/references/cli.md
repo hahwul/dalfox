@@ -10,6 +10,7 @@ Scan-specific flags and their `DEFAULT_*` constants are defined in `src/cmd/scan
 | `--base-url` | — | `openapi` / `postman` only: one rule for every server shape — supplies scheme+host+port and is a path prefix; the spec server's path (absolute, relative, or scheme-relative `//host/v1`) / Swagger `basePath` / each Postman request's path is appended. A spec server can never change the host. Absolute `http(s)` URL, validated by clap and by the config loader. Ignored (with a warning) for other input types. |
 | `--dedup-urls` | `exact` | `exact` (drop identical URL+method+request content), `signature` (also collapse URLs differing only in parameter *values* — keys on method+host+path+param names), `off` (no dedup). Use `signature` for `gau`/`katana` dumps; not value-safe when an `action=`-style value picks the handler. Collapsed count is logged and lands in `meta.dedup_mode` / `meta.targets_deduplicated`. |
 | `--state-file` | — | Resume support for mass scans: records each target's terminal state (`completed` / `cancelled` / `error`) and skips the `completed` ones on a re-run. Only `completed` is skipped, and a target with findings is recorded `completed` only after the report is written (a kill or failed `-o` write leaves it to be re-scanned) — Ctrl-C, `--scan-timeout`, a per-target parameter cap, severe transport loss, and preflight drops are retried. Resume identity is URL, method, and a hash of the request's body, header names/values, cookie names, and user-agent (from raw HTTP/HAR captures and from `-H` / `--cookies` / `--user-agent`); only the hash is written to the state file. Run-wide credential values are excluded — every `--cookies` / `--cookie-from-raw` value and the `-H` values of `Authorization`, `Proxy-Authorization`, `Cookie`, `X-Api-Key` / `*-Api-Key`, `X-Auth-Token` / `*-Token`, `X-CSRF-Token` / `X-XSRF-Token`, `*-Session-Id` / `X-Session-Token`, `X-Access-Key`, `X-JWT-Assertion` — so refreshing a session resumes instead of rescanning. Credentials inside a raw-HTTP/HAR capture still count (tenant A vs tenant B captures are distinct targets). Use a separate state file per account. The file's header holds a hash of the scan-affecting config (credential values neutralized the same way); a mismatch moves the file to `<path>.bak` and starts over. Later resets use numbered names such as `<path>.bak.1` to preserve earlier backups. Skipped count lands in `meta.resumed`. CLI only. |
+| `--retest REPORT` | — | Scan again only the endpoints and parameters of a dalfox JSON/JSONL report, and report each finding as `found`, `not_found` or `not_tested` in `meta.retest`. No target, `-i`, `-p`, `-X`, `--baseline` or `--inject-marker` with it. Pass the login and custom headers again (`--cookies` / `-H`), and `-d` unless the report was saved with `--include-request` |
 | `TARGET` (positional) | — | URL, file path, raw HTTP (`-i raw-http`), or HAR file (`-i har` / auto-detected) |
 
 **Target lists are lenient, typed targets are not.** A line from a file / pipe that does not parse as a target (`mailto:`, `javascript:`, `tel:`, `ftp://`, truncated junk — the usual `gau` / `katana` sediment) is skipped with a stderr warning and counted in `meta.targets_unparsable`; one stray line no longer aborts a 50k-URL run. A target typed on the command line still fails the run, and a list where *nothing* parses is a `PARSE_ERROR`.
@@ -34,7 +35,7 @@ Scan-specific flags and their `DEFAULT_*` constants are defined in `src/cmd/scan
 |------|---------|-------|
 | `-f, --format` | `plain` | `plain`, `json`, `jsonl`, `markdown`, `sarif`, `toml` |
 | `-o, --output` | (stdout) | Write to file |
-| `--poc-type` | `plain` | `plain`, `curl`, `httpie`, `http-request` |
+| `--poc-type` | `plain` | `plain`, `curl`, `httpie`, `html`, `http-request` |
 | `--include-request` | false | Opt-in only |
 | `--include-response` | false | Opt-in only |
 | `--include-all` | — | Sets both of the above |
@@ -183,6 +184,22 @@ signal, since a WAF block explains it better than an expired session.
 On loss: `SESSION LOST` on stderr, `meta.incomplete: true`, and the target
 marked `incomplete`/`SESSION_LOST` — never `clean`. Logging in is out of scope;
 this is detection only.
+
+## `dalfox analyze`: files, no requests
+
+DOM-XSS analysis of JavaScript/HTML on disk. Needs no target authorization: it
+sends nothing.
+
+```bash
+dalfox analyze dist/ --url https://target/page -f json
+cat app.js | dalfox analyze -f json
+```
+
+Own flags: `--url`, `-f`, `-o`, `--min-confidence`, `--tier-model`,
+`--baseline`, `--baseline-mode`, `--fail-on`. Findings are type `A`; `evidence`
+starts with `path:line:column` of the file. Linked scripts are not fetched and
+flows across files are not followed. Read `meta.target_summary`: a script over
+512 KiB or one that does not parse is `skipped` or `incomplete`, not clean.
 
 ## Exit Codes
 

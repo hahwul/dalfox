@@ -118,6 +118,8 @@ dalfox scan https://target.app --include-response
     }
   ],
   "meta": {
+    "credentials": false,
+    "custom_headers": [],
     "dalfox_version": "3.3.0",
     "dedup_mode": "exact",
     "failed_requests": 0,
@@ -146,10 +148,13 @@ JSON, JSONL, SARIF, TOML, Markdown 출력은 모두 같은 스캔 수준 메타�
 - `total_requests`
 - `failed_requests`: 재시도를 다 쓰고도 응답을 받지 못한 요청 수(리셋, 거부, 타임아웃, 본문이 도중에 끊긴 경우)와 HTTP 429로 거절된 탐색·마이닝 프로브 수. 대상에 닿지 못한 페이로드는 테스트되지 않은 것입니다.
 - `findings_count`
+- `credentials`: 쿠키나 인증 헤더(`Authorization`, `X-API-Key` 등)를 붙여 보낸 대상이 있으면 `true`. 값은 기록하지 않습니다.
+- `custom_headers`: 요청에 추가한 그 밖의 헤더 이름(`X-Tenant` 등). 브라우저가 늘 보내는 헤더는 뺍니다. `--retest`는 둘 다 다시 지정하도록 요구합니다.
 - `target_summary[]`: 대상마다 항목 하나. 대상은 URL + 메서드 + 요청 본문으로 구분하므로 같은 URL의 `GET`과 `POST`는 항목이 따로 생깁니다. 각 항목에는 `target`, `method`, `status`(`findings`, `clean`, `skipped`, `incomplete`), `findings_count`가 있습니다. 건너뛰었거나 세션이 끊겼거나 `--scan-timeout`으로 끊겼거나(`SCAN_TIMEOUT`) 파라미터 상한 512개에 걸렸거나(`TRUNCATED_PARAM_CAP`) 폼이나 요청 본문의 제출이 모두 거부된(`SUBMISSION_REJECTED`) 대상에는 `error_code`가, 세션이 끊긴 경우에는 감지된 신호를 담은 `error_message`가 더 붙습니다. Ctrl-C, `--limit`, `--scan-timeout`으로 도중에 끊겼거나 파라미터 상한에 걸렸거나 제출이 모두 거부된 대상은 `incomplete`이고, `--scan-timeout`, 파라미터 상한, 제출 거부의 경우에만 `error_code`가 붙습니다. WAF가 탐지되면 `waf` 객체도 붙습니다. `type` / `confidence` / `evidence`를 담은 `detected[]`와, 추가 인코더·변형 수·우회 중 보낸/차단된 요청 수를 담은 `bypass` 블록으로 구성됩니다. 블록의 `requests_skipped`는 WAF가 차단하거나 서버가 디코딩하지 않는 것으로 확인되어 보내지 않은 페이로드 요청 수입니다. WAF가 아무것도 차단하지 않았다면 우회는 켜지지 않습니다. 이때도 블록에는 선택된 전략이 나오고, `mutations_applied`는 비어 있으며 요청 수는 모두 0입니다. 첫 페이지의 AST 분석이 읽지 못한 스크립트가 있으면 `ast_skipped`가 붙고(아래 참고), `status`는 바뀌지 않습니다.
 - `dedup_mode` / `targets_deduplicated`: 적용된 [`--dedup-urls`](../scanning-modes/#거의-같은-url-묶기) 모드와 그 모드가 병합한 대상 수. 입력 목록이 줄어든 사실이 리포트에 드러납니다. Markdown은 실제로 병합이 있었을 때만 이 행을 표시합니다.
 - `targets_unparsable`: 대상 목록의 줄을 파싱하지 못했거나 OpenAPI / Postman 오퍼레이션을 만들지 못해 건너뛴 경우에만 포함됩니다. [File 모드](../scanning-modes/#file-모드), [OpenAPI / Postman 모드](../scanning-modes/#openapi-postman-모드) 참고.
 - `baseline`: `--baseline`을 쓴 경우에만 포함됩니다. [베이스라인](#베이스라인-새로-생긴-것만-보고하기) 참고.
+- `retest`: `--retest`를 쓴 경우에만 포함됩니다. `path`, `found` / `not_found` / `not_tested` 개수, 그리고 저장된 탐지 결과마다 `status`, `type`, `type_now`와 검사하지 못했을 때의 `reason`을 담은 `findings[]`가 있습니다. [저장한 리포트 재검사](../scanning-modes/#저장한-리포트-재검사) 참고.
 - `resumed`: `--state-file`을 쓴 경우에만 포함됩니다. `state_file`(경로)과 `targets_skipped_completed`(이전 실행에서 끝나 건너뛴 대상 수)를 담습니다.
 - `min_confidence`: `--min-confidence`를 준 경우에만 포함됩니다. [필터링](#필터링) 참고.
 - `fail_on`: `--fail-on`을 준 경우에만 포함됩니다. `{"level", "matched"}`이며, `matched`는 종료 코드를 결정한 결과 개수입니다(`--limit` 표시 제한 전 기준이라 `findings_count`보다 클 수 있음). [종료 코드](#종료-코드) 참고.
@@ -217,10 +222,19 @@ PoC를 다른 클라이언트 형태로 다시 렌더링합니다.
 ```bash
 dalfox scan https://target.app --poc-type curl      # curl 명령
 dalfox scan https://target.app --poc-type httpie    # HTTPie
+dalfox scan https://target.app --poc-type html      # 웹 페이지
 dalfox scan https://target.app --poc-type http-request  # 원시 HTTP
 ```
 
 기본값은 `plain`입니다. 티켓을 등록할 때 편합니다. `--poc-type`은 `plain` 리포트의 POC 줄만 바꿉니다. 구조화 형식은 항상 `data`에 PoC URL을 담습니다. `http-request`는 Dalfox가 그 탐지 결과에 기록한 원시 요청을 출력하며, 기록된 요청이 없으면 URL을 대신 출력합니다.
+
+`html`은 한 줄짜리 페이지를 출력합니다. 그 줄을 `poc.html`로 저장해 브라우저로 여세요.
+
+- GET 탐지 결과는 리다이렉트로, POST 탐지 결과는 스스로 제출되는 폼으로 바뀝니다. 폼에는 업로드 파일을 포함해 요청의 모든 필드가 들어갑니다.
+- `window.name`, `postMessage`, `document.referrer` 탐지 결과는 그 소스를 설정하는 페이지로 바뀝니다. 앞의 두 가지는 새 창을 열기 때문에 버튼을 눌러야 합니다. `document.referrer` 페이지는 HTTP로 열어야 합니다(`python3 -m http.server`). 파일로 연 페이지는 리퍼러를 보내지 않습니다.
+- 페이지는 다른 사이트로 임의의 헤더, 쿠키, JSON 본문을 보낼 수 없습니다. 이런 탐지 결과는 이유를 적은 주석과 함께 `curl` 명령을 출력합니다.
+
+CSRF 방지 토큰이 필요한 폼에는 Dalfox가 스캔할 때 받은 토큰이 들어가고, 옆에 주석이 붙습니다. 시험할 세션의 토큰으로 바꾸지 않으면 서버가 폼을 거부합니다.
 
 ## 필터링
 
@@ -332,6 +346,8 @@ JSON과 같은 데이터를 TOML로 씁니다. 엔벨로프는 최상위 `[meta]
 
 ```toml
 [meta]
+credentials = false
+custom_headers = []
 dalfox_version = "3.3.0"
 dedup_mode = "exact"
 failed_requests = 0
@@ -382,6 +398,8 @@ dalfox scan urls.txt -f sarif -o dalfox.sarif
 ```
 
 GitHub의 `upload-sarif` 액션으로 `dalfox.sarif`를 업로드하면, 탐지 결과가 리포지토리의 **Security → Code scanning** 탭에 나타납니다.
+
+스캔 결과는 URL을 가리킵니다. `dalfox analyze src/ -f sarif`는 파일과 줄을 기록하므로, 리포지토리 루트에서 실행하면 코드 스캐닝이 각 결과를 소스 위치에 표시할 수 있습니다.
 
 ## CI 예시
 
@@ -436,7 +454,7 @@ dalfox scan scope.txt --only-poc v -f json -o .dalfox/baseline.json
 |------|---------|
 | `0` | 정상 완료, 탐지 결과 없음 |
 | `1` | 정상 완료, 티어와 무관하게 탐지 결과 하나 이상 |
-| `2` | 입력/설정/런타임 오류, 또는 `-o` 파일을 쓰지 못한 경우. 탐지 결과가 없을 때는 다음도 해당: 모든 대상을 건너뜀(접속 불가, 맞지 않는 콘텐츠 타입 등. `--dry-run`과 `--only-discovery`도 마찬가지이며, 이때 JSON/JSONL에 건너뛴 대상과 `error_code`가 들어갑니다), 대상의 스캔 워커가 중단됨(`INTERNAL_ERROR`), 요청의 10% 이상(최소 3건)이 응답을 받지 못함, 기본값 `--on-session-loss abort`에서 스캔 도중 세션이 끊어짐, 대상이 파라미터 상한 512개에 걸림(`TRUNCATED_PARAM_CAP`), 폼이나 요청 본문의 제출이 모두 거부됨(`SUBMISSION_REJECTED`). 이런 경우에도 탐지 결과가 있었다면 `1`로 끝납니다. `--fail-on high`에서는 이 행의 "탐지 결과"가 `high` 등급 결과를 뜻하며, 다른 결과만 있는 실행이 Ctrl-C, `--limit`, `--scan-timeout`으로 중간에 끝나도 `2`입니다 |
+| `2` | 입력/설정/런타임 오류, 또는 `-o` 파일을 쓰지 못한 경우. 탐지 결과가 없을 때는 다음도 해당: 모든 대상을 건너뜀(접속 불가, 맞지 않는 콘텐츠 타입 등. `--dry-run`과 `--only-discovery`도 마찬가지이며, 이때 JSON/JSONL에 건너뛴 대상과 `error_code`가 들어갑니다), 대상의 스캔 워커가 중단됨(`INTERNAL_ERROR`), 요청의 10% 이상(최소 3건)이 응답을 받지 못함, 기본값 `--on-session-loss abort`에서 스캔 도중 세션이 끊어짐, 대상이 파라미터 상한 512개에 걸림(`TRUNCATED_PARAM_CAP`), 폼이나 요청 본문의 제출이 모두 거부됨(`SUBMISSION_REJECTED`), `--retest`가 저장된 탐지 결과 중 하나라도 검사하지 못함. 이런 경우에도 탐지 결과가 있었다면 `1`로 끝납니다. `--fail-on high`에서는 이 행의 "탐지 결과"가 `high` 등급 결과를 뜻하며, 다른 결과만 있는 실행이 Ctrl-C, `--limit`, `--scan-timeout`으로 중간에 끝나도 `2`입니다 |
 
 `--dry-run`이나 `--only-discovery` 도중 Ctrl-C로 일부 대상의 분석을 시작하지 못하면, Dalfox는 완료한 결과를 출력하고 종료 코드 `2`를 반환합니다. JSON과 JSONL에서는 `meta.incomplete`가 `true`이고, 분석을 시작하지 못한 대상 수는 `meta.targets_interrupted`에 표시됩니다. `meta.targets_skipped`에는 연결 실패나 호스트별 상한 등으로 건너뛴 대상 수가 표시됩니다. 분석 워커가 실패했을 때도 두 모드 모두 부분 완료를 표시하고 종료 코드 `2`를 반환합니다. 실패한 대상은 `meta.skipped`에 `error_code: INTERNAL_ERROR`와 함께 기록됩니다.
 

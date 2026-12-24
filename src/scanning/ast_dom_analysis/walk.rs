@@ -40,22 +40,29 @@ impl<'a> DomXssVisitor<'a> {
                     self.adjacent_index = None;
                 }
                 let (when_true, when_false) = self.condition_guards(&if_stmt.test);
+                let condition = self.condition(&if_stmt.test);
                 // Only this test: an `if` nested in the branches is not adjacent.
                 self.adjacent_index = None;
                 // Branch bodies are conditional: suppress detaint inside them.
                 self.branch_depth += 1;
-                self.walk_guarded_branch(&when_true, &if_stmt.consequent);
+                self.under_condition(&condition, true, |v| {
+                    v.walk_guarded_branch(&when_true, &if_stmt.consequent);
+                });
                 if let Some(alt) = &if_stmt.alternate {
-                    self.walk_guarded_branch(&when_false, alt);
+                    self.under_condition(&condition, false, |v| {
+                        v.walk_guarded_branch(&when_false, alt);
+                    });
                 }
                 self.branch_depth -= 1;
                 // `if (!ok(x)) return;` — past it, the test held.
                 if self.branch_depth == self.branch_base {
                     if Self::always_exits(&if_stmt.consequent) {
                         self.untaint_for_rest_of_body(&when_false);
+                        self.assume(&condition, false);
                     }
                     if if_stmt.alternate.as_ref().is_some_and(Self::always_exits) {
                         self.untaint_for_rest_of_body(&when_true);
+                        self.assume(&condition, true);
                     }
                 }
             }
@@ -281,7 +288,14 @@ impl<'a> DomXssVisitor<'a> {
                         self.walk_expression(test);
                     }
                     let taken = case.test.is_some().then(|| self.untaint(&subject));
-                    self.walk_statements(&case.consequent);
+                    let condition = case
+                        .test
+                        .as_ref()
+                        .map(|test| self.case_condition(&switch_stmt.discriminant, test))
+                        .unwrap_or_default();
+                    self.under_condition(&condition, true, |v| {
+                        v.walk_statements(&case.consequent);
+                    });
                     if let Some(taken) = taken {
                         self.retaint(taken);
                     }
@@ -671,7 +685,9 @@ impl<'a> DomXssVisitor<'a> {
                     }
                 }
                 self.bind_declarator_identifier(id, init);
+                self.note_flag(id.name.as_str(), init);
             }
+            self.note_picked_source(init);
 
             // Object destructuring: `const { a, b } = tainted` taints every
             // binding, and `const { hash } = location` taints the properties
@@ -867,15 +883,19 @@ impl<'a> DomXssVisitor<'a> {
             // `c && (x = v)` and `c ? (x = v) : 0` are `if (c) x = v`.
             Expression::LogicalExpression(logical) => {
                 self.walk_expression(&logical.left);
+                let condition = self.condition(&logical.left);
                 self.branch_depth += 1;
-                self.walk_expression(&logical.right);
+                self.under_condition(&condition, logical.operator == LogicalOperator::And, |v| {
+                    v.walk_expression(&logical.right);
+                });
                 self.branch_depth -= 1;
             }
             Expression::ConditionalExpression(cond) => {
                 self.walk_expression(&cond.test);
+                let condition = self.condition(&cond.test);
                 self.branch_depth += 1;
-                self.walk_expression(&cond.consequent);
-                self.walk_expression(&cond.alternate);
+                self.under_condition(&condition, true, |v| v.walk_expression(&cond.consequent));
+                self.under_condition(&condition, false, |v| v.walk_expression(&cond.alternate));
                 self.branch_depth -= 1;
             }
             Expression::NewExpression(new_expr) => {
@@ -894,17 +914,14 @@ impl<'a> DomXssVisitor<'a> {
                     let param_sinks = self
                         .summary(&format!("{callee_name}.constructor"))
                         .or_else(|| self.summary(callee_name))
-                        .map(|summary| summary.tainted_param_sinks.clone())
+                        .map(FunctionSummary::param_sinks)
                         .unwrap_or_default();
-                    for (idx, sink_name) in param_sinks {
-                        if let Some(arg) = new_expr.arguments.get(idx)
+                    for reached in param_sinks {
+                        if let Some(arg) = new_expr.arguments.get(reached.param)
                             && let (true, source) = self.argument_taint_and_source(arg)
                         {
-                            self.report_vulnerability_with_source(
-                                new_expr.span(),
-                                &sink_name,
-                                source,
-                            );
+                            let argument = arg.as_expression();
+                            self.report_summary_sink(new_expr.span(), &reached, argument, source);
                             break;
                         }
                     }
@@ -1916,6 +1933,7 @@ impl<'a> DomXssVisitor<'a> {
     pub(super) fn walk_import_expression(&mut self, import_expr: &ImportExpression<'a>) {
         if self.for_sink("import", |v| v.is_tainted(&import_expr.source)) {
             let source = self.find_source_in_expr(&import_expr.source);
+            let source = self.script_url_label("import", &import_expr.source, source);
             self.report_vulnerability_with_source(import_expr.span, "import", source);
         }
         self.walk_expression(&import_expr.source);

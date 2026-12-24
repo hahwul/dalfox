@@ -1,6 +1,8 @@
-//! Proof-of-concept rendering: `plain` / `curl` / `httpie` / `http-request`
+//! Proof-of-concept rendering: `plain` / `curl` / `httpie` / `html` / `http-request`
 //! POC lines plus the full plain-text finding block (POC header + tree). Split
 //! out of `scan.rs` so the rendering logic lives apart from orchestration.
+
+mod html;
 
 use super::GLOBAL_ENCODERS;
 use super::postprocess::extract_context;
@@ -161,6 +163,7 @@ pub(crate) fn generate_poc(result: &crate::scanning::result::Result, poc_type: &
         ),
         "curl" => render_curl_poc(result, &attack_url),
         "httpie" => render_httpie_poc(result, &attack_url),
+        "html" => html::render(result, &attack_url),
         "http-request" => {
             if let Some(request) = &result.request {
                 format!("{}\n", request)
@@ -696,6 +699,9 @@ pub(crate) fn render_finding_block(
     };
 
     let mut sections: Vec<&str> = vec!["Issue", "Payload"];
+    if result.file.is_some() {
+        sections.push("File");
+    }
     if result.stored_on.is_some() {
         sections.push("Stored on");
     }
@@ -767,6 +773,17 @@ pub(crate) fn render_finding_block(
         sanitize_display(&result.payload)
     ));
     idx += 1;
+
+    if let Some(file) = &result.file {
+        output.push_str(&format!(
+            "  \x1b[90m{}\x1b[0m \x1b[38;5;247mFile:\x1b[0m \x1b[38;5;247m{}:{}:{}\x1b[0m\n",
+            bullet_for(idx),
+            sanitize_display(&file.path),
+            file.line,
+            file.column
+        ));
+        idx += 1;
+    }
 
     if let Some(page) = &result.stored_on {
         output.push_str(&format!(

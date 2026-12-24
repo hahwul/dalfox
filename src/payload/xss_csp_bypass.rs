@@ -34,6 +34,9 @@ pub struct CspAnalysis {
     pub missing_base_uri: bool,
     pub missing_object_src: bool,
     pub missing_script_src: bool,
+    /// `connect-src`, or `default-src` in its place, does not allow every URL
+    /// (`data:` and any host).
+    pub restricts_connections: bool,
     pub whitelisted_domains: Vec<String>,
     /// Base64 values of every `'nonce-…'` source expression in `script-src`
     /// (the token between `'nonce-` and the closing quote, case preserved).
@@ -175,6 +178,7 @@ fn merge_policies(mut a: CspAnalysis, b: CspAnalysis) -> CspAnalysis {
         missing_base_uri: a.missing_base_uri && b.missing_base_uri,
         missing_object_src: a.missing_object_src && b.missing_object_src,
         missing_script_src,
+        restricts_connections: a.restricts_connections || b.restricts_connections,
         whitelisted_domains: a.whitelisted_domains,
         nonce_values: a.nonce_values,
         hash_values: a.hash_values,
@@ -209,6 +213,7 @@ pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
     // 'unsafe-inline'` is not misread as inline-allowed (which flipped a
     // nonce-hardened policy to "gadget-bypassable").
     let mut default_src_values: Vec<&str> = Vec::new();
+    let mut connect_src_values: Option<Vec<&str>> = None;
 
     for directive in &directives {
         let parts: Vec<&str> = directive.split_whitespace().collect();
@@ -228,6 +233,9 @@ pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
             "default-src" => {
                 has_default_src = true;
                 default_src_values.extend(values.iter().copied());
+            }
+            "connect-src" => {
+                connect_src_values.get_or_insert(values);
             }
             "base-uri" => {
                 has_base_uri = true;
@@ -268,6 +276,17 @@ pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
     }
 
     analysis.missing_script_src = !has_script_src && !has_default_src;
+    let connect_values =
+        connect_src_values.or(has_default_src.then_some(default_src_values.clone()));
+    // Any one of these lets the page load something the attacker wrote.
+    analysis.restricts_connections = connect_values.is_some_and(|values| {
+        !values.iter().any(|v| {
+            matches!(
+                v.to_ascii_lowercase().as_str(),
+                "*" | "data:" | "https:" | "http:"
+            )
+        })
+    });
     analysis.missing_base_uri = !has_base_uri;
     // `object-src` falls back to `default-src`, so an object/embed `data:`
     // payload only stays viable when that fallback itself permits `data:`.

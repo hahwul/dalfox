@@ -41,6 +41,14 @@ produces. Never tell a user dalfox "watched an alert fire".
 The method field is stable; the `A` tier is being absorbed into the confidence
 axis (issue #1238).
 
+PoC links also set the URL values the page tests before the flow runs;
+`confidence_reason` lists them (`the page tests the URL for preview=1`). When
+the page writes a response as HTML and a parameter picks the request's address
+(client-side path traversal), the finding names that parameter: `high` with a
+`data:` URL when it is the whole address, `low` with `../../../../dlx…?` when it
+is only part of the path. For the latter, look for a same-origin URL that
+answers with your text.
+
 AST analysis follows optional calls/member access (`?.`), statically resolved
 bracket notation, and sinks nested in unary expressions, arrays, objects, and
 constructor arguments. Computed `URLSearchParams.get` and storage `getItem`
@@ -190,7 +198,8 @@ Every format except `plain` (so `markdown` too) suppresses the banner, so stdout
 {
   "meta": {
     "dalfox_version": "3.x", "targets": ["…"], "scan_duration_ms": 0,
-    "total_requests": 0, "failed_requests": 0, "findings_count": 0,
+    "total_requests": 0, "failed_requests": 0, "findings_count": 0, "credentials": false,
+    "custom_headers": [],
     "incomplete": false,
     "target_summary": [
       {"target": "https://…", "method": "GET", "status": "clean", "findings_count": 0}
@@ -212,6 +221,12 @@ Every format except `plain` (so `markdown` too) suppresses the banner, so stdout
   appears only for non-query params, e.g. `[hdr]`)
 - `curl` — ready-to-run `curl '...'` command
 - `httpie` — `http GET '...'` style
+- `html` — a one-line page to save and open in a browser: a redirect, a
+  self-submitting form, or the page that sets `window.name` / `postMessage` /
+  `document.referrer` (serve that last one over HTTP, a file sends no
+  referrer). Header, cookie and JSON findings print `curl` instead,
+  since no other page can send those. A token field holds the scan's own token:
+  replace it before testing
 - `http-request` — raw HTTP request text
 
 Use `--poc-type curl` (or httpie) when the user wants something they can copy-paste immediately.
@@ -294,6 +309,25 @@ separate baseline writer — an ordinary `-f json -o` report is the baseline.
   overwrites it with new findings only (dalfox warns).
 - **CLI only.** The server and MCP surfaces do not apply `--baseline`, and a
   shared config file's `scan.baseline` is ignored there.
+
+## Retest (`--retest`)
+
+`dalfox scan --retest report.json -f json` scans again only what the report
+found, with the full payload set. `meta.retest` has the counts `found`,
+`not_found`, `not_tested` and one `findings[]` entry per place: `status`, `type`
+(saved), `type_now` (when found), `method`, `data`, `param`, `location`, and
+`reason` (when not tested).
+
+- Only `not_found` supports "fixed": the request was tested to the end and the
+  finding did not come back. Never report `not_tested` as fixed; act on its
+  `reason` (log in again, add the named `-H`, add `-d`, add `--sxss`) and rerun.
+- The report does not hold `--custom-payload`, `--user-agent` or similar: repeat
+  them, or a finding only they reach reads as `not_found`.
+- Exit code: `1` still found, `0` all tested and none found, `2` something was
+  not tested.
+- Save reports with `--include-request` when the scan uses `-d`: without the
+  recorded body a POST finding can only be tested with `-d` again.
+- **CLI only.**
 
 ## Error Codes (appear in JSON `meta`, MCP, server)
 

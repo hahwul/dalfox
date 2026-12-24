@@ -121,6 +121,8 @@ goes next.
     }
   ],
   "meta": {
+    "credentials": false,
+    "custom_headers": [],
     "dalfox_version": "3.3.0",
     "dedup_mode": "exact",
     "failed_requests": 0,
@@ -149,10 +151,13 @@ JSON, JSONL, SARIF, TOML, and Markdown outputs all carry the same scan-level met
 - `total_requests`
 - `failed_requests`: requests that never got a response after their retries (reset, refused, timed out, or a body cut off mid-read), plus discovery and mining probes refused with HTTP 429. A payload that never reached the target was never tested.
 - `findings_count`
+- `credentials`: `true` when a target was sent with cookies or a credential header (`Authorization`, `X-API-Key`, …). The values are not recorded.
+- `custom_headers`: the names of the other headers added to requests, such as `X-Tenant`. Headers every browser sends are left out. `--retest` asks for both again.
 - `target_summary[]`: one entry per target. A target is URL + method + request body, so `GET` and `POST` on one URL get separate entries. Each entry has `target`, `method`, `status` (`findings`, `clean`, `skipped`, or `incomplete`), and `findings_count`. It adds `error_code` when the target was skipped, its session was lost, `--scan-timeout` cut it short (`SCAN_TIMEOUT`), it hit the 512-parameter cap (`TRUNCATED_PARAM_CAP`), or a form or request body refused every submission (`SUBMISSION_REJECTED`), and `error_message` naming the signal when a session was lost. A target that Ctrl-C, `--limit`, or `--scan-timeout` cut short, that hit the parameter cap, or whose submissions were all refused, is `incomplete`; only the last three have an `error_code`. When a WAF was detected, the entry also has a `waf` object: `detected[]` with `type` / `confidence` / `evidence`, plus a `bypass` block with the extra encoders, mutation counts, and requests sent / blocked while bypass was active, and `requests_skipped`, the payload requests left out because the WAF was known to refuse them or the server not to decode them. If the WAF never blocked anything, bypass stayed off: the block still names the strategy, with an empty `mutations_applied` and all request counts at 0. When the landing page's AST pass could not read a script, the entry has `ast_skipped` (see below); the `status` is unchanged.
 - `dedup_mode` / `targets_deduplicated`: the [`--dedup-urls`](../scanning-modes/#collapsing-near-duplicate-urls) mode in effect and how many targets it collapsed, so a reduced input list is visible in the report. Markdown shows the row only when something was collapsed.
 - `targets_unparsable`: only present when a target-list line could not be parsed, or an OpenAPI / Postman operation could not be built, and was skipped. See [File mode](../scanning-modes/#file-mode) and [OpenAPI / Postman mode](../scanning-modes/#openapi-postman-mode).
 - `baseline`: only present when `--baseline` was used. See [Baselines](#baselines-reporting-only-what-is-new).
+- `retest`: only present when `--retest` was used. Holds `path`, the `found` / `not_found` / `not_tested` counts, and `findings[]` with the `status` of each saved finding, its `type` and `type_now`, and a `reason` when it was not tested. See [Retesting a saved report](../scanning-modes/#retesting-a-saved-report).
 - `resumed`: only present when `--state-file` was used. Holds `state_file` (the path) and `targets_skipped_completed` (targets skipped because an earlier run finished them).
 - `min_confidence`: only present when `--min-confidence` was set. See [Filtering](#filtering).
 - `fail_on`: only present when `--fail-on` was set. `{"level", "matched"}`, where `matched` is how many findings decided the exit code (counted before the `--limit` display cut, so it can exceed `findings_count`). See [Exit codes](#exit-codes).
@@ -221,10 +226,19 @@ Re-render the proof of concept for a different client:
 ```bash
 dalfox scan https://target.app --poc-type curl      # curl command
 dalfox scan https://target.app --poc-type httpie    # HTTPie
+dalfox scan https://target.app --poc-type html      # a web page
 dalfox scan https://target.app --poc-type http-request  # raw HTTP
 ```
 
 The default is `plain`. These are handy for filing tickets. `--poc-type` changes the POC line of the `plain` report only; structured formats always carry the PoC URL in `data`. `http-request` prints the raw request Dalfox recorded for the finding, and falls back to the URL when there is none.
+
+`html` prints a one-line page. Save the line as `poc.html` and open it in a browser:
+
+- A GET finding becomes a redirect, and a POST finding a form that submits itself with every field of the request, uploaded files included.
+- `window.name`, `postMessage` and `document.referrer` findings become the page that sets that source. The first two need a click, because the page opens a window. Serve the `document.referrer` page over HTTP (`python3 -m http.server`): a page opened from a file sends no referrer.
+- A page cannot send a chosen header, a cookie or a JSON body to another site. Those findings print the `curl` command with a comment that says why.
+
+A form that needs an anti-CSRF token carries the one from Dalfox's own session, with a comment next to it. Replace it with a token of the session you test, or the server rejects the form.
 
 ## Filtering
 
@@ -337,6 +351,8 @@ The same data as JSON, written as TOML. The envelope is the top-level `[meta]` t
 
 ```toml
 [meta]
+credentials = false
+custom_headers = []
 dalfox_version = "3.3.0"
 dedup_mode = "exact"
 failed_requests = 0
@@ -387,6 +403,8 @@ dalfox scan urls.txt -f sarif -o dalfox.sarif
 ```
 
 Upload `dalfox.sarif` with GitHub's `upload-sarif` action, and findings appear in the repository's **Security → Code scanning** tab.
+
+A scan's results point at URLs. `dalfox analyze src/ -f sarif` gives the file and line, so run it from the repository root and code scanning can show each result in the source.
 
 ## CI example
 
@@ -441,7 +459,7 @@ Don't re-run the gate command above with `-o .dalfox/baseline.json`. It would wr
 |------|---------|
 | `0` | Completed, no findings |
 | `1` | Completed, at least one finding of any tier |
-| `2` | Input/config/runtime error, or the `-o` file could not be written. With no findings, also: every target was skipped (unreachable, wrong content type, …; this applies to `--dry-run` and `--only-discovery` too, whose JSON/JSONL list the skipped targets and their `error_code`), a target's scan worker crashed (`INTERNAL_ERROR`), at least 10% of requests (and at least 3) never got a response, a session was lost mid-scan under the default `--on-session-loss abort`, a target hit the 512-parameter cap (`TRUNCATED_PARAM_CAP`), or a form or request body refused every submission (`SUBMISSION_REJECTED`). A run that did find something still exits `1` in these cases. Under `--fail-on high`, "findings" in this row means `high`-graded findings, and a run with only other findings that Ctrl-C, `--limit` or `--scan-timeout` cut short also exits `2` |
+| `2` | Input/config/runtime error, or the `-o` file could not be written. With no findings, also: every target was skipped (unreachable, wrong content type, …; this applies to `--dry-run` and `--only-discovery` too, whose JSON/JSONL list the skipped targets and their `error_code`), a target's scan worker crashed (`INTERNAL_ERROR`), at least 10% of requests (and at least 3) never got a response, a session was lost mid-scan under the default `--on-session-loss abort`, a target hit the 512-parameter cap (`TRUNCATED_PARAM_CAP`), a form or request body refused every submission (`SUBMISSION_REJECTED`), or `--retest` could not test one of the saved findings. A run that did find something still exits `1` in these cases. Under `--fail-on high`, "findings" in this row means `high`-graded findings, and a run with only other findings that Ctrl-C, `--limit` or `--scan-timeout` cut short also exits `2` |
 
 If Ctrl-C stops target analysis from starting during `--dry-run` or `--only-discovery`, Dalfox reports the completed work and exits `2`. JSON and JSONL set `meta.incomplete` to `true` and count the targets whose analysis never started in `meta.targets_interrupted`. `meta.targets_skipped` counts targets skipped for other reasons, such as a failed connection or the per-host limit. An analysis worker failure also marks either preview incomplete and returns `2`. The failed target appears under `meta.skipped` with `error_code: INTERNAL_ERROR`.
 

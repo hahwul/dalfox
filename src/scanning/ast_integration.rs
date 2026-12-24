@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::selectors;
+use crate::scanning::ast_dom_analysis::{RequestedUrl, UrlNeed, UrlReach};
 
 #[derive(Default)]
 pub(crate) struct ModuleImportMap {
@@ -478,6 +479,20 @@ pub(crate) fn js_blocks_with_scope(document: &Html) -> Vec<JsBlock> {
     js_code
 }
 
+/// How many scripts a document loads with `<script src>`.
+pub(crate) fn linked_script_count(html: &str) -> usize {
+    crate::utils::html::parse_document_bounded(html)
+        .select(selectors::script())
+        .filter(|script| {
+            script_type_is_javascript(script.value())
+                && script
+                    .value()
+                    .attr("src")
+                    .is_some_and(|src| !src.trim().is_empty())
+        })
+        .count()
+}
+
 /// HTML's script preparation rules use a MIME *essence match*, not a
 /// Content-Type parser: parameters such as `; charset=utf-8` are invalid here.
 /// https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element
@@ -883,7 +898,17 @@ fn resolve_same_origin_url(raw: &str, base: &url::Url, page_url: &url::Url) -> O
 /// Generate an executable POC payload based on the source and sink
 /// Returns (payload, description)
 fn extract_search_param_chain(source: &str) -> Option<Vec<&str>> {
-    let mut rest = source.strip_prefix("URLSearchParams.get(")?;
+    param_chain(source.strip_prefix("URLSearchParams.get(")?)
+}
+
+/// The same for a parameter read from the fragment:
+/// `URLSearchParams(location.hash).get(a)`.
+fn extract_fragment_param_chain(source: &str) -> Option<Vec<&str>> {
+    param_chain(source.strip_prefix("URLSearchParams(location.hash).get(")?)
+}
+
+/// The keys of `a).get(b)`.
+fn param_chain(mut rest: &str) -> Option<Vec<&str>> {
     let mut keys = Vec::new();
 
     loop {
@@ -919,6 +944,9 @@ pub(crate) struct PageSecurityPosture {
     /// An injected event-handler attribute (`<img onerror=…>`) would execute.
     /// False under an enforcing CSP that does not permit inline script.
     pub inline_script_allowed: bool,
+    /// The page's script may request any URL. False under an enforcing CSP
+    /// whose `connect-src` (or `default-src`) lists where it may.
+    pub connects_anywhere: bool,
 }
 
 impl Default for PageSecurityPosture {
@@ -927,6 +955,7 @@ impl Default for PageSecurityPosture {
         Self {
             trusted_types_enforced: false,
             inline_script_allowed: true,
+            connects_anywhere: true,
         }
     }
 }
@@ -947,6 +976,7 @@ impl PageSecurityPosture {
             // is present, so nothing restricts script execution.
             inline_script_allowed: csp.missing_script_src
                 || (csp.has_unsafe_inline && !csp.is_nonce_or_hash_based()),
+            connects_anywhere: !csp.restricts_connections,
         }
     }
 
@@ -1082,7 +1112,8 @@ pub(crate) fn dom_source_param_label(source: &str) -> String {
     // `chain[0]` — not the innermost key — because `build_dom_xss_poc_url`
     // nests a chained `URLSearchParams.get(a).get(b)` under the outermost
     // query parameter, so that is the name on the wire.
-    if let Some(chain) = extract_search_param_chain(source)
+    if let Some(chain) =
+        extract_search_param_chain(source).or_else(|| extract_fragment_param_chain(source))
         && let Some(key) = chain.first()
     {
         return (*key).to_string();
@@ -1104,6 +1135,48 @@ fn extract_search_param_value<'a>(payload: &'a str, key: &str) -> &'a str {
 }
 
 pub(crate) fn generate_dom_xss_poc(source: &str, sink: &str) -> (String, String) {
+    let payload = place_payload(source, sink_payload(sink));
+    let description = format!("DOM-based XSS via {source} to {sink}");
+    (payload, description)
+}
+
+/// [`generate_dom_xss_poc`] for a flow that starts at a response: the payload
+/// goes to the input that picks the request's URL.
+fn generate_request_poc(source: &str, sink: &str, request: &RequestedUrl) -> (String, String) {
+    let value = match request.reach {
+        // Any endpoint of the site: `?` cuts off what the page appends.
+        UrlReach::Path | UrlReach::Query => {
+            format!("../../../../{}?", crate::scanning::markers::class_marker())
+        }
+        UrlReach::Whole => {
+            let body = sink_payload(sink);
+            let body = match source {
+                // A JSON string; the page may want it inside an object.
+                "Response.json" => serde_json::Value::from(body).to_string(),
+                // `.load(url selector)` splits at the first space.
+                _ if sink == "jQuery.load" => body.replace(' ', "%20"),
+                _ => body,
+            };
+            format!("data:,{body}")
+        }
+    };
+    let picked = match request.reach {
+        UrlReach::Whole => "URL",
+        UrlReach::Path | UrlReach::Query => "path",
+    };
+    let description = if source == request.source {
+        format!("DOM-based XSS via {source} to {sink}, as the path of a script URL")
+    } else {
+        format!(
+            "DOM-based XSS via {source} to {sink}, from a request whose {picked} {} picks",
+            request.source
+        )
+    };
+    (place_payload(&request.source, value), description)
+}
+
+/// A payload that runs when `sink` receives it.
+fn sink_payload(sink: &str) -> String {
     let marker = crate::scanning::markers::class_marker();
     let target = crate::scanning::ast_dom_analysis::attribute_sink_target(sink);
     // Sink-aware payload shape:
@@ -1148,7 +1221,7 @@ pub(crate) fn generate_dom_xss_poc(source: &str, sink: &str) -> (String, String)
     // Navigation sinks (`location.href`, `a.href`, `window.open`, a form
     // action, …): only a `javascript:` URL runs there — a top-level `data:`
     // navigation is blocked, and an HTML payload is just a relative path.
-    let shape = if crate::scanning::ast_dom_analysis::is_navigation_sink(sink) {
+    if crate::scanning::ast_dom_analysis::is_navigation_sink(sink) {
         format!("javascript:alert(1)//{marker}")
     } else if is_url_attr_sink {
         format!("data:text/javascript,alert(1)/*{marker}*/")
@@ -1156,10 +1229,14 @@ pub(crate) fn generate_dom_xss_poc(source: &str, sink: &str) -> (String, String)
         format!("alert(1)/*{marker}*/")
     } else {
         format!("<img src=x onerror=alert(1) class={marker}>")
-    };
+    }
+}
 
-    // Where the source reads it from decides where the payload goes.
-    let payload = if source.contains("location.hash") {
+/// Where `source` reads a value from decides how it is written.
+fn place_payload(source: &str, shape: String) -> String {
+    if let Some(chain) = extract_fragment_param_chain(source) {
+        format!("#{}={shape}", chain.join("="))
+    } else if source.contains("location.hash") {
         format!("#{shape}")
     } else if let Some(param_name) = extract_search_param_key(source) {
         format!("{param_name}={shape}")
@@ -1170,11 +1247,7 @@ pub(crate) fn generate_dom_xss_poc(source: &str, sink: &str) -> (String, String)
         format!("#{shape}")
     } else {
         shape
-    };
-
-    let description = format!("DOM-based XSS via {} to {}", source, sink);
-
-    (payload, description)
+    }
 }
 
 fn source_uses_bootstrap_query_param(source: &str) -> bool {
@@ -1307,6 +1380,135 @@ pub(crate) fn build_dom_xss_poc_url(base_url: &str, source: &str, payload: &str)
     }
 
     base_url.to_string()
+}
+
+/// [`build_dom_xss_poc_url`] for a flow, on a link that also gets past the
+/// tests around it.
+pub(crate) fn build_flow_poc_url(
+    page_url: &str,
+    vuln: &crate::scanning::ast_dom_analysis::DomXssVulnerability,
+    payload: &str,
+) -> String {
+    let url = build_dom_xss_poc_url(page_url, vuln.input(), payload);
+    meet_url_needs(url, vuln)
+}
+
+/// Add what the tests around a flow look for to `url` (see [`UrlNeed`]).
+fn meet_url_needs(
+    url: String,
+    vuln: &crate::scanning::ast_dom_analysis::DomXssVulnerability,
+) -> String {
+    let Ok(mut parsed) = url::Url::parse(&url) else {
+        return url;
+    };
+    for need in &vuln.url_needs {
+        match need {
+            UrlNeed::Query(key, value) => {
+                let present = parsed.query_pairs().find(|(k, _)| k == key);
+                let met = present.as_ref().is_some_and(|(_, has)| match value {
+                    Some(value) => has == value,
+                    None => !has.is_empty(),
+                });
+                let value = value.as_deref().unwrap_or("1");
+                if met {
+                    continue;
+                } else if present.is_some() {
+                    if let Ok(changed) =
+                        url::Url::parse(&set_query_param(parsed.clone(), key, value))
+                    {
+                        parsed = changed;
+                    }
+                } else {
+                    // Appended as text: the payload keeps its encoding.
+                    parsed.query_pairs_mut().append_pair(key, value);
+                }
+            }
+            // A payload in the fragment already starts with it.
+            UrlNeed::Fragment(_) if source_is_in_fragment(vuln.input()) => {}
+            UrlNeed::Fragment(None) if parsed.fragment().is_some_and(|f| !f.is_empty()) => {}
+            UrlNeed::Fragment(text) => parsed.set_fragment(Some(text.as_deref().unwrap_or("1"))),
+        }
+    }
+    parsed.into()
+}
+
+/// The payload of a flow from `source` goes in the fragment (see
+/// [`generate_dom_xss_poc`]).
+fn source_is_in_fragment(source: &str) -> bool {
+    source.contains("location.hash")
+        || (extract_search_param_chain(source).is_none()
+            && !source.contains("location.search")
+            && (source.contains("location.href") || source.contains("document.URL")))
+}
+
+/// `if (location.hash.startsWith('#msg='))`: the payload follows that text.
+fn payload_past_fragment_test(
+    payload: String,
+    vuln: &crate::scanning::ast_dom_analysis::DomXssVulnerability,
+) -> String {
+    let wanted = vuln.url_needs.iter().find_map(|need| match need {
+        UrlNeed::Fragment(text) => text.as_deref(),
+        UrlNeed::Query(..) => None,
+    });
+    match (wanted, payload.strip_prefix('#')) {
+        (Some(wanted), Some(rest))
+            if source_is_in_fragment(vuln.input()) && !rest.starts_with(wanted) =>
+        {
+            format!("#{wanted}{rest}")
+        }
+        _ => payload,
+    }
+}
+
+/// Grade a flow (see [`grade_ast_finding`]), naming what its PoC link sets
+/// besides the payload.
+pub(crate) fn grade_flow(
+    vuln: &crate::scanning::ast_dom_analysis::DomXssVulnerability,
+    bootstrapped_from_url: bool,
+    posture: PageSecurityPosture,
+) -> (crate::scanning::result::Confidence, String) {
+    use crate::scanning::result::Confidence;
+
+    let (mut confidence, mut reason) = grade_ast_finding(
+        vuln.input(),
+        &vuln.sink,
+        vuln.guarded,
+        bootstrapped_from_url,
+        posture,
+    );
+    if let Some(request) = &vuln.request {
+        let missing = match request.reach {
+            UrlReach::Whole if posture.connects_anywhere => None,
+            UrlReach::Whole => Some("CSP limits which URLs the page may request"),
+            UrlReach::Path | UrlReach::Query => Some(
+                "the input picks only the path (`../`): needs a same-origin URL that answers with attacker text",
+            ),
+        };
+        match missing {
+            None => reason.push_str("; the page requests the URL it is given and uses the answer"),
+            // A flow that only this holds back drops the reasons it was High for.
+            Some(missing) if confidence == Confidence::High => {
+                confidence = Confidence::Low;
+                reason = missing.to_string();
+            }
+            Some(missing) => reason = format!("{reason}; {missing}"),
+        }
+    }
+    let needs: Vec<String> = vuln
+        .url_needs
+        .iter()
+        .map(|need| match need {
+            UrlNeed::Query(key, value) => format!("{key}={}", value.as_deref().unwrap_or("1")),
+            UrlNeed::Fragment(text) => format!("#{}", text.as_deref().unwrap_or("1")),
+        })
+        .collect();
+    if !needs.is_empty() {
+        reason.push_str(&format!(
+            "; the page tests the URL for {}",
+            needs.join(", ")
+        ));
+    }
+    (confidence, reason)
 }
 
 /// Build a concise manual reproduction hint for DOM-XSS sources that are not
@@ -1636,25 +1838,55 @@ pub(crate) fn analyze_javascript_for_dom_xss_with_html_context(
     String,
     String,
 )> {
-    let analyzer = crate::scanning::ast_dom_analysis::AstDomAnalyzer::new()
+    // A script that does not parse (too complex, malformed) has no findings.
+    script_findings(
+        js_code,
+        script_element_ids,
+        reflected_markup,
+        trusted_types_enforced,
+        globals,
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .map(|found| (found.vuln, found.payload, found.description))
+    .collect()
+}
+
+/// One DOM-XSS flow of a script, with the payload and text a report shows.
+pub(crate) struct ScriptFinding {
+    pub vuln: crate::scanning::ast_dom_analysis::DomXssVulnerability,
+    pub payload: String,
+    pub description: String,
+}
+
+/// [`analyze_javascript_for_dom_xss_with_html_context`], with the parse error
+/// of a script that could not be read.
+pub(crate) fn script_findings(
+    js_code: &str,
+    script_element_ids: &Arc<HashSet<String>>,
+    reflected_markup: &Arc<crate::scanning::ast_dom_analysis::PageMarkup>,
+    trusted_types_enforced: bool,
+    globals: &mut crate::scanning::ast_dom_analysis::CarriedGlobals,
+) -> Result<Vec<ScriptFinding>, String> {
+    let vulnerabilities = crate::scanning::ast_dom_analysis::AstDomAnalyzer::new()
         .with_script_element_ids(Arc::clone(script_element_ids))
         .with_reflected_markup(Arc::clone(reflected_markup))
-        .with_trusted_types_enforced(trusted_types_enforced);
-
-    match analyzer.analyze_after(js_code, globals) {
-        Ok(vulnerabilities) => {
-            let mut findings = Vec::new();
-            for vuln in vulnerabilities {
-                let (payload, description) = generate_dom_xss_poc(&vuln.source, &vuln.sink);
-                findings.push((vuln, payload, description));
+        .with_trusted_types_enforced(trusted_types_enforced)
+        .analyze_after(js_code, globals)?;
+    Ok(vulnerabilities
+        .into_iter()
+        .map(|vuln| {
+            let (payload, description) = match &vuln.request {
+                Some(request) => generate_request_poc(&vuln.source, &vuln.sink, request),
+                None => generate_dom_xss_poc(&vuln.source, &vuln.sink),
+            };
+            ScriptFinding {
+                payload: payload_past_fragment_test(payload, &vuln),
+                vuln,
+                description,
             }
-            findings
-        }
-        Err(_) => {
-            // Parse error - JavaScript might be too complex or malformed
-            Vec::new()
-        }
-    }
+        })
+        .collect())
 }
 
 /// Build a DOM-XSS `Result` from a single AST finding, applying the
@@ -1694,22 +1926,15 @@ pub(crate) fn build_ast_dom_xss_result(
         self_bootstrap_verified,
         posture,
     } = finding;
-    let source = vuln.source.as_str();
-    let poc_url = build_dom_xss_poc_url(target_url, source, &payload);
-    let (confidence, confidence_reason) = grade_ast_finding(
-        source,
-        &vuln.sink,
-        vuln.guarded,
-        self_bootstrap_verified,
-        posture,
-    );
+    let poc_url = build_flow_poc_url(target_url, vuln, &payload);
+    let (confidence, confidence_reason) = grade_flow(vuln, self_bootstrap_verified, posture);
     let mut ast_result =
         crate::scanning::result::Result::builder(crate::scanning::result::FindingType::AstDetected)
             .inject_type("DOM-XSS")
             .method(target_method.to_string())
             .confidence(confidence, confidence_reason)
             .data(poc_url)
-            .param(dom_source_param_label(source))
+            .param(dom_source_param_label(vuln.input()))
             .payload(payload)
             .evidence(evidence)
             .cwe("CWE-79")
@@ -1817,85 +2042,142 @@ pub(crate) fn run_initial_ast_dom_analysis_with_skips(
     target_method: &str,
     posture: PageSecurityPosture,
 ) -> (Vec<crate::scanning::result::Result>, AstSkips) {
+    let mut out: Vec<crate::scanning::result::Result> = Vec::new();
+    let read = walk_document_scripts(
+        response_text,
+        content_type,
+        posture.trusted_types_enforced,
+        |script, found| {
+            let evidence = format!(
+                "{}:{}:{} - {} (Source: {}, Sink: {})",
+                target_url,
+                found.vuln.line,
+                found.vuln.column,
+                found.description,
+                found.vuln.source,
+                found.vuln.sink
+            );
+            out.push(build_ast_dom_xss_result(AstDomFinding {
+                target_url,
+                target_method,
+                message: page_finding_message(target_url, &found),
+                vuln: &found.vuln,
+                payload: found.payload,
+                evidence,
+                self_bootstrap_verified: script.self_bootstraps(&found.vuln.source),
+                posture,
+            }));
+        },
+    );
+    (out, read.skips)
+}
+
+/// The message of a finding in a page's own script: what it is, and how to
+/// reproduce it when a link alone does not.
+pub(crate) fn page_finding_message(page_url: &str, found: &ScriptFinding) -> String {
+    let description = &found.description;
+    let page_url = meet_url_needs(page_url.to_string(), &found.vuln);
+    match build_dom_xss_manual_poc_hint(&page_url, found.vuln.input(), &found.payload) {
+        Some(hint) => format!("{description} (needs runtime confirmation) [manual POC: {hint}]"),
+        // URL-carried sources need no setup hint — the POC URL on the
+        // finding is the reproduction step. The old
+        // `[light check: no parameter]` suffix here was internal
+        // wording that read like a scan result (#1238).
+        None => format!("{description} (needs runtime confirmation)"),
+    }
+}
+
+/// A script being reported on by [`walk_document_scripts`].
+pub(crate) struct ScriptText<'a> {
+    /// Its position among the document's scripts.
+    pub index: usize,
+    pub code: &'a str,
+    /// Normalized once per script, not once per finding.
+    normalized: std::cell::OnceCell<String>,
+}
+
+impl<'a> ScriptText<'a> {
+    pub(crate) fn new(index: usize, code: &'a str) -> Self {
+        Self {
+            index,
+            code,
+            normalized: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// See [`has_self_bootstrap_verification_normalized`].
+    pub(crate) fn self_bootstraps(&self, source: &str) -> bool {
+        let normalized = self
+            .normalized
+            .get_or_init(|| normalize_js_for_pattern_matching(self.code));
+        has_self_bootstrap_verification_normalized(normalized, source)
+    }
+}
+
+/// How much of a document [`walk_document_scripts`] read.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct DocumentRead {
+    pub skips: AstSkips,
+    /// Scripts that are not valid JavaScript, as in a page template.
+    pub unparsed: usize,
+}
+
+/// Analyze every script of a document in the order it runs them, handing each
+/// finding to `found` together with the script it is in.
+pub(crate) fn walk_document_scripts(
+    text: &str,
+    content_type: &str,
+    trusted_types_enforced: bool,
+    mut found: impl FnMut(&ScriptText<'_>, ScriptFinding),
+) -> DocumentRead {
+    let mut read = DocumentRead::default();
     // An unmarked body: the markup only contributes element facts (form ids).
     let (js_blocks, script_element_ids, page_markup) =
         if crate::utils::is_xml_content_type(content_type) {
-            let document = crate::utils::xml::parse_xml_document(response_text);
+            let document = crate::utils::xml::parse_xml_document(text);
             if !crate::utils::xml::document_has_markup_for_content_type(
                 content_type,
-                response_text,
+                text,
                 &document,
             ) {
-                return (Vec::new(), AstSkips::default());
+                return read;
             }
             let (js_blocks, script_ids) = extract_js_and_script_ids_from_xml_document(document);
             let js_blocks = js_blocks.into_iter().map(JsBlock::own).collect();
             (js_blocks, script_ids, Default::default())
         } else {
-            if !crate::utils::response_has_markup_document(content_type, response_text) {
-                return (Vec::new(), AstSkips::default());
+            if !crate::utils::response_has_markup_document(content_type, text) {
+                return read;
             }
-            extract_js_script_ids_and_reflected_markup(response_text)
+            extract_js_script_ids_and_reflected_markup(text)
         };
     // Shared across blocks: a per-block clone is O(blocks x ids).
     let (script_element_ids, page_markup) = (Arc::new(script_element_ids), Arc::new(page_markup));
-    let mut out: Vec<crate::scanning::result::Result> = Vec::new();
-    let mut skips = AstSkips::default();
     // The page's classic scripts share one global scope, in this order.
     let mut page_globals = crate::scanning::ast_dom_analysis::CarriedGlobals::new();
-    for block in js_blocks {
+    for (index, block) in js_blocks.into_iter().enumerate() {
         let mut own_globals = Default::default();
         let Some(globals) = block.globals(&mut page_globals, &mut own_globals) else {
             continue;
         };
-        let repeat = block.is_repeat();
-        let js_code = block.code;
-        let findings = analyze_javascript_for_dom_xss_with_html_context(
-            &js_code,
+        let findings = script_findings(
+            &block.code,
             &script_element_ids,
             &page_markup,
-            posture.trusted_types_enforced,
+            trusted_types_enforced,
             globals,
         );
-        if repeat {
+        if block.is_repeat() {
             continue;
         }
-        skips.record(&js_code);
-        // Normalized once per block, not once per finding.
-        let mut normalized_js: Option<String> = None;
-        for (vuln, payload, description) in findings {
-            let normalized_js =
-                normalized_js.get_or_insert_with(|| normalize_js_for_pattern_matching(&js_code));
-            let self_bootstrap_verified =
-                has_self_bootstrap_verification_normalized(normalized_js, &vuln.source);
-            let message = if let Some(hint) =
-                build_dom_xss_manual_poc_hint(target_url, &vuln.source, &payload)
-            {
-                format!("{description} (needs runtime confirmation) [manual POC: {hint}]")
-            } else {
-                // URL-carried sources need no setup hint — the POC URL on the
-                // finding is the reproduction step. The old
-                // `[light check: no parameter]` suffix here was internal
-                // wording that read like a scan result (#1238).
-                format!("{description} (needs runtime confirmation)")
-            };
-            let evidence = format!(
-                "{}:{}:{} - {} (Source: {}, Sink: {})",
-                target_url, vuln.line, vuln.column, description, vuln.source, vuln.sink
-            );
-            out.push(build_ast_dom_xss_result(AstDomFinding {
-                target_url,
-                target_method,
-                vuln: &vuln,
-                payload,
-                evidence,
-                message,
-                self_bootstrap_verified,
-                posture,
-            }));
+        read.skips.record(&block.code);
+        let script = ScriptText::new(index, &block.code);
+        match findings {
+            Ok(findings) => findings.into_iter().for_each(|one| found(&script, one)),
+            Err(_) => read.unparsed += 1,
         }
     }
-    (out, skips)
+    read
 }
 
 #[cfg(test)]

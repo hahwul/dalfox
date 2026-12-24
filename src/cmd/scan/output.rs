@@ -640,6 +640,11 @@ pub(crate) async fn render_results(
     let target_meta = state.target_meta.clone();
     let target_mutation_stats = state.target_mutation_stats.clone();
     let ast_skipped = state.ast_skipped.lock().await.clone();
+    // Before any filter: a finding `--only-poc` hides is still there.
+    let retest = match &state.retest {
+        Some(retest) => Some(retest.judge(&kept, state, all_targets, requests).await),
+        None => None,
+    };
     // `--min-confidence` runs first — before AST dedup, so dedup picks the
     // strongest *surviving* claim instead of picking a low-graded one that the
     // filter then drops along with the high-graded duplicate it beat; and
@@ -752,7 +757,10 @@ pub(crate) async fn render_results(
         }
         let attribution =
             crate::utils::FindingAttributionIndex::new(unstamped.iter().map(|r| r.data.as_str()));
-        for TargetRef { key, url, method } in all_targets {
+        for TargetRef {
+            key, url, method, ..
+        } in all_targets
+        {
             let finding_count =
                 by_origin.get(key.as_str()).copied().unwrap_or(0) + attribution.count_for(url);
             // Session loss outranks `findings` and `clean`: a target whose
@@ -874,7 +882,9 @@ pub(crate) async fn render_results(
         // The targets as named (URLs, or the list/spec file path). A piped
         // list names nothing on the command line; name its source, `-`, the
         // way a list file is named by its path rather than its expanded URLs.
-        targets: if args.targets.is_empty() {
+        targets: if let Some(retest) = &state.retest {
+            vec![retest.path().to_string()]
+        } else if args.targets.is_empty() {
             vec!["-".to_string()]
         } else {
             args.targets.clone()
@@ -883,6 +893,11 @@ pub(crate) async fn render_results(
         total_requests: requests.sent,
         failed_requests: requests.failed,
         findings_count: display_results.len(),
+        credentials: all_targets.iter().any(|t| t.credentials),
+        custom_headers: all_targets
+            .iter()
+            .flat_map(|t| t.custom_headers.iter().cloned())
+            .collect(),
         // Moved, not cloned: on a mass-URL run this vector holds one JSON
         // object per target, and nothing below needs a second copy.
         target_summary,
@@ -890,6 +905,7 @@ pub(crate) async fn render_results(
         targets_deduplicated: state.dedup.collapsed,
         targets_unparsable: state.unparsable_lines,
         baseline: baseline_meta,
+        retest: retest.map(super::retest::Verdict::to_json),
         resumed: state.state_file.as_ref().map(|sf| {
             serde_json::json!({
                 "state_file": sf.path(),
@@ -1015,6 +1031,9 @@ pub(crate) async fn render_results(
             display_results,
             stream_findings_enabled.then_some(&*streamed),
         ));
+        if let Some(retest) = retest {
+            output.push_str(&retest.to_plain());
+        }
         output
     } else {
         let mut output = String::new();
@@ -1165,7 +1184,8 @@ pub(crate) async fn derive_outcome(
     // a run whose only findings are `R`s is "no finding" below, so it exits 0
     // when clean and 2 when it was also cut short, never 1. With the default
     // `any`, `failing` is simply "the report is non-empty".
-    let failing = final_results.iter().any(|r| args.fails_run(r));
+    let failing = final_results.iter().any(|r| args.fails_run(r))
+        || state.retest.as_ref().is_some_and(|r| r.is_failing(args));
 
     // A scan where every supplied target failed reachability checks
     // (DNS lookup failure, connection refused, content-type mismatch,
@@ -1259,6 +1279,11 @@ pub(crate) async fn derive_outcome(
     // `R` can end the scan before the tests that would have found a `V`; 0
     // would claim a clean result the run never established.
     if !failing && !final_results.is_empty() && !state.interrupted_targets.lock().await.is_empty() {
+        return ScanOutcome::Error;
+    }
+
+    // A saved finding that was not tested is not a fixed one.
+    if !failing && state.retest.as_ref().is_some_and(|r| r.is_incomplete()) {
         return ScanOutcome::Error;
     }
 

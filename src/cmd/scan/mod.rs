@@ -31,12 +31,14 @@ mod analysis;
 mod args;
 mod baseline;
 mod blind;
+mod file_report;
 mod input;
 mod logging;
 mod output;
 mod poc;
 mod postprocess;
 mod preflight;
+mod retest;
 mod scan_loop;
 pub(crate) mod session;
 mod startup;
@@ -63,6 +65,8 @@ pub(crate) use args::{
     MIN_CONFIDENCE_HIGH, parse_base_url_arg, parse_force_waf_arg, parse_http_method_arg,
     url_in_scope,
 };
+pub(crate) use file_report::{FileReport, FileStatus, check_report_paths, report_files};
+pub(crate) use input::file_read_error_code;
 pub(crate) use logging::log_info;
 pub(crate) use postprocess::{ast_dedup_parts, dedupe_ast_results_for_model};
 pub(crate) use preflight::finish_waf_detection;
@@ -102,6 +106,35 @@ pub(crate) struct TargetRef {
     pub(crate) key: String,
     pub(crate) url: String,
     pub(crate) method: String,
+    /// It is sent with cookies or a credential header.
+    pub(crate) credentials: bool,
+    /// The names of its other headers that a browser would not send.
+    pub(crate) custom_headers: Vec<String>,
+}
+
+/// Whether a request header changes nothing a browser's own request does not
+/// already say. An imported capture is full of them.
+fn is_browser_header(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "cache-control",
+        "connection",
+        "content-length",
+        "content-type",
+        "dnt",
+        "host",
+        "origin",
+        "pragma",
+        "priority",
+        "referer",
+        "te",
+        "upgrade-insecure-requests",
+        "user-agent",
+    ];
+    let name = name.trim().to_ascii_lowercase();
+    NAMES.contains(&name.as_str()) || name.starts_with("sec-")
 }
 
 impl From<&Target> for TargetRef {
@@ -110,6 +143,17 @@ impl From<&Target> for TargetRef {
             key: t.state_key(),
             url: t.url.to_string(),
             method: t.method.clone(),
+            credentials: !t.cookies.is_empty()
+                || t.headers
+                    .iter()
+                    .any(|(name, _)| state_file::is_credential_header(name)),
+            custom_headers: t
+                .headers
+                .iter()
+                .map(|(name, _)| name)
+                .filter(|name| !is_browser_header(name) && !state_file::is_credential_header(name))
+                .cloned()
+                .collect(),
         }
     }
 }
@@ -177,11 +221,46 @@ pub(crate) struct ScanState {
     /// external JS, `--detect-outdated-libs`, OOB callbacks — have no stream
     /// sender, and used to be printed by neither path.
     pub(crate) streamed_findings: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// `--retest`: what to scan, and what became of each saved finding.
+    pub(crate) retest: Option<Arc<retest::Retest>>,
+}
+
+impl ScanState {
+    /// The state of a run that scans no target: the findings it has, and
+    /// nothing else.
+    pub(crate) fn with_results(results: Vec<Result>) -> Self {
+        ScanState {
+            results: Arc::new(Mutex::new(results)),
+            findings_count: Default::default(),
+            skipped_targets: Default::default(),
+            target_meta: Default::default(),
+            target_mutation_stats: Default::default(),
+            session_baselines: Default::default(),
+            session_lost: Default::default(),
+            interrupted_targets: Default::default(),
+            ast_skipped: Default::default(),
+            multi_pb: None,
+            preflight_idx: Default::default(),
+            analyze_idx: Default::default(),
+            scan_idx: Default::default(),
+            overall_done: Default::default(),
+            total_targets: 0,
+            preview_interrupted_targets: 0,
+            spinner_allowed: false,
+            no_color: true,
+            dedup: Default::default(),
+            unparsable_lines: 0,
+            state_file: None,
+            resumed_skipped: 0,
+            streamed_findings: Default::default(),
+            retest: None,
+        }
+    }
 }
 
 /// Emit a structured error to stderr for JSON/JSONL, or a plain diagnostic.
 /// A closed stderr must still allow the caller to return its error outcome.
-fn emit_error(format: &str, code: &str, message: &str) {
+pub(crate) fn emit_error(format: &str, code: &str, message: &str) {
     use std::io::Write as _;
 
     use crate::utils::diagnostics;
@@ -354,17 +433,25 @@ pub async fn run_scan_with_config_path(
     }
 
     let baseline = baseline::load_from_args(args);
+    let retest = match retest::Retest::load(args) {
+        Ok(retest) => retest.map(Arc::new),
+        Err(outcome) => return outcome,
+    };
 
     startup::init_remote_providers(args).await;
     // Resolve targets: input-type detection, file/stdin/raw-HTTP parsing,
     // dedup, scope + out-of-scope filtering, and --cookie-from-raw. Emits the
     // structured error itself on failure and returns Err for us to propagate.
+    let resolved = match &retest {
+        Some(retest) => input::retest_targets(args, retest),
+        None => input::resolve_targets(args).await,
+    };
     let input::ResolvedTargets {
         targets: mut parsed_targets,
         target_files,
         dedup,
         unparsable_lines,
-    } = match input::resolve_targets(args).await {
+    } = match resolved {
         Ok(resolved) => resolved,
         Err(outcome) => return outcome,
     };
@@ -598,6 +685,7 @@ pub async fn run_scan_with_config_path(
         state_file,
         resumed_skipped,
         streamed_findings: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        retest,
     };
 
     // Targets entering preflight, so the ones it drops can be told apart from

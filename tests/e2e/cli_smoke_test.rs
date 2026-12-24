@@ -1097,7 +1097,7 @@ fn test_completion_omits_hidden_subcommands() {
     for (shell, declaration) in SUBCOMMAND_DECLARATION {
         let script = completion_script(shell);
 
-        for visible in ["scan", "server", "payload", "mcp", "completion"] {
+        for visible in ["scan", "analyze", "server", "payload", "mcp", "completion"] {
             assert!(
                 script.contains(&declaration.replace("{}", visible)),
                 "dalfox completion {shell} should declare the `{visible}` subcommand"
@@ -1175,7 +1175,7 @@ fn test_man_writes_only_roff_to_stdout() {
     // `completion_command()` in `src/main.rs`. As in
     // `test_completion_omits_hidden_subcommands`, asserting the visible half
     // against the same `dalfox\-<name>(1)` shape keeps the pattern honest.
-    for visible in ["scan", "server", "payload", "mcp", "completion"] {
+    for visible in ["scan", "analyze", "server", "payload", "mcp", "completion"] {
         assert!(
             page.contains(&format!("dalfox\\-{visible}(1)")),
             "dalfox man should document the `{visible}` subcommand"

@@ -89,7 +89,8 @@ CONFIG_KEY_TO_FLAG = {
 
 # These global flags control CLI startup or are clap built-ins. They are
 # processed before reading the config file and have no config key.
-CLI_FLAGS_WITHOUT_CONFIG_KEY = %w[config strict-config json-diagnostics help version]
+# `--retest` names the input of one run, like a target.
+CLI_FLAGS_WITHOUT_CONFIG_KEY = %w[config strict-config json-diagnostics help version retest]
 
 # `dalfox server` flags that are the process-global set rather than part of the
 # server's own documented surface, so the server docs do not repeat them.

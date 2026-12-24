@@ -81,7 +81,7 @@ finding path: on the clean path the step's whole output is the single token `1`.
 |-------------------|-----|
 | `-S` / `--silence` | Only POC / finding lines go to stdout (less noise in Caido logs) |
 | `--no-color`      | Clean text for findings, search, and exports (suggested in the community workflow example) |
-| `--poc-type curl` (or `httpie`, `http-request`) | Ready-to-use repro in the Caido Finding |
+| `--poc-type curl` (or `httpie`, `html`, `http-request`) | Ready-to-use repro in the Caido Finding |
 | `--timeout 6-10`  | Per-request timeout in seconds; keeps each workflow run short |
 | `--waf-bypass auto` | The default already; don't turn it `off` just because traffic comes through a proxy |
 

@@ -1912,6 +1912,7 @@ fn test_grade_ast_finding_csp_blocking_inline_grades_low() {
     let posture = PageSecurityPosture {
         trusted_types_enforced: false,
         inline_script_allowed: false,
+        connects_anywhere: true,
     };
     let (grade, reason) =
         super::grade_ast_finding("location.hash", "innerHTML", false, false, posture);
@@ -1926,6 +1927,7 @@ fn test_grade_ast_finding_script_executing_sink_survives_inline_block() {
     let posture = PageSecurityPosture {
         trusted_types_enforced: false,
         inline_script_allowed: false,
+        connects_anywhere: true,
     };
     for sink in ["eval", "document.write", "Function"] {
         let (grade, reason) =
@@ -1944,6 +1946,7 @@ fn test_grade_ast_finding_trusted_types_enforced_grades_low() {
     let posture = PageSecurityPosture {
         trusted_types_enforced: true,
         inline_script_allowed: true,
+        connects_anywhere: true,
     };
     let (grade, reason) =
         super::grade_ast_finding("location.hash", "innerHTML", false, false, posture);
@@ -2020,6 +2023,7 @@ fn test_build_ast_dom_xss_result_grade_can_disagree_with_legacy_tier() {
         posture: PageSecurityPosture {
             trusted_types_enforced: false,
             inline_script_allowed: false,
+            connects_anywhere: true,
         },
     });
     assert_eq!(
@@ -2052,6 +2056,8 @@ fn test_vuln(
         source: source.to_string(),
         sink: sink.to_string(),
         guarded,
+        url_needs: Vec::new(),
+        request: None,
     }
 }
 
@@ -2555,4 +2561,295 @@ fn a_marked_text_is_found_from_every_element_above_it() {
     let mut ids: Vec<_> = markup.text.iter().map(String::as_str).collect();
     ids.sort_unstable();
     assert_eq!(ids, ["inner", "outer", "second"]);
+}
+
+/// The link and payload of the one flow in `script`.
+fn flow_poc(script: &str) -> (String, String) {
+    let found = script_findings(
+        script,
+        &Default::default(),
+        &Default::default(),
+        false,
+        &mut Default::default(),
+    )
+    .expect("valid script");
+    assert_eq!(found.len(), 1, "one flow expected in {script}");
+    let link = build_flow_poc_url("https://a.test/p?x=1", &found[0].vuln, &found[0].payload);
+    let marker = found[0].payload.split("class=").nth(1).unwrap_or_default();
+    let marker = marker.trim_end_matches('>');
+    (
+        link.replace(marker, "M"),
+        found[0].payload.replace(marker, "M"),
+    )
+}
+
+/// A link that does not get past the page's own tests shows nothing.
+#[test]
+fn poc_links_meet_the_tests_around_the_flow() {
+    let encoded = "%3Cimg%20src=x%20onerror=alert(1)%20class=M%3E";
+    let query = "q=%3Cimg+src%3Dx+onerror%3Dalert%281%29+class%3DM%3E";
+    for (test, sink, link) in [
+        (
+            "p.get('a') === '1'",
+            "p.get('q')",
+            format!("?x=1&{query}&a=1"),
+        ),
+        // Set to what the test wants, or left alone.
+        ("p.get('x') === '2'", "p.get('q')", format!("?x=2&{query}")),
+        ("p.has('x')", "p.get('q')", format!("?x=1&{query}")),
+        ("p.has('a')", "location.hash", format!("?x=1&a=1#{encoded}")),
+        (
+            "p.has('a')",
+            "location.search",
+            format!("?xss={encoded}&a=1"),
+        ),
+        (
+            "location.hash === '#a'",
+            "p.get('q')",
+            format!("?x=1&{query}#a"),
+        ),
+        (
+            "location.hash.startsWith('#m=')",
+            "location.hash",
+            format!("?x=1#m={encoded}"),
+        ),
+    ] {
+        let script = format!(
+            "const p = new URLSearchParams(location.search); \
+             if ({test}) document.body.innerHTML = {sink};"
+        );
+        assert_eq!(
+            flow_poc(&script).0,
+            format!("https://a.test/p{link}"),
+            "{script}"
+        );
+    }
+}
+
+/// The parameter is read from the fragment, so that is where it goes.
+#[test]
+fn a_fragment_parameter_gets_its_payload_in_the_fragment() {
+    let (link, payload) = flow_poc(
+        "const p = new URLSearchParams(location.hash.slice(1)); \
+         if (location.hash.startsWith('#msg=')) document.body.innerHTML = p.get('msg');",
+    );
+    assert_eq!(payload, "#msg=<img src=x onerror=alert(1) class=M>");
+    assert_eq!(
+        link,
+        "https://a.test/p?x=1#msg=%3Cimg%20src=x%20onerror=alert(1)%20class=M%3E"
+    );
+    assert_eq!(
+        dom_source_param_label("URLSearchParams(location.hash).get(msg)"),
+        "msg"
+    );
+}
+
+/// The flows of `script` as `param grade link`, the marker written as `M`.
+fn request_flows(script: &str, posture: PageSecurityPosture) -> Vec<String> {
+    let script = format!(
+        "const p = new URLSearchParams(location.search), id = p.get('id'), \
+         o = document.querySelector('#o');{script}"
+    );
+    let marker = regex::Regex::new("dlx[0-9a-f]+").unwrap();
+    script_findings(
+        &script,
+        &Default::default(),
+        &Default::default(),
+        false,
+        &mut Default::default(),
+    )
+    .expect("valid script")
+    .iter()
+    .map(|found| {
+        let link = build_flow_poc_url("https://a.test/p", &found.vuln, &found.payload);
+        let link = marker.replace(link.trim_start_matches("https://a.test/p"), "M");
+        let grade = grade_flow(&found.vuln, false, posture).0;
+        format!(
+            "{} {grade:?} {link}",
+            dom_source_param_label(found.vuln.input())
+        )
+    })
+    .collect()
+}
+
+/// A response shown as HTML is reported with the input that picks the
+/// request's address, and a link that moves the request.
+#[test]
+fn a_request_the_input_picks_is_named() {
+    let path = "id Low ?id=..%2F..%2F..%2F..%2FM%3F";
+    let whole = "id High ?id=data%3A%2C%3Cimg+src%3Dx+onerror%3Dalert%281%29+class%3DM%3E";
+    let text = "then(r => r.text()).then(t => { o.innerHTML = t })";
+    let get = "r => r.json()).then(d => { o.innerHTML = d.html }";
+    for (script, expected) in [
+        (format!("fetch('/i/' + id).{text}"), path),
+        (format!("fetch(`/i/${{id}}/x`).then({get})"), path),
+        (format!("const u = '/i/' + id; fetch(u).{text}"), path),
+        (format!("let u = '/i/'; u += id; fetch(u).{text}"), path),
+        (format!("fetch(new URL('/i/' + id, location.origin)).{text}"), path),
+        // What `base` holds is not known, so the host is not claimed.
+        (format!("fetch(cfg.base + id).{text}"), path),
+        (format!("fetch(id).{text}"), whole),
+        (format!("fetch(id || '/x').{text}"), whole),
+        (format!("const u = id; fetch(u).{text}"), whole),
+        (
+            "(async () => { const d = await (await fetch('/i/' + id)).json(); o.innerHTML = d.x })()"
+                .into(),
+            path,
+        ),
+        (
+            "async function show(i) { const r = await fetch('/i/' + i); \
+             o.innerHTML = await r.text() } show(id)"
+                .into(),
+            path,
+        ),
+        (
+            "async function show(u) { const r = await fetch(u); o.innerHTML = await r.text() } \
+             function open(x) { show(x) } open(id)"
+                .into(),
+            whole,
+        ),
+        (
+            "const api = { get: u => fetch(u).then(r => r.json()) }; \
+             api.get('/i/' + id).then(d => { o.innerHTML = d.x })"
+                .to_string(),
+            path,
+        ),
+        (
+            "function ok(r) { if (!r.ok) throw 1; return r.text() } \
+             fetch('/i/' + id).then(ok).then(t => { o.innerHTML = t })"
+                .into(),
+            path,
+        ),
+        ("$.get('/i/' + id, d => $('#o').html(d))".into(), path),
+        ("$.getJSON('/i/' + id).done(d => $('#o').html(d.x))".into(), path),
+        (
+            "$.ajax({ url: '/i/' + id, success: function (d) { $('#o').html(d) } })".into(),
+            path,
+        ),
+        ("$('#o').load('/i/' + id)".into(), path),
+        ("axios.get(id).then(r => { o.innerHTML = r.data })".into(), whole),
+        (
+            "const x = new XMLHttpRequest(); x.open('GET', '/i/' + id); \
+             x.onload = () => { o.innerHTML = x.responseText }"
+                .into(),
+            path,
+        ),
+        (format!("fetch((id)).{text}"), whole),
+        (format!("fetch(ready ? id : '/x').{text}"), whole),
+        (format!("fetch(decodeURIComponent(id)).{text}"), whole),
+        (format!("fetch(id.trim()).{text}"), whole),
+        (format!("fetch(id.split('|')[0]).{text}"), whole),
+        (format!("fetch(new Request(`${{id}}/x`)).{text}"), whole),
+        ("axios({ method: 'get', url: id }).then(r => { o.innerHTML = r.data })".into(), whole),
+        ("axios.request({ url: '/i/' + id }).then(r => { o.innerHTML = r.data })".into(), path),
+        // A `data:` URL cannot go after `/js/`.
+        ("import('/js/' + id + '.js')".into(), path),
+        (
+            "const s = document.createElement('script'); s.src = '/js/' + id".into(),
+            path,
+        ),
+        (
+            "const s = document.createElement('script'); s.src = id".into(),
+            "id High ?id=data%3Atext%2Fjavascript%2Calert%281%29%2F*M*%2F",
+        ),
+    ] {
+        assert_eq!(
+            request_flows(&script, Default::default()),
+            [expected],
+            "{script}"
+        );
+    }
+}
+
+/// Only the response is attacker-influenced here: the page chose the address.
+#[test]
+fn a_request_the_page_picks_names_no_input() {
+    let show = "then(r => r.text()).then(t => { o.innerHTML = t })";
+    for script in [
+        format!("fetch('/i').{show}"),
+        format!("fetch('/i?id=' + id).{show}"),
+        format!("fetch('/i/' + encodeURIComponent(id)).{show}"),
+        format!("fetch('/i/' + parseInt(id)).{show}"),
+        format!("fetch('/i' + location.search).{show}"),
+        format!("fetch('/i', {{ method: 'POST', body: id }}).{show}"),
+    ] {
+        assert_eq!(
+            request_flows(&script, Default::default()),
+            ["Response.text Low "],
+            "{script}"
+        );
+    }
+    for script in [
+        "$('#o').load('/i?id=' + id)",
+        "$.get('/i?id=' + id, d => $('#o').html(d))",
+        "axios.get('/i').then(r => { o.innerHTML = r.data })",
+        "fetch('/i/' + id).then(r => r.json()).then(d => { o.textContent = d.x })",
+    ] {
+        assert!(
+            request_flows(script, Default::default()).is_empty(),
+            "{script}"
+        );
+    }
+}
+
+/// The link of a flow that a URL test guards passes that test, whatever the
+/// page's own link has.
+#[test]
+fn a_link_meets_the_tests_of_the_page() {
+    let link = |page: &str, script: &str| {
+        let found = crate::scanning::ast_dom_analysis::AstDomAnalyzer::new()
+            .analyze(script)
+            .unwrap();
+        assert_eq!(found.len(), 1, "{script}");
+        build_flow_poc_url(page, &found[0], "PAY")
+    };
+    let guarded = "const p = new URLSearchParams(location.search); \
+                   if (p.get('view') === 'full' && p.has('id')) document.write(p.get('q'))";
+    for (page, want) in [
+        ("https://a.test/", "https://a.test/?q=PAY&view=full&id=1"),
+        (
+            "https://a.test/?view=list&id=7",
+            "https://a.test/?view=full&id=7&q=PAY",
+        ),
+        (
+            "https://a.test/?id=&view=full",
+            "https://a.test/?id=1&view=full&q=PAY",
+        ),
+    ] {
+        assert_eq!(link(page, guarded), want);
+    }
+    let by_hash = "const p = new URLSearchParams(location.search); \
+                   if (location.hash) document.write(p.get('q'))";
+    assert_eq!(link("https://a.test/", by_hash), "https://a.test/?q=PAY#1");
+    assert_eq!(
+        link("https://a.test/#top", by_hash),
+        "https://a.test/?q=PAY#top"
+    );
+}
+
+/// `connect-src` decides whether the page can load the attacker's URL.
+#[test]
+fn a_connect_src_policy_lowers_a_picked_url() {
+    let grade = |policy: &str| {
+        let csp = crate::payload::xss_csp_bypass::analyze_csp(policy);
+        let flows = request_flows(
+            "fetch(id).then(r => r.text()).then(t => { o.innerHTML = t })",
+            PageSecurityPosture::from_csp(Some(&csp)),
+        );
+        flows[0].split(' ').nth(1).unwrap().to_string()
+    };
+    for (policy, expected) in [
+        ("img-src 'self'", "High"),
+        ("connect-src *", "High"),
+        ("connect-src 'self' https:", "High"),
+        ("connect-src 'self'", "Low"),
+        ("connect-src 'self' https://api.test", "Low"),
+        ("default-src 'self' 'unsafe-inline'", "Low"),
+        (
+            "default-src 'none'; script-src 'unsafe-inline'; connect-src data:",
+            "High",
+        ),
+    ] {
+        assert_eq!(grade(policy), expected, "{policy}");
+    }
 }

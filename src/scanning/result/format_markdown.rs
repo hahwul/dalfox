@@ -224,6 +224,16 @@ impl Result {
                 };
                 let _ = writeln!(out, "| **Baseline** | {} |", md_cell(&cell));
             }
+            if let Some(r) = &m.retest {
+                let _ = writeln!(
+                    out,
+                    "| **Retest** | {}: {} found, {} not found, {} not tested |",
+                    md_cell(r["path"].as_str().unwrap_or("?")),
+                    r["found"],
+                    r["not_found"],
+                    r["not_tested"]
+                );
+            }
             // Same rule as the dedup row: a report covering a fraction of the
             // input list because the rest was already done must say so.
             if let Some(r) = &m.resumed

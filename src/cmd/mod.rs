@@ -1,3 +1,4 @@
+pub mod analyze;
 pub mod compat;
 pub mod payload;
 pub mod scan;

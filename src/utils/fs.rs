@@ -144,6 +144,11 @@ pub(crate) fn read_stdin_bounded(max_bytes: u64, label: &str) -> std::io::Result
     read_bounded_utf8(std::io::stdin().lock(), max_bytes, label)
 }
 
+/// [`read_stdin_bounded`] for a caller that decodes the bytes itself.
+pub(crate) fn read_stdin_bytes(max_bytes: u64, label: &str) -> std::io::Result<Vec<u8>> {
+    read_bytes(std::io::stdin().lock(), max_bytes, label)
+}
+
 fn read_bounded_utf8(reader: impl Read, max_bytes: u64, label: &str) -> std::io::Result<String> {
     decode_utf8(read_bytes(reader, max_bytes, label)?)
 }

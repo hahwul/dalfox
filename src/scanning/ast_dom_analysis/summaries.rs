@@ -6,9 +6,6 @@
 
 use super::*;
 
-/// A reported sink, as `(line, column, sink)`.
-type Report = (u32, u32, String);
-
 const MAX_URL_LEAD_PARAMS: usize = 32;
 pub(super) const MAX_DECLARATION_SUMMARIES: usize = 4096;
 
@@ -752,6 +749,8 @@ impl<'a> DomXssVisitor<'a> {
         let idb_stores_checkpoint = self.idb_object_store_vars.checkpoint();
         let image_vars_checkpoint = self.element_tag_vars.checkpoint();
         let saved_vuln_len = self.vulnerabilities.len();
+        // The branches around the declaration are not those around a call.
+        let saved_url_needs = std::mem::take(&mut self.url_needs);
         let saved_collecting_return_url_lead = self.collecting_return_url_lead.get();
         let saved_return_url_lead = self.return_url_lead.take();
         self.collecting_return_url_lead.set(false);
@@ -858,6 +857,9 @@ impl<'a> DomXssVisitor<'a> {
             }
         }
         let mut param_reports: Vec<(usize, Vec<Report>)> = Vec::new();
+        let mut report_needs: HashMap<(usize, Report), Vec<UrlNeed>> = HashMap::new();
+        let mut report_labels: HashMap<(usize, Report), String> = HashMap::new();
+        let outer_named_requests = std::mem::take(&mut self.named_requests);
         for (idx, names) in param_bindings.iter().enumerate() {
             if names.is_empty() {
                 continue;
@@ -876,6 +878,38 @@ impl<'a> DomXssVisitor<'a> {
 
             let before = self.vulnerabilities.len();
             self.summary_body_walk(formal_params, body_stmts, concise);
+            let assumed = format!("fn_param_{idx}");
+            let mut requests: Vec<(Report, UrlReach)> = self
+                .named_requests
+                .drain()
+                .filter(|(_, (request, _))| request.source == assumed)
+                .map(|(report, (request, _))| (report, request.reach))
+                .collect();
+            for vuln in &self.vulnerabilities[before..] {
+                if let Some(request) = &vuln.request
+                    && request.source == assumed
+                {
+                    let report = (vuln.line, vuln.column, vuln.sink.clone());
+                    let body = if vuln.source == assumed {
+                        ""
+                    } else {
+                        requests.push((report.clone(), request.reach));
+                        &vuln.source
+                    };
+                    report_labels
+                        .entry((idx, report))
+                        .or_insert_with(|| request.label(body));
+                }
+                if !vuln.url_needs.is_empty() {
+                    let report = (vuln.line, vuln.column, vuln.sink.clone());
+                    report_needs
+                        .entry((idx, report))
+                        .or_insert_with(|| vuln.url_needs.clone());
+                }
+            }
+            if !requests.is_empty() {
+                summary.param_requests.insert(idx, requests);
+            }
             param_reports.push((
                 idx,
                 self.vulnerabilities[before..]
@@ -965,11 +999,19 @@ impl<'a> DomXssVisitor<'a> {
             .map(|vuln| (vuln.line, vuln.column, vuln.sink.clone()))
             .collect();
         for (idx, reports) in &param_reports {
-            if let Some((_, _, sink)) = reports.iter().find(|report| !free.contains(report)) {
-                summary.tainted_param_sinks.insert(*idx, sink.clone());
+            if let Some(report) = reports.iter().find(|report| !free.contains(report)) {
+                summary.tainted_param_sinks.insert(*idx, report.2.clone());
+                let key = (*idx, report.clone());
+                if let Some(needs) = report_needs.remove(&key) {
+                    summary.param_sink_needs.insert(*idx, needs);
+                }
+                if let Some(label) = report_labels.remove(&key) {
+                    summary.param_sink_labels.insert(*idx, label);
+                }
             }
         }
         self.vulnerabilities.truncate(before);
+        self.named_requests = outer_named_requests;
 
         // A navigation sink is harmless to an argument whose first characters
         // the attacker does not write (see `url_lead`) — as long as the body
@@ -1156,6 +1198,7 @@ impl<'a> DomXssVisitor<'a> {
         self.value_locals.rollback(value_locals_checkpoint);
         self.global_aliases.rollback(global_aliases_checkpoint);
         self.vulnerabilities.truncate(saved_vuln_len);
+        self.url_needs = saved_url_needs;
         self.collecting_return_url_lead
             .set(saved_collecting_return_url_lead);
         self.return_url_lead = saved_return_url_lead;

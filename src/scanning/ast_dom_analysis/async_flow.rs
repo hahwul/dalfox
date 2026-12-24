@@ -19,23 +19,30 @@ impl<'a> DomXssVisitor<'a> {
             _ => false,
         }
     }
-    /// True when `expr` is `await fetch(...)` (through parentheses) — the
+    /// `Some` when `expr` is `await fetch(...)` (through parentheses) — the
     /// awaited value is a `Response`, so a variable bound to it has
-    /// `.text()`/`.json()` reads that are tainted network data (issue #1024).
-    pub(super) fn awaited_fetch_var(&self, expr: &Expression<'a>) -> bool {
+    /// `.text()`/`.json()` reads that are tainted network data (issue #1024) —
+    /// with the input that picks its URL, if any.
+    pub(super) fn awaited_fetch(&self, expr: &Expression<'a>) -> Option<Option<RequestedUrl>> {
         let inner = match expr {
             Expression::AwaitExpression(a) => &a.argument,
-            Expression::ParenthesizedExpression(p) => return self.awaited_fetch_var(&p.expression),
-            _ => return false,
+            Expression::ParenthesizedExpression(p) => return self.awaited_fetch(&p.expression),
+            _ => return None,
         };
         let mut current = inner;
         loop {
             match current {
                 Expression::ParenthesizedExpression(p) => current = &p.expression,
-                Expression::CallExpression(call) => return self.is_fetch_call(call),
-                _ => return false,
+                Expression::CallExpression(call) => {
+                    return self.is_fetch_call(call).then(|| self.fetched_url(call));
+                }
+                _ => return None,
             }
         }
+    }
+    /// The input that picks the URL of a `fetch(...)` call.
+    fn fetched_url(&self, call: &CallExpression<'a>) -> Option<RequestedUrl> {
+        self.requested_url(call.arguments.first()?.as_expression()?)
     }
     /// Resolve the indirect-eval idiom `(0, eval)(code)` to its sink name.
     ///
@@ -91,16 +98,24 @@ impl<'a> DomXssVisitor<'a> {
     pub(super) fn summary_return_source(&self, call: &CallExpression<'a>) -> Option<String> {
         let key = self.get_summary_key_for_callee_expr(&call.callee)?;
         let summary = self.summary(&key)?;
+        let alias = self.get_alias_for_callee_identifier(call);
+        if alias.is_none()
+            && let Some(label) = self.requested_by_callee(call, summary)
+        {
+            return Some(label);
+        }
         if let Some(source) = &summary.return_without_tainted_params {
             return Some(source.clone());
         }
-        let alias = self.get_alias_for_callee_identifier(call);
         summary
             .tainted_param_returns
             .iter()
             .find_map(|(idx, fallback)| {
                 let (tainted, source) = self.resolve_param_argument_taint(call, alias, *idx);
-                tainted.then(|| source.unwrap_or_else(|| fallback.clone()))
+                if !tainted {
+                    return None;
+                }
+                self.label_through_call(fallback, None, source)
             })
     }
     /// Recognise a `Promise` *static* combinator whose settled value carries
@@ -141,7 +156,8 @@ impl<'a> DomXssVisitor<'a> {
             return None;
         };
         match member.property.name.as_str() {
-            "then" => Some("then"),
+            // jQuery's `.done` is its `.then`.
+            "then" | "done" => Some("then"),
             "catch" => Some("catch"),
             "finally" => Some("finally"),
             _ => None,
@@ -167,6 +183,7 @@ impl<'a> DomXssVisitor<'a> {
                         || self.async_tainted_source_call(inner).is_some()
                         || self.promise_combinator_source(inner).is_some()
                         || self.summary_return_source(inner).is_some()
+                        || self.picked_library_response(inner).is_some()
                     {
                         return true;
                     }
@@ -212,7 +229,12 @@ impl<'a> DomXssVisitor<'a> {
                     self.walk_expression(expr);
                 }
             }
-            return PromiseValueKind::Response;
+            return PromiseValueKind::Response(self.fetched_url(call));
+        }
+        // `$.getJSON(url, cb).done(…)`, `axios.get(url).then(…)`.
+        if let Some(label) = self.picked_library_response(call) {
+            self.walk_callback_argument_bodies(call);
+            return PromiseValueKind::Tainted(label);
         }
 
         // An async source call (`navigator.clipboard.readText()`) resolves
@@ -348,8 +370,9 @@ impl<'a> DomXssVisitor<'a> {
             self.var_aliases.remove(name);
             self.response_object_vars.remove(name);
             match &incoming {
-                PromiseValueKind::Response => {
-                    self.response_object_vars.insert(name.clone());
+                PromiseValueKind::Response(request) => {
+                    self.response_object_vars
+                        .insert(name.clone(), request.clone());
                 }
                 PromiseValueKind::Tainted(source) => {
                     self.taint_var(name.clone());
@@ -403,21 +426,30 @@ impl<'a> DomXssVisitor<'a> {
         // Sink reached by the callback's first parameter, when the resolved
         // value flowing into it is tainted.
         if let PromiseValueKind::Tainted(source) = incoming
-            && let Some(sink_name) = self
-                .summary(fn_name)
-                .and_then(|summary| summary.tainted_param_sinks.get(&0))
-                .cloned()
+            && let Some(reached) = self.summary(fn_name).and_then(|summary| {
+                let mut sinks = summary.param_sinks().into_iter();
+                sinks.find(|reached| reached.param == 0)
+            })
         {
-            self.report_vulnerability_with_source(span, &sink_name, Some(source.clone()));
+            self.report_summary_sink(span, &reached, None, Some(source.clone()));
         }
 
         if let Some(summary) = self.summary(fn_name) {
-            if matches!(
-                incoming,
-                PromiseValueKind::Tainted(_) | PromiseValueKind::Response
-            ) && let Some(src) = summary.tainted_param_returns.get(&0)
-            {
-                return PromiseValueKind::Tainted(src.clone());
+            if summary.tainted_param_returns.contains_key(&0) {
+                // `.then(checkStatus)` hands on what it was given.
+                match incoming {
+                    PromiseValueKind::Tainted(source) => {
+                        return PromiseValueKind::Tainted(source.clone());
+                    }
+                    PromiseValueKind::Response(request) => {
+                        let body = "Response.text";
+                        return PromiseValueKind::Tainted(match request {
+                            Some(request) => request.label(body),
+                            None => body.to_string(),
+                        });
+                    }
+                    PromiseValueKind::Unknown => {}
+                }
             }
             if let Some(src) = &summary.return_without_tainted_params {
                 return PromiseValueKind::Tainted(src.clone());

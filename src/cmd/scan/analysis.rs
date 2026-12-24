@@ -194,6 +194,7 @@ pub(crate) async fn run_preflight_and_analysis(
         session_baselines_clone: state.session_baselines.clone(),
         session_lost_clone: state.session_lost.clone(),
         ast_skipped_clone: state.ast_skipped.clone(),
+        retest: state.retest.clone(),
     };
 
     // A single LocalSet for every group: parameter analysis holds !Send
@@ -312,6 +313,7 @@ pub(crate) struct TargetTaskCtx {
     pub(crate) session_lost_clone: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) ast_skipped_clone:
         Arc<Mutex<HashMap<String, crate::scanning::ast_integration::AstSkips>>>,
+    pub(crate) retest: Option<Arc<super::retest::Retest>>,
 }
 
 /// Preflight one target and analyze its parameters, returning it enriched — or
@@ -322,7 +324,7 @@ pub(crate) async fn preflight_and_analyze_target(
     ctx: TargetTaskCtx,
 ) -> Option<Target> {
     let TargetTaskCtx {
-        args_clone,
+        mut args_clone,
         preflight_idx_clone,
         analyze_idx_clone,
         total_targets_copy,
@@ -336,7 +338,11 @@ pub(crate) async fn preflight_and_analyze_target(
         session_baselines_clone,
         session_lost_clone,
         ast_skipped_clone,
+        retest,
     } = ctx;
+    if let Some(retest) = &retest {
+        retest.narrow(&target, &mut args_clone);
+    }
     // Concurrency across targets is bounded by the caller, which holds a
     // `--max-concurrent-targets` permit for the lifetime of this task.
     let PreflightCapture {

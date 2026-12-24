@@ -1,11 +1,11 @@
 +++
 title = "CLI Reference"
-description = "Complete Dalfox CLI reference for scan, server, payload, MCP, completion, hidden compatibility commands, and every flag."
+description = "Complete Dalfox CLI reference for scan, analyze, server, payload, MCP, completion, hidden compatibility commands, and every flag."
 weight = 1
 toc = true
 +++
 
-Dalfox has five subcommands plus the built-in `help`. If you pass only a target, Dalfox runs `scan`. That short form accepts only targets and the global flags below, so any other scan flag needs the subcommand: `dalfox scan <TARGET> --workers 20` works, while `dalfox <TARGET> --workers 20` is rejected as an unexpected argument. Piping targets into bare `dalfox` works too.
+Dalfox has six subcommands plus the built-in `help`. If you pass only a target, Dalfox runs `scan`. That short form accepts only targets and the global flags below, so any other scan flag needs the subcommand: `dalfox scan <TARGET> --workers 20` works, while `dalfox <TARGET> --workers 20` is rejected as an unexpected argument. Piping targets into bare `dalfox` works too.
 
 ```
 dalfox [SUBCOMMAND] [TARGET] [FLAGS]
@@ -14,6 +14,7 @@ dalfox [SUBCOMMAND] [TARGET] [FLAGS]
 | Subcommand | Purpose |
 |------------|---------|
 | `scan` | Scan targets for XSS (default when omitted) |
+| `analyze` | Find DOM XSS in JavaScript and HTML files, without sending a request |
 | `server` | Run a REST API server |
 | `payload` | List or fetch built-in/remote payloads |
 | `mcp` | Run a Model Context Protocol stdio server |
@@ -67,6 +68,7 @@ dalfox scan [TARGETS]... [FLAGS]
 | `--base-url` |  | For `openapi` / `postman`: supplies scheme, host and port for every request and is a path prefix; the spec server's path (`/api/v3`, from a relative or absolute server) or each Postman request's path is appended. Must be an absolute `http(s)` URL |
 | `--dedup-urls` | `exact` | Target deduplication: `exact` (drop identical URL+method+request content), `signature` (also collapse URLs differing only in parameter *values*), `off` (scan every input line) |
 | `--state-file` |  | Record completed targets to a file and skip them when the scan is re-run; raw HTTP/HAR request data is fingerprinted so changed captures are scanned again; run-wide credential values from `-H` / `--cookies` / `--cookie-from-raw` are excluded so a refreshed session resumes, while credentials inside a capture still count |
+| `--retest` |  | Scan again only what a Dalfox JSON/JSONL report found, and say which findings are still there. Takes no other target, and not `-i`, `-p`, `-X`, `--baseline` or `--inject-marker`. See [Retesting a saved report](../../guide/scanning-modes/#retesting-a-saved-report) |
 
 See [Resuming an interrupted scan](../../guide/scanning-modes/#resuming-an-interrupted-scan) for what is skipped and what is retried.
 
@@ -83,7 +85,7 @@ See [Resuming an interrupted scan](../../guide/scanning-modes/#resuming-an-inter
 | `-S`, `--silence` | false | Emit only findings to STDOUT |
 | `--dry-run` | false | Discover and plan without sending payloads (`-f sarif` and `toml` exit `2` with `INVALID_INPUT_TYPE`; `markdown` prints the plain report) |
 | `--stream-findings` | false | Emit each finding the moment it is verified instead of after the end-of-scan summary (plain format only; auto-disabled with `--output`, `--limit`, `--only-poc`, `--baseline`) |
-| `--poc-type` | `plain` | `plain`, `curl`, `httpie`, `http-request` |
+| `--poc-type` | `plain` | `plain`, `curl`, `httpie`, `html`, `http-request` |
 | `--limit` |  | Cap total results shown (must be at least `1`; omit for no cap) |
 | `--limit-result-type` | `all` | Which types count toward `--limit`: `all`, `v`, `r`, `a`, `i` (case-insensitive) |
 | `--only-poc` |  | Comma-separated filter: `v` (vulnerable), `r` (reflected), `a` (AST), `i` (informational), case-insensitive |
@@ -244,6 +246,44 @@ dalfox server [FLAGS]
 | `--max-body-bytes` | `1048576` | Maximum accepted request body size (bytes) for `POST /scan` and `/preflight`; an oversized body is rejected with `413` before the handler parses it |
 
 See [REST API Server](../../integrations/server/) for endpoints.
+
+---
+
+## `dalfox analyze`
+
+Find DOM XSS in JavaScript and HTML files on disk. It runs the analyzer `scan` uses on a page and sends no request.
+
+```bash
+dalfox analyze [PATH]... [FLAGS]
+```
+
+```bash
+dalfox analyze dist/                                  # every script and page under a directory
+dalfox analyze app.js --url https://target.app/list   # PoC links on the page that loads the script
+curl -s https://target.app/app.js | dalfox analyze    # or - to name stdin
+dalfox analyze src/ -f sarif -o dalfox.sarif          # file and line for code scanning
+```
+
+A directory is searched for `.js`, `.mjs`, `.cjs`, `.html`, `.htm`, `.xhtml` and `.svg` files. Hidden directories and `node_modules` are left out, and symlinked directories are not entered. A file you name is read whatever its extension.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--url <URL>` | the file's `file://` URL | Page that runs these scripts. The PoC links are built on it |
+| `-f`, `--format` | `plain` | `plain`, `json`, `jsonl`, `markdown`, `sarif`, `toml` |
+| `-o`, `--output` |  | Write output to a file |
+| `--min-confidence` | `low` | Drop findings below this confidence |
+| `--tier-model` | `legacy` | `legacy` or `confidence` |
+| `--baseline`, `--baseline-mode` |  | Compare with an earlier report, as in `scan` |
+| `--fail-on` | `any` | Which findings make the run exit `1` |
+
+These options also come from the `[scan]` section of the config file. Its other keys do not apply here.
+
+- Every finding is type `A`, with `path:line:column` at the start of `evidence`. Lines and columns are those of the file, also for a script inside a page.
+- A page's `<meta>` CSP lowers the confidence of its findings, as in a scan. A CSP sent as a response header is not in the file, so it is not considered.
+- Scripts that a page only links to are not fetched. Pass those files too. Each file is analyzed on its own, so a flow that crosses files is not found.
+- A script over 512 KiB, or one that does not parse, is not analyzed. The report lists it as `skipped`, or as `incomplete` when it is part of a page.
+
+Exit codes are those of `scan`. A file you named that could not be fully analyzed exits `2` when nothing else was found. One found in a directory is reported and does not change the exit code, unless no file could be analyzed.
 
 ---
 

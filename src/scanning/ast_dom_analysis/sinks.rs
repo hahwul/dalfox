@@ -66,6 +66,10 @@ impl<'a> DomXssVisitor<'a> {
             }
         }
 
+        if right_tainted {
+            self.note_picked_source(&assign.right);
+        }
+
         // Assigning the `Location` object itself (`location = url`,
         // `window.location = url`) navigates exactly like `location.href = url`.
         let assigns_location = match &assign.left {
@@ -169,11 +173,9 @@ impl<'a> DomXssVisitor<'a> {
                             &assign.right,
                         )
                     {
-                        self.report_vulnerability_with_source(
-                            assign.span(),
-                            &sink_name,
-                            right_source.clone(),
-                        );
+                        let source =
+                            self.script_url_label(&sink_name, &assign.right, right_source.clone());
+                        self.report_vulnerability_with_source(assign.span(), &sink_name, source);
                     }
                 }
 
@@ -291,6 +293,9 @@ impl<'a> DomXssVisitor<'a> {
                     );
                 }
                 let old_url_lead = self.identifier_url_lead(target_name);
+                if self.branch_depth == 0 && !Self::assignment_keeps_old_value(assign) {
+                    self.note_flag(target_name, &assign.right);
+                }
                 self.bind_global_alias(target_name, &assign.right);
                 let url_lead = match assign.operator {
                     AssignmentOperator::Assign => self.url_lead(&assign.right),
@@ -395,6 +400,11 @@ impl<'a> DomXssVisitor<'a> {
                     }
                 }
                 self.set_url_lead(target_name, old_url_lead, url_lead);
+                self.note_url_reach(
+                    target_name,
+                    &assign.right,
+                    assign.operator != AssignmentOperator::Assign,
+                );
 
                 // No sink check here: a bare `href = tainted` assigns a plain
                 // (implicit-global) variable, not the `href` property of any
@@ -558,6 +568,7 @@ impl<'a> DomXssVisitor<'a> {
         };
         let value = match method.as_str() {
             "wrap" | "wrapAll" | "wrapInner" | "replaceWith" => call.arguments.first(),
+            "load" => return self.handle_jquery_load(call),
             "attr" | "prop" if call.arguments.len() >= 2 => {
                 let receiver_tag = self
                     .get_callee_object_expr(&call.callee)
@@ -610,6 +621,21 @@ impl<'a> DomXssVisitor<'a> {
             return false;
         }
         self.report_vulnerability_with_source(call.span(), &sink, source_hint);
+        true
+    }
+    /// `$('#panel').load(url)` writes the page it loads as HTML.
+    fn handle_jquery_load(&mut self, call: &CallExpression<'a>) -> bool {
+        let request = call
+            .arguments
+            .first()
+            .and_then(Argument::as_expression)
+            .filter(|_| Self::callee_receiver_is_jquery_chain(&call.callee))
+            .and_then(|url| self.requested_url(url));
+        let Some(request) = request.filter(|request| request.reach != UrlReach::Query) else {
+            return false;
+        };
+        let source = request.label("Response.text");
+        self.report_vulnerability_with_source(call.span(), "jQuery.load", Some(source));
         true
     }
     /// `write` / `writeln` on a document other than the page's own: a popup
@@ -835,14 +861,20 @@ impl<'a> DomXssVisitor<'a> {
         }
         let alias_owned = self.get_alias_for_callee_identifier(call).cloned();
         if let Some(callee_key) = summary_key.as_ref()
-            && let Some((param_sinks, pinned_sinks)) = self.summary(callee_key).map(|summary| {
-                (
-                    summary.tainted_param_sinks.clone(),
-                    summary.pinned_param_sinks.clone(),
-                )
-            })
+            && let Some((param_sinks, pinned_sinks, requests)) =
+                self.summary(callee_key).map(|summary| {
+                    (
+                        summary.param_sinks(),
+                        summary.pinned_param_sinks.clone(),
+                        summary.param_requests.clone(),
+                    )
+                })
         {
-            for (idx, sink_name) in param_sinks {
+            if alias_owned.is_none() {
+                self.note_requests_of_callee(call, requests.into_iter().collect());
+            }
+            for reached in param_sinks {
+                let (idx, sink_name) = (reached.param, reached.sink.clone());
                 let (tainted, source_hint) =
                     self.resolve_param_argument_taint(call, alias_owned.as_ref(), idx);
                 if !tainted {
@@ -882,7 +914,16 @@ impl<'a> DomXssVisitor<'a> {
                     (true, Some(sink)) => sink.clone(),
                     (true, None) => continue,
                 };
-                self.report_vulnerability_with_source(call.span(), &sink_name, source_hint);
+                let argument = call
+                    .arguments
+                    .get(idx)
+                    .and_then(Argument::as_expression)
+                    .filter(|_| alias_owned.is_none());
+                let reached = ParamSink {
+                    sink: sink_name,
+                    ..reached
+                };
+                self.report_summary_sink(call.span(), &reached, argument, source_hint);
                 break;
             }
         }
@@ -983,6 +1024,10 @@ impl<'a> DomXssVisitor<'a> {
                     .is_some_and(|e| self.url_sink_is_pinned(&func_name, e));
 
                 if is_arg_tainted && !pinned {
+                    let source_hint = match arg.as_expression() {
+                        Some(url) => self.script_url_label(&func_name, url, source_hint),
+                        None => source_hint,
+                    };
                     self.report_vulnerability_with_source(call.span(), &func_name, source_hint);
                     break;
                 }
@@ -1085,23 +1130,18 @@ impl<'a> DomXssVisitor<'a> {
                 target_summary_key = Some(alias.target.clone());
             }
             if let Some(summary_key) = target_summary_key
-                && let Some(param_sinks) = self.summary(&summary_key).map(|summary| {
-                    summary
-                        .tainted_param_sinks
-                        .iter()
-                        .map(|(idx, sink)| (*idx, sink.clone()))
-                        .collect::<Vec<_>>()
-                })
+                && let Some(param_sinks) =
+                    self.summary(&summary_key).map(FunctionSummary::param_sinks)
             {
-                for (idx, sink_name) in param_sinks {
+                for reached in param_sinks {
                     let (tainted, source_hint) = self.resolve_wrapper_param_argument_taint(
                         call,
                         &wrapper_name,
                         target_alias_owned.as_ref(),
-                        idx,
+                        reached.param,
                     );
                     if tainted {
-                        self.report_vulnerability_with_source(call.span(), &sink_name, source_hint);
+                        self.report_summary_sink(call.span(), &reached, None, source_hint);
                         return true;
                     }
                 }
@@ -1210,22 +1250,17 @@ impl<'a> DomXssVisitor<'a> {
             }
 
             if let Some(summary_key) = target_summary_key
-                && let Some(param_sinks) = self.summary(&summary_key).map(|summary| {
-                    summary
-                        .tainted_param_sinks
-                        .iter()
-                        .map(|(idx, sink)| (*idx, sink.clone()))
-                        .collect::<Vec<_>>()
-                })
+                && let Some(param_sinks) =
+                    self.summary(&summary_key).map(FunctionSummary::param_sinks)
             {
-                for (idx, sink_name) in param_sinks {
+                for reached in param_sinks {
                     let (tainted, source_hint) = self.resolve_reflect_apply_param_argument_taint(
                         call,
                         target_alias_owned.as_ref(),
-                        idx,
+                        reached.param,
                     );
                     if tainted {
-                        self.report_vulnerability_with_source(call.span(), &sink_name, source_hint);
+                        self.report_summary_sink(call.span(), &reached, None, source_hint);
                         return true;
                     }
                 }
@@ -1714,6 +1749,16 @@ impl<'a> DomXssVisitor<'a> {
         }
 
         self.record_css_custom_property_write(call);
+        self.note_xhr_open(call);
+
+        for arg in &call.arguments {
+            if let Some(
+                pick @ (Expression::ConditionalExpression(_) | Expression::LogicalExpression(_)),
+            ) = arg.as_expression()
+            {
+                self.note_picked_source(pick);
+            }
+        }
 
         self.handle_jquery_html_constructor(call);
 
@@ -1801,6 +1846,18 @@ impl<'a> DomXssVisitor<'a> {
     /// the callback) does not leak taint into the enclosing scope. Data
     /// arguments are walked as ordinary expressions.
     pub(super) fn walk_callback_argument_bodies(&mut self, call: &CallExpression<'a>) {
+        // `$.get(url, data => …)`: every callback gets the response.
+        if let Some(label) = self.picked_library_response(call) {
+            for arg in &call.arguments {
+                if let Argument::Identifier(id) = arg {
+                    let response = PromiseValueKind::Tainted(label.clone());
+                    self.named_promise_callback_kind(id.name.as_str(), id.span, &response);
+                } else if let Some(expr) = arg.as_expression() {
+                    self.walk_callback_argument_expression(expr, &[(0, label.clone())]);
+                }
+            }
+            return;
+        }
         let element_seeds = self.iteration_callback_seeds(call);
         for (idx, arg) in call.arguments.iter().enumerate() {
             if let Some(expr) = arg.as_expression() {
@@ -1945,7 +2002,13 @@ impl<'a> DomXssVisitor<'a> {
                 for property in &object.properties {
                     if let ObjectPropertyKind::ObjectProperty(property) = property {
                         self.report_dangerously_set_inner_html(property);
-                        self.walk_callback_argument_expression(&property.value, &[]);
+                        // `$.ajax({ url, success: data => … })`.
+                        let seeds = if property.key.is_specific_static_name("success") {
+                            seeds
+                        } else {
+                            &[]
+                        };
+                        self.walk_callback_argument_expression(&property.value, seeds);
                     }
                 }
             }

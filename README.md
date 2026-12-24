@@ -15,7 +15,7 @@ Dalfox is a powerful open-source tool that focuses on automation, making it idea
 
 ## Key features
 
-* Subcommands: `scan` (URL / file / pipe / raw-HTTP / HAR, auto-detected), `server`, `payload`, `mcp`, `completion`
+* Subcommands: `scan` (URL / file / pipe / raw-HTTP / HAR, auto-detected), `analyze` (DOM XSS in local files, no requests), `server`, `payload`, `mcp`, `completion`
 * Discovery: Parameter analysis, static analysis, BAV testing, parameter mining
 * XSS Scanning: Reflected, Stored (SXSS), DOM-based, with optimization and DOM/AST verification
 * WAF: Fingerprinting with confidence scoring, bypass tracking, and tunable `--waf-min-confidence`

@@ -7,7 +7,7 @@ toc = true
 
 Dalfox accepts targets in several shapes. Every mode shares the same discovery, payload, and verification engine; they differ only in how you feed URLs in and where results go.
 
-Dalfox has four working subcommands: `scan` (the scanner), `server` (long-lived REST API), `payload` (payload utilities), and `mcp` (Model Context Protocol stdio server), plus `completion`, which prints shell completion scripts. The URL, File, Pipe, Raw HTTP, HAR, and OpenAPI / Postman modes below are input shapes that `scan` reads through `--input-type`. Stored XSS and Blind XSS are `scan` flags. None of them is a separate subcommand.
+Dalfox has five working subcommands: `scan` (the scanner), `analyze` (DOM XSS in local files), `server` (long-lived REST API), `payload` (payload utilities), and `mcp` (Model Context Protocol stdio server), plus `completion`, which prints shell completion scripts. The URL, File, Pipe, Raw HTTP, HAR, and OpenAPI / Postman modes below are input shapes that `scan` reads through `--input-type`. Stored XSS and Blind XSS are `scan` flags. None of them is a separate subcommand.
 
 > The fan-out input shapes (`file`, `pipe`, `raw-http`, `har`, `openapi`, `postman`) are `scan`-only: each expands one input into many targets. The `server` and `mcp` interfaces take one target per call: one URL plus explicit method, headers, cookies, and body (what one HAR entry carries). To replay a captured session there, send one call per request.
 
@@ -289,6 +289,44 @@ Monitoring is off (and costs nothing) when the request carries no cookies and no
 
 `dalfox server` and MCP jobs use the same detection rules, checked against the job's baseline and once after the scan. A lost session ends the job as `error` with a `SESSION_LOST:` message. Jobs have no `--session-check` equivalent, so they rely on the heuristics.
 
+## Retesting a saved report
+
+After a fix, `--retest` scans again only what a report found, and says for each finding whether it is still there:
+
+```bash
+dalfox scan https://target.app --include-request -f json -o report.json
+# ... deploy the fix ...
+dalfox scan --retest report.json
+
+# [RETEST] report.json: 1 found, 1 not found, 1 not tested
+#   ├── found      [V] GET https://target.app/search q (Query)
+#   ├── not found  [V] POST https://target.app/contact message (Body)
+#   └── not tested [V] GET https://target.app/account name (Query): the page answered 302
+```
+
+The targets and parameters come from the report, so the command takes no target and no `-p`. Each parameter gets the full payload set, not only the saved payload: a filter that blocks one string is not a fix. Any JSON or JSONL report from Dalfox v3 works. Repeat the other options the scan needed to find it, such as `--custom-payload` or `--user-agent`: the report does not hold them. `-o` cannot name the report itself.
+
+`not found` means the request was tested from start to end and the finding did not come back. Everything short of that is `not tested`, with the reason:
+
+- The page wants a login, redirects elsewhere, or answers with an error. A report notes that the scan had a login, but not which one, so pass `--cookies` or `-H` again.
+- The scan added another header, such as `X-Tenant`. The report has its name: pass it with `-H` again.
+- The scan sent a request body that the report does not hold. Add `-d`, or save reports with `--include-request`.
+- The form is no longer on the page.
+- The finding is stored XSS and `--sxss` is missing, or it came from a blind XSS callback.
+- The target was unreachable, or the scan stopped early.
+
+The exit code is `1` when a finding is still there, `0` when every one was tested and none came back, and `2` when something was not tested. JSON, JSONL, SARIF and TOML list each finding in `meta.retest`. CLI only: `dalfox server` and MCP have no equivalent.
+
+## Offline files
+
+`dalfox analyze` looks for DOM XSS in JavaScript and HTML you already have, such as a build directory or saved responses. It sends no request:
+
+```bash
+dalfox analyze dist/ --url https://target.app/
+```
+
+It covers DOM XSS only: reflected and stored XSS need a server to answer. See [`dalfox analyze`](../../reference/cli/) for its flags and limits.
+
 ## Server mode
 
 Run Dalfox as a long-lived HTTP service. Submit scans via REST, poll for results, cancel running jobs:
@@ -332,6 +370,8 @@ dalfox payload uri-scheme        # print javascript:/data: payloads
 | Scan every endpoint an API spec describes | OpenAPI / Postman |
 | Test a form that writes to another page | SXSS |
 | Catch a payload that fires later, out of sight | Blind (`-b` / `--blind-oob`) |
+| Check JavaScript or HTML files without sending a request | `dalfox analyze` |
+| Check whether the findings of a report are fixed | `--retest` |
 | Run many scans from a dashboard or CI | Server |
 | Let an AI agent drive scans | MCP |
 | See what Dalfox would send, without attacking | Payload utility (the payload lists) or `--dry-run` (the per-target plan and request estimate) |

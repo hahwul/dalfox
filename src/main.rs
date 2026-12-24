@@ -72,6 +72,8 @@ struct Cli {
 enum Commands {
     /// Scan targets for XSS
     Scan(cmd::scan::ScanArgs),
+    /// Find DOM XSS in JavaScript and HTML files, without sending a request
+    Analyze(cmd::analyze::AnalyzeArgs),
     /// Run the REST API server
     Server(server::ServerArgs),
     /// Print built-in or remote payload lists
@@ -496,6 +498,14 @@ async fn main() {
         scan_args.explicit = explicit_args_for(&matches, name);
         cmd::compat::into_scan_args(scan_args, name, targets)
     };
+    let config_path = || match &config_load {
+        Ok(loaded) => Some(loaded.path.as_path()),
+        Err(error) => cli.config.as_deref().or_else(|| {
+            error
+                .downcast_ref::<config::ConfigFileError>()
+                .map(|e| e.path.as_path())
+        }),
+    };
     let outcome = match cli.command {
         Some(Commands::Server(args)) => {
             if show_non_scan_banner {
@@ -528,6 +538,21 @@ async fn main() {
         Some(Commands::Payload(args)) => {
             let show_banner = show_non_scan_banner && args.selector.is_none() && !args.json;
             cmd::payload::run_payload_with_banner(args, show_banner.then_some(banner_color)).await
+        }
+        Some(Commands::Analyze(args)) => {
+            let report = args.report_args(
+                explicit_args_for(&matches, "analyze"),
+                cli.no_color,
+                cli.silence,
+                loaded_config,
+            );
+            if !report.silence && !cmd::scan::format_is_machine(&report.format) {
+                utils::print_banner_once(
+                    env!("CARGO_PKG_VERSION"),
+                    color_enabled && !report.no_color,
+                );
+            }
+            cmd::analyze::run_analyze(&args, &report, config_path()).await
         }
         // `man` and `completion` are handled immediately after parsing, so
         // this arm exists only for match exhaustiveness.
@@ -566,15 +591,7 @@ async fn main() {
                     color_enabled && !args.no_color,
                 );
             }
-            let config_path = match &config_load {
-                Ok(loaded) => Some(loaded.path.as_path()),
-                Err(error) => cli.config.as_deref().or_else(|| {
-                    error
-                        .downcast_ref::<config::ConfigFileError>()
-                        .map(|e| e.path.as_path())
-                }),
-            };
-            cmd::scan::run_scan_with_config_path(&args, config_path).await
+            cmd::scan::run_scan_with_config_path(&args, config_path()).await
         }
     };
 

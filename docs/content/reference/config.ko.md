@@ -159,7 +159,7 @@ debug = false
 | `silence` | bool | `false` | 로그 억제 |
 | `dry_run` | bool | `false` | 페이로드를 전송하지 않음 |
 | `stream_findings` | bool | `false` | 스캔 종료 요약 이후가 아니라 스캔 도중에 각 탐지 결과를 출력 (plain 형식만; `output`, `limit`, `only_poc`, `baseline` 중 하나라도 설정되면 꺼짐) |
-| `poc_type` | string | `"plain"` | `plain`, `curl`, `httpie`, `http-request` |
+| `poc_type` | string | `"plain"` | `plain`, `curl`, `httpie`, `html`, `http-request` |
 | `limit` | int |  | 결과 개수 상한 (`1` 이상이어야 하며, `0`은 경고와 함께 무시) |
 | `limit_result_type` | string | `"all"` | 집계 대상 타입: `all`, `v`, `r`, `a`, `i` |
 | `only_poc` | array | `[]` | 출력 필터: `["v","a"]` |

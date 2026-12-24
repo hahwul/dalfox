@@ -172,15 +172,15 @@ pub(crate) async fn run_ast_dom_analysis(
                     normalized_js,
                     &vuln.source,
                 );
-            let source_uses_url_surface = ast_source_uses_browser_url_surface(&vuln.source);
+            let source_uses_url_surface = ast_source_uses_browser_url_surface(vuln.input());
             // As-sent payload (pre-encoding applied) so the PoC URL reproduces
             // the finding, like the reflection / DOM phases. Raw for URL-surface
             // sources, which ride in the fragment / query / path of the page.
             let wire_payload = crate::encoding::pre_encoding::apply_param_encoding(&payload, param);
             let result_url = if source_uses_url_surface {
-                crate::scanning::ast_integration::build_dom_xss_poc_url(
+                crate::scanning::ast_integration::build_flow_poc_url(
                     target.url.as_str(),
-                    &vuln.source,
+                    &vuln,
                     &payload,
                 )
             } else {
@@ -192,14 +192,11 @@ pub(crate) async fn run_ast_dom_analysis(
             // `Verified` while the grade stays `Low`. See
             // `ast_integration::build_ast_dom_xss_result` for why that
             // disagreement is intentional during the tier migration.
-            let (confidence, confidence_reason) =
-                crate::scanning::ast_integration::grade_ast_finding(
-                    &vuln.source,
-                    &vuln.sink,
-                    vuln.guarded,
-                    self_bootstrap_verified,
-                    posture,
-                );
+            let (confidence, confidence_reason) = crate::scanning::ast_integration::grade_flow(
+                &vuln,
+                self_bootstrap_verified,
+                posture,
+            );
             let mut ast_result = crate::scanning::result::Result::builder(FindingType::AstDetected)
                 .inject_type("DOM-XSS")
                 .method(crate::scanning::url_inject::effective_method(
@@ -456,17 +453,9 @@ pub(crate) async fn fetch_and_analyze_external_js(
                 &mut Default::default(),
             );
 
-        // Normalized once per script, not once per finding.
-        let mut normalized_js: Option<String> = None;
+        let script = crate::scanning::ast_integration::ScriptText::new(file_index, &body);
         for (vuln, payload, description) in findings {
-            let normalized_js = normalized_js.get_or_insert_with(|| {
-                crate::scanning::ast_integration::normalize_js_for_pattern_matching(&body)
-            });
-            let self_bootstrap_verified =
-                crate::scanning::ast_integration::has_self_bootstrap_verification_normalized(
-                    normalized_js,
-                    &vuln.source,
-                );
+            let self_bootstrap_verified = script.self_bootstraps(&vuln.source);
             let message =
                 format!("{description} (needs runtime confirmation) [external JS: {url_str}]");
             let evidence = format!(

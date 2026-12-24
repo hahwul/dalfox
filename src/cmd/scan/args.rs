@@ -87,7 +87,7 @@ pub const INPUT_TYPE_VALUES: &[&str] = &[
 // file bypasses clap entirely, so without a shared list an invalid config value
 // would be copied straight into `ScanArgs` and silently misbehave.
 pub const FORMAT_VALUES: &[&str] = &["plain", "json", "jsonl", "markdown", "sarif", "toml"];
-pub const POC_TYPE_VALUES: &[&str] = &["plain", "curl", "httpie", "http-request"];
+pub const POC_TYPE_VALUES: &[&str] = &["plain", "curl", "httpie", "html", "http-request"];
 // `i` (informational) is selectable as well as excludable: the letter is a real
 // finding type, so omitting it meant `--only-poc v,a,r` could filter it out but
 // nothing could ask for it on its own.
@@ -464,6 +464,16 @@ pub struct ScanArgs {
     /// --scan-timeout are retried.
     #[arg(long, value_name = "PATH")]
     pub state_file: Option<String>,
+
+    #[clap(help_heading = "INPUT")]
+    /// Scan again only what a dalfox JSON/JSONL report found, and say which
+    /// findings are still there
+    ///
+    /// Takes no other target. Reports hold no login: pass --cookies or -H again,
+    /// and -d for a request body unless the report was written with
+    /// --include-request.
+    #[arg(long, value_name = "REPORT", conflicts_with_all = ["targets", "input_type", "param", "method", "baseline", "inject_marker"])]
+    pub retest: Option<String>,
 
     #[clap(help_heading = "OUTPUT")]
     /// Report only findings that are not in a previous dalfox JSON/JSONL report
@@ -971,6 +981,7 @@ impl Default for ScanArgs {
             limit_result_type: "all".to_string(),
             only_poc: vec![],
             state_file: None,
+            retest: None,
             baseline: None,
             baseline_mode_arg: None,
             min_confidence: None,

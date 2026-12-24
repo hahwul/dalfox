@@ -878,6 +878,25 @@ pub(crate) async fn resolve_targets(
     })
 }
 
+/// The targets of `--retest`, in place of [`resolve_targets`]. One that the
+/// scope flags drop is reported as not tested.
+pub(crate) fn retest_targets(
+    args: &ScanArgs,
+    retest: &super::retest::Retest,
+) -> std::result::Result<ResolvedTargets, ScanOutcome> {
+    let mut targets = retest.targets();
+    apply_url_scope_filters(args, &mut targets);
+    apply_out_of_scope_filter(args, &mut targets)?;
+    load_cookies_from_raw_http(args, &mut targets)?;
+    let dedup = dedup_targets(&mut targets, "off");
+    Ok(ResolvedTargets {
+        targets,
+        target_files: Vec::new(),
+        dedup,
+        unparsable_lines: 0,
+    })
+}
+
 /// Drop duplicate targets in place per `mode`, keeping one representative per
 /// key.
 ///
@@ -1109,7 +1128,7 @@ fn stdin_merge_wait_ms() -> u64 {
 /// on its own; telling a Windows operator whose PowerShell-written UTF-16
 /// list won't open that it is "too large" is the worse half of it. Only a
 /// real cap hit keeps `INPUT_TOO_LARGE`.
-fn file_read_error_code(e: &std::io::Error) -> &'static str {
+pub(crate) fn file_read_error_code(e: &std::io::Error) -> &'static str {
     if crate::utils::fs::is_over_cap(e) {
         crate::cmd::error_codes::INPUT_TOO_LARGE
     } else {
@@ -1285,7 +1304,7 @@ fn method_override(args: &ScanArgs) -> Option<&str> {
 /// appending would leave the stale imported value (a captured session, a
 /// spec's placeholder `Authorization`) first on the wire, where servers read
 /// it. Network/runtime fields are always taken from the args.
-fn apply_request_cli_overrides(target: &mut Target, args: &ScanArgs) {
+pub(super) fn apply_request_cli_overrides(target: &mut Target, args: &ScanArgs) {
     if let Some(m) = method_override(args) {
         target.method = m.to_string();
     }

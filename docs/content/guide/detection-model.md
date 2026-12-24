@@ -107,12 +107,25 @@ To review a finding, read the source and sink in the evidence alongside `confide
 
 Dalfox prints a complete POC URL on every AST finding. On landing-page findings it adds a `[manual POC: …]` setup hint for sources it can't put in a URL (`window.name`, `document.referrer`, cookies, `postMessage`, …).
 
+A flow often runs only when the URL carries something else too: `if (params.get('preview') === '1')`, `if (location.hash.startsWith('#msg='))`. The POC URL sets those values, and `confidence_reason` lists them (`the page tests the URL for preview=1`). Tests on anything but the URL, such as a cookie or a login state, are not listed.
+
 | Flag | Effect |
 |------|--------|
 | `--skip-ast-analysis` | Turn off source→sink analysis |
 | `--analyze-external-js` | Also fetch and analyze same-origin `<script src>` bundles and `<link rel="modulepreload">` chunks |
 
 `--skip-mining-dom` does not affect this pass. It controls harvesting parameter *names* from the page: the `id`/`name` attributes of `<input>` elements and the query keys its scripts reference. See [Parameters & Discovery](../parameters/).
+
+### Requests whose address the attacker picks
+
+`fetch('/api/items/' + id)` goes wherever `id` points: `../../` moves it to another endpoint of the site. If the page writes the answer as HTML, one endpoint that answers with attacker text (an upload, a saved profile, an open redirect) is enough to run script. This is client-side path traversal (CSPT). Dalfox follows the response into the sink and reports the parameter that picked the address:
+
+| The input picks | POC value | `confidence` |
+|------|--------|--------|
+| The whole URL: `fetch(url)` | `data:,<img src=x onerror=…>` | `high`, or `low` when `connect-src` limits the requests |
+| Part of the path: `fetch('/api/items/' + id)`, `import('/js/' + id)` | `../../../../dlx…?` | `low`: you still have to find the endpoint |
+
+Open the second kind of POC with the network panel: the request for `/dlx…` shows that the path moved. `fetch`, `XMLHttpRequest`, `axios`, `$http`, `ky` and jQuery's `$.get`, `$.post`, `$.ajax`, `$.getJSON` and `.load()` are read. A value after `?`, or inside `encodeURIComponent()`, cannot move the request, so such a finding names only the response.
 
 ## `confidence`: the grade behind the claim
 

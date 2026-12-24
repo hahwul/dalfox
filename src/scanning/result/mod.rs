@@ -276,6 +276,18 @@ pub struct Result {
     /// the answer to the injection itself, and outside `--sxss`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stored_on: Option<String>,
+    /// Where the flow is in the file `dalfox analyze` read it from. Never
+    /// serialized: `evidence` starts with it, and SARIF has its own place.
+    #[serde(skip)]
+    pub file: Option<FileLocation>,
+}
+
+/// A place in a file on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileLocation {
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
 }
 
 /// Stamp `origin_target` (a target's `state_key`) on findings that don't
@@ -474,6 +486,7 @@ impl Result {
                 response: None,
                 filter: None,
                 stored_on: None,
+                file: None,
             },
         }
     }
@@ -637,6 +650,14 @@ pub(crate) struct ScanMetadata {
     #[serde(default)]
     pub failed_requests: u64,
     pub findings_count: usize,
+    /// Whether a target was sent with cookies or a credential header. A later
+    /// `--retest` without them would be judging another page.
+    #[serde(default)]
+    pub credentials: bool,
+    /// The names of the other headers added to a request (`X-Tenant`), for the
+    /// same reason.
+    #[serde(default)]
+    pub custom_headers: std::collections::BTreeSet<String>,
     pub target_summary: Vec<serde_json::Value>,
     /// Target-dedup mode in effect (`exact`, `signature`, or `off`).
     #[serde(default)]
@@ -656,6 +677,10 @@ pub(crate) struct ScanMetadata {
     /// omitted from every rendered envelope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<serde_json::Value>,
+    /// `--retest`: how many saved findings are found, not found and not tested,
+    /// and each one with its status. Present only when the flag was used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retest: Option<serde_json::Value>,
     /// `--state-file` resume summary (path, and how many targets this run
     /// skipped because a previous run completed them). Present only when
     /// `--state-file` was used. A consumer that sees `targets` describing a
@@ -746,6 +771,8 @@ impl Result {
             "total_requests": meta.total_requests,
             "failed_requests": meta.failed_requests,
             "findings_count": meta.findings_count,
+            "credentials": meta.credentials,
+            "custom_headers": &meta.custom_headers,
             "incomplete": meta.incomplete,
             "target_summary": &meta.target_summary,
             "dedup_mode": &meta.dedup_mode,
@@ -763,6 +790,11 @@ impl Result {
             && let serde_json::Value::Object(ref mut map) = value
         {
             map.insert("baseline".to_string(), baseline.clone());
+        }
+        if let Some(retest) = &meta.retest
+            && let serde_json::Value::Object(ref mut map) = value
+        {
+            map.insert("retest".to_string(), retest.clone());
         }
         if let Some(resumed) = &meta.resumed
             && let serde_json::Value::Object(ref mut map) = value
