@@ -81,7 +81,7 @@ Caido의 Workflow If/Else 노드는 자체 [bool 규칙](https://docs.caido.io/a
 |-------------------|-----|
 | `-S` / `--silence` | POC / 탐지 결과 라인만 stdout으로 나갑니다 (Caido 로그의 노이즈 감소) |
 | `--no-color`      | 탐지 결과, 검색, 내보내기를 위한 깔끔한 텍스트 (커뮤니티 워크플로 예시에서 제안됨) |
-| `--poc-type curl` (또는 `httpie`, `http-request`) | Caido Finding에서 바로 사용할 수 있는 재현 코드 |
+| `--poc-type curl` (또는 `httpie`, `html`, `http-request`) | Caido Finding에서 바로 사용할 수 있는 재현 코드 |
 | `--timeout 6-10`  | 요청당 타임아웃(초). 워크플로 실행이 길어지지 않게 합니다 |
 | `--waf-bypass auto` | 이미 기본값입니다. 트래픽이 프록시를 거친다고 `off`로 끌 필요는 없습니다 |
 

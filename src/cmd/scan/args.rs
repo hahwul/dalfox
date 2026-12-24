@@ -87,7 +87,7 @@ pub const INPUT_TYPE_VALUES: &[&str] = &[
 // file bypasses clap entirely, so without a shared list an invalid config value
 // would be copied straight into `ScanArgs` and silently misbehave.
 pub const FORMAT_VALUES: &[&str] = &["plain", "json", "jsonl", "markdown", "sarif", "toml"];
-pub const POC_TYPE_VALUES: &[&str] = &["plain", "curl", "httpie", "http-request"];
+pub const POC_TYPE_VALUES: &[&str] = &["plain", "curl", "httpie", "html", "http-request"];
 // `i` (informational) is selectable as well as excludable: the letter is a real
 // finding type, so omitting it meant `--only-poc v,a,r` could filter it out but
 // nothing could ask for it on its own.

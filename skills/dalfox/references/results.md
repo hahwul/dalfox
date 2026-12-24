@@ -41,6 +41,14 @@ produces. Never tell a user dalfox "watched an alert fire".
 The method field is stable; the `A` tier is being absorbed into the confidence
 axis (issue #1238).
 
+PoC links also set the URL values the page tests before the flow runs;
+`confidence_reason` lists them (`the page tests the URL for preview=1`). When
+the page writes a response as HTML and a parameter picks the request's address
+(client-side path traversal), the finding names that parameter: `high` with a
+`data:` URL when it is the whole address, `low` with `../../../../dlx…?` when it
+is only part of the path. For the latter, look for a same-origin URL that
+answers with your text.
+
 AST analysis follows optional calls/member access (`?.`), statically resolved
 bracket notation, and sinks nested in unary expressions, arrays, objects, and
 constructor arguments. Computed `URLSearchParams.get` and storage `getItem`
@@ -212,6 +220,11 @@ Every format except `plain` (so `markdown` too) suppresses the banner, so stdout
   appears only for non-query params, e.g. `[hdr]`)
 - `curl` — ready-to-run `curl '...'` command
 - `httpie` — `http GET '...'` style
+- `html` — a one-line page to save and open in a browser: a redirect, a
+  self-submitting form, or the page that sets `window.name` / `postMessage` /
+  `document.referrer`. Header, cookie and JSON findings print `curl` instead,
+  since no other page can send those. A token field holds the scan's own token:
+  replace it before testing
 - `http-request` — raw HTTP request text
 
 Use `--poc-type curl` (or httpie) when the user wants something they can copy-paste immediately.

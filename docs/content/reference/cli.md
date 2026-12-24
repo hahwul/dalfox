@@ -84,7 +84,7 @@ See [Resuming an interrupted scan](../../guide/scanning-modes/#resuming-an-inter
 | `-S`, `--silence` | false | Emit only findings to STDOUT |
 | `--dry-run` | false | Discover and plan without sending payloads (`-f sarif` and `toml` exit `2` with `INVALID_INPUT_TYPE`; `markdown` prints the plain report) |
 | `--stream-findings` | false | Emit each finding the moment it is verified instead of after the end-of-scan summary (plain format only; auto-disabled with `--output`, `--limit`, `--only-poc`, `--baseline`) |
-| `--poc-type` | `plain` | `plain`, `curl`, `httpie`, `http-request` |
+| `--poc-type` | `plain` | `plain`, `curl`, `httpie`, `html`, `http-request` |
 | `--limit` |  | Cap total results shown (must be at least `1`; omit for no cap) |
 | `--limit-result-type` | `all` | Which types count toward `--limit`: `all`, `v`, `r`, `a`, `i` (case-insensitive) |
 | `--only-poc` |  | Comma-separated filter: `v` (vulnerable), `r` (reflected), `a` (AST), `i` (informational), case-insensitive |

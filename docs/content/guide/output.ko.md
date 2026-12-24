@@ -217,10 +217,19 @@ PoC를 다른 클라이언트 형태로 다시 렌더링합니다.
 ```bash
 dalfox scan https://target.app --poc-type curl      # curl 명령
 dalfox scan https://target.app --poc-type httpie    # HTTPie
+dalfox scan https://target.app --poc-type html      # 웹 페이지
 dalfox scan https://target.app --poc-type http-request  # 원시 HTTP
 ```
 
 기본값은 `plain`입니다. 티켓을 등록할 때 편합니다. `--poc-type`은 `plain` 리포트의 POC 줄만 바꿉니다. 구조화 형식은 항상 `data`에 PoC URL을 담습니다. `http-request`는 Dalfox가 그 탐지 결과에 기록한 원시 요청을 출력하며, 기록된 요청이 없으면 URL을 대신 출력합니다.
+
+`html`은 한 줄짜리 페이지를 출력합니다. 그 줄을 `poc.html`로 저장해 브라우저로 여세요.
+
+- GET 탐지 결과는 리다이렉트로, POST 탐지 결과는 스스로 제출되는 폼으로 바뀝니다. 폼에는 업로드 파일을 포함해 요청의 모든 필드가 들어갑니다.
+- `window.name`, `postMessage`, `document.referrer` 탐지 결과는 그 소스를 설정하는 페이지로 바뀝니다. 앞의 두 가지는 새 창을 열기 때문에 버튼을 눌러야 합니다.
+- 페이지는 다른 사이트로 임의의 헤더, 쿠키, JSON 본문을 보낼 수 없습니다. 이런 탐지 결과는 이유를 적은 주석과 함께 `curl` 명령을 출력합니다.
+
+CSRF 방지 토큰이 필요한 폼에는 Dalfox가 스캔할 때 받은 토큰이 들어가고, 옆에 주석이 붙습니다. 시험할 세션의 토큰으로 바꾸지 않으면 서버가 폼을 거부합니다.
 
 ## 필터링
 

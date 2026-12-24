@@ -159,7 +159,7 @@ debug = false
 | `silence` | bool | `false` | Suppress logs |
 | `dry_run` | bool | `false` | Don't send payloads |
 | `stream_findings` | bool | `false` | Print each finding mid-scan instead of after the end-of-scan summary (plain format only; off when `output`, `limit`, `only_poc` or `baseline` is set) |
-| `poc_type` | string | `"plain"` | `plain`, `curl`, `httpie`, `http-request` |
+| `poc_type` | string | `"plain"` | `plain`, `curl`, `httpie`, `html`, `http-request` |
 | `limit` | int |  | Cap on result count (must be at least `1`; `0` is ignored with a warning) |
 | `limit_result_type` | string | `"all"` | Which types count: `all`, `v`, `r`, `a`, `i` |
 | `only_poc` | array | `[]` | Filter output: `["v","a"]` |

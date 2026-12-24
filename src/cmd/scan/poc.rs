@@ -1,6 +1,8 @@
-//! Proof-of-concept rendering: `plain` / `curl` / `httpie` / `http-request`
+//! Proof-of-concept rendering: `plain` / `curl` / `httpie` / `html` / `http-request`
 //! POC lines plus the full plain-text finding block (POC header + tree). Split
 //! out of `scan.rs` so the rendering logic lives apart from orchestration.
+
+mod html;
 
 use super::GLOBAL_ENCODERS;
 use super::postprocess::extract_context;
@@ -161,6 +163,7 @@ pub(crate) fn generate_poc(result: &crate::scanning::result::Result, poc_type: &
         ),
         "curl" => render_curl_poc(result, &attack_url),
         "httpie" => render_httpie_poc(result, &attack_url),
+        "html" => html::render(result, &attack_url),
         "http-request" => {
             if let Some(request) = &result.request {
                 format!("{}\n", request)

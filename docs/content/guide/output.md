@@ -221,10 +221,19 @@ Re-render the proof of concept for a different client:
 ```bash
 dalfox scan https://target.app --poc-type curl      # curl command
 dalfox scan https://target.app --poc-type httpie    # HTTPie
+dalfox scan https://target.app --poc-type html      # a web page
 dalfox scan https://target.app --poc-type http-request  # raw HTTP
 ```
 
 The default is `plain`. These are handy for filing tickets. `--poc-type` changes the POC line of the `plain` report only; structured formats always carry the PoC URL in `data`. `http-request` prints the raw request Dalfox recorded for the finding, and falls back to the URL when there is none.
+
+`html` prints a one-line page. Save the line as `poc.html` and open it in a browser:
+
+- A GET finding becomes a redirect, and a POST finding a form that submits itself with every field of the request, uploaded files included.
+- `window.name`, `postMessage` and `document.referrer` findings become the page that sets that source. The first two need a click, because the page opens a window.
+- A page cannot send a chosen header, a cookie or a JSON body to another site. Those findings print the `curl` command with a comment that says why.
+
+A form that needs an anti-CSRF token carries the one from Dalfox's own session, with a comment next to it. Replace it with a token of the session you test, or the server rejects the form.
 
 ## Filtering
 

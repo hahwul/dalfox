@@ -34,7 +34,7 @@ Scan-specific flags and their `DEFAULT_*` constants are defined in `src/cmd/scan
 |------|---------|-------|
 | `-f, --format` | `plain` | `plain`, `json`, `jsonl`, `markdown`, `sarif`, `toml` |
 | `-o, --output` | (stdout) | Write to file |
-| `--poc-type` | `plain` | `plain`, `curl`, `httpie`, `http-request` |
+| `--poc-type` | `plain` | `plain`, `curl`, `httpie`, `html`, `http-request` |
 | `--include-request` | false | Opt-in only |
 | `--include-response` | false | Opt-in only |
 | `--include-all` | — | Sets both of the above |
