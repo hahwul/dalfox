@@ -2052,6 +2052,7 @@ fn test_vuln(
         source: source.to_string(),
         sink: sink.to_string(),
         guarded,
+        url_needs: Vec::new(),
     }
 }
 
@@ -2555,4 +2556,85 @@ fn a_marked_text_is_found_from_every_element_above_it() {
     let mut ids: Vec<_> = markup.text.iter().map(String::as_str).collect();
     ids.sort_unstable();
     assert_eq!(ids, ["inner", "outer", "second"]);
+}
+
+/// The link and payload of the one flow in `script`.
+fn flow_poc(script: &str) -> (String, String) {
+    let found = script_findings(
+        script,
+        &Default::default(),
+        &Default::default(),
+        false,
+        &mut Default::default(),
+    )
+    .expect("valid script");
+    assert_eq!(found.len(), 1, "one flow expected in {script}");
+    let link = build_flow_poc_url("https://a.test/p?x=1", &found[0].vuln, &found[0].payload);
+    let marker = found[0].payload.split("class=").nth(1).unwrap_or_default();
+    let marker = marker.trim_end_matches('>');
+    (
+        link.replace(marker, "M"),
+        found[0].payload.replace(marker, "M"),
+    )
+}
+
+/// A link that does not get past the page's own tests shows nothing.
+#[test]
+fn poc_links_meet_the_tests_around_the_flow() {
+    let encoded = "%3Cimg%20src=x%20onerror=alert(1)%20class=M%3E";
+    let query = "q=%3Cimg+src%3Dx+onerror%3Dalert%281%29+class%3DM%3E";
+    for (test, sink, link) in [
+        (
+            "p.get('a') === '1'",
+            "p.get('q')",
+            format!("?x=1&{query}&a=1"),
+        ),
+        // Set to what the test wants, or left alone.
+        ("p.get('x') === '2'", "p.get('q')", format!("?x=2&{query}")),
+        ("p.has('x')", "p.get('q')", format!("?x=1&{query}")),
+        ("p.has('a')", "location.hash", format!("?x=1&a=1#{encoded}")),
+        (
+            "p.has('a')",
+            "location.search",
+            format!("?xss={encoded}&a=1"),
+        ),
+        (
+            "location.hash === '#a'",
+            "p.get('q')",
+            format!("?x=1&{query}#a"),
+        ),
+        (
+            "location.hash.startsWith('#m=')",
+            "location.hash",
+            format!("?x=1#m={encoded}"),
+        ),
+    ] {
+        let script = format!(
+            "const p = new URLSearchParams(location.search); \
+             if ({test}) document.body.innerHTML = {sink};"
+        );
+        assert_eq!(
+            flow_poc(&script).0,
+            format!("https://a.test/p{link}"),
+            "{script}"
+        );
+    }
+}
+
+/// The parameter is read from the fragment, so that is where it goes.
+#[test]
+fn a_fragment_parameter_gets_its_payload_in_the_fragment() {
+    let (link, payload) = flow_poc(
+        "const p = new URLSearchParams(location.hash.slice(1)); \
+         if (location.hash.startsWith('#msg=')) document.body.innerHTML = p.get('msg');",
+    );
+    assert_eq!(payload, "#msg=<img src=x onerror=alert(1) class=M>");
+    assert_eq!(
+        link,
+        "https://a.test/p?x=1#msg=%3Cimg%20src=x%20onerror=alert(1)%20class=M%3E"
+    );
+    assert_eq!(
+        dom_source_param_label("URLSearchParams(location.hash).get(msg)"),
+        "msg"
+    );
 }

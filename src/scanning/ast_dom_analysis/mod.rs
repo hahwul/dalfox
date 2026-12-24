@@ -41,6 +41,7 @@ pub use reflected_markup::PageMarkup;
 pub(crate) use resolve::{attribute_sink_target, is_navigation_sink};
 use scoped_state::{ScopedMap, ScopedSet};
 use url_lead::UrlLead;
+pub use url_needs::UrlNeed;
 
 mod async_flow;
 mod bindings;
@@ -61,6 +62,7 @@ mod summaries;
 mod taint;
 mod trusted_types;
 mod url_lead;
+mod url_needs;
 mod walk;
 mod webpack;
 
@@ -398,6 +400,8 @@ pub struct DomXssVulnerability {
     /// body — the flow exists but is not taken unconditionally. A confidence
     /// signal only; it never suppresses the finding.
     pub guarded: bool,
+    /// What the page's URL has to contain for those branches to be taken.
+    pub url_needs: Vec<UrlNeed>,
 }
 
 /// Lightweight summary for a function declaration.
@@ -405,6 +409,8 @@ pub struct DomXssVulnerability {
 #[derive(Default)]
 struct FunctionSummary {
     tainted_param_sinks: BTreeMap<usize, String>,
+    /// What the branches around that sink ask of the page's URL.
+    param_sink_needs: BTreeMap<usize, Vec<UrlNeed>>,
     /// A single constructor call chain that passes this parameter to jQuery.
     selector_param: Option<usize>,
     /// For a parameter whose sink above is a navigation: the sink an
@@ -439,6 +445,17 @@ struct FunctionSummary {
 }
 
 impl FunctionSummary {
+    /// The sinks its parameters reach: `(parameter, sink, URL needs)`.
+    fn param_sinks(&self) -> Vec<(usize, String, Vec<UrlNeed>)> {
+        self.tainted_param_sinks
+            .iter()
+            .map(|(idx, sink)| {
+                let needs = self.param_sink_needs.get(idx).cloned().unwrap_or_default();
+                (*idx, sink.clone(), needs)
+            })
+            .collect()
+    }
+
     /// The sink this function reaches as the handler of an event whose
     /// parameter is tainted; `window_message` for a `window` message event,
     /// the one kind whose `origin` a handler can check.
@@ -782,6 +799,13 @@ struct DomXssVisitor<'a> {
     /// `branch_depth` at the start of the function body being walked: a
     /// statement at this depth runs on every path through the body.
     branch_base: u32,
+    /// What the tests around the current statement ask of the page's URL
+    /// (see `url_needs`), outermost first.
+    url_needs: Vec<UrlNeed>,
+    /// Variables holding the result of such a test.
+    url_flags: ScopedMap<String, url_needs::Condition>,
+    /// Sources read on a branch into a variable that outlives it.
+    source_needs: ScopedMap<String, Vec<UrlNeed>>,
     /// Globals an early-exit guard vouched for until the body ends (see
     /// `guards::untaint_for_rest_of_body`).
     body_guarded_globals: Vec<String>,
@@ -1212,6 +1236,9 @@ impl<'a> DomXssVisitor<'a> {
             iife_passthrough: Vec::new(),
             origin_guard_deps: RefCell::new(Vec::new()),
             branch_base: 0,
+            url_needs: Vec::new(),
+            url_flags: Default::default(),
+            source_needs: Default::default(),
             body_guarded_globals: Vec::new(),
             message_origins: Default::default(),
             origin_checked: Default::default(),

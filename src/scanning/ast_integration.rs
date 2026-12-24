@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::selectors;
+use crate::scanning::ast_dom_analysis::UrlNeed;
 
 #[derive(Default)]
 pub(crate) struct ModuleImportMap {
@@ -897,7 +898,17 @@ fn resolve_same_origin_url(raw: &str, base: &url::Url, page_url: &url::Url) -> O
 /// Generate an executable POC payload based on the source and sink
 /// Returns (payload, description)
 fn extract_search_param_chain(source: &str) -> Option<Vec<&str>> {
-    let mut rest = source.strip_prefix("URLSearchParams.get(")?;
+    param_chain(source.strip_prefix("URLSearchParams.get(")?)
+}
+
+/// The same for a parameter read from the fragment:
+/// `URLSearchParams(location.hash).get(a)`.
+fn extract_fragment_param_chain(source: &str) -> Option<Vec<&str>> {
+    param_chain(source.strip_prefix("URLSearchParams(location.hash).get(")?)
+}
+
+/// The keys of `a).get(b)`.
+fn param_chain(mut rest: &str) -> Option<Vec<&str>> {
     let mut keys = Vec::new();
 
     loop {
@@ -1096,7 +1107,8 @@ pub(crate) fn dom_source_param_label(source: &str) -> String {
     // `chain[0]` — not the innermost key — because `build_dom_xss_poc_url`
     // nests a chained `URLSearchParams.get(a).get(b)` under the outermost
     // query parameter, so that is the name on the wire.
-    if let Some(chain) = extract_search_param_chain(source)
+    if let Some(chain) =
+        extract_search_param_chain(source).or_else(|| extract_fragment_param_chain(source))
         && let Some(key) = chain.first()
     {
         return (*key).to_string();
@@ -1173,7 +1185,9 @@ pub(crate) fn generate_dom_xss_poc(source: &str, sink: &str) -> (String, String)
     };
 
     // Where the source reads it from decides where the payload goes.
-    let payload = if source.contains("location.hash") {
+    let payload = if let Some(chain) = extract_fragment_param_chain(source) {
+        format!("#{}={shape}", chain.join("="))
+    } else if source.contains("location.hash") {
         format!("#{shape}")
     } else if let Some(param_name) = extract_search_param_key(source) {
         format!("{param_name}={shape}")
@@ -1321,6 +1335,115 @@ pub(crate) fn build_dom_xss_poc_url(base_url: &str, source: &str, payload: &str)
     }
 
     base_url.to_string()
+}
+
+/// [`build_dom_xss_poc_url`] for a flow, on a link that also gets past the
+/// tests around it.
+pub(crate) fn build_flow_poc_url(
+    page_url: &str,
+    vuln: &crate::scanning::ast_dom_analysis::DomXssVulnerability,
+    payload: &str,
+) -> String {
+    let url = build_dom_xss_poc_url(page_url, &vuln.source, payload);
+    meet_url_needs(url, vuln)
+}
+
+/// Add what the tests around a flow look for to `url` (see [`UrlNeed`]).
+fn meet_url_needs(
+    url: String,
+    vuln: &crate::scanning::ast_dom_analysis::DomXssVulnerability,
+) -> String {
+    let Ok(mut parsed) = url::Url::parse(&url) else {
+        return url;
+    };
+    for need in &vuln.url_needs {
+        match need {
+            UrlNeed::Query(key, value) => {
+                let present = parsed.query_pairs().find(|(k, _)| k == key);
+                let met = present.as_ref().is_some_and(|(_, has)| match value {
+                    Some(value) => has == value,
+                    None => !has.is_empty(),
+                });
+                let value = value.as_deref().unwrap_or("1");
+                if met {
+                    continue;
+                } else if present.is_some() {
+                    if let Ok(changed) =
+                        url::Url::parse(&set_query_param(parsed.clone(), key, value))
+                    {
+                        parsed = changed;
+                    }
+                } else {
+                    // Appended as text: the payload keeps its encoding.
+                    parsed.query_pairs_mut().append_pair(key, value);
+                }
+            }
+            // A payload in the fragment already starts with it.
+            UrlNeed::Fragment(_) if source_is_in_fragment(&vuln.source) => {}
+            UrlNeed::Fragment(None) if parsed.fragment().is_some_and(|f| !f.is_empty()) => {}
+            UrlNeed::Fragment(text) => parsed.set_fragment(Some(text.as_deref().unwrap_or("1"))),
+        }
+    }
+    parsed.into()
+}
+
+/// The payload of a flow from `source` goes in the fragment (see
+/// [`generate_dom_xss_poc`]).
+fn source_is_in_fragment(source: &str) -> bool {
+    source.contains("location.hash")
+        || (extract_search_param_chain(source).is_none()
+            && !source.contains("location.search")
+            && (source.contains("location.href") || source.contains("document.URL")))
+}
+
+/// `if (location.hash.startsWith('#msg='))`: the payload follows that text.
+fn payload_past_fragment_test(
+    payload: String,
+    vuln: &crate::scanning::ast_dom_analysis::DomXssVulnerability,
+) -> String {
+    let wanted = vuln.url_needs.iter().find_map(|need| match need {
+        UrlNeed::Fragment(text) => text.as_deref(),
+        UrlNeed::Query(..) => None,
+    });
+    match (wanted, payload.strip_prefix('#')) {
+        (Some(wanted), Some(rest))
+            if source_is_in_fragment(&vuln.source) && !rest.starts_with(wanted) =>
+        {
+            format!("#{wanted}{rest}")
+        }
+        _ => payload,
+    }
+}
+
+/// Grade a flow (see [`grade_ast_finding`]), naming what its PoC link sets
+/// besides the payload.
+pub(crate) fn grade_flow(
+    vuln: &crate::scanning::ast_dom_analysis::DomXssVulnerability,
+    bootstrapped_from_url: bool,
+    posture: PageSecurityPosture,
+) -> (crate::scanning::result::Confidence, String) {
+    let (confidence, mut reason) = grade_ast_finding(
+        &vuln.source,
+        &vuln.sink,
+        vuln.guarded,
+        bootstrapped_from_url,
+        posture,
+    );
+    let needs: Vec<String> = vuln
+        .url_needs
+        .iter()
+        .map(|need| match need {
+            UrlNeed::Query(key, value) => format!("{key}={}", value.as_deref().unwrap_or("1")),
+            UrlNeed::Fragment(text) => format!("#{}", text.as_deref().unwrap_or("1")),
+        })
+        .collect();
+    if !needs.is_empty() {
+        reason.push_str(&format!(
+            "; the page tests the URL for {}",
+            needs.join(", ")
+        ));
+    }
+    (confidence, reason)
 }
 
 /// Build a concise manual reproduction hint for DOM-XSS sources that are not
@@ -1690,8 +1813,8 @@ pub(crate) fn script_findings(
         .map(|vuln| {
             let (payload, description) = generate_dom_xss_poc(&vuln.source, &vuln.sink);
             ScriptFinding {
+                payload: payload_past_fragment_test(payload, &vuln),
                 vuln,
-                payload,
                 description,
             }
         })
@@ -1736,14 +1859,8 @@ pub(crate) fn build_ast_dom_xss_result(
         posture,
     } = finding;
     let source = vuln.source.as_str();
-    let poc_url = build_dom_xss_poc_url(target_url, source, &payload);
-    let (confidence, confidence_reason) = grade_ast_finding(
-        source,
-        &vuln.sink,
-        vuln.guarded,
-        self_bootstrap_verified,
-        posture,
-    );
+    let poc_url = build_flow_poc_url(target_url, vuln, &payload);
+    let (confidence, confidence_reason) = grade_flow(vuln, self_bootstrap_verified, posture);
     let mut ast_result =
         crate::scanning::result::Result::builder(crate::scanning::result::FindingType::AstDetected)
             .inject_type("DOM-XSS")
@@ -1892,7 +2009,8 @@ pub(crate) fn run_initial_ast_dom_analysis_with_skips(
 /// reproduce it when a link alone does not.
 pub(crate) fn page_finding_message(page_url: &str, found: &ScriptFinding) -> String {
     let description = &found.description;
-    match build_dom_xss_manual_poc_hint(page_url, &found.vuln.source, &found.payload) {
+    let page_url = meet_url_needs(page_url.to_string(), &found.vuln);
+    match build_dom_xss_manual_poc_hint(&page_url, &found.vuln.source, &found.payload) {
         Some(hint) => format!("{description} (needs runtime confirmation) [manual POC: {hint}]"),
         // URL-carried sources need no setup hint — the POC URL on the
         // finding is the reproduction step. The old

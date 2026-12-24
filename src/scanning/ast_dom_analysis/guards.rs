@@ -45,6 +45,9 @@ pub(super) struct BodyFrame {
     /// A function the body declares un-shadows a value local of its name
     /// (see `value_locals`) for the body, not for what encloses it.
     value_locals: scoped_state::Checkpoint,
+    url_needs: usize,
+    url_flags: scoped_state::Checkpoint,
+    source_needs: scoped_state::Checkpoint,
 }
 
 /// A regex that only matches whole strings over `[A-Za-z0-9_-]`: anchored at
@@ -498,6 +501,9 @@ impl<'a> DomXssVisitor<'a> {
             guarded_globals: self.body_guarded_globals.len(),
             origin_checked: self.origin_checked.checkpoint(),
             value_locals: self.value_locals.checkpoint(),
+            url_needs: self.url_needs.len(),
+            url_flags: self.url_flags.checkpoint(),
+            source_needs: self.source_needs.checkpoint(),
         };
         self.branch_base = self.branch_depth;
         frame
@@ -507,6 +513,9 @@ impl<'a> DomXssVisitor<'a> {
         self.branch_base = frame.branch_base;
         self.origin_checked.rollback(frame.origin_checked);
         self.value_locals.rollback(frame.value_locals);
+        self.url_needs.truncate(frame.url_needs);
+        self.url_flags.rollback(frame.url_flags);
+        self.source_needs.rollback(frame.source_needs);
         for name in self.body_guarded_globals.split_off(frame.guarded_globals) {
             self.global_taints.insert(name);
         }

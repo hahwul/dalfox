@@ -36,8 +36,14 @@ impl<'a> DomXssVisitor<'a> {
     ) -> String {
         // A `markup:` base is still the server's copy of the scanned
         // parameter, not the page URL's query.
-        if base_source.starts_with("URLSearchParams.get(") || base_source.starts_with("markup:") {
+        if base_source.starts_with("URLSearchParams.get(")
+            || base_source.starts_with("URLSearchParams(")
+            || base_source.starts_with("markup:")
+        {
             format!("{base_source}.get({param_name})")
+        } else if base_source.ends_with("location.hash") {
+            // Not the page's query: the parameter goes in the fragment.
+            format!("URLSearchParams(location.hash).get({param_name})")
         } else {
             format!("URLSearchParams.get({param_name})")
         }

@@ -403,12 +403,11 @@ impl<'a> DomXssVisitor<'a> {
         // Sink reached by the callback's first parameter, when the resolved
         // value flowing into it is tainted.
         if let PromiseValueKind::Tainted(source) = incoming
-            && let Some(sink_name) = self
+            && let Some((_, sink_name, needs)) = self
                 .summary(fn_name)
-                .and_then(|summary| summary.tainted_param_sinks.get(&0))
-                .cloned()
+                .and_then(|summary| summary.param_sinks().into_iter().find(|sink| sink.0 == 0))
         {
-            self.report_vulnerability_with_source(span, &sink_name, Some(source.clone()));
+            self.report_summary_sink(span, &sink_name, Some(source.clone()), &needs);
         }
 
         if let Some(summary) = self.summary(fn_name) {

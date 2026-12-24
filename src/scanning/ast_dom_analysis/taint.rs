@@ -994,6 +994,7 @@ impl<'a> DomXssVisitor<'a> {
             return;
         }
 
+        let url_needs = self.needs_for(&source);
         self.vulnerabilities.push(DomXssVulnerability {
             line,
             column,
@@ -1004,6 +1005,7 @@ impl<'a> DomXssVisitor<'a> {
             // `ast_integration::grade_ast_finding`; the analysis itself stays
             // flow-insensitive and still reports the finding.
             guarded: self.branch_depth > 0,
+            url_needs,
         });
     }
 }

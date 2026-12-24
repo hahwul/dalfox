@@ -66,6 +66,10 @@ impl<'a> DomXssVisitor<'a> {
             }
         }
 
+        if right_tainted {
+            self.note_picked_source(&assign.right);
+        }
+
         // Assigning the `Location` object itself (`location = url`,
         // `window.location = url`) navigates exactly like `location.href = url`.
         let assigns_location = match &assign.left {
@@ -291,6 +295,9 @@ impl<'a> DomXssVisitor<'a> {
                     );
                 }
                 let old_url_lead = self.identifier_url_lead(target_name);
+                if self.branch_depth == 0 && !Self::assignment_keeps_old_value(assign) {
+                    self.note_flag(target_name, &assign.right);
+                }
                 self.bind_global_alias(target_name, &assign.right);
                 let url_lead = match assign.operator {
                     AssignmentOperator::Assign => self.url_lead(&assign.right),
@@ -835,14 +842,11 @@ impl<'a> DomXssVisitor<'a> {
         }
         let alias_owned = self.get_alias_for_callee_identifier(call).cloned();
         if let Some(callee_key) = summary_key.as_ref()
-            && let Some((param_sinks, pinned_sinks)) = self.summary(callee_key).map(|summary| {
-                (
-                    summary.tainted_param_sinks.clone(),
-                    summary.pinned_param_sinks.clone(),
-                )
-            })
+            && let Some((param_sinks, pinned_sinks)) = self
+                .summary(callee_key)
+                .map(|summary| (summary.param_sinks(), summary.pinned_param_sinks.clone()))
         {
-            for (idx, sink_name) in param_sinks {
+            for (idx, sink_name, needs) in param_sinks {
                 let (tainted, source_hint) =
                     self.resolve_param_argument_taint(call, alias_owned.as_ref(), idx);
                 if !tainted {
@@ -882,7 +886,7 @@ impl<'a> DomXssVisitor<'a> {
                     (true, Some(sink)) => sink.clone(),
                     (true, None) => continue,
                 };
-                self.report_vulnerability_with_source(call.span(), &sink_name, source_hint);
+                self.report_summary_sink(call.span(), &sink_name, source_hint, &needs);
                 break;
             }
         }
@@ -1085,15 +1089,10 @@ impl<'a> DomXssVisitor<'a> {
                 target_summary_key = Some(alias.target.clone());
             }
             if let Some(summary_key) = target_summary_key
-                && let Some(param_sinks) = self.summary(&summary_key).map(|summary| {
-                    summary
-                        .tainted_param_sinks
-                        .iter()
-                        .map(|(idx, sink)| (*idx, sink.clone()))
-                        .collect::<Vec<_>>()
-                })
+                && let Some(param_sinks) =
+                    self.summary(&summary_key).map(FunctionSummary::param_sinks)
             {
-                for (idx, sink_name) in param_sinks {
+                for (idx, sink_name, needs) in param_sinks {
                     let (tainted, source_hint) = self.resolve_wrapper_param_argument_taint(
                         call,
                         &wrapper_name,
@@ -1101,7 +1100,7 @@ impl<'a> DomXssVisitor<'a> {
                         idx,
                     );
                     if tainted {
-                        self.report_vulnerability_with_source(call.span(), &sink_name, source_hint);
+                        self.report_summary_sink(call.span(), &sink_name, source_hint, &needs);
                         return true;
                     }
                 }
@@ -1210,22 +1209,17 @@ impl<'a> DomXssVisitor<'a> {
             }
 
             if let Some(summary_key) = target_summary_key
-                && let Some(param_sinks) = self.summary(&summary_key).map(|summary| {
-                    summary
-                        .tainted_param_sinks
-                        .iter()
-                        .map(|(idx, sink)| (*idx, sink.clone()))
-                        .collect::<Vec<_>>()
-                })
+                && let Some(param_sinks) =
+                    self.summary(&summary_key).map(FunctionSummary::param_sinks)
             {
-                for (idx, sink_name) in param_sinks {
+                for (idx, sink_name, needs) in param_sinks {
                     let (tainted, source_hint) = self.resolve_reflect_apply_param_argument_taint(
                         call,
                         target_alias_owned.as_ref(),
                         idx,
                     );
                     if tainted {
-                        self.report_vulnerability_with_source(call.span(), &sink_name, source_hint);
+                        self.report_summary_sink(call.span(), &sink_name, source_hint, &needs);
                         return true;
                     }
                 }
@@ -1714,6 +1708,15 @@ impl<'a> DomXssVisitor<'a> {
         }
 
         self.record_css_custom_property_write(call);
+
+        for arg in &call.arguments {
+            if let Some(
+                pick @ (Expression::ConditionalExpression(_) | Expression::LogicalExpression(_)),
+            ) = arg.as_expression()
+            {
+                self.note_picked_source(pick);
+            }
+        }
 
         self.handle_jquery_html_constructor(call);
 

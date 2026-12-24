@@ -752,6 +752,8 @@ impl<'a> DomXssVisitor<'a> {
         let idb_stores_checkpoint = self.idb_object_store_vars.checkpoint();
         let image_vars_checkpoint = self.element_tag_vars.checkpoint();
         let saved_vuln_len = self.vulnerabilities.len();
+        // The branches around the declaration are not those around a call.
+        let saved_url_needs = std::mem::take(&mut self.url_needs);
         let saved_collecting_return_url_lead = self.collecting_return_url_lead.get();
         let saved_return_url_lead = self.return_url_lead.take();
         self.collecting_return_url_lead.set(false);
@@ -858,6 +860,7 @@ impl<'a> DomXssVisitor<'a> {
             }
         }
         let mut param_reports: Vec<(usize, Vec<Report>)> = Vec::new();
+        let mut report_needs: HashMap<(usize, Report), Vec<UrlNeed>> = HashMap::new();
         for (idx, names) in param_bindings.iter().enumerate() {
             if names.is_empty() {
                 continue;
@@ -876,6 +879,14 @@ impl<'a> DomXssVisitor<'a> {
 
             let before = self.vulnerabilities.len();
             self.summary_body_walk(formal_params, body_stmts, concise);
+            for vuln in &self.vulnerabilities[before..] {
+                if !vuln.url_needs.is_empty() {
+                    let report = (vuln.line, vuln.column, vuln.sink.clone());
+                    report_needs
+                        .entry((idx, report))
+                        .or_insert_with(|| vuln.url_needs.clone());
+                }
+            }
             param_reports.push((
                 idx,
                 self.vulnerabilities[before..]
@@ -965,8 +976,11 @@ impl<'a> DomXssVisitor<'a> {
             .map(|vuln| (vuln.line, vuln.column, vuln.sink.clone()))
             .collect();
         for (idx, reports) in &param_reports {
-            if let Some((_, _, sink)) = reports.iter().find(|report| !free.contains(report)) {
-                summary.tainted_param_sinks.insert(*idx, sink.clone());
+            if let Some(report) = reports.iter().find(|report| !free.contains(report)) {
+                summary.tainted_param_sinks.insert(*idx, report.2.clone());
+                if let Some(needs) = report_needs.remove(&(*idx, report.clone())) {
+                    summary.param_sink_needs.insert(*idx, needs);
+                }
             }
         }
         self.vulnerabilities.truncate(before);
@@ -1156,6 +1170,7 @@ impl<'a> DomXssVisitor<'a> {
         self.value_locals.rollback(value_locals_checkpoint);
         self.global_aliases.rollback(global_aliases_checkpoint);
         self.vulnerabilities.truncate(saved_vuln_len);
+        self.url_needs = saved_url_needs;
         self.collecting_return_url_lead
             .set(saved_collecting_return_url_lead);
         self.return_url_lead = saved_return_url_lead;

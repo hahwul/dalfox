@@ -107,6 +107,8 @@ To review a finding, read the source and sink in the evidence alongside `confide
 
 Dalfox prints a complete POC URL on every AST finding. On landing-page findings it adds a `[manual POC: …]` setup hint for sources it can't put in a URL (`window.name`, `document.referrer`, cookies, `postMessage`, …).
 
+A flow often runs only when the URL carries something else too: `if (params.get('preview') === '1')`, `if (location.hash.startsWith('#msg='))`. The POC URL sets those values, and `confidence_reason` lists them (`the page tests the URL for preview=1`). Tests on anything but the URL, such as a cookie or a login state, are not listed.
+
 | Flag | Effect |
 |------|--------|
 | `--skip-ast-analysis` | Turn off source→sink analysis |
