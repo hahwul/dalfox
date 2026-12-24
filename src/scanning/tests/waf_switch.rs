@@ -320,6 +320,64 @@ async fn a_first_block_that_also_trips_an_early_exit_still_switches() {
     assert!(lost.is_empty(), "{} lost, {lost:?}", lost.len());
 }
 
+fn hold_bypass_back(ctx: &mut ScanWorkerCtx) -> Arc<WafSwitch> {
+    let switch = Arc::new(WafSwitch {
+        engaged: std::sync::atomic::AtomicBool::new(false),
+        target: ctx.target.clone(),
+        strategy: crate::waf::bypass::merge_strategies(&[&WafType::Cloudflare]),
+        shared_payloads: vec![],
+        lists: Default::default(),
+    });
+    ctx.waf_switch = Some(switch.clone());
+    switch
+}
+
+/// Another parameter sees the first block while this one gets the answers that end
+/// its reflection phase. What went out counts as sent all the same.
+#[tokio::test]
+async fn a_switch_in_the_batch_that_ends_the_phase_does_not_repeat_it() {
+    use super::request_efficiency::{redirect_the_marker, worker};
+    let (mut ctx, mut param, requests, server) = worker(true).await;
+    redirect_the_marker(&mut ctx, &mut param, "miss");
+    let switch = hold_bypass_back(&mut ctx);
+    let other = tokio::spawn(async move {
+        // The harmless value and 51 payloads, the last 20 of them at once.
+        while requests.load(Ordering::Relaxed) < 40 {
+            tokio::task::yield_now().await;
+        }
+        switch.engaged.store(true, Ordering::Relaxed);
+    });
+    let payloads: Vec<Payload> = (0..150).map(|i| Payload::new(format!("miss{i}"))).collect();
+    let mut state = ParamScanState::default();
+    let streak = std::sync::atomic::AtomicU32::new(0);
+    ctx.run_reflection_phase(&param, payloads.clone(), &[], &mut state, &streak)
+        .await;
+    other.await.unwrap();
+    server.abort();
+    assert!(ctx.waf_engaged() && !state.bypass_applied);
+    assert_eq!(state.reflection_sent, payloads[..51]);
+}
+
+/// The switch replaces the DOM list, but not a payload already known to run.
+#[tokio::test]
+async fn a_switch_between_the_phases_keeps_a_verified_payload() {
+    use super::request_efficiency::{changed_payload, worker};
+    let (mut ctx, param, requests, server) = worker(false).await;
+    let switch = hold_bypass_back(&mut ctx);
+    let payloads = vec![Payload::new(changed_payload())];
+    let mut state = ParamScanState::default();
+    let streak = std::sync::atomic::AtomicU32::new(0);
+    ctx.run_reflection_phase(&param, payloads.clone(), &payloads, &mut state, &streak)
+        .await;
+    switch.engaged.store(true, Ordering::Relaxed);
+    ctx.run_dom_phase(&param, payloads, &mut state, &streak)
+        .await;
+    server.abort();
+    assert_eq!(state.local_results.len(), 1);
+    assert_eq!(state.local_results[0].result_type, FindingType::Verified);
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+}
+
 /// A filter that only a mutated payload gets past: found after the switch, not
 /// without bypass.
 #[tokio::test]

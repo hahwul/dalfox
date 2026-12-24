@@ -1493,6 +1493,8 @@ impl ScanWorkerCtx {
             .is_none_or(|f| !f.encoded.contains(&'<'));
         // Where the payloads end that are to be sent before the learner asks.
         let mut learn_from = 0usize;
+        // A payload that came back changed runs all the same.
+        let mut verified = false;
         let mut i = 0usize;
         loop {
             // Also reached after the last batch, whose own blocks count.
@@ -1611,6 +1613,7 @@ impl ScanWorkerCtx {
                     dom.outcome.response_text = dom.outcome.response_text.take().map(|t| {
                         crate::scanning::result::bound_evidence_body(t, reflection_payload)
                     });
+                    verified |= dom.outcome.verified;
                     state.dom_reuse.insert(reflection_payload.clone(), dom);
                 }
                 // A plain R must not hide a V in responses we already paid for.
@@ -1677,6 +1680,11 @@ impl ScanWorkerCtx {
                 total = reflection_payloads.len();
                 inert_echo_count = 0;
             }
+            if verified && !self.args.deep_scan {
+                // The DOM phase starts with it.
+                self.inc_progress((total - i) as u64);
+                break;
+            }
             state.escaping_disproved = !proof.holds;
             if proof.complete(&mut reflection_payloads, i) {
                 crate::dbg_log!(
@@ -1717,7 +1725,7 @@ impl ScanWorkerCtx {
             }
         }
         self.end_learning_phase(param, true, &mut state.learner);
-        if self.waf_dormant() {
+        if self.waf_switch.is_some() && !state.bypass_applied {
             reflection_payloads.truncate(i);
             state.reflection_sent = reflection_payloads;
         }
@@ -2215,6 +2223,14 @@ impl ScanWorkerCtx {
         }
         self.resize_progress(0, for_allowed_tags.len());
         dom_payloads.splice(0..0, for_allowed_tags.iter().cloned());
+        // Known to run, so it goes first and costs nothing.
+        let known = dom_payloads.iter().position(|p| {
+            let verdict = state.dom_reuse.get(p);
+            verdict.is_some_and(|dom| dom.outcome.verified)
+        });
+        if let Some(at) = known {
+            dom_payloads[..=at].rotate_right(1);
+        }
         let body_dropped = std::sync::atomic::AtomicBool::new(false);
         let mut total = dom_payloads.len();
         let concurrency = self.request_concurrency();
@@ -2224,7 +2240,7 @@ impl ScanWorkerCtx {
         let mut done = 0usize;
         let mut i = 0usize;
         'outer: loop {
-            if self.waf_engaged() && !state.bypass_applied {
+            if self.waf_engaged() && !state.bypass_applied && (known.is_none() || i > 0) {
                 let (reflection, mut dom) = self.bypass_payloads(param);
                 dom.splice(0..0, std::mem::take(&mut for_allowed_tags));
                 self.replace_unsent(&mut dom_payloads, i, dom);

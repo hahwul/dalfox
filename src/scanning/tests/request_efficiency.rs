@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;
 
 const VERIFIED: &str = "<svg onload=alert(1)>";
+/// Removed by the test server from the payload it is in front of.
+const CHANGED: &str = "x\"";
 /// Echoed raw in `Location:` by the redirecting test server.
 const LOCATION_ECHO: &str = "<svg onload=alert(2)>";
 
@@ -45,7 +47,13 @@ pub(super) async fn worker(
                         Html(String::new()),
                     );
                 }
-                let body = if q == VERIFIED || q == "echo" || q == markers::bracketed_marker() {
+                let changed = q.strip_prefix(CHANGED);
+                let q = changed.unwrap_or(q);
+                let body = if changed.is_some()
+                    || q == VERIFIED
+                    || q == "echo"
+                    || q == markers::bracketed_marker()
+                {
                     format!("<html><body>{q}</body></html>")
                 } else {
                     "<html><body>filtered</body></html>".to_owned()
@@ -87,6 +95,12 @@ pub(super) async fn worker(
         refused_tokens: Default::default(),
     };
     (ctx, param, requests, server)
+}
+
+/// Runs in the page, which does not show it as it was sent.
+pub(super) fn changed_payload() -> String {
+    let class = markers::class_marker();
+    format!("{CHANGED}<svg onload=alert(1) class={class}>")
 }
 
 fn catalog() -> Vec<String> {
@@ -167,6 +181,25 @@ async fn prefetched_reflections_still_deduplicate() {
     let results = ctx.results.lock().await;
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].result_type, FindingType::Reflected);
+    assert_eq!(requests.load(Ordering::Relaxed), 4);
+}
+
+/// The page changes the payload, so it counts as no reflection, but it runs. The
+/// DOM phase has that verdict already and must not go through its list first.
+#[tokio::test]
+async fn a_payload_verified_by_the_reflection_phase_ends_both() {
+    let (ctx, param, requests, server) = worker(false).await;
+    let changed = changed_payload();
+    let mut payloads = catalog();
+    payloads[1] = changed.clone();
+    let mut dom = catalog();
+    dom.reverse();
+    dom.push(changed);
+    ctx.scan_param(param, payloads, dom).await;
+    server.abort();
+    let results = ctx.results.lock().await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].result_type, FindingType::Verified);
     assert_eq!(requests.load(Ordering::Relaxed), 4);
 }
 
