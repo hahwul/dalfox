@@ -119,7 +119,7 @@ impl<'a> DomXssVisitor<'a> {
         self.url_needs.truncate(outer);
     }
 
-    /// `condition` came out as `outcome` until the function body ends.
+    /// `condition` came out as `outcome` until the branch or function body ends.
     pub(super) fn assume(&mut self, condition: &Condition, outcome: bool) {
         let needs = if outcome {
             &condition.when_true
@@ -730,6 +730,18 @@ mod tests {
                 "(function () { if (p.has('a')) { x = 1 } else { return } SINK })()",
                 &["a=*"],
             ),
+            (
+                "(function () { try { if (p.get('a') !== '1') return; SINK } catch (e) {} })()",
+                &["a=1"],
+            ),
+            (
+                "(function () { if (p.has('q')) { if (p.get('a') !== '1') return; SINK } })()",
+                &["a=1"],
+            ),
+            (
+                "(function () { for (const x of y) { if (p.get('a') !== '1') return; SINK } })()",
+                &["a=1"],
+            ),
             ("p.has('a') && document.write(p.get('q'))", &["a=*"]),
             ("p.has('a') ? document.write(p.get('q')) : 0", &["a=*"]),
             (
@@ -861,6 +873,8 @@ mod tests {
             // Over by the time the sink runs.
             "if (p.has('a')) { window.x = 1 } SINK",
             "(function () { if (!p.has('a')) return; })(); SINK",
+            "(function () { if (x) { if (!p.has('a')) return; } SINK })()",
+            "try { if (!p.has('a')) throw 0; } catch (e) { SINK }",
             "let on = p.has('a'); on = window.x; if (on) SINK",
         ] {
             let code = code.replace("SINK", "document.write(p.get('q'));");
