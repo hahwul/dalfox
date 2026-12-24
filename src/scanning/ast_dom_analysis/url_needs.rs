@@ -108,10 +108,16 @@ impl<'a> DomXssVisitor<'a> {
 
     /// The needs of a finding whose data comes from `source`: those of the
     /// branches around it and of the branch that picked the value. One per
-    /// place in the URL, the innermost exact one.
+    /// place in the URL, the innermost exact one. The source may have been
+    /// picked for another sink, so its needs yield to the ones around this one.
     pub(super) fn needs_for(&self, source: &str) -> Vec<UrlNeed> {
         let payload_place = subject_of_source(source);
         let picked = self.source_needs.get(source).map_or(&[][..], Vec::as_slice);
+        let settled_here = |need: &&UrlNeed| {
+            let mut around = self.url_needs.iter();
+            around.any(|own| own.is_exact() && own.same_place(need))
+        };
+        let picked = picked.iter().filter(|need| !settled_here(need));
         let mut needs: Vec<UrlNeed> = Vec::new();
         for need in self.url_needs.iter().chain(picked) {
             // The payload is the parameter's value.
@@ -634,6 +640,20 @@ mod tests {
                 &["a=*"],
             ),
             ("document.write(p.has('a') ? p.get('q') : '')", &["a=*"]),
+            // The same source, picked for something else on another branch.
+            (
+                "let t; if (p.get('a') === '1') { t = p.get('q') } else if (p.get('a') === '2') SINK",
+                &["a=2"],
+            ),
+            (
+                "let t; if (location.hash === '#1') t = p.get('q'); \
+                 switch (location.hash) { case '#2': SINK }",
+                &["#2"],
+            ),
+            (
+                "let t; if (p.get('a') === '1') t = p.get('q'); if (p.has('a')) SINK",
+                &["a=1"],
+            ),
             // In the function that holds the sink.
             (
                 "const show = h => { if (p.has('a')) document.write(h) }; show(p.get('q'))",
