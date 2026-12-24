@@ -72,6 +72,15 @@ pub struct EngineOptions {
     pub bound_request_evidence: bool,
 }
 
+impl EngineOptions {
+    /// `ignore_param` as a set. A REST/MCP request sizes both that list and the
+    /// parameters checked against it, so a scan of the list per parameter is
+    /// quadratic in the request.
+    pub(crate) fn ignored_params(&self) -> std::collections::HashSet<&str> {
+        self.ignore_param.iter().map(String::as_str).collect()
+    }
+}
+
 impl From<&ScanArgs> for EngineOptions {
     fn from(args: &ScanArgs) -> Self {
         Self {

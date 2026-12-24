@@ -5,7 +5,7 @@ use super::*;
 /// Await a chunk of in-flight query-discovery probe tasks, folding any
 /// discovered params into `batch` / `discovered_names`. Factored out so the
 /// main pass can drain each chunk before spawning the next (see
-/// `QUERY_DISCOVERY_CHUNK`).
+/// `PROBE_CHUNK`).
 async fn drain_query_discovery_handles(
     handles: Vec<tokio::task::JoinHandle<Option<Param>>>,
     batch: &mut Vec<Param>,
@@ -18,15 +18,6 @@ async fn drain_query_discovery_handles(
         }
     }
 }
-
-/// Spawn-and-drain the query-discovery reflection pass this many tasks at a
-/// time. Each task captures an injected URL whose construction re-serializes
-/// the entire N-parameter query (O(N) bytes), so accumulating all N handles up
-/// front held O(N²) resident heap (4000 params ≈ 180 MB). Bounding the live
-/// task count caps that to O(CHUNK) without changing which params are probed —
-/// the main pass doesn't gate on `discovered_names`, so chunk boundaries are
-/// invisible to the result. Mirrors the `CHUNK_SIZE` guard in `mining.rs`.
-const QUERY_DISCOVERY_CHUNK: usize = 500;
 
 pub async fn check_query_discovery(
     target: &Target,
@@ -127,7 +118,9 @@ pub async fn check_query_discovery(
 
         // Drain this chunk before spawning more so the live task count (and the
         // O(N)-sized injected URL each task holds) never exceeds the chunk size.
-        if handles.len() >= QUERY_DISCOVERY_CHUNK {
+        // The main pass doesn't gate on `discovered_names`, so chunk boundaries
+        // are invisible to the result.
+        if handles.len() >= PROBE_CHUNK {
             drain_query_discovery_handles(
                 std::mem::take(&mut handles),
                 &mut batch,

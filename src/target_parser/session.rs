@@ -438,8 +438,8 @@ async fn send_with_jar(
     let origin = request.url().clone();
     let headers = request.headers().clone();
     let mut method = request.method().clone();
-    // What the next hop repeats. `None` for a streamed (multipart) body, which
-    // cannot be sent twice.
+    // What the next hop repeats. `None` for a streamed body, which cannot be
+    // sent twice.
     let mut replay = request.try_clone();
     jar.attach(&target.url, &mut request);
     let mut response = dispatch(RequestBuilder::from_parts(client.clone(), request), retry).await?;

@@ -2649,6 +2649,53 @@ async fn analyze_parameters_fetches_the_base_page_once() {
     server.abort();
 }
 
+/// Whatever stage found a parameter, `--ignore-param` has the last word. The
+/// upload slot of a file goes with its field.
+#[tokio::test]
+async fn ignored_params_are_dropped_after_discovery() {
+    type Fields = axum::extract::Query<std::collections::BTreeMap<String, String>>;
+    let echo = |query: Fields, body: String| async move {
+        let values: String = query.0.into_values().collect();
+        axum::response::Html(format!("<p>{values}</p>{body}"))
+    };
+    let app = axum::Router::new().fallback(echo);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let analyze = async |ignored: &[&str]| {
+        let mut target = parse_target(&format!("http://{addr}/?csrf=1&q=1")).unwrap();
+        target.method = "POST".to_string();
+        target.workers = 1;
+        let file = |name| {
+            format!(
+                "--B\r\nContent-Disposition: form-data; name=\"{name}\"; \
+                 filename=\"a.txt\"\r\n\r\nold\r\n"
+            )
+        };
+        target.data = Some(file("up") + &file("doc") + "--B--\r\n");
+        target.multipart = true;
+        let args = EngineOptions {
+            skip_discovery: false,
+            skip_mining: false,
+            data: target.data.clone(),
+            ignore_param: ignored.iter().map(|name| name.to_string()).collect(),
+            ..default_scan_args()
+        };
+        analyze_parameters(&mut target, &args, None).await;
+        let found = target.reflection_params.iter();
+        let mut names: Vec<_> = found.map(|p| p.name.clone()).collect();
+        names.sort();
+        names
+    };
+    let all = ["csrf", "doc", "doc[filename]", "q", "up", "up[filename]"];
+    assert_eq!(analyze(&[]).await, all);
+    assert_eq!(
+        analyze(&["csrf", "up"]).await,
+        ["doc", "doc[filename]", "q"]
+    );
+}
+
 /// A failed base fetch is not stored, so a later stage can still try.
 #[tokio::test]
 async fn failed_base_fetch_is_not_shared() {

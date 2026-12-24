@@ -579,6 +579,37 @@ fn poisoned_sink_cache_still_serves_lookups() {
     );
 }
 
+/// The cache outlives every scan of a server process, and a page that echoes
+/// each payload into a 512 KiB script adds 2 MB of spans per response.
+#[test]
+fn sink_cache_is_bounded_in_bytes_and_entries() {
+    let large = Some(Arc::new(SpanIndex::new(Vec::new(), vec![(0, 1); 170_000])));
+    let size = |cache: &SinkCache| -> usize {
+        cache
+            .spans
+            .values()
+            .flatten()
+            .map(|spans| spans.heap_bytes())
+            .sum()
+    };
+    let mut cache = SinkCache::default();
+    for key in 0..200 {
+        cache.insert(key, large.clone());
+        assert!(cache.bytes <= SINK_CACHE_MAX_BYTES);
+        assert!(cache.spans.contains_key(&key), "the new entry is kept");
+    }
+    assert!(cache.spans.len() > 10, "still a cache");
+    // The same key again is one entry, not two.
+    cache.insert(199, large);
+    assert_eq!(cache.bytes, size(&cache));
+
+    for key in 0..3 * SINK_CACHE_CAPACITY as u64 {
+        cache.insert(key, None);
+        assert!(cache.spans.len() <= SINK_CACHE_CAPACITY);
+    }
+    assert_eq!(cache.bytes, size(&cache));
+}
+
 #[test]
 fn non_executable_script_types_are_not_js_context_evidence() {
     // Data blocks the browser never runs: a breakout inside them is inert.

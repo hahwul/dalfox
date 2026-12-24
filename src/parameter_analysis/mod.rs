@@ -1555,6 +1555,7 @@ pub async fn analyze_parameters(
     }
     let mut params = reflection_params.lock().await.clone();
     if !args.ignore_param.is_empty() {
+        let ignored = args.ignored_params();
         params.retain(|p| {
             // A `<field>[filename]` upload slot is ignored by its base field.
             let base = if p.location == Location::MultipartBody {
@@ -1562,10 +1563,7 @@ pub async fn analyze_parameters(
             } else {
                 p.name.as_str()
             };
-            !args
-                .ignore_param
-                .iter()
-                .any(|ignored| ignored == &p.name || ignored == base)
+            !ignored.contains(p.name.as_str()) && !ignored.contains(base)
         });
     }
     if !args.param.is_empty() {
@@ -1600,19 +1598,26 @@ pub async fn analyze_parameters(
         target.workers,
     )));
     let probe_target = Arc::new(target.clone());
-    let mut param_handles = Vec::new();
-    for p in std::mem::take(&mut target.reflection_params) {
-        let target_ref = probe_target.clone();
-        let sem = probe_semaphore.clone();
-        param_handles.push(tokio::spawn(crate::with_job_scopes(
-            crate::JobScopes::capture(),
-            async move { active_probe_param_shared(&target_ref, p, sem).await },
-        )));
-    }
-    let mut probed = Vec::with_capacity(param_handles.len());
-    for h in param_handles {
-        if let Ok(res) = h.await {
-            probed.push(res);
+    let found = std::mem::take(&mut target.reflection_params);
+    let mut probed = Vec::with_capacity(found.len());
+    let mut found = found.into_iter().peekable();
+    while found.peek().is_some() {
+        let handles: Vec<_> = found
+            .by_ref()
+            .take(PROBE_CHUNK)
+            .map(|p| {
+                let target_ref = probe_target.clone();
+                let sem = probe_semaphore.clone();
+                tokio::spawn(crate::with_job_scopes(
+                    crate::JobScopes::capture(),
+                    async move { active_probe_param_shared(&target_ref, p, sem).await },
+                ))
+            })
+            .collect();
+        for h in handles {
+            if let Ok(res) = h.await {
+                probed.push(res);
+            }
         }
     }
     if args.sxss {
@@ -1842,18 +1847,14 @@ fn ensure_sxss_candidate_params(params: &mut Vec<Param>, target: &Target, args: 
         .iter()
         .map(|p| (p.name.clone(), p.location.clone()))
         .collect();
+    let ignored = args.ignored_params();
     for (name, location) in candidates {
         let ignore_base = if location == Location::MultipartBody {
             crate::scanning::url_inject::multipart_slot_base(&name)
         } else {
             name.as_str()
         };
-        if name.is_empty()
-            || args
-                .ignore_param
-                .iter()
-                .any(|ignored| ignored == &name || ignored == ignore_base)
-        {
+        if name.is_empty() || ignored.contains(name.as_str()) || ignored.contains(ignore_base) {
             continue;
         }
         if !present.insert((name.clone(), location.clone())) {
@@ -1966,6 +1967,24 @@ pub(crate) fn with_query_param(base: &url::Url, name: &str, value: &str) -> url:
         }
     }
     url
+}
+
+/// Probe tasks a stage keeps alive at once. The request sets how many names a
+/// stage probes, and each task holds a few KiB (a whole URL where the name sits
+/// in one): 150,000 cookies in a 1 MiB request took over 1 GB when all of them
+/// were spawned up front. No lower than the `workers` limit, so it never
+/// decides how many requests run in parallel.
+pub(crate) const PROBE_CHUNK: usize = 500;
+
+/// Collect `handles` with [`extend_with_joined`] once [`PROBE_CHUNK`] of them
+/// have piled up. Called after each spawn.
+pub(crate) async fn join_full_chunk(
+    reflection_params: &Mutex<Vec<Param>>,
+    handles: &mut Vec<tokio::task::JoinHandle<Option<Param>>>,
+) {
+    if handles.len() >= PROBE_CHUNK {
+        extend_with_joined(reflection_params, std::mem::take(handles)).await;
+    }
 }
 
 /// Await every discovery/mining probe task and append the params they found

@@ -137,6 +137,7 @@ Terminal jobs auto-purge after 1 hour.
 - `scan_timeout` ∈ [0, 86400]
 - `method` must be a method the CLI `-X` accepts (lowercase is uppercased)
 - `encoders` must name known encoders
+- `data` fields (form pairs, multipart parts, top-level JSON keys), `cookies` and `headers`: at most 10,000 each
 - `headers` / `cookies` / `user_agent` must be valid header values
 - each non-empty `cookies` entry must contain at least one `name=value` pair (a bare `sid` would be dropped and the scan would run logged out)
 - `param` types in `name:type` must be known (`query`, `body`, `json`, `multipart`, `graphql`, `xml`, `path`, `fragment`, `header`, `cookie` — same set as CLI `-p`)

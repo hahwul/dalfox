@@ -199,6 +199,12 @@ pub(crate) fn open_tag_is_javascript(open_tag: &str) -> bool {
 /// hitting many distinct `<script>` blocks.
 const SINK_CACHE_CAPACITY: usize = 1024;
 
+/// Most span data the cache keeps. The entry count alone does not bound it: a
+/// 512 KiB script of `"","",…` has 2 MB of spans, and a page that echoes each
+/// payload into such a script makes every response a new entry. A server or MCP
+/// process keeps the cache for its whole life.
+const SINK_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
 /// Parsed-spans bundle for a `<script>` body, or `None` when the body
 /// failed to parse (and is therefore treated as inert). The first vector
 /// holds sink-call spans, the second holds string-literal spans (used to
@@ -256,6 +262,8 @@ impl SpanIndex {
     fn new(mut sinks: Vec<(u32, u32)>, mut strings: Vec<(u32, u32)>) -> Self {
         sinks.sort_unstable();
         strings.sort_unstable();
+        sinks.shrink_to_fit();
+        strings.shrink_to_fit();
         let strings_max_end = running_max_end(&strings);
         let sinks_max_end = running_max_end(&sinks);
         Self {
@@ -264,6 +272,12 @@ impl SpanIndex {
             strings_max_end,
             sinks_max_end,
         }
+    }
+
+    /// Heap bytes the spans take up.
+    fn heap_bytes(&self) -> usize {
+        let per_span = size_of::<(u32, u32)>() + size_of::<u32>();
+        (self.sinks.len() + self.strings.len()) * per_span
     }
 
     /// The innermost recorded string literal that strictly contains the range.
@@ -310,11 +324,38 @@ impl SpanIndex {
             .any(|&(_, e)| e <= payload_end)
     }
 }
-type SinkCache = Mutex<HashMap<u64, ParsedSpans>>;
 
-fn sink_cache() -> &'static SinkCache {
-    static CACHE: OnceLock<SinkCache> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct SinkCache {
+    spans: HashMap<u64, ParsedSpans>,
+    /// Sum of [`SpanIndex::heap_bytes`] over `spans`.
+    bytes: usize,
+}
+
+impl SinkCache {
+    /// Add an entry, dropping a quarter of the others at a time while the cache
+    /// is over [`SINK_CACHE_CAPACITY`] or [`SINK_CACHE_MAX_BYTES`].
+    fn insert(&mut self, key: u64, value: ParsedSpans) {
+        let size = |spans: &ParsedSpans| spans.as_ref().map_or(0, |s| s.heap_bytes());
+        let added = size(&value);
+        while !self.spans.is_empty()
+            && (self.spans.len() >= SINK_CACHE_CAPACITY
+                || self.bytes + added > SINK_CACHE_MAX_BYTES)
+        {
+            let drop_n = self.spans.len().div_ceil(4);
+            let to_drop: Vec<u64> = self.spans.keys().take(drop_n).copied().collect();
+            for k in to_drop {
+                self.bytes -= self.spans.remove(&k).as_ref().map_or(0, size);
+            }
+        }
+        self.bytes += added;
+        self.bytes -= self.spans.insert(key, value).as_ref().map_or(0, size);
+    }
+}
+
+fn sink_cache() -> &'static Mutex<SinkCache> {
+    static CACHE: OnceLock<Mutex<SinkCache>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
 }
 
 fn hash_block(script_src: &str) -> u64 {
@@ -366,20 +407,15 @@ fn cached_parsed_spans(script_src: &str, source_type: SourceType) -> ParsedSpans
     // (`payload::remote`, `oob::registry`, `utils::rate_limit`, `mcp`, …).
     {
         let cache = sink_cache().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(v) = cache.get(&key) {
+        if let Some(v) = cache.spans.get(&key) {
             return v.clone();
         }
     }
     let result = collect_parsed_spans(script_src, source_type);
-    let mut cache = sink_cache().lock().unwrap_or_else(PoisonError::into_inner);
-    if cache.len() >= SINK_CACHE_CAPACITY {
-        let drop_n = cache.len() / 4;
-        let to_drop: Vec<u64> = cache.keys().take(drop_n).copied().collect();
-        for k in to_drop {
-            cache.remove(&k);
-        }
-    }
-    cache.insert(key, result.clone());
+    sink_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key, result.clone());
     result
 }
 
