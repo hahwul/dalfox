@@ -304,7 +304,8 @@ async fn a_first_block_that_also_trips_an_early_exit_still_switches() {
     let from = reflection + 1 + DEFAULT_WORKERS;
     let seen = Arc::new(AtomicUsize::new(0));
     let switched = scan(Waf::Passive, args(), &["q"], move |name: &str, v: &str| {
-        let harmless = v == crate::scanning::markers::bracketed_marker();
+        // Nor what asks for the elements that come back.
+        let harmless = v.starts_with(crate::scanning::markers::open_marker());
         if !harmless
             && (from..from + DEFAULT_WORKERS).contains(&seen.fetch_add(1, Ordering::Relaxed))
         {

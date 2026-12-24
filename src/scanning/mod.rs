@@ -648,6 +648,7 @@ struct ParamScanState {
     /// Payloads for the elements a filter lets through (see [`tag_probe`]), which
     /// the reflection phase put in front of the rest.
     for_allowed_tags: Vec<Payload>,
+    asked_for_tags: bool,
     /// DOM list rebuilt while the reflection phase was running.
     bypass_dom: Option<Vec<Payload>>,
     /// What the reflection phase sent while bypass was held back.
@@ -1438,7 +1439,7 @@ impl ScanWorkerCtx {
         let mut check_redirects = !self.args.deep_scan && !self.args.sxss;
         let mut proof = EscaperProof::new(self.escaper_candidate(param));
         // No payload has come back in any form.
-        let mut traceless = self.may_filter_tags(param);
+        let mut traceless = !state.asked_for_tags && self.may_filter_tags(param);
         // Where the payloads end that are to be sent before the learner asks.
         let mut learn_from = 0usize;
         let mut i = 0usize;
@@ -1483,6 +1484,7 @@ impl ScanWorkerCtx {
             }
             if traceless && i >= tag_probe::PAYLOADS_BEFORE_ASKING {
                 traceless = false;
+                state.asked_for_tags = true;
                 let found = Box::pin(self.payloads_for_allowed_tags(param, waf_streak)).await;
                 self.resize_progress(0, found.len());
                 learn_from = i + found.len();
@@ -1589,7 +1591,9 @@ impl ScanWorkerCtx {
                     inert_echo == Some(check_reflection::InertEcho::Escaped),
                 );
                 proof.holds &= reflected_kind.is_none();
-                traceless &= reflected_kind.is_none() && inert_echo.is_none();
+                traceless &= reflected_kind.is_none()
+                    && inert_echo.is_none()
+                    && !is_redirect_dom_status(status);
                 redirect_streak = if reflected_kind.is_some() {
                     0
                 } else {
