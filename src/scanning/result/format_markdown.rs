@@ -418,6 +418,9 @@ impl Result {
                 let _ = writeln!(out, "| **Severity** | {} |", md_cell(&result.severity));
                 let _ = writeln!(out, "| **CWE** | {} |", md_cell(&result.cwe));
                 let _ = writeln!(out, "| **URL** | {} |", md_cell(&result.data));
+                if let Some(page) = &result.stored_on {
+                    let _ = writeln!(out, "| **Stored on** | {} |", md_cell(page));
+                }
                 let _ = writeln!(out, "| **Payload** | {} |", md_code_cell(&result.payload));
 
                 if !result.evidence.is_empty() {

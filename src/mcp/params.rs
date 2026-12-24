@@ -371,8 +371,8 @@ pub(crate) struct ScanWithDalfoxParams {
     #[serde(default)]
     pub session_check_url: Option<String>,
 
-    /// Stored-XSS mode: inject at the target, then look for the payload on sxss_url
-    /// and on the pages discovery ties to the injected form.
+    /// Stored-XSS mode: inject at the target, then look for the payload on
+    /// sxss_url, or without it on the pages found to show the stored value.
     #[serde(default)]
     pub sxss: bool,
 

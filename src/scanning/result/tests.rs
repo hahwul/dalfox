@@ -1403,3 +1403,44 @@ fn test_results_to_sarif_level_and_fingerprint_ignore_confidence() {
     assert_eq!(high["partialFingerprints"], low["partialFingerprints"]);
     assert_eq!(low["properties"]["confidence"], "low");
 }
+
+#[test]
+fn the_page_that_showed_a_stored_payload_is_in_every_format() {
+    let mut r = Result::builder(FindingType::Verified)
+        .param("q")
+        .payload("<x>")
+        .cwe("CWE-79")
+        .severity("High")
+        .build();
+    // A table, which TOML wants after the plain values.
+    r.filter = Some(FilterFingerprint {
+        allowed: vec!['<'],
+        encoded: vec![],
+        blocked: vec![],
+        escaped: vec![],
+    });
+    let page = "https://a.test/board";
+    let results = |r: &Result| {
+        let r = std::slice::from_ref(r);
+        [
+            r[0].to_json_value(false, false).to_string(),
+            serde_json::to_string(&r[0].to_sanitized(false, false)).unwrap(),
+            Result::results_to_toml_with_meta(r, false, false, None),
+            Result::results_to_sarif(r, false, false),
+            Result::results_to_markdown(r, false, false),
+        ]
+    };
+    for report in results(&r) {
+        assert!(!report.to_lowercase().contains("stored"), "{report}");
+    }
+    r.stored_on = Some(page.to_string());
+    let reports = results(&r);
+    for report in &reports[..4] {
+        assert!(
+            report.contains("stored_on") && report.contains(page),
+            "{report}"
+        );
+    }
+    let row = format!("| **Stored on** | {page} |");
+    assert!(reports[4].contains(&row), "{}", reports[4]);
+}

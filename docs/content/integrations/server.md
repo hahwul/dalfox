@@ -523,7 +523,9 @@ further down). A regex that does not compile or a non-`http(s)` probe URL is a
 
 `sxss` turns on [stored XSS](../../guide/stored-xss/) mode: payloads are
 injected at the target and looked for on `sxss_url` (a list of absolute
-`http(s)` URLs) and on the pages discovery ties to the injected form.
+`http(s)` URLs). Leave `sxss_url` out and the scan finds the page itself. Each
+finding names it in `stored_on`; when no page showed a stored value, `warnings`
+says so.
 `sxss_method` (default `GET`) is the method of that check request and
 `sxss_retries` (default `3`) how often it is repeated for a store that shows up
 late. `sxss_url` without `sxss: true` is a `400`, because the URL would never be

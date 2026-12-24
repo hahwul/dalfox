@@ -156,7 +156,8 @@ pre-scan probe: `allowed` (reflected raw), `encoded` (only as an HTML entity or
 `>` allowed but `(` blocked means a paren-free handler or backtick call is the
 next manual try; `<` / `>` encoded means HTML injection is closed. It rides only
 on reflection / DOM-verification findings; absent means no verdict, not
-"nothing allowed". `request` / `response` appear only under the opt-in flags below.
+"nothing allowed". `stored_on` (`--sxss` only) is the page that showed the
+stored payload; absent when the submit response itself did. `request` / `response` appear only under the opt-in flags below.
 
 ### inject_type values (which check produced it, not parameter location)
 

@@ -84,7 +84,7 @@ pub(crate) struct ScanRequestSpec {
     pub(crate) min_confidence: Option<String>,
     pub(crate) tier_model: Option<String>,
     /// Stored-XSS mode: inject at the target, look for the payload on
-    /// `sxss_url` (plus pages discovery found on its own).
+    /// `sxss_url`, or without it on the pages found to show the stored value.
     pub(crate) sxss: bool,
     /// Absolute http(s) URLs, already validated.
     pub(crate) sxss_url: Vec<String>,

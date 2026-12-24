@@ -805,9 +805,10 @@ detection_method (reflection / dom-verification / ast / oob / library), and a co
 detection_method == \"ast\", not type == \"A\": the A tier is being folded into the \
 confidence axis. `filter` {allowed, encoded, blocked, escaped} is the parameter's \
 per-character filter verdict (raw, entity / %-encoded, stripped, backslash-escaped); \
-absent means no verdict, not \"nothing allowed\". Zero findings on a done scan is not \
+absent means no verdict, not \"nothing allowed\". `stored_on` is the page that showed \
+the payload in an sxss scan. Zero findings on a done scan is not \
 proof of a clean target when warnings is present (blind_oob never armed, session \
-monitoring inactive, params capped) or progress.requests_failed is a large share of \
+monitoring inactive, params capped, sxss value shown nowhere) or progress.requests_failed is a large share of \
 requests_sent: those requests never reached the target. error_message explains a scan \
 that failed or stopped early. progress.findings_so_far honors min_confidence. Page with \
 `offset` and `limit`; when pagination has truncated_by_size, a size budget cut the page \

@@ -940,6 +940,10 @@ pub(crate) async fn execute_scan(
                     )
                     .await;
 
+                    if let Some(note) = target.session.store_unseen() {
+                        warn(note);
+                    }
+
                     // The probe that catches the reported failure: a session
                     // that survived the job's start and died during the
                     // injection stage. Skipped when the run was cut short

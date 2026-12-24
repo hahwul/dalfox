@@ -26,6 +26,17 @@ pub(crate) fn base_with_href() -> &'static Selector {
     SEL.get_or_init(|| Selector::parse("base[href]").expect("valid base href selector"))
 }
 
+/// Everything that leads to another page without a form.
+pub(crate) fn links() -> &'static Selector {
+    static SEL: OnceLock<Selector> = OnceLock::new();
+    SEL.get_or_init(|| {
+        Selector::parse(
+            "a[href], area[href], iframe[src], frame[src], meta[http-equiv=refresh i][content]",
+        )
+        .expect("valid CSS links selector")
+    })
+}
+
 pub(crate) fn style() -> &'static Selector {
     static SEL: OnceLock<Selector> = OnceLock::new();
     SEL.get_or_init(|| Selector::parse("style").expect("valid CSS style selector"))

@@ -114,8 +114,9 @@ under `get_results_dalfox`.
 
 `sxss` turns on [stored XSS](../../guide/stored-xss/) mode: payloads are
 injected at the target and looked for on `sxss_url` (a list of absolute
-`http(s)` URLs where the stored value is shown) and on the pages discovery ties
-to the injected form. `sxss_method` and `sxss_retries` (`0`–`20`) tune the
+`http(s)` URLs where the stored value is shown). Leave `sxss_url` out and the
+scan finds the page itself. Each finding names it in `stored_on`; when no page
+showed a stored value, `warnings` says so. `sxss_method` and `sxss_retries` (`0`–`20`) tune the
 check request. `sxss_url` without `sxss: true` is an `invalid_params` error.
 `ignore_param` names parameters to leave untested, `ignore_return` lists HTTP
 status codes whose responses are skipped, and `retries` (`0`–`5`) with

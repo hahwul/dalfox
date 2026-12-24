@@ -696,6 +696,9 @@ pub(crate) fn render_finding_block(
     };
 
     let mut sections: Vec<&str> = vec!["Issue", "Payload"];
+    if result.stored_on.is_some() {
+        sections.push("Stored on");
+    }
     if context_info.is_some() {
         sections.push("Line");
     }
@@ -764,6 +767,15 @@ pub(crate) fn render_finding_block(
         sanitize_display(&result.payload)
     ));
     idx += 1;
+
+    if let Some(page) = &result.stored_on {
+        output.push_str(&format!(
+            "  \x1b[90m{}\x1b[0m \x1b[38;5;247mStored on:\x1b[0m \x1b[38;5;247m{}\x1b[0m\n",
+            bullet_for(idx),
+            sanitize_display(page)
+        ));
+        idx += 1;
+    }
 
     if let Some((line_num, context)) = context_info {
         output.push_str(&format!(

@@ -828,8 +828,8 @@ pub struct ScanArgs {
     pub deep_scan: bool,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Stored XSS mode: inject at the target, look for the payload on other
-    /// pages (see --sxss-url)
+    /// Stored XSS mode: inject at the target, look for the payload on the page
+    /// that shows it (found by the scan, or see --sxss-url)
     #[arg(long)]
     pub sxss: bool,
 

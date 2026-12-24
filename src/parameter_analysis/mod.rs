@@ -162,6 +162,12 @@ pub struct Param {
     /// `action` field answers a lone parameter with an error page.
     #[serde(default, skip)]
     pub form_fields: Option<Arc<str>>,
+    /// A form control that a visitor types anything into.
+    #[serde(default, skip)]
+    pub free_text: bool,
+    /// Where `--sxss` finds the value again.
+    #[serde(default, skip)]
+    pub stored: Option<Arc<crate::scanning::stored_pages::StoredPages>>,
     /// Framework-specific innerHTML-style sink the marker landed inside
     /// during discovery: `"v-html"`, `"x-html"`, `"data-bind"`, `"ng-bind-html"`,
     /// `"dangerouslySetInnerHTML"`. When set, the reflection is rendered
@@ -402,6 +408,8 @@ impl Param {
             form: None,
             cookies: None,
             form_fields: None,
+            free_text: false,
+            stored: None,
             framework_sink: None,
             escaped_specials: None,
             js_breakout: None,

@@ -630,6 +630,15 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
                     // flag, and a target that had already finished must not
                     // read as cut short.
                     let cancelled_during_scan = cancel_flag_inner.load(Ordering::Relaxed);
+                    if let Some(note) = target.session.store_unseen()
+                        && !args_clone.silence
+                    {
+                        crate::ceprintln!(
+                            "{}: {}: {note}",
+                            crate::utils::log::log_prefix("33", "WARN"),
+                            crate::utils::term::sanitize_display(target.url.as_str()),
+                        );
+                    }
                     if timed_out && !args_clone.silence {
                         eprintln!(
                             "[scan] {} exceeded --scan-timeout ({}s); cancelling target (stops at next checkpoint)",

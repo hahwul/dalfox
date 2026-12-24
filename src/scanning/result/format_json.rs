@@ -54,6 +54,11 @@ impl Result {
                 );
             }
         }
+        if let Some(page) = &self.stored_on
+            && let serde_json::Value::Object(ref mut map) = obj
+        {
+            map.insert("stored_on".to_string(), serde_json::json!(page));
+        }
         if let Some(filter) = &self.filter
             && let serde_json::Value::Object(ref mut map) = obj
         {

@@ -210,6 +210,7 @@ pub(crate) async fn check_form_discovery_with(
             form_origin_url: Some(target.url.to_string()),
             form_fields: fields.clone(),
             form: form.clone().filter(|_| fields.is_some()),
+            free_text: control.kind == ControlKind::Text && control.sample.is_none(),
             ..Param::new(
                 control.name.clone(),
                 control.value.clone(),
