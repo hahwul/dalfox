@@ -8,6 +8,8 @@ name: CI
 # does not re-run the matrix on main, and a PR that can change one always
 # runs it before the merge. The cargo / toolchain config names are listed
 # although none exists yet, so adding one cannot slip past the matrix.
+# Dockerfile-only changes are covered by cd-ghcr.yml on main. None of
+# the Cargo jobs below reads the image recipe.
 on:
   push:
     branches: [main]
@@ -25,7 +27,6 @@ on:
       - .rustfmt.toml
       - clippy.toml
       - .clippy.toml
-      - packaging/docker/Dockerfile
       - .github/workflows/ci.yml
   pull_request:
     branches: [main]
@@ -43,7 +44,6 @@ on:
       - .rustfmt.toml
       - clippy.toml
       - .clippy.toml
-      - packaging/docker/Dockerfile
       - .github/workflows/ci.yml
   workflow_dispatch:
 # A new push to a PR cancels the run of the previous one. Every other run
