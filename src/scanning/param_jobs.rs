@@ -190,6 +190,7 @@ fn payload_shape(param: &Param) -> Param {
         case_folded: param.case_folded,
         length_limited: param.length_limited,
         allowed_tag: param.allowed_tag,
+        inert_closer: param.inert_closer.clone(),
         in_cdata: param.in_cdata,
         framework_sink: param.framework_sink.clone(),
         xml_namespace_candidate: param.xml_namespace_candidate.clone(),
@@ -463,13 +464,39 @@ impl PayloadLists {
             if param.framework_sink.is_some() {
                 first.push(crate::payload::synthesis::inner_html_payload());
             }
-            // Script code there needs no `]]>`.
-            let blocked = |c| {
+            let blocked = |c: &char| {
                 param
                     .invalid_specials
                     .as_ref()
                     .is_some_and(|i| i.contains(c))
             };
+            if !blocked(&'<')
+                && !blocked(&'>')
+                && !xml_namespace_probe_only
+                && let Some(end) = crate::payload::synthesis::context_closer(
+                    param.injection_context.as_ref(),
+                    |c| blocked(&c),
+                )
+            {
+                let end = format!("{end}{}", param.inert_closer.as_deref().unwrap_or_default());
+                // Only these run where the policy blocks inline script. A value
+                // in a script the page runs anyway needs none.
+                if !matches!(
+                    param.injection_context,
+                    Some(InjectionContext::Javascript(_))
+                ) {
+                    first.extend(
+                        shared_payloads
+                            .iter()
+                            .filter(|p| crate::payload::xss_csp_bypass::loads_allowed_script(p))
+                            .map(|p| format!("{end}{p}")),
+                    );
+                }
+                if param.inert_closer.is_some() {
+                    first.extend(crate::payload::synthesis::inert_closer_payloads(&end));
+                }
+            }
+            // Script code there needs no `]]>`.
             if param.in_cdata
                 && xml_namespace_payloads.is_none()
                 && !blocked(&'<')

@@ -21,14 +21,16 @@
 
 use crate::parameter_analysis::Param;
 use crate::target_parser::Target;
-use crate::utils::html::own_text;
+use crate::utils::html::{is_in_inert_template, own_text};
 use crate::utils::search::find_str;
 use reqwest::Client;
 use tokio::time::{Duration, sleep};
 
 use super::check_reflection::{Echo, is_escaped_echo};
 use super::decode_html_entities;
-use super::live_code::{Element, PayloadCode, is_executable_url, is_handler_name, url_runs};
+use super::live_code::{
+    Element, PayloadCode, is_executable_url, is_handler_name, url_runs, url_runs_breakout,
+};
 use super::selectors;
 
 fn payload_uses_legacy_class_marker(payload: &str) -> bool {
@@ -120,7 +122,7 @@ fn has_marker_evidence_in_doc(payload: &str, document: &scraper::Html) -> bool {
     }
     let marked: Vec<_> = document
         .select(selectors::universal())
-        .filter(|node| is_marker_element(*node, &flags))
+        .filter(|node| is_marker_element(*node, &flags) && !is_in_inert_template(*node))
         .collect();
     let has_class = |node: &scraper::ElementRef| {
         (flags.class && element_class_has(*node, crate::scanning::markers::class_marker()))
@@ -151,8 +153,9 @@ fn has_marker_evidence_in_doc(payload: &str, document: &scraper::Html) -> bool {
 fn elements_with_code(document: &scraper::Html) -> impl Iterator<Item = scraper::ElementRef<'_>> {
     document.select(selectors::universal()).filter(|node| {
         let element = node.value();
-        element.name().eq_ignore_ascii_case("script")
-            || element.attrs().any(|(name, _)| is_handler_name(name))
+        (element.name().eq_ignore_ascii_case("script")
+            || element.attrs().any(|(name, _)| is_handler_name(name)))
+            && !is_in_inert_template(*node)
     })
 }
 
@@ -167,6 +170,7 @@ fn has_executable_url_attribute_evidence_in_doc(payload: &str, document: &scrape
             node.value()
                 .attrs()
                 .any(|(_, value)| is_executable_url(value))
+                && !is_in_inert_template(*node)
         })
         .any(|node| {
             let element = Element::html(node);
@@ -361,6 +365,7 @@ pub(crate) fn classify_dom_evidence(payload: &str, text: &str) -> Option<DomEvid
     if needs_js
         && find_str(text, payload, 0).is_some()
         && crate::scanning::js_context_verify::has_inline_script_context_evidence(payload, text)
+        && !only_in_template_scripts(payload, text, &mut document)
     {
         return Some(DomEvidenceKind::JsContext);
     }
@@ -369,6 +374,9 @@ pub(crate) fn classify_dom_evidence(payload: &str, text: &str) -> Option<DomEvid
             document.get_or_insert_with(|| crate::utils::html::parse_document_bounded(text));
         if has_inline_handler_breakout_evidence_in_doc(payload, document) {
             return Some(DomEvidenceKind::InlineHandlerBreakout);
+        }
+        if has_url_breakout_evidence_in_doc(payload, document) {
+            return Some(DomEvidenceKind::ExecutableUrl);
         }
         if !needs_markers
             && find_str(text, payload, 0).is_some()
@@ -380,6 +388,24 @@ pub(crate) fn classify_dom_evidence(payload: &str, text: &str) -> Option<DomEvid
     document
         .as_ref()
         .and_then(|document| srcdoc_evidence(payload, document))
+}
+
+/// Whether every script of `text` that holds the payload is in a `<template>`.
+fn only_in_template_scripts(
+    payload: &str,
+    text: &str,
+    document: &mut Option<scraper::Html>,
+) -> bool {
+    use crate::utils::html::{find_ascii_case_insensitive, parse_document_bounded};
+    if find_ascii_case_insensitive(text.as_bytes(), 0, b"<template").is_none() {
+        return false;
+    }
+    let mut holders = document
+        .get_or_insert_with(|| parse_document_bounded(text))
+        .select(selectors::script())
+        .filter(|node| own_text(*node).contains(payload))
+        .peekable();
+    holders.peek().is_some() && holders.all(is_in_inert_template)
 }
 
 /// Evidence in the documents `<iframe srcdoc>` attributes hold. Their markup is
@@ -399,6 +425,7 @@ fn srcdoc_evidence(payload: &str, document: &scraper::Html) -> Option<DomEvidenc
                     .any(|flag| flag.eq_ignore_ascii_case("allow-scripts"))
             })
         })
+        .filter(|node| !is_in_inert_template(*node))
         .filter_map(|node| node.value().attr("srcdoc"))
         .filter(|inner| inner.contains('<'))
         .find_map(|inner| classify_dom_evidence(payload, inner))
@@ -716,10 +743,29 @@ fn has_inline_handler_breakout_evidence_in_doc(payload: &str, document: &scraper
         .filter(|decoded| decoded.len() >= MIN_INLINE_HANDLER_BREAKOUT_PAYLOAD_LEN);
     document.select(selectors::universal()).any(|node| {
         let element = Element::html(node);
-        has_handler_breakout(&element, payload)
+        (has_handler_breakout(&element, payload)
             || decoded
                 .as_deref()
-                .is_some_and(|decoded| has_handler_breakout(&element, decoded))
+                .is_some_and(|decoded| has_handler_breakout(&element, decoded)))
+            && !is_in_inert_template(node)
+    })
+}
+
+/// The payload is in a `javascript:` URL of the page and got out of the string
+/// literal there: `href="javascript:go('INJECT')"`.
+fn has_url_breakout_evidence_in_doc(payload: &str, document: &scraper::Html) -> bool {
+    document.select(selectors::universal()).any(|node| {
+        node.value()
+            .attrs()
+            .any(|(_, value)| is_executable_url(value))
+            && {
+                let element = Element::html(node);
+                element
+                    .attrs
+                    .iter()
+                    .any(|&(name, value)| url_runs_breakout(&element, name, value, payload))
+            }
+            && !is_in_inert_template(node)
     })
 }
 

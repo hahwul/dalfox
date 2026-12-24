@@ -93,7 +93,8 @@ pub(crate) fn inline_blocked(headers: &HeaderMap, payload: &str) -> bool {
     }
     if crate::payload::xss_csp_bypass::get_csp_bypass_payloads(&csp)
         .iter()
-        .any(|p| p == payload)
+        // What ends the reflection's context may come before it.
+        .any(|p| payload.ends_with(p.as_str()))
     {
         return false;
     }

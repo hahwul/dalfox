@@ -275,7 +275,7 @@ async fn targets_behind_one_login_wait_for_each_other() {
         tokio::join!(
             form.see_if_token_lasts(&client, &b),
             crate::job::send_reachability_probe(&b),
-            crate::utils::http::fetch_full_page_after_partial(&client, &b),
+            crate::utils::http::fetch_landing_page(&client, &b, 8192, 1),
         )
     };
     let release = async {
@@ -285,7 +285,7 @@ async fn targets_behind_one_login_wait_for_each_other() {
     };
     let ((_, reachable, page), _) = tokio::join!(requests, release);
     assert!(reachable);
-    assert_eq!(page.as_deref(), Some("page"));
+    assert_eq!(page.unwrap().body(), Some("page"));
     assert_eq!(hits.load(Relaxed), 3);
     assert!(is_free(b));
 }

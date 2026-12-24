@@ -662,12 +662,14 @@ pub(crate) fn constrained_payloads(
     }
     if let Ctx::Javascript(Some(delim)) = context {
         let quote = match delim {
-            DelimiterType::SingleQuote => Some(('\'', "&#39;")),
-            DelimiterType::DoubleQuote => Some(('"', "&#34;")),
+            DelimiterType::SingleQuote => Some(('\'', ["&#39;", "%27"])),
+            DelimiterType::DoubleQuote => Some(('"', ["&#34;", "%22"])),
             _ => None,
         };
-        if let Some((_, reference)) = quote.filter(|(q, _)| invalid_specials.contains(q)) {
-            out.push(format!("{reference}-alert(1)-{reference}"));
+        // The browser decodes the reference in an attribute, and the percent
+        // escape in a `javascript:` URL.
+        if let Some((_, encoded)) = quote.filter(|(q, _)| invalid_specials.contains(q)) {
+            out.extend(encoded.map(|quote| format!("{quote}-alert(1)-{quote}")));
         }
     }
     out.retain(|p| profile.allows_str(p));
@@ -680,6 +682,37 @@ pub(crate) fn constrained_payloads(
 /// an `<svg onload>` runs.
 pub(crate) fn inner_html_payload() -> String {
     crate::scanning::markers::fill_markers("<img src=x onerror=alert(1) class={CLASS}>")
+}
+
+/// What ends the place `context` names, so that markup can follow. `None` if it
+/// takes a quote that does not come through.
+pub(crate) fn context_closer(
+    context: Option<&InjectionContext>,
+    blocked: impl Fn(char) -> bool,
+) -> Option<&'static str> {
+    use InjectionContext as Ctx;
+    match context {
+        Some(Ctx::Html(Some(DelimiterType::Comment))) => Some("-->"),
+        None | Some(Ctx::Html(_)) => Some(""),
+        Some(Ctx::Javascript(_)) => Some("</script>"),
+        Some(Ctx::Css(_)) => Some("</style>"),
+        Some(Ctx::Attribute(quote) | Ctx::AttributeUrl(quote)) => match quote {
+            Some(DelimiterType::DoubleQuote) => (!blocked('"')).then_some("\">"),
+            Some(DelimiterType::SingleQuote) => (!blocked('\'')).then_some("'>"),
+            _ => Some(">"),
+        },
+    }
+}
+
+/// Payloads for a value in an element whose content never runs; `closer` ends it.
+pub(crate) fn inert_closer_payloads(closer: &str) -> Vec<String> {
+    [
+        "<svg onload=alert(1) class={CLASS}>",
+        "<img src=x onerror=alert`1` class={CLASS}>",
+    ]
+    .iter()
+    .map(|tag| crate::scanning::markers::fill_markers(&format!("{closer}{tag}")))
+    .collect()
 }
 
 /// Payloads for `tag`, an element that the filter lets through as it is.

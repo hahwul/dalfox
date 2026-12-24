@@ -158,9 +158,11 @@ fn test_analyze_csp_default_src_unsafe_inline_ignored_when_script_src_present() 
 }
 
 #[test]
-fn test_analyze_csp_wildcard_and_keywords_not_whitelisted() {
-    let analysis = analyze_csp("script-src 'self' 'none' * data: blob:");
+fn test_analyze_csp_keywords_not_whitelisted() {
+    let analysis = analyze_csp("script-src 'self' 'none' data: blob:");
     assert!(analysis.whitelisted_domains.is_empty());
+    let any = analyze_csp("script-src *");
+    assert!(any.is_gadget_bypassable());
 }
 
 #[test]
@@ -171,24 +173,31 @@ fn test_analyze_csp_object_src_and_base_uri_present() {
 }
 
 #[test]
-fn test_bypass_payloads_unsafe_eval() {
-    let analysis = CspAnalysis {
-        has_unsafe_eval: true,
-        ..Default::default()
+fn payloads_that_need_inline_script_are_sent_only_where_it_runs() {
+    let needs_inline = |csp: &str| {
+        let payloads = get_csp_bypass_payloads(&analyze_csp(csp));
+        let has = |what: &str| payloads.iter().any(|p| p.contains(what));
+        (has("onerror=eval("), has("createObjectURL"))
     };
-    let payloads = get_csp_bypass_payloads(&analysis);
-    assert!(payloads.iter().any(|p| p.contains("eval('alert(1)')")));
-    assert!(payloads.iter().any(|p| p.contains("Function('alert(1)')")));
+    assert_eq!(
+        needs_inline("script-src 'unsafe-inline' 'unsafe-eval' blob:"),
+        (true, true)
+    );
+    for blocked in [
+        "script-src 'unsafe-eval' blob:",
+        "script-src 'unsafe-inline' 'nonce-a' 'unsafe-eval' blob:",
+        "script-src 'unsafe-inline' 'strict-dynamic' 'unsafe-eval' blob:",
+    ] {
+        assert_eq!(needs_inline(blocked), (false, false), "{blocked}");
+    }
 }
 
 #[test]
-fn test_bypass_payloads_blob_scheme() {
-    let analysis = CspAnalysis {
-        allows_blob_scheme: true,
-        ..Default::default()
-    };
-    let payloads = get_csp_bypass_payloads(&analysis);
-    assert!(payloads.iter().any(|p| p.contains("createObjectURL")));
+fn a_report_only_policy_adds_no_payload() {
+    let policy = "script-src 'unsafe-eval' https://www.google.com";
+    let count = |name| get_csp_bypass_payloads(&analyze_csp_from(name, policy)).len();
+    assert!(count("content-security-policy") > 0);
+    assert_eq!(count("content-security-policy-report-only"), 0);
 }
 
 #[test]
@@ -205,7 +214,7 @@ fn test_bypass_payloads_missing_object_src() {
 #[test]
 fn test_bypass_payloads_google_jsonp_gadget() {
     let analysis = CspAnalysis {
-        whitelisted_domains: vec!["https://ajax.googleapis.com".to_string()],
+        whitelisted_domains: vec!["https://www.google.com".to_string()],
         ..Default::default()
     };
     let payloads = get_csp_bypass_payloads(&analysis);
@@ -214,16 +223,6 @@ fn test_bypass_payloads_google_jsonp_gadget() {
             .iter()
             .any(|p| p.contains("google.com/complete/search"))
     );
-}
-
-#[test]
-fn test_bypass_payloads_jquery_gadget() {
-    let analysis = CspAnalysis {
-        whitelisted_domains: vec!["https://code.jquery.com".to_string()],
-        ..Default::default()
-    };
-    let payloads = get_csp_bypass_payloads(&analysis);
-    assert!(payloads.iter().any(|p| p.contains("globalEval")));
 }
 
 #[test]
@@ -402,37 +401,14 @@ fn test_strict_dynamic_nonce_value_is_quoted() {
 }
 
 #[test]
-fn test_strict_dynamic_emits_dom_gadgets() {
-    let analysis = analyze_csp("script-src 'strict-dynamic' 'nonce-x'");
-    let payloads = get_csp_bypass_payloads(&analysis);
-    // DOM script-gadgets survive strict-dynamic; require.js data-main and the
-    // document.write self-propagating gadget are the canonical ones.
-    assert!(payloads.iter().any(|p| p.contains("data-main")));
-    assert!(payloads.iter().any(|p| p.contains("document.write")));
-}
-
-#[test]
-fn test_strict_dynamic_without_nonce_still_emits_dom_gadgets() {
-    // hash-pinned strict-dynamic with no nonce: no nonce-reuse payload, but the
-    // DOM gadgets still apply.
-    let analysis = analyze_csp("script-src 'strict-dynamic' 'sha256-abc='");
-    let payloads = get_csp_bypass_payloads(&analysis);
-    assert!(payloads.iter().all(|p| !p.contains("nonce=")));
-    assert!(payloads.iter().any(|p| p.contains("data-main")));
-}
-
-#[test]
 fn test_strict_dynamic_ignores_host_allowlist_gadgets() {
-    // Under strict-dynamic the host allowlist is ignored, so a plain
-    // host-loaded JSONP gadget (Google complete/search) must NOT be emitted —
-    // only the DOM script-gadgets that survive strict-dynamic.
-    let analysis = analyze_csp("script-src 'strict-dynamic' 'nonce-x' https://ajax.googleapis.com");
+    // The browser ignores the host and `data:` there.
+    let analysis =
+        analyze_csp("script-src 'strict-dynamic' 'nonce-x' data: https://www.google.com");
     let payloads = get_csp_bypass_payloads(&analysis);
     assert!(
-        payloads
-            .iter()
-            .all(|p| !p.contains("google.com/complete/search")),
-        "host-allowlist JSONP gadget should be suppressed under strict-dynamic"
+        payloads.iter().all(|p| !loads_allowed_script(p)),
+        "{payloads:?}"
     );
 }
 
@@ -441,8 +417,8 @@ fn test_payloads_are_deduped() {
     // A host matching multiple gadget patterns must not yield duplicate payloads.
     let analysis = CspAnalysis {
         whitelisted_domains: vec![
-            "https://code.jquery.com".to_string(),
-            "https://code.jquery.com".to_string(),
+            "https://unpkg.com".to_string(),
+            "https://unpkg.com".to_string(),
         ],
         ..Default::default()
     };
@@ -674,11 +650,10 @@ fn test_analyze_csp_from_trusted_types_intersection_is_linear() {
 /// hostile ~1M-host allowlist no longer formats one payload per host × gadget.
 #[test]
 fn test_gadget_payloads_independent_of_matching_host_count() {
-    let one = get_csp_bypass_payloads(&analyze_csp("script-src angularjquery0.com"));
-    assert!(!one.is_empty());
-    let hosts: String = (0..5_000)
-        .map(|i| format!(" angularjquery{i}.com"))
-        .collect();
+    let one = get_csp_bypass_payloads(&analyze_csp("script-src https:"));
+    let sent = one.iter().filter(|p| loads_allowed_script(p)).count();
+    assert_eq!(sent, MAX_GADGET_PAYLOADS);
+    let hosts = " https: https://www.google.com".repeat(5_000);
     let many = get_csp_bypass_payloads(&analyze_csp(&format!("script-src{hosts}")));
     assert_eq!(many, one);
 }
@@ -708,7 +683,8 @@ fn test_strict_dynamic_nonce_payloads_are_capped() {
 /// (never decoded inside HTML) or a literal space (ends the value).
 #[test]
 fn test_unsafe_eval_payloads_have_no_percent_encoded_space() {
-    let payloads = get_csp_bypass_payloads(&analyze_csp("script-src 'unsafe-eval'"));
+    let csp = analyze_csp("script-src 'unsafe-inline' 'unsafe-eval'");
+    let payloads = get_csp_bypass_payloads(&csp);
     assert!(payloads.iter().any(|p| p.contains("new(Function)(")));
     assert!(payloads.iter().all(|p| !p.contains("%20")));
 }

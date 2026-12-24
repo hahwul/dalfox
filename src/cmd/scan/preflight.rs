@@ -23,6 +23,8 @@ pub(crate) struct PreflightResult {
     pub(crate) response_content_type: String,
     pub(crate) csp_header: Option<(String, String)>,
     pub(crate) response_body: Option<String>,
+    /// See [`crate::utils::http::LandingPage::cut_short`].
+    pub(crate) page_cut_short: bool,
     pub(crate) waf_result: crate::waf::WafDetectionResult,
     pub(crate) passive_waf_observation: Option<PassiveWafObservation>,
     pub(crate) tech_result: crate::scanning::tech_detect::TechDetectionResult,
@@ -53,6 +55,7 @@ pub(crate) enum PreflightOutcome {
     NoContentType {
         session_baseline: Option<super::session::SessionBaseline>,
         response_body: Option<String>,
+        page_cut_short: bool,
         response_content_type: String,
         passive_waf_observation: Option<PassiveWafObservation>,
     },
@@ -293,22 +296,25 @@ pub(crate) async fn preflight_content_type(
     let mut passive_waf_observation = None;
     let mut session_baseline: Option<super::session::SessionBaseline> = None;
     let monitor_session = super::session::monitoring_enabled(args, target);
-    let get_req =
-        crate::utils::build_preflight_request(&client, target, false, Some(PREFLIGHT_BODY_BYTES));
-    crate::record_outbound_request().await;
-    let get_send = {
-        let _aside = target.session.stand_aside(target).await;
-        get_req.send().await
+    let mut page_cut_short = true;
+    // After a HEAD that timed out this is the second attempt already.
+    let attempts = match &head_failure {
+        Some(e) if e.is_timeout() => 1,
+        _ => crate::utils::http::LANDING_PAGE_ATTEMPTS,
     };
+    let landing =
+        crate::utils::http::fetch_landing_page(&client, target, PREFLIGHT_BODY_BYTES, attempts)
+            .await;
     // HEAD failed, so GET is the only reachability arbiter left.
-    if let (Err(e), Some(_)) = (&get_send, &head_failure) {
+    if let (Err(e), Some(_)) = (&landing, &head_failure) {
         return unreachable_outcome(target, args, e);
     }
-    if let Ok(get_resp) = get_send {
-        let status = get_resp.status();
+    if let Ok(landing) = landing {
+        page_cut_short = landing.cut_short;
+        let status = landing.status;
         let get_status = status.as_u16();
         baseline_status = Some(get_status);
-        let get_headers = get_resp.headers().clone();
+        let get_headers = landing.headers.clone();
         if head_failure.is_some() {
             // No HEAD to read the Content-Type / CSP header from.
             head_headers = get_headers.clone();
@@ -318,14 +324,9 @@ pub(crate) async fn preflight_content_type(
             .and_then(|value| value.to_str().ok())
             .unwrap_or("")
             .to_string();
-        // Captured before `read_body` consumes the response. Under
-        // `--follow-redirects` this is where the chain actually ended, which is
-        // the only thing the session baseline can meaningfully compare against.
-        let get_final_url = get_resp.url().clone();
-        if let Ok(body) = crate::utils::http::read_body_counted(get_resp).await {
-            response_body = Some(body.clone());
+        if let Some(first) = landing.first.as_deref() {
             if args.force_waf.is_none() {
-                passive_waf_observation = alibaba_block_page(status, &body)
+                passive_waf_observation = alibaba_block_page(status, first)
                     .filter(|observation| observation.confidence >= args.waf_min_confidence);
             }
 
@@ -350,41 +351,34 @@ pub(crate) async fn preflight_content_type(
                     }
                     None => Some(super::session::baseline_from_preflight(
                         &target.url,
-                        &get_final_url,
+                        // Under `--follow-redirects` where the chain actually
+                        // ended, the only thing a baseline can compare against.
+                        &landing.url,
                         get_status,
                         &get_headers,
-                        &body,
+                        first,
                         check_re.as_ref(),
                     )),
                 };
             }
 
-            // The session baseline above is measured against this prefix
+            // The session baseline above is measured against the prefix
             // (`SessionBaseline::body_len`); everything below wants the page.
-            let body = if get_status == 206 {
-                match crate::utils::http::fetch_full_page_after_partial(&client, target).await {
-                    Some(full) => {
-                        response_body = Some(full.clone());
-                        full
-                    }
-                    None => body,
-                }
-            } else {
-                body
-            };
+            let body = landing.body().unwrap_or(first);
 
             // WAF detection from GET response (headers + body). Same
             // reasoning as the HEAD-based pass above — fingerprinting
             // runs unconditionally so operators using `--waf-bypass off`
             // still get the `waf.detected` field populated.
             let body_waf =
-                crate::waf::fingerprint_from_response(&get_headers, Some(&body), get_status);
+                crate::waf::fingerprint_from_response(&get_headers, Some(body), get_status);
             crate::waf::merge_results(&mut waf_result, body_waf);
 
             // Technology/framework detection from GET response
             tech_result =
-                crate::scanning::tech_detect::detect_technologies(&get_headers, Some(&body));
+                crate::scanning::tech_detect::detect_technologies(&get_headers, Some(body));
         }
+        response_body = landing.into_body();
     }
 
     // Header policy from the HEAD response, `<meta>` policy from the GET
@@ -411,6 +405,7 @@ pub(crate) async fn preflight_content_type(
             response_content_type,
             csp_header,
             response_body,
+            page_cut_short,
             waf_result,
             passive_waf_observation,
             tech_result,
@@ -419,6 +414,7 @@ pub(crate) async fn preflight_content_type(
         None => PreflightOutcome::NoContentType {
             session_baseline,
             response_body,
+            page_cut_short,
             response_content_type,
             passive_waf_observation,
         },
@@ -624,6 +620,56 @@ mod failure_tests {
             }
             PreflightOutcome::NoContentType { .. } => panic!("GET carried a Content-Type"),
             PreflightOutcome::Unreachable(c) => panic!("HEAD-only failure must not skip: {c}"),
+        }
+    }
+
+    /// Serve HEAD, and drop the first `drops` GETs of the page without an answer.
+    async fn spawn_get_dropping_server(drops: usize) -> u16 {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let gets = std::sync::Arc::new(AtomicUsize::new(0));
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = l.accept().await {
+                let gets = gets.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let head = buf[..n].starts_with(b"HEAD");
+                    if !head && gets.fetch_add(1, Ordering::SeqCst) < drops {
+                        return;
+                    }
+                    let body = "<html>ok</html>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        if head { "" } else { body }
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn a_dropped_page_is_requested_again_and_a_missing_one_is_reported() {
+        for (drops, body, cut_short) in [
+            (0, Some("<html>ok</html>"), false),
+            (1, Some("<html>ok</html>"), false),
+            (2, None, true),
+        ] {
+            let port = spawn_get_dropping_server(drops).await;
+            let target =
+                crate::target_parser::parse_target(&format!("http://127.0.0.1:{port}/?q=1"))
+                    .unwrap();
+            let PreflightOutcome::WithContentType(result) =
+                preflight_content_type(&target, &args()).await
+            else {
+                panic!("HEAD carried a Content-Type");
+            };
+            assert_eq!(result.response_body.as_deref(), body, "{drops} dropped");
+            assert_eq!(result.page_cut_short, cut_short, "{drops} dropped");
         }
     }
 

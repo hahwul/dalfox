@@ -4136,6 +4136,40 @@ fn generate_param_jobs_appends_shared_payloads() {
     );
 }
 
+/// A policy that blocks inline script leaves only a script it allows to load.
+#[test]
+fn a_script_the_policy_allows_is_sent_first() {
+    use crate::parameter_analysis::DelimiterType::{DoubleQuote, SingleQuote};
+    use crate::parameter_analysis::InjectionContext::{Attribute, Html, Javascript};
+    let allowed = "<script src=https://cdn.test/x.js></script>".to_string();
+    let args = integration_scan_args(true);
+    let first = |context, closer: Option<&str>, blocked: &[char]| {
+        let mut param = req_param("a", "1", Location::Query);
+        param.injection_context = Some(context);
+        param.inert_closer = closer.map(str::to_string);
+        param.invalid_specials = Some(blocked.to_vec());
+        let target = target_with_params(vec![param]);
+        let shared = [allowed.clone(), "<base href=//x>".to_string()];
+        let (jobs, _) = generate_param_jobs(&target, &args, None, &shared);
+        jobs[0].1.first().unwrap().to_string()
+    };
+    assert_eq!(first(Html(None), None, &[]), allowed);
+    assert_eq!(
+        first(Html(None), Some("</title>"), &[]),
+        format!("</title>{allowed}")
+    );
+    let quoted = || Attribute(Some(DoubleQuote));
+    assert_eq!(first(quoted(), None, &['\'']), format!("\">{allowed}"));
+    // No way out, no markup, or a script of the page to run in.
+    for (context, blocked) in [
+        (quoted(), '"'),
+        (Html(None), '<'),
+        (Javascript(Some(SingleQuote)), ' '),
+    ] {
+        assert!(!first(context, None, &[blocked]).contains(&allowed));
+    }
+}
+
 #[test]
 fn generate_param_jobs_only_custom_excludes_generated_and_shared_payloads() {
     let unique = std::time::SystemTime::now()

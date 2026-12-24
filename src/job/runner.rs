@@ -687,36 +687,35 @@ pub(crate) async fn execute_scan(
                         // a bare GET dropped them and analyzed the logged-out
                         // page) and cap the body with `Range: 0-8191` so a large
                         // response can't buffer unbounded into server memory.
-                        let preflight =
-                            crate::utils::build_preflight_request(&client, target, false, Some(8192));
-                        // Count + rate-limit the preflight GET like the CLI
-                        // (record_outbound_request), so it isn't missing from the
-                        // job's requests_sent tally.
-                        crate::record_outbound_request().await;
-                        let answer = {
-                            let _aside = target.session.stand_aside(target).await;
-                            preflight.send().await
-                        };
-                        if let Ok(resp) = answer {
-                            // Clone the headers before `read_body` consumes the
-                            // response: the posture needs both them and the
+                        let landing = crate::utils::http::fetch_landing_page(
+                            &client,
+                            target,
+                            crate::cmd::scan::PREFLIGHT_BODY_BYTES,
+                            crate::utils::http::LANDING_PAGE_ATTEMPTS,
+                        )
+                        .await;
+                        if !args.skip_ast_analysis
+                            && landing.as_ref().map_or(true, |page| page.cut_short)
+                        {
+                            warn(
+                                "the page did not arrive in full, so its scripts were not \
+                                 analyzed for DOM XSS",
+                            );
+                        }
+                        if let Ok(landing) = landing {
+                            // The posture needs both them and the
                             // document (a page can declare its CSP with
                             // `<meta http-equiv>`), so Trusted Types awareness
                             // and the confidence grading's CSP signal match what
                             // the CLI derives from preflight.
-                            let resp_headers = resp.headers().clone();
+                            let resp_headers = landing.headers.clone();
                             let response_content_type = resp_headers
                                 .get(reqwest::header::CONTENT_TYPE)
                                 .and_then(|value| value.to_str().ok())
                                 .unwrap_or("");
-                            // Captured before `read_body` consumes the response.
-                            // Under `follow_redirects` this is where the chain
-                            // actually ended, which is the only thing a session
-                            // baseline can meaningfully compare against.
-                            let resp_status = resp.status().as_u16();
+                            let resp_status = landing.status.as_u16();
                             baseline_status = Some(resp_status);
-                            let resp_final_url = resp.url().clone();
-                            if let Ok(body) = crate::utils::http::read_body(resp).await {
+                            if let Some(first) = landing.first.as_deref() {
                                 // Authenticated-state fingerprint, derived from
                                 // this same response so monitoring costs the
                                 // job no extra request (mirrors the CLI).
@@ -727,10 +726,12 @@ pub(crate) async fn execute_scan(
                                     session_baseline =
                                         Some(crate::cmd::scan::session::baseline_from_preflight(
                                             &target.url,
-                                            &resp_final_url,
+                                            // Under `follow_redirects` where
+                                            // the chain actually ended.
+                                            &landing.url,
                                             resp_status,
                                             &resp_headers,
-                                            &body,
+                                            first,
                                             session_check_re.as_ref(),
                                         ));
                                 }
@@ -738,15 +739,7 @@ pub(crate) async fn execute_scan(
                                 // A `Range`-honouring host sent only the first
                                 // 8 KiB; the baseline above wants that prefix,
                                 // everything below wants the page (mirrors the CLI).
-                                let body = if resp_status == 206 {
-                                    crate::utils::http::fetch_full_page_after_partial(
-                                        &client, target,
-                                    )
-                                    .await
-                                    .unwrap_or(body)
-                                } else {
-                                    body
-                                };
+                                let body = landing.into_body().unwrap_or_default();
                                 waf_seed = crate::waf::fingerprint_from_response(
                                     &resp_headers,
                                     Some(&body),

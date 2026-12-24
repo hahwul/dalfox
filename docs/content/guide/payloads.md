@@ -19,7 +19,7 @@ Dalfox composes payloads from several families:
 | **Event handler** | `onmouseover=alert(1)` | Existing attribute value |
 | **DOM clobbering** | `<img id=x>` | Legacy DOM lookups |
 | **URL protocol** | `javascript:alert(1)` | `href`/`src`-like attributes |
-| **CSP bypass** | `strict-dynamic` script gadgets, nonce reuse, JSONP on allowed hosts | When the response carries a bypassable CSP |
+| **CSP bypass** | JSONP and AngularJS scripts on allowed hosts, `data:` scripts, nonce reuse | When the response carries a bypassable CSP |
 | **mXSS** | `<foreignobject>`/DOMPurify bypasses | Sanitizer-mutated DOM |
 | **Blind** | `"'><script src=CALLBACK></script>` | `-b`/`--blind` or `--blind-oob` is set |
 
@@ -39,22 +39,21 @@ Sending only the payloads that fit the context keeps the request count down.
 
 ## CSP-aware bypass payloads
 
-If the preflight response carries a `Content-Security-Policy` (or `…-Report-Only`) header, or the same policy in a `<meta http-equiv>` tag, Dalfox parses it and adds script payloads aimed at that policy's weak spots. It only adds payloads for directives that can actually be abused, so a target with no CSP gets no extra requests.
+If the preflight response carries a `Content-Security-Policy` header, or the same policy in a `<meta http-equiv>` tag, Dalfox parses it and adds script payloads aimed at that policy's weak spots. It only adds payloads for directives that can actually be abused, so a target with no CSP, or only a `…-Report-Only` one, gets no extra requests.
 
 | CSP shape | What Dalfox sends |
 |-----------|-------------------|
-| `unsafe-inline` / `unsafe-eval` | inline and `eval`-family payloads |
+| `unsafe-inline` | inline payloads, plus `eval` and `Blob` ones if `unsafe-eval` or `blob:` is there too |
 | missing `base-uri` / `object-src` | `<base>` hijack, `<object>`/`<embed>` injection |
-| `data:` / `blob:` in `script-src` | `<script src=data:…>` and `Blob` URL loaders |
-| allowlisted CDN host | the JSONP or framework script gadget known for that host |
-| `strict-dynamic` | DOM script gadgets (RequireJS `data-main`, `document.write` self-propagation, AngularJS bootstrap), plus nonce reuse when a nonce was captured |
+| `data:` in `script-src` | `<script src=data:…>` |
+| allowed host, `https:` or `*` | up to 3 scripts that the policy lets load: a JSONP endpoint, or AngularJS with markup it runs |
+| `strict-dynamic` | nonce reuse when a nonce was captured |
 
-Two of these need more explanation:
+Three of these need more explanation:
 
-- `strict-dynamic`: the browser ignores the host allowlist, so a plain `<script src=allowed-host>` won't load. Dalfox switches to DOM script gadgets, which get an already-trusted script to create the attacker's script. If the policy pins a nonce, Dalfox also sends a `<script nonce=…>` payload. That works when the nonce is static, predictable, or reflected.
+- Allowed scripts: when the policy blocks inline script, an injected `<svg onload=…>` does nothing, so Dalfox sends a script the policy allows first. The match covers the scheme, wildcard, port and path of the source, so `https://www.google.com/recaptcha/` gets a script from that path only. The scripts are ones seen to call `alert` in Chrome with nothing but their host allowed. Without `unsafe-inline` or `unsafe-eval` they still run.
+- `strict-dynamic`: the browser ignores hosts and `data:`, so only a script with the right nonce loads. If the policy pins a nonce, Dalfox sends a `<script nonce=…>` payload. That works when the nonce is static, predictable, or reflected.
 - Nonce and hash pinning: Dalfox reads `'nonce-…'` and `'sha256-…'` tokens to classify the policy. A policy that relies only on random nonces or hashes, with no `strict-dynamic` and no gadget host, counts as hardened. Dalfox sends no script payloads for it, only the `<base>` or `<object>` ones when `base-uri` or `object-src` is missing.
-
-The gadgets come from public CSP-bypass research (JSONBee, cure53 H5SC, Google CSP Evaluator).
 
 ## Trusted Types awareness
 

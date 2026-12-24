@@ -971,13 +971,7 @@ impl PageSecurityPosture {
         };
         Self {
             trusted_types_enforced: csp.require_trusted_types_for,
-            // Per CSP: a nonce or hash in `script-src` makes `'unsafe-inline'`
-            // ignored, and neither helps an attribute the attacker injected —
-            // only an explicit, unpinned `'unsafe-inline'` does.
-            // `missing_script_src` means neither `script-src` nor `default-src`
-            // is present, so nothing restricts script execution.
-            inline_script_allowed: csp.missing_script_src
-                || (csp.has_unsafe_inline && !csp.is_nonce_or_hash_based()),
+            inline_script_allowed: csp.runs_inline(),
             connects_anywhere: !csp.restricts_connections,
         }
     }
@@ -2011,6 +2005,8 @@ pub(crate) struct AstSkips {
     pub download: usize,
     /// In-scope external scripts past the per-page fetch cap, never fetched.
     pub limit: usize,
+    /// The page itself did not arrive in full, with whatever scripts it has.
+    pub page: usize,
 }
 
 impl AstSkips {
@@ -2031,6 +2027,7 @@ impl AstSkips {
         self.work += other.work;
         self.download += other.download;
         self.limit += other.limit;
+        self.page += other.page;
     }
     /// How many scripts each reason kept from being read, and the reason as
     /// `meta.ast_skipped` and as the log of a scan name it.
@@ -2043,6 +2040,7 @@ impl AstSkips {
             (self.work, "work", "cut off at the analysis limit"),
             (self.download, "download", "not downloaded in full"),
             (self.limit, "limit", "past the external-script cap"),
+            (self.page, "page", "in a page that did not arrive in full"),
         ]
         .into_iter()
         .filter(|(count, ..)| *count > 0)

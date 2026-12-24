@@ -1241,7 +1241,7 @@ fn gather_sink_spans_in_expression(
 /// the genuinely executable breakout occurrence in the same `<script>` block, so
 /// every occurrence is checked — not just `find()`'s first, which downgraded a
 /// real finding to Reflected.
-fn any_payload_occurrence_hits_sink(src: &str, payload: &str) -> bool {
+pub(crate) fn script_payload_hits_sink(src: &str, payload: &str) -> bool {
     if payload.is_empty() {
         return false;
     }
@@ -1388,7 +1388,7 @@ fn handler_spans(handler: &str) -> ParsedSpans {
 }
 
 /// The spans of a script's text. Module first, then classic script: see
-/// [`any_payload_occurrence_hits_sink`].
+/// [`script_payload_hits_sink`].
 fn script_spans(source: &str) -> ParsedSpans {
     cached_parsed_spans(source, SourceType::default())
         .or_else(|| cached_parsed_spans(source, SourceType::script()))
@@ -1428,7 +1428,7 @@ const JSONP_PARSE_MAX_BYTES: usize = 64 * 1024;
 pub(crate) fn has_javascript_body_evidence(payload: &str, body: &str) -> bool {
     payload_carries_js_sink(payload)
         && body.len() <= JSONP_PARSE_MAX_BYTES
-        && any_payload_occurrence_hits_sink(body, payload)
+        && script_payload_hits_sink(body, payload)
 }
 
 /// Check only executable inline script blocks in an HTML/XML document. The
@@ -1441,7 +1441,7 @@ pub(crate) fn has_inline_script_context_evidence(payload: &str, html: &str) -> b
     script_blocks(html).any(|(open_tag, block)| {
         block.contains(payload)
             && open_tag_is_javascript(open_tag)
-            && any_payload_occurrence_hits_sink(block, payload)
+            && script_payload_hits_sink(block, payload)
     })
 }
 

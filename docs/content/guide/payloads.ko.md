@@ -19,7 +19,7 @@ Dalfox는 여러 계열로부터 페이로드를 구성합니다:
 | **이벤트 핸들러** | `onmouseover=alert(1)` | 기존 속성 값 |
 | **DOM 클로버링** | `<img id=x>` | 레거시 DOM 조회 |
 | **URL 프로토콜** | `javascript:alert(1)` | `href`/`src` 계열 속성 |
-| **CSP 우회** | `strict-dynamic` 스크립트 가젯, nonce 재사용, 허용된 호스트의 JSONP | 응답에 우회 가능한 CSP가 있을 때 |
+| **CSP 우회** | 허용된 호스트의 JSONP·AngularJS 스크립트, `data:` 스크립트, nonce 재사용 | 응답에 우회 가능한 CSP가 있을 때 |
 | **mXSS** | `<foreignobject>`/DOMPurify 우회 | 새니타이저가 변형한 DOM |
 | **블라인드** | `"'><script src=CALLBACK></script>` | `-b`/`--blind` 또는 `--blind-oob`가 설정된 경우 |
 
@@ -39,22 +39,21 @@ Dalfox는 여러 계열로부터 페이로드를 구성합니다:
 
 ## CSP 우회 페이로드
 
-프리플라이트 응답에 `Content-Security-Policy`(또는 `…-Report-Only`) 헤더가 있거나 같은 정책이 `<meta http-equiv>` 태그에 들어 있으면, Dalfox는 정책을 파싱해서 그 약점을 노리는 스크립트 페이로드를 추가합니다. 실제로 악용할 수 있는 지시어(directive)에만 페이로드를 추가하므로, CSP가 없는 대상에는 요청이 늘지 않습니다.
+프리플라이트 응답에 `Content-Security-Policy` 헤더가 있거나 같은 정책이 `<meta http-equiv>` 태그에 들어 있으면, Dalfox는 정책을 파싱해서 그 약점을 노리는 스크립트 페이로드를 추가합니다. 실제로 악용할 수 있는 지시어(directive)에만 페이로드를 추가하므로, CSP가 없거나 `…-Report-Only`뿐인 대상에는 요청이 늘지 않습니다.
 
 | CSP 형태 | Dalfox가 보내는 페이로드 |
 |-----------|-------------------|
-| `unsafe-inline` / `unsafe-eval` | 인라인 페이로드, `eval` 계열 페이로드 |
+| `unsafe-inline` | 인라인 페이로드. `unsafe-eval`이나 `blob:`도 있으면 `eval`, `Blob` 페이로드를 더합니다 |
 | `base-uri` / `object-src` 없음 | `<base>` 하이재킹, `<object>`/`<embed>` 주입 |
-| `script-src`에 `data:` / `blob:` | `<script src=data:…>`, `Blob` URL 로더 |
-| 허용 목록에 있는 CDN 호스트 | 그 호스트에 알려진 JSONP / 프레임워크 스크립트 가젯 |
-| `strict-dynamic` | DOM 스크립트 가젯(RequireJS `data-main`, `document.write` 자가 전파, AngularJS 부트스트랩). nonce를 확보했다면 nonce 재사용 페이로드도 보냅니다 |
+| `script-src`에 `data:` | `<script src=data:…>` |
+| 허용된 호스트, `https:`, `*` | 정책이 로드를 허용하는 스크립트 최대 3개. JSONP 엔드포인트이거나, 마크업의 코드를 실행하는 AngularJS입니다 |
+| `strict-dynamic` | nonce를 확보했다면 nonce 재사용 페이로드 |
 
-이 중 두 가지는 조금 더 설명이 필요합니다.
+이 중 세 가지는 조금 더 설명이 필요합니다.
 
-- `strict-dynamic`: 브라우저가 호스트 허용 목록을 무시하므로 평범한 `<script src=allowed-host>`는 로드되지 않습니다. 그래서 Dalfox는 DOM 스크립트 가젯으로 바꿉니다. 이미 신뢰받는 스크립트가 공격자 스크립트를 만들게 하는 페이로드입니다. 정책에 nonce가 고정되어 있으면 `<script nonce=…>` 페이로드도 보냅니다. nonce가 고정값이거나, 예측 가능하거나, 응답에 반사될 때 통합니다.
+- 허용된 스크립트: 정책이 인라인 스크립트를 막으면 `<svg onload=…>`를 주입해도 실행되지 않습니다. 그래서 Dalfox는 정책이 허용하는 스크립트를 먼저 보냅니다. 소스의 스킴, 와일드카드, 포트, 경로까지 맞춰 보므로 `https://www.google.com/recaptcha/`만 허용하면 그 경로의 스크립트만 씁니다. 모두 호스트만 허용된 상태에서 Chrome이 `alert`를 호출하는 것을 확인한 스크립트이고, `unsafe-inline`이나 `unsafe-eval`이 없어도 실행됩니다.
+- `strict-dynamic`: 브라우저가 호스트와 `data:`를 무시하므로 올바른 nonce가 있는 스크립트만 로드됩니다. 정책에 nonce가 고정되어 있으면 `<script nonce=…>` 페이로드를 보냅니다. nonce가 고정값이거나, 예측할 수 있거나, 반사될 때 통합니다.
 - nonce / 해시 고정: Dalfox는 `'nonce-…'`와 `'sha256-…'` 토큰을 읽어 정책을 분류합니다. `strict-dynamic`도 가젯 호스트도 없이 무작위 nonce나 해시에만 의존하는 정책은 견고한(hardened) 정책으로 보고 스크립트 페이로드를 보내지 않습니다. `base-uri`나 `object-src`가 없을 때 `<base>`, `<object>` 페이로드만 보냅니다.
-
-가젯은 공개된 CSP 우회 연구(JSONBee, cure53 H5SC, Google CSP Evaluator)에서 가져왔습니다.
 
 ## Trusted Types
 
