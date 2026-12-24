@@ -266,14 +266,15 @@ fn query_beside(url: &url::Url, param: &Param) -> std::collections::BTreeSet<(St
 }
 
 /// Drop the query parameters that a form on the page sends to the page itself, where
-/// the probe shows no difference to the page's own parameter or to an earlier form.
+/// the probe shows no difference to the page's own parameter or to an earlier form,
+/// nor its page a place or a script that the other one has not.
 ///
 /// A browser replaces the page's query with the form's: `?q=1&page=2` and the form's
 /// `?q=1` may show the value in different places, so each is probed. There can be a
 /// form per filter of a shop, so those alike must not each get a scan.
 pub(crate) fn fold_alike(params: &mut Vec<Param>, target_url: &url::Url) {
     use crate::scanning::url_inject::effective_query_base;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeSet, HashMap, HashSet};
 
     // It may have been found through a form that sends the same.
     let of_page = |p: &Param| {
@@ -282,18 +283,12 @@ pub(crate) fn fold_alike(params: &mut Vec<Param>, target_url: &url::Url) {
             && url.path() == target_url.path()
             && query_beside(&url, p) == query_beside(target_url, p)
     };
-    // `page=search` is another page than `page=news`, however alike they are.
-    let purposes = |url: &url::Url, p: &Param| -> HashMap<String, String> {
-        (query_beside(url, p).into_iter())
-            .filter(|(_, value)| is_purpose(value))
-            .collect()
-    };
     let mut own: HashSet<String> = HashSet::new();
-    let mut seen: HashMap<String, Vec<HashMap<String, String>>> = HashMap::new();
+    let mut seen: HashMap<String, Vec<Arc<BTreeSet<u64>>>> = HashMap::new();
     for p in params.iter().filter(|p| of_page(p)) {
         own.insert(p.effective_wire_name().to_string());
         let alike = seen.entry(probed_as(p)).or_default();
-        alike.push(purposes(target_url, p));
+        alike.push(p.page_traits.clone().unwrap_or_default());
     }
     params.retain(|p| {
         let candidate = p.location == Location::Query && p.marker_echoed && !of_page(p);
@@ -304,14 +299,11 @@ pub(crate) fn fold_alike(params: &mut Vec<Param>, target_url: &url::Url) {
         if url.path() != target_url.path() {
             return true;
         }
-        let asked = purposes(&url, p);
+        let page = p.page_traits.clone().unwrap_or_default();
         let alike = seen.entry(probed_as(p)).or_default();
-        let is_new = !alike.iter().any(|other| {
-            let same = |(name, value)| other.get(name).is_none_or(|v| v == value);
-            asked.iter().all(same)
-        });
+        let is_new = !alike.iter().any(|other| page.is_subset(other));
         if is_new {
-            alike.push(asked);
+            alike.push(page);
         }
         is_new
     });
@@ -326,6 +318,7 @@ fn probed_as(param: &Param) -> String {
         form: None,
         form_fields: None,
         cookies: None,
+        page_traits: None,
         reflected_markup: None,
         free_text: false,
         ..param.clone()
@@ -391,7 +384,9 @@ mod query;
 
 use cookie::*;
 use form::*;
-pub(crate) use form::{SeenForms, control_value, encode_pairs, is_left_out, logs_out};
+pub(crate) use form::{
+    SeenForms, control_value, encode_pairs, is_left_out, logs_out, submit_button,
+};
 use fragment::*;
 use header::*;
 use path::*;

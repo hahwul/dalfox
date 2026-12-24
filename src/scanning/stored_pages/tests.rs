@@ -72,12 +72,18 @@ fn the_end_of_a_session_goes_by_a_few_names() {
         "LogOff",
         "userLogout",
         "logout.php",
+        "logoutProc",
         "Log out",
+        "Log out now",
     ] {
         assert!(names_logout(text), "{text}");
     }
     for text in [
         "blog-outline",
+        "log_output",
+        "logoutput.php",
+        "Log outage",
+        "sign outgoing",
         "login",
         "delete",
         "checkout",

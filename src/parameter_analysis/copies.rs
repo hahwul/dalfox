@@ -9,6 +9,8 @@
 
 use super::*;
 use crate::utils::html::segments::{Segment, SegmentKind, segments};
+use std::collections::BTreeSet;
+use std::hash::{Hash, Hasher};
 
 /// More copies than this are lists that repeat one template.
 const MAX_COPIES: usize = 64;
@@ -119,6 +121,104 @@ fn without_shut_copies(body: &str) -> Option<String> {
     Some(out)
 }
 
+/// What tells the page of one request from that of another with the same probe: the
+/// places that show it, and the scripts. Texts and numbers are left out, since each
+/// page of a shop has its own.
+pub(super) fn page_traits(body: &str) -> BTreeSet<u64> {
+    use crate::scanning::js_context_verify::open_tag_is_javascript;
+    let (open, close) = (
+        crate::scanning::markers::open_marker(),
+        crate::scanning::markers::close_marker(),
+    );
+    // The special characters between the markers may break the markup.
+    let mut page = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(at) = find_ascii_ci(rest, open) {
+        page.push_str(&rest[..at]);
+        page.push_str(open);
+        rest = &rest[at + open.len()..];
+        let near = &rest[..rest.floor_char_boundary(MAX_PROBE_ECHO)];
+        if let Some(end) = find_ascii_ci(near, close) {
+            rest = &rest[end + close.len()..];
+        }
+    }
+    page.push_str(rest);
+
+    let mut traits = BTreeSet::new();
+    for html in segments(&page) {
+        let text = &page[html.start..html.end];
+        let is_shown = text.contains(open);
+        match &html.kind {
+            SegmentKind::RawText {
+                element, open_tag, ..
+            } => {
+                if element.eq_ignore_ascii_case("script") && open_tag_is_javascript(open_tag) {
+                    traits.insert(hash_of(names_in_script(text)));
+                }
+                if is_shown {
+                    traits.insert(hash_of(element));
+                }
+            }
+            SegmentKind::AttrValue { element, name } => {
+                if element.eq_ignore_ascii_case("script") && name.eq_ignore_ascii_case("src") {
+                    let path = text.split(['?', '#']).next().unwrap_or(text);
+                    traits.insert(hash_of(("script", path)));
+                } else if is_shown {
+                    traits.insert(hash_of((element, name)));
+                }
+            }
+            SegmentKind::Text if is_shown => {
+                let tag = page[..html.start].rsplit('<').next().unwrap_or_default();
+                let mut words = tag.split(|c: char| !c.is_ascii_alphanumeric() && c != '/');
+                traits.insert(hash_of(("in", words.next())));
+            }
+            SegmentKind::Comment if is_shown => {
+                traits.insert(hash_of("<!--"));
+            }
+            _ => {}
+        }
+    }
+    traits
+}
+
+fn hash_of(it: impl Hash) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    it.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Longest echo of the active probe that [`page_traits`] looks for.
+const MAX_PROBE_ECHO: usize = 512;
+
+/// The names in a script: no strings and nothing with a digit in it, which may be
+/// new in every answer.
+fn names_in_script(js: &str) -> BTreeSet<&str> {
+    let mut names = BTreeSet::new();
+    let bytes = js.as_bytes();
+    let is_name = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$');
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let start = at;
+        at += 1;
+        if matches!(byte, b'"' | b'\'') {
+            while let Some(&inner) = bytes.get(at) {
+                at += if inner == b'\\' { 2 } else { 1 };
+                if inner == byte || inner == b'\n' {
+                    break;
+                }
+            }
+        } else if is_name(&byte) {
+            at += bytes[at..].iter().take_while(|b| is_name(b)).count();
+            let name = &js[start..at];
+            let is_value = matches!(name, "true" | "false" | "null" | "undefined");
+            if !is_value && !name.bytes().any(|b| b.is_ascii_digit()) {
+                names.insert(name);
+            }
+        }
+    }
+    names
+}
+
 /// Whether an escaped payload does nothing wherever `body` has `marker`: it is all
 /// text, comments and attributes that are no URL and run nothing.
 pub(crate) fn are_plain_text(body: &str, marker: &str) -> bool {
@@ -141,7 +241,15 @@ pub(crate) fn are_plain_text(body: &str, marker: &str) -> bool {
             SegmentKind::RawText { element, .. } => !["script", "style"]
                 .iter()
                 .any(|e| element.eq_ignore_ascii_case(e)),
-            SegmentKind::AttrValue { name, .. } => !runs(name),
+            // A space ends one without quotes, and an animation sets another one.
+            SegmentKind::AttrValue { element, name } => {
+                let before = html.start.checked_sub(1).map(|at| body.as_bytes()[at]);
+                matches!(before, Some(b'"' | b'\''))
+                    && !runs(name)
+                    && !["set", "animate"]
+                        .iter()
+                        .any(|e| element.eq_ignore_ascii_case(e))
+            }
             SegmentKind::Unparsed => false,
         };
         if copies > 0 && !is_plain {

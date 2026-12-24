@@ -802,3 +802,57 @@ async fn an_element_that_the_list_allows_is_still_found() {
     .await;
     assert_eq!(run.verified(), ["title"].into(), "{} posts", run.posts());
 }
+
+/// A list of the latest entries: what the first field left there goes as fast as the
+/// second one adds the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_the_latest_entries_does_not_cost_every_payload() {
+    let posts = Posts::default();
+    let run = scan(
+        move |ask| {
+            let mut posts = posts.lock().unwrap();
+            match ask.path {
+                "/write" => page(format!("{}{FORM}", links(&["/board"]))),
+                "/save" if ask.post => {
+                    posts.push(ask.fields.clone());
+                    page("Thank you.")
+                }
+                "/board" => {
+                    let latest = posts.iter().rev().take(50);
+                    let entry = |post: &Fields| {
+                        escaped(&format!(
+                            "{} {}",
+                            text(post, "title"),
+                            text(post, "content")
+                        ))
+                    };
+                    page(latest.map(entry).collect::<Vec<_>>().join("<hr>"))
+                }
+                _ => page("Nothing here."),
+            }
+        },
+        &["-p", "title:body", "-p", "content:body"],
+    )
+    .await;
+    assert_eq!((run.exit, run.findings.len()), (0, 0));
+    assert!(run.posts() < 500, "{} submissions", run.posts());
+}
+
+/// The answer has the value in an attribute without quotes, where an escaped payload
+/// needs no more than a space.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_escaped_value_without_quotes_around_it_is_no_plain_text() {
+    let run = scan(
+        move |ask| match ask.path {
+            "/write" => page(FORM),
+            "/save" if ask.post => page(format!(
+                "Saved <input value={}>",
+                escaped(text(&ask.fields, "title"))
+            )),
+            _ => page("Nothing here."),
+        },
+        &["-p", "title:body"],
+    )
+    .await;
+    assert_eq!(run.verified(), ["title"].into(), "{} posts", run.posts());
+}

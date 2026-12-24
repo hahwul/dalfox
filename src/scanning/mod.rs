@@ -459,6 +459,10 @@ impl EscaperProof {
         if !self.holds || !Self::counts(payload) {
             return;
         }
+        // A list of the latest entries drops one like it for each new one.
+        if !escaped && check_reflection::sxss_was_shown_before(payload) {
+            return;
+        }
         if escaped {
             self.escaped += 1;
             self.tags.extend(Self::tags_in(payload));
@@ -1069,7 +1073,8 @@ impl ScanWorkerCtx {
 
     /// The payloads for a stored value are made for any context, since the search for
     /// its pages does not say which one it is. If the probe saw text only, start with
-    /// what [`EscaperProof`] goes by: between two of these lie five others.
+    /// what [`EscaperProof`] goes by: between two of these lie five others. One that
+    /// another parameter left on a page proves nothing.
     fn in_sending_order(&self, param: &Param, payloads: PayloadList) -> Vec<Payload> {
         let payloads = payloads.into_vec();
         if !self.args.sxss || !self.escaper_candidate(param) {
@@ -1077,7 +1082,9 @@ impl ScanWorkerCtx {
         }
         let mut wanted = ESCAPED_PAYLOAD_BUDGET;
         let (mut ordered, rest): (Vec<_>, Vec<_>) = payloads.into_iter().partition(|payload| {
-            let is_first = wanted > 0 && EscaperProof::counts(payload);
+            let is_first = wanted > 0
+                && EscaperProof::counts(payload)
+                && !check_reflection::sxss_was_shown_before(payload);
             wanted -= u32::from(is_first);
             is_first
         });
@@ -2232,7 +2239,11 @@ impl ScanWorkerCtx {
         // is refused.
         let mut for_allowed_tags = std::mem::take(&mut state.for_allowed_tags);
         if !state.reflection_found_locally {
-            for_allowed_tags.clear();
+            // A verified one may have come back written another way.
+            for_allowed_tags.retain(|p| {
+                let verdict = state.dom_reuse.get(p);
+                verdict.is_some_and(|dom| dom.outcome.verified)
+            });
         }
         self.resize_progress(0, for_allowed_tags.len());
         dom_payloads.splice(0..0, for_allowed_tags.iter().cloned());

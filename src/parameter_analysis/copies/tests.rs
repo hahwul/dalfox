@@ -189,15 +189,53 @@ fn a_page_shows_plain_text_only_if_every_copy_is() {
             "<title>M</title><!-- M --><input value=\"M\"><p>M</p>",
             true,
         ),
-        ("<input value=M><div v-html=\"M\">", false),
-        ("<input value=M><div :title=\"M\">", false),
-        ("<input value=M><a href=\"M\">", false),
-        ("<input value=M><b onclick=\"f('M')\">", false),
-        ("<input value=M><iframe srcdoc=\"M\">", false),
+        ("<input value=M>", false),
+        ("<input value='M'>", true),
+        ("<svg><a><animate attributeName=href values=\"M\">", false),
+        ("<input value=\"M\"><div v-html=\"M\">", false),
+        ("<input value=\"M\"><div :title=\"M\">", false),
+        ("<input value=\"M\"><a href=\"M\">", false),
+        ("<input value=\"M\"><b onclick=\"f('M')\">", false),
+        ("<input value=\"M\"><iframe srcdoc=\"M\">", false),
         ("<p>M</p><script>x='M'</script>", false),
         ("<p>M</p><div M>", false),
         ("<p>nothing</p>", false),
     ] {
         assert_eq!(are_plain_text(body, "M"), expected, "{body}");
     }
+}
+
+#[test]
+fn a_page_goes_by_its_places_and_scripts() {
+    let probe = format!(
+        "{}'\"<>{}",
+        crate::scanning::markers::open_marker(),
+        crate::scanning::markers::close_marker()
+    );
+    let traits = |page: &str| page_traits(&page.replace("{M}", &probe));
+    let page = "<title>{M}</title><h1>Red: {M}</h1><input value=\"{M}\">\
+                <script>var a = 'x1', t = 17; f(a)</script><script src=/a.js?v=1></script>";
+    let base = traits(page);
+    for alike in [
+        page.replace("Red", "Rot"),
+        page.replace("x1", "it\\'s").replace("17", "18"),
+        page.replace("v=1", "v=2"),
+        format!("{page}<p>12 more</p><h1>{{M}}</h1>"),
+        page.replace("<title>{M}", "<title>Shop"),
+    ] {
+        assert!(traits(&alike).is_subset(&base), "{alike}");
+    }
+    for other in [
+        page.replace("f(a)", "g(a)"),
+        page.replace("a.js", "b.js"),
+        page.replace("<h1>Red: {M}", "<h1><b>{M}"),
+        page.replace("<h1>Red", "<textarea>Red"),
+        page.replace("input value", "input name"),
+        format!("{page}<!-- {{M}} -->"),
+    ] {
+        assert!(!traits(&other).is_subset(&base), "{other}");
+    }
+    // The rest of the page is not one more copy, wherever the echo was cut.
+    let cut = format!("<p>{}'", crate::scanning::markers::open_marker());
+    assert_eq!(page_traits(&cut.repeat(3)).len(), 1);
 }

@@ -3025,6 +3025,15 @@ pub(crate) fn sxss_shows_escaped(body: &str, payload: &str) -> bool {
             .unwrap_or(false)
 }
 
+/// Under `--sxss`, whether a page showed `payload` before this parameter injected
+/// anything.
+pub(crate) fn sxss_was_shown_before(payload: &str) -> bool {
+    let shows = |body: &String| decode_html_entities(body).contains(payload);
+    SXSS_BASELINE
+        .try_with(|snapshot| snapshot.iter().any(shows))
+        .unwrap_or(false)
+}
+
 /// Test-only record of credit-gate calls that ran *without* a baseline in
 /// scope, for attack payloads (the Stage-0 probe markers are expected to be
 /// un-gated and are skipped). Only bodies carrying the guard test's sentinel

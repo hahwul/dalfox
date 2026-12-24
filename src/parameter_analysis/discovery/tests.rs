@@ -1032,7 +1032,12 @@ fn test_dedupe_keeps_same_name_at_different_form_actions_distinct() {
 #[test]
 fn forms_probed_as_the_page_itself_are_folded_into_it() {
     let page = url::Url::parse("https://x/y?q=1&page=news").unwrap();
+    // `page=search` shows the value in one more place.
     let probed = |fields: Option<&str>, valid: &str| Param {
+        page_traits: Some(Arc::new(match fields {
+            Some("q=&page=search") => [1, 2].into(),
+            _ => [1].into(),
+        })),
         form_action_url: fields.map(|_| "https://x/y".to_string()),
         form_fields: fields.map(Arc::from),
         valid_specials: Some(valid.chars().collect()),

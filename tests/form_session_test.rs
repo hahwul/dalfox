@@ -1145,14 +1145,14 @@ async fn a_refused_field_does_not_make_the_token_of_the_others_reusable() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_form_that_logs_out_is_left_alone() {
     for logout in [
-        "<form method=post action=/users/sign_out><input name=next value=/></form>",
+        "<form method=post action=/users/sign_out><input type=hidden name=next value=/></form>",
         "<form method=post action=/profile><input type=hidden name=do value=logout>\
          <input name=all></form>",
         "<form method=post action=/profile><button name=logout value=1>Bye</button></form>",
         "<form method=post action=/session><input type=hidden name=next value=/>\
          <button>Log out</button></form>",
-        "<form method=post action=/session><input name=next><input type=submit value='Sign out'>\
-         </form>",
+        "<form method=post action=/session><input type=hidden name=next>\
+         <input type=submit value='Sign out'></form>",
         "<form method=post action=/session><input type=hidden name=logout value=1></form>",
         "<form method=post action=/logout/confirm><input name=next></form>",
     ] {
@@ -1349,4 +1349,121 @@ async fn two_strings_of_a_script_are_paired_with_a_form_on_the_page() {
     });
     let (_, report) = scan_router(site, "/?first=x&last=y", &["--skip-mining"]).await;
     assert_eq!(params(&report), ["last"].into(), "{report}");
+}
+
+/// "Log output" is not the end of a session, and a visitor or a loan is signed out by
+/// typing in who or what it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_that_only_sounds_like_a_logout_is_tested() {
+    for form in [
+        "<form method=post action=/log_output><input name=nick></form>",
+        "<form method=post action=/report><input name=nick><button>Log outage</button></form>",
+        "<form method=post action=/visitor/sign-out><input name=nick><button>Go</button></form>",
+        "<form method=post action=/loan><input name=nick><button>Sign out</button></form>",
+        // One form around the whole page.
+        "<form method=post action=/><input name=op type=submit value='Log out'>\
+         <input name=nick></form>",
+    ] {
+        let site = answering(move |ask| {
+            let sent = fields(&ask.body);
+            assert!(!sent.contains_key("op"), "{}", ask.body);
+            let nick = sent.get("nick").cloned().unwrap_or_default();
+            let page = format!("<!doctype html>{form}<p>{nick}</p>");
+            (200, vec![], page)
+        });
+        let (_, report) = scan_router(site, "/", &["--skip-mining"]).await;
+        assert_eq!(params(&report), ["nick"].into(), "{form}: {report}");
+    }
+}
+
+/// Only the first button of a form is pressed, also if that one has no name to send.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_button_after_one_without_a_name_is_not_pressed() {
+    for blind in [&[][..], &["-b", "http://127.0.0.1:9/x"][..]] {
+        let pressed = Arc::new(Mutex::new(false));
+        let seen = pressed.clone();
+        let site = answering(move |ask| {
+            let sent = fields(&ask.body);
+            let nick = match sent.get("op").is_some_and(|op| op == "delete") {
+                true => {
+                    *seen.lock().unwrap() = true;
+                    "deleted".to_string()
+                }
+                false => sent.get("nick").cloned().unwrap_or_default(),
+            };
+            let page = format!(
+                "<!doctype html><p>{nick}</p><form method=post action=/profile><input name=nick>\
+                 <button>Save</button><button name=op value=delete>Delete</button></form>"
+            );
+            (200, vec![], page)
+        });
+        let args = [&["--skip-mining"], blind].concat();
+        let (_, report) = scan_router(site, "/", &args).await;
+        assert_eq!(params(&report), ["nick"].into(), "{blind:?}: {report}");
+        assert!(!*pressed.lock().unwrap(), "{blind:?}");
+    }
+}
+
+/// The page of the form shows the value like the page itself, but has a script that
+/// takes it out of the URL.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_that_only_the_page_of_the_form_has_is_read() {
+    let site = Router::new().fallback(|uri: Uri| {
+        let sent = fields(uri.query().unwrap_or(""));
+        let s = sent.get("s").cloned().unwrap_or_default();
+        let s = s.replace('<', "&lt;").replace('"', "&quot;");
+        let script = match sent.contains_key("shop") {
+            true => {
+                "<script>document.getElementById('o').innerHTML = \
+                 new URLSearchParams(location.search).get('s')</script>"
+            }
+            false => "",
+        };
+        std::future::ready(axum::response::Html(format!(
+            "<!doctype html><form action=/><input type=hidden name=shop value=1><input name=s>\
+             </form><h1>{s}</h1><p id=o></p>{script}"
+        )))
+    });
+    let (_, report) = scan_router(site, "/?s=x", &["--skip-mining"]).await;
+    let found = &report["findings"][0];
+    assert_eq!(
+        (&found["type"], &found["param"]),
+        (&"A".into(), &"s".into())
+    );
+}
+
+/// A shop has a form per filter and order, each with the search term. They all lead to
+/// the page itself, which shows the term in the same places.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_per_filter_costs_a_few_probes_only() {
+    let scan = async |filters: usize| {
+        let site = Router::new().fallback(move |uri: Uri| {
+            let sent = fields(uri.query().unwrap_or(""));
+            let q = sent.get("q").cloned().unwrap_or_default();
+            let q = q.replace('&', "&amp;").replace('<', "&lt;");
+            let q = q.replace('"', "&quot;").replace('\'', "&#39;");
+            let forms: String = ["red", "blue", "green", "white", "black", "pink"][..filters]
+                .iter()
+                .map(|color| {
+                    format!(
+                        "<form action=/><input type=hidden name=q value=\"{q}\">\
+                         <input type=hidden name=color value={color}><button>{color}</button></form>"
+                    )
+                })
+                .collect();
+            let color = sent.get("color").cloned().unwrap_or_default();
+            std::future::ready(axum::response::Html(format!(
+                "<!doctype html>{forms}<h1>{color}: {q}</h1><script>var c = '{color}';</script>"
+            )))
+        });
+        let args = ["--skip-mining", "-p", "q"];
+        let (_, report) = scan_router(site, "/?q=x", &args).await;
+        assert_eq!(params(&report), [].into(), "{report}");
+        report["meta"]["total_requests"].as_u64().unwrap()
+    };
+    let (one, six) = (scan(1).await, scan(6).await);
+    assert!(
+        six < one + 60,
+        "{one} requests with one filter, {six} with six"
+    );
 }

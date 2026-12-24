@@ -552,6 +552,13 @@ pub(super) fn is_purpose(value: &str) -> bool {
 pub(crate) fn logs_out(action: &url::Url, form: scraper::ElementRef) -> bool {
     use crate::scanning::stored_pages::{is_logout, names_logout};
     let path = action.path().trim_end_matches('/');
+    let is_typed_in = form
+        .select(selectors::input_textarea_select())
+        .any(|field| kind_of(&field) == ControlKind::Text);
+    // Visitors and loans are signed out too, by a name.
+    let signs_out = |text: &str| is_typed_in && text.to_ascii_lowercase().contains("sign");
+    let names_logout = |text: &str| names_logout(text) && !signs_out(text);
+    let is_logout = |text: &str| is_logout(text) && !signs_out(text);
     let mut buttons = form
         .select(selectors::form_button())
         .filter(submits)
@@ -569,7 +576,10 @@ pub(crate) fn logs_out(action: &url::Url, form: scraper::ElementRef) -> bool {
                 && (is_purpose(value) && names_logout(value)
                     || is_logout(attr("name")) && !matches!(value, "" | "0" | "false"))
         })
-        || buttons.peek().is_some() && buttons.all(|button| is_logout_button(&button))
+        // One form may hold the whole page.
+        || !is_typed_in
+            && buttons.peek().is_some()
+            && buttons.all(|button| is_logout_button(&button))
 }
 
 /// Whether `node` is a button that logs out, by its name or by what it says.
@@ -603,11 +613,40 @@ fn submits(node: &scraper::ElementRef) -> bool {
     }
 }
 
-/// Whether a browser that submits the form with its first button leaves out `node`,
-/// or it logs out. `has_submit` remembers that this button was seen.
-pub(crate) fn is_left_out(node: &scraper::ElementRef, has_submit: &mut bool) -> bool {
-    is_logout_button(node)
-        || is_button(node) && (!submits(node) || std::mem::replace(has_submit, true))
+/// The button that submits `form`: the first one, named or not, that does not log out.
+pub(crate) fn submit_button(form: scraper::ElementRef) -> Option<scraper::ElementRef> {
+    form.select(selectors::form_button())
+        .find(|node| submits(node) && !is_logout_button(node))
+}
+
+/// Whether a browser that submits the form with the button `submit` leaves out `node`,
+/// or it logs out.
+pub(crate) fn is_left_out(
+    node: &scraper::ElementRef,
+    submit: Option<&scraper::ElementRef>,
+) -> bool {
+    is_logout_button(node) || is_button(node) && submit != Some(node)
+}
+
+/// The `type` of a form control in lower case, or the name of its element.
+fn control_type(node: &scraper::ElementRef) -> String {
+    let element = node.value();
+    match element.name() {
+        "input" => element.attr("type").unwrap_or("text"),
+        "button" => element.attr("type").unwrap_or("submit"),
+        other => other,
+    }
+    .to_ascii_lowercase()
+}
+
+fn kind_of(node: &scraper::ElementRef) -> ControlKind {
+    match control_type(node).as_str() {
+        "submit" | "image" => ControlKind::Submit,
+        "button" | "reset" => ControlKind::Unsent,
+        "password" => ControlKind::Password,
+        "hidden" | "checkbox" | "radio" | "file" | "select" | "color" => ControlKind::Fixed,
+        _ => ControlKind::Text,
+    }
 }
 
 /// How often `html` has the marker as the value of a form field, of the one called
@@ -635,28 +674,17 @@ fn has_markers_in_fields_only(html: &str) -> bool {
 fn controls_of(form: scraper::ElementRef) -> Vec<Control> {
     let mut out: Vec<Control> = Vec::new();
     let mut index_of: HashMap<String, usize> = HashMap::new();
-    let mut has_submit = false;
+    let submit = submit_button(form);
     for node in form.select(selectors::input_textarea_select()) {
         let element = node.value();
         let name = element.attr("name").unwrap_or("");
         if name.is_empty() || is_logout_button(&node) {
             continue;
         }
-        let input_type = match element.name() {
-            "input" => element.attr("type").unwrap_or("text"),
-            "button" => element.attr("type").unwrap_or("submit"),
-            other => other,
-        }
-        .to_ascii_lowercase();
-        let kind = match input_type.as_str() {
-            "submit" | "image" if !has_submit => {
-                has_submit = true;
-                ControlKind::Submit
-            }
-            "submit" | "image" | "button" | "reset" => ControlKind::Unsent,
-            "password" => ControlKind::Password,
-            "hidden" | "checkbox" | "radio" | "file" | "select" | "color" => ControlKind::Fixed,
-            _ => ControlKind::Text,
+        let input_type = control_type(&node);
+        let kind = match kind_of(&node) {
+            ControlKind::Submit if submit != Some(node) => ControlKind::Unsent,
+            kind => kind,
         };
         let value = control_value(&node);
         if let Some(&index) = index_of.get(name) {

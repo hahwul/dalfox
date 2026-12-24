@@ -81,7 +81,7 @@ async fn a_refusing_filter_is_asked_for_its_elements() {
     assert_eq!(found, ["<body onresize=alert(1)>"]);
 
     let (found, _) = scan(|v| refuse(v, &["xss"], &["onclick"]), as_is).await;
-    assert_eq!(found, ["<xss onclick=alert(1)>x"]);
+    assert_eq!(found, ["<xss onclick=alert(1) class=M>x"]);
 
     let no_handler = |v: &str| {
         let link = v.contains("href=");
@@ -131,7 +131,27 @@ async fn an_escaped_copy_next_to_the_answer_does_not_hide_the_filter() {
 async fn a_redirecting_filter_is_asked_for_its_elements() {
     let filter = |v: &str| refuse(v, &["xss"], &["onclick"]).or_else(|| Some(REDIRECT.into()));
     let (found, _) = scan(filter, as_is).await;
-    assert_eq!(found, ["<xss onclick=alert(1)>x"]);
+    assert_eq!(found, ["<xss onclick=alert(1) class=M>x"]);
+}
+
+/// A filter that parses the value and writes it anew puts quotes around attributes,
+/// so nothing comes back as it was sent.
+#[tokio::test]
+async fn a_filter_that_writes_attributes_anew_is_no_obstacle() {
+    fn rewritten(value: &str, tags: &[&str]) -> Option<String> {
+        let attribute = regex::Regex::new(r"(\w+)=([^\s>]+)").unwrap();
+        let value = refuse(value, tags, &["onclick"])?;
+        Some(attribute.replace_all(&value, "$1=\"$2\"").into_owned())
+    }
+    let (found, requests) = scan(|v| rewritten(v, &["p"]), as_is).await;
+    assert_eq!(found, ["<p onclick=alert(1) class=M>x"]);
+    assert!(requests < 80, "{requests}");
+    let (found, requests) = scan(|v| rewritten(v, &["form", "button"]), as_is).await;
+    assert_eq!(
+        found,
+        ["<form><button formaction=javascript:alert(1) class=M>x"]
+    );
+    assert!(requests < 80, "{requests}");
 }
 
 #[tokio::test]
@@ -162,7 +182,7 @@ async fn a_removing_filter_is_asked_once() {
     assert_eq!(
         found,
         [
-            "<b oncontentvisibilityautostatechange=alert(1) style=display:block;content-visibility:auto>"
+            "<b oncontentvisibilityautostatechange=alert(1) style=display:block;content-visibility:auto class=M>"
         ]
     );
     assert!(requests < 40, "{requests}");

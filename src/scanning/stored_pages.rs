@@ -481,10 +481,11 @@ pub(crate) fn names_an_action(text: &str) -> bool {
 /// Whether `text` is what a site calls the end of a session.
 pub(crate) fn names_logout(text: &str) -> bool {
     has_word(text, |word| {
-        let names = ["logout", "logoff", "signout"];
-        names
-            .iter()
-            .any(|name| word.starts_with(name) || word.ends_with(name))
+        ["logout", "logoff", "signout"].iter().any(|name| {
+            let rest = word.strip_prefix(name);
+            // `logoutput.txt` is a file.
+            word.ends_with(name) || rest.is_some_and(|rest| !rest.starts_with("put"))
+        })
     })
 }
 
@@ -513,9 +514,12 @@ fn has_word(text: &str, is_one: impl Fn(&str) -> bool) -> bool {
         last = c;
     }
     words.iter().any(|word| is_one(word))
-        || words
-            .windows(2)
-            .any(|pair| matches!(&*pair[0], "log" | "sign") && is_one(&pair.concat()))
+        || words.windows(2).any(|pair| {
+            // Not "log output" or "sign outgoing".
+            matches!(&*pair[0], "log" | "sign")
+                && matches!(&*pair[1], "out" | "off")
+                && is_one(&pair.concat())
+        })
 }
 
 /// Files that show nothing a visitor wrote.
