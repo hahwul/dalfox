@@ -263,8 +263,9 @@ async fn a_filter_that_redirects_payloads_keeps_the_reflection_catalog() {
             .iter()
             .any(|r| r.result_type == FindingType::Verified)
     );
-    // Probe + whole catalog; the probe already told what a harmless value gets.
-    assert_eq!(requests.load(Ordering::Relaxed), 151);
+    // Probe + whole catalog + 1 and 26 to ask which elements pass; the probe
+    // already told what a harmless value gets.
+    assert_eq!(requests.load(Ordering::Relaxed), 178);
 }
 
 #[tokio::test]
@@ -282,8 +283,8 @@ async fn a_rendered_response_resets_the_reflection_redirect_streak() {
             .iter()
             .any(|r| r.result_type == FindingType::Verified)
     );
-    // Batches up to 101, no control: the streak never reached the limit.
-    assert_eq!(requests.load(Ordering::Relaxed), 101);
+    // Batches up to 101 + 1 harmless value, before any element is asked for.
+    assert_eq!(requests.load(Ordering::Relaxed), 102);
 }
 
 #[tokio::test]

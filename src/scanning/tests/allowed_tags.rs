@@ -1,7 +1,11 @@
 use super::request_efficiency::worker;
 use super::*;
-use axum::{Router, extract::Query, response::Html, routing::get};
+use axum::response::{Html, IntoResponse};
+use axum::{Router, extract::Query, routing::get};
 use std::collections::HashMap;
+
+/// Shown by a page that redirects instead.
+const REDIRECT: &str = "redirect";
 
 /// A filter: what the page shows of a value, if anything.
 type Filter = fn(&str) -> Option<String>;
@@ -28,7 +32,12 @@ async fn scan(filter: Filter, adjust: fn(&mut ScanWorkerCtx, &mut Param)) -> (Ve
     let page = move |Query(query): Query<HashMap<String, String>>| {
         count.fetch_add(1, Ordering::Relaxed);
         let shown = filter(&query["q"]).unwrap_or_else(|| "Not allowed".to_string());
-        async move { Html(format!("<html><body><h1>{shown}</h1></body></html>")) }
+        async move {
+            if shown == REDIRECT {
+                return axum::response::Redirect::to("/blocked").into_response();
+            }
+            Html(format!("<html><body><h1>{shown}</h1></body></html>")).into_response()
+        }
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -81,6 +90,58 @@ async fn a_refusing_filter_is_asked_for_its_elements() {
     let (found, _) = scan(no_handler, as_is).await;
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("attributeName=href values=javascript:alert(1) class=M"));
+}
+
+/// A second copy of the value, escaped, does not tell what the filter does, and
+/// is no answer to the question which elements pass.
+#[tokio::test]
+async fn an_escaped_copy_next_to_the_answer_does_not_hide_the_filter() {
+    fn escaped(v: &str) -> String {
+        v.replace('<', "&lt;").replace('>', "&gt;")
+    }
+    let page = |v: &str| {
+        let shown = refuse(v, &["body"], &["onresize"]).unwrap_or_default();
+        Some(format!("{}</h1><h1>{shown}", escaped(v)))
+    };
+    let (found, requests) = scan(page, as_is).await;
+    assert_eq!(found, ["<body onresize=alert(1)>"]);
+    assert!(requests < 80, "{requests}");
+
+    // Where a lone `<` is escaped as well there is no other copy: not one request
+    // more than without the question.
+    let encodes = |_: &mut ScanWorkerCtx, param: &mut Param| {
+        let probe = "&lt;&gt;";
+        param.filter = Some(crate::parameter_analysis::FilterFingerprint::from_segment(
+            probe,
+            &['<', '>'],
+        ));
+    };
+    let (_, asked) = scan(|v| Some(escaped(v)), encodes).await;
+    let (_, never) = scan(
+        |v| Some(escaped(v)),
+        |_, param| param.invalid_specials = Some(vec!['<']),
+    )
+    .await;
+    assert_eq!(asked, never);
+}
+
+/// A filter that redirects what it refuses is asked, a page that redirects every
+/// value is not.
+#[tokio::test]
+async fn a_redirecting_filter_is_asked_for_its_elements() {
+    let filter = |v: &str| refuse(v, &["xss"], &["onclick"]).or_else(|| Some(REDIRECT.into()));
+    let (found, _) = scan(filter, as_is).await;
+    assert_eq!(found, ["<xss onclick=alert(1)>x"]);
+}
+
+#[tokio::test]
+async fn payloads_for_allowed_elements_carry_the_custom_alert_value() {
+    let (found, _) = scan(
+        |v| refuse(v, &["body"], &["onresize"]),
+        |ctx, _| Arc::make_mut(&mut ctx.args).custom_alert_value = "document.domain".into(),
+    )
+    .await;
+    assert_eq!(found, ["<body onresize=alert(document.domain)>"]);
 }
 
 /// One request tells the elements that a filter removes from those it leaves.

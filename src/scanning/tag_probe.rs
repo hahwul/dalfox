@@ -191,10 +191,11 @@ impl ScanWorkerCtx {
     ) -> Vec<Payload> {
         let all: String = TAGS.iter().map(|tag| question(tag)).collect();
         let page = self.page_for(param, all, waf_streak).await;
-        let mut allowed: Vec<&str> = Vec::new();
-        if page.contains(open_marker()) {
-            allowed.extend(TAGS.iter().filter(|tag| page.contains(&question(tag))));
-        } else {
+        let mut allowed: Vec<&str> = TAGS.to_vec();
+        allowed.retain(|tag| page.contains(&question(tag)));
+        // Nothing left between two markers: the elements were removed, not refused.
+        let removed = page.contains(&format!("{}{}", open_marker(), close_marker()));
+        if allowed.is_empty() && !removed {
             for tags in TAGS.chunks(self.request_concurrency()) {
                 if self.cancelled() {
                     break;
@@ -209,9 +210,9 @@ impl ScanWorkerCtx {
             }
         }
         crate::dbg_log!("param {}: allowed elements {:?}", param.name, allowed);
-        payloads_from(&allowed)
-            .into_iter()
-            .map(Payload::new)
-            .collect()
+        let payloads = payloads_from(&allowed);
+        let payloads =
+            crate::scanning::xss_common::apply_custom_alert_substitution(payloads, &self.args);
+        payloads.into_iter().map(Payload::new).collect()
     }
 }

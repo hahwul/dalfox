@@ -333,7 +333,9 @@ enum PhaseFlow {
 ///    payload never surfaces whole in any decoded view, so `is_escaped_echo` is
 ///    false and `inert_echo_count` does not advance. That is what keeps a late
 ///    whitelisted verifier (sanitizer-level3's `<a href=javascript:>`) from
-///    being cut. The same gate abstains on truncated/partial echoes,
+///    being cut. (Not on a page that shows the value a second time, escaped, as
+///    a search box does. There [`tag_probe`] asks for the elements that pass
+///    before the budget is spent.) The same gate abstains on truncated/partial echoes,
 ///    `+`→space-only form decoding, event-handler and URL-valued-attribute
 ///    contexts (where an escaped echo still executes), and on 4xx responses (a
 ///    WAF block page that echoes the payload is a block, not an inert echo —
@@ -1482,6 +1484,13 @@ impl ScanWorkerCtx {
         let mut proof = EscaperProof::new(self.escaper_candidate(param));
         // No payload has come back in any form.
         let mut traceless = !state.asked_for_tags && self.may_filter_tags(param);
+        let mut redirected = false;
+        // Where a lone `<` comes back raw, an escaped payload is a second copy
+        // next to the filtered one, and says nothing about the filter.
+        let other_copy = param
+            .filter
+            .as_ref()
+            .is_none_or(|f| !f.encoded.contains(&'<'));
         // Where the payloads end that are to be sent before the learner asks.
         let mut learn_from = 0usize;
         let mut i = 0usize;
@@ -1526,8 +1535,14 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - i) as u64);
                 break;
             }
-            if traceless && i >= tag_probe::PAYLOADS_BEFORE_ASKING {
-                traceless = false;
+            let mut ask = traceless && i >= tag_probe::PAYLOADS_BEFORE_ASKING;
+            traceless &= !ask;
+            if ask && redirected {
+                // A page that redirects every value has no filter to ask.
+                let harmless = self.harmless_status(param, state, waf_streak).await;
+                ask = !is_redirect_dom_status(harmless);
+            }
+            if ask {
                 state.asked_for_tags = true;
                 let found = Box::pin(self.payloads_for_allowed_tags(param, waf_streak)).await;
                 self.resize_progress(0, found.len());
@@ -1636,8 +1651,12 @@ impl ScanWorkerCtx {
                 );
                 proof.holds &= reflected_kind.is_none();
                 traceless &= reflected_kind.is_none()
-                    && inert_echo.is_none()
-                    && !is_redirect_dom_status(status);
+                    && match inert_echo {
+                        None => true,
+                        Some(check_reflection::InertEcho::Escaped) => other_copy,
+                        Some(check_reflection::InertEcho::Verbatim) => false,
+                    };
+                redirected |= is_redirect_dom_status(status);
                 redirect_streak = if reflected_kind.is_some() {
                     0
                 } else {
