@@ -136,6 +136,57 @@ pub(crate) fn is_event_handler_attribute(name: &str) -> bool {
     n.starts_with("on") && n.len() > 2
 }
 
+/// Whether the attribute `name` holds script at a place after `before`, the
+/// start of its value: a handler, or a `javascript:` URL of the page.
+pub(crate) fn attribute_holds_script(name: &str, before: &str) -> bool {
+    is_event_handler_attribute(name)
+        || (is_url_like_attribute(name) && crate::scanning::live_code::is_javascript_url(before))
+}
+
+/// The end tags that lead from the reflected `marker` to where a new element
+/// runs, if it is in one whose content does not: `<title>`, `<textarea>`,
+/// `<template>`, … `None` if any copy of it stands in the open.
+pub(crate) fn detect_inert_closer(text: &str, marker: &str) -> Option<String> {
+    use scraper::{ElementRef, Node};
+    // `<select>` drops what is no option of it.
+    const INERT: &[&str] = &[
+        "iframe", "noembed", "noframes", "noscript", "select", "textarea", "title", "xmp",
+    ];
+    let is_inert = |element: &ElementRef| {
+        let name = &element.value().name;
+        crate::utils::html::is_inert_template(*element)
+            || (&*name.ns == "http://www.w3.org/1999/xhtml" && INERT.contains(&&*name.local))
+    };
+    if !text.contains(marker) {
+        return None;
+    }
+    let document = crate::utils::html::parse_document_bounded(text);
+    let mut closer = None;
+    for node in document.tree.nodes() {
+        let holds_marker = match node.value() {
+            Node::Text(text) => text.contains(marker),
+            Node::Comment(text) => text.contains(marker),
+            Node::Element(element) => element.attrs().any(|(_, value)| value.contains(marker)),
+            _ => false,
+        };
+        if !holds_marker {
+            continue;
+        }
+        // Its own tag ended, a value in an attribute is in the element itself.
+        let around: String = std::iter::once(node)
+            .chain(node.ancestors())
+            .filter_map(ElementRef::wrap)
+            .filter(is_inert)
+            .map(|element| format!("</{}>", element.value().name()))
+            .collect();
+        if around.is_empty() {
+            return None;
+        }
+        closer.get_or_insert(around);
+    }
+    closer
+}
+
 fn quote_around_marker(text: &str, marker: &str) -> Option<DelimiterType> {
     let (before, after) = text.split_once(marker)?;
     quote_around(before, after)
@@ -267,7 +318,8 @@ pub(crate) fn detect_injection_context_with_marker(text: &str, marker: &str) -> 
 
     // 2) Attribute context: marker in any attribute value.
     //
-    // Event-handler attributes (`onload`, `onerror`, `onclick`, …) hold
+    // Event-handler attributes (`onload`, `onerror`, `onclick`, …) and
+    // `javascript:` URLs (`href="javascript:go('MARKER')"`) hold
     // JavaScript source that the browser feeds into an event handler
     // function — escaping out of the surrounding string literal yields
     // a JS-context XSS, not an HTML one. Classifying these as plain
@@ -281,7 +333,8 @@ pub(crate) fn detect_injection_context_with_marker(text: &str, marker: &str) -> 
         for el in document.select(any) {
             for (name, v) in el.value().attrs() {
                 if v.contains(marker) {
-                    if is_event_handler_attribute(name) {
+                    let before = v.split(marker).next().unwrap_or_default();
+                    if attribute_holds_script(name, before) {
                         let delim = quote_around_marker(v, marker);
                         return InjectionContext::Javascript(delim);
                     }

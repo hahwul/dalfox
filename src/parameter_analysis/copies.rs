@@ -129,13 +129,11 @@ fn open_context(
                 _ => None,
             };
             let ends_value = quote.as_ref().is_none_or(|q| segment.contains(quote_of(q)));
-            if mining::is_event_handler_attribute(name) {
-                // The browser decodes the attribute before it compiles it.
-                let decode = crate::scanning::check_reflection::decode_html_entities;
-                let delim = mining::quote_around(
-                    &decode(&body[html.start..at]),
-                    &decode(&body[at..html.end]),
-                );
+            // The browser decodes the attribute before it compiles it.
+            let decode = crate::scanning::check_reflection::decode_html_entities;
+            let before = decode(&body[html.start..at]);
+            if mining::attribute_holds_script(name, &before) {
+                let delim = mining::quote_around(&before, &decode(&body[at..html.end]));
                 let out = delim
                     .as_ref()
                     .is_none_or(|d| closes_js_string(&decode(segment), quote_of(d)));

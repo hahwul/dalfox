@@ -9,7 +9,9 @@
 
 use super::check_reflection::percent_decoded;
 use super::decode_html_entities;
-use super::js_context_verify::{handler_runs, script_parses, script_runs};
+use super::js_context_verify::{
+    handler_runs, script_parses, script_payload_hits_sink, script_runs,
+};
 
 /// One element of a response (HTML or XML) as these checks read it.
 pub(crate) struct Element<'a> {
@@ -239,6 +241,11 @@ fn executable_url(value: &str) -> Option<(UrlScheme, String)> {
     None
 }
 
+/// Whether `value`, or the URL that it starts, is script.
+pub(crate) fn is_javascript_url(value: &str) -> bool {
+    matches!(executable_url(value), Some((UrlScheme::JavaScript, _)))
+}
+
 /// Whether `value` is a URL whose scheme a browser may run.
 pub(crate) fn is_executable_url(value: &str) -> bool {
     executable_url(value).is_some()
@@ -253,14 +260,38 @@ pub(crate) fn url_runs(element: &Element, attr: &str, value: &str, payload_url: 
     else {
         return false;
     };
-    scheme == payload_scheme
-        && element.follows_url(attr, scheme)
-        && !payload_code.is_empty()
-        && code.contains(&payload_code)
-        && (scheme == UrlScheme::DataHtml || {
-            let source = percent_decoded(&code, false).map_or(code, |(text, _)| text);
-            script_parses(&source)
-        })
+    if scheme != payload_scheme
+        || !element.follows_url(attr, scheme)
+        || payload_code.is_empty()
+        || !code.contains(&payload_code)
+    {
+        return false;
+    }
+    if scheme == UrlScheme::DataHtml {
+        return true;
+    }
+    let leads = code.starts_with(&payload_code);
+    let source = url_decoded(code);
+    if leads {
+        return script_parses(&source);
+    }
+    // The page's own `javascript:` URL took it up, possibly in a string.
+    script_payload_hits_sink(&source, &url_decoded(payload_code))
+}
+
+/// `code` of a `javascript:` URL as the browser runs it.
+fn url_decoded(code: String) -> String {
+    percent_decoded(&code, false).map_or(code, |(text, _)| text)
+}
+
+/// Whether the page's own `javascript:` URL in `element`'s attribute `attr`
+/// runs a call of `payload`, which got out of the string it was put in.
+pub(crate) fn url_runs_breakout(element: &Element, attr: &str, value: &str, payload: &str) -> bool {
+    let Some((scheme @ UrlScheme::JavaScript, code)) = executable_url(value) else {
+        return false;
+    };
+    element.follows_url(attr, scheme)
+        && script_payload_hits_sink(&url_decoded(code), &url_decoded(payload.to_string()))
 }
 
 /// The code a payload brings, read from the payload itself.

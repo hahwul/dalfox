@@ -1383,8 +1383,11 @@ fn a_removed_quote_is_tried_as_a_reference() {
         let context = InjectionContext::Javascript(Some(DelimiterType::SingleQuote));
         constrained_payloads(&context, blocked, false, false)
     };
-    let reference = "&#39;-alert(1)-&#39;".to_string();
-    assert_eq!(payloads(&['\'']), [reference]);
+    // `%27` is for a `javascript:` URL.
+    assert_eq!(
+        payloads(&['\'']),
+        ["&#39;-alert(1)-&#39;", "%27-alert(1)-%27"]
+    );
     assert!(payloads(&['"']).is_empty());
 }
 

@@ -99,7 +99,7 @@ pub mod xss_common;
 mod ast_dom_phase;
 mod block_learner;
 mod confidence;
-mod live_code;
+pub(crate) mod live_code;
 mod param_jobs;
 mod payload_families;
 mod progress;

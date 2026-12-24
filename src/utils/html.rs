@@ -556,5 +556,26 @@ pub(crate) fn own_text(element: scraper::ElementRef<'_>) -> String {
         .collect()
 }
 
+/// Whether `element` is in a `<template>`: the browser parses it, but it is no
+/// part of the page, and nothing in it runs. A declarative shadow root is.
+pub(crate) fn is_in_inert_template(element: scraper::ElementRef<'_>) -> bool {
+    element
+        .ancestors()
+        .filter_map(scraper::ElementRef::wrap)
+        .any(is_inert_template)
+}
+
+/// Whether the content of `element` is that of an inert `<template>`.
+pub(crate) fn is_inert_template(element: scraper::ElementRef<'_>) -> bool {
+    let element = element.value();
+    element.name() == "template"
+        && &*element.name.ns == "http://www.w3.org/1999/xhtml"
+        && element.attr("shadowrootmode").is_none_or(|mode| {
+            !["open", "closed"]
+                .iter()
+                .any(|known| mode.eq_ignore_ascii_case(known))
+        })
+}
+
 #[cfg(test)]
 mod tests;

@@ -268,6 +268,11 @@ pub struct Param {
     /// Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
     pub allowed_tag: Option<&'static str>,
+    /// End tags to send first: every copy of the value is in an element whose
+    /// content never runs (`</title>`, `</template>`). Scan-internal, like
+    /// `marker_echoed`.
+    #[serde(default, skip)]
+    pub inert_closer: Option<String>,
     /// A copy of the value is inside `<![CDATA[ … ]]>`, where markup is text
     /// until a `]]>`. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
@@ -422,6 +427,7 @@ impl Param {
             case_folded: false,
             length_limited: false,
             allowed_tag: None,
+            inert_closer: None,
             in_cdata: false,
         }
     }
@@ -1179,6 +1185,11 @@ async fn active_probe_param_shared(
             .map(std::sync::Arc::new);
     }
     param.in_cdata = batched.text.as_deref().is_some_and(in_cdata);
+    param.inert_closer = batched
+        .text
+        .as_deref()
+        .filter(|_| batched.markup_document)
+        .and_then(|text| detect_inert_closer(text, crate::scanning::markers::open_marker()));
     let xml_text_context = !matches!(
         param.injection_context.as_ref(),
         Some(InjectionContext::Javascript(_) | InjectionContext::Css(_))

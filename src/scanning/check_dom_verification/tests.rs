@@ -2645,3 +2645,56 @@ fn a_quote_written_as_a_reference_breaks_out_of_a_handler() {
     let script = format!("<html><body><script>go('{payload}')</script></body></html>");
     assert_eq!(classify_dom_evidence(payload, &script), None);
 }
+
+/// `href="javascript:go('INJECT')"`: the browser decodes the URL and compiles it.
+#[test]
+fn a_breakout_in_a_javascript_url_of_the_page_is_evidence() {
+    let page = |value: &str| format!("<a href=\"javascript:go('{value}')\">x</a>");
+    let evidence = |payload: &str, value: &str| classify_dom_evidence(payload, &page(value));
+    let url = Some(DomEvidenceKind::ExecutableUrl);
+    assert_eq!(evidence("'-alert(1)-'", "&#39;-alert(1)-&#39;"), url);
+    assert_eq!(evidence("%27-alert(1)-%27", "%27-alert(1)-%27"), url);
+    // Text in the string, or no way out of it.
+    assert_eq!(evidence("javascript:alert(1)", "javascript:alert(1)"), None);
+    assert_eq!(evidence("-alert(1)-", "-alert(1)-"), None);
+    assert_eq!(evidence("'-alert(1)-'", "\\'-alert(1)-\\'"), None);
+    // Nothing follows the URL there.
+    let inert = "<p title=\"javascript:go(''-alert(1)-'')\">x</p>";
+    assert_eq!(classify_dom_evidence("'-alert(1)-'", inert), None);
+}
+
+/// A `<template>` is parsed but is no part of the page.
+#[test]
+fn a_payload_in_a_template_is_evidence_only_if_it_leaves_it() {
+    let class = crate::scanning::markers::class_marker();
+    let svg = format!("<svg onload=alert(1) class={class}>");
+    let out = format!("</template>{svg}");
+    let handler = format!("\" onfocus=alert(1) autofocus class={class} x=\"");
+    let cases = [
+        (&svg, "<template>{}</template>", false),
+        (&svg, "<template><div><p>{}</p></div></template>", false),
+        (&out, "<template>{}</template>", true),
+        (&svg, "<template></template>{}", true),
+        (&svg, "<template shadowrootmode=open>{}</template>", true),
+        (&svg, "<template shadowrootmode=other>{}</template>", false),
+        (&handler, "<input value=\"{}\">", true),
+        (&handler, "<template><input value=\"{}\"></template>", false),
+    ];
+    for (payload, page, runs) in cases {
+        let page = format!(
+            "<!doctype html><body>{}</body>",
+            page.replace("{}", payload)
+        );
+        assert_eq!(
+            classify_dom_evidence(payload, &page).is_some(),
+            runs,
+            "{page}"
+        );
+    }
+    let script = "<script>var a='';alert(1)//'</script>";
+    let code = "';alert(1)//";
+    assert!(classify_dom_evidence(code, script).is_some());
+    let inert = format!("<template>{script}</template>");
+    assert_eq!(classify_dom_evidence(code, &inert), None);
+    assert!(classify_dom_evidence(code, &format!("{inert}{script}")).is_some());
+}

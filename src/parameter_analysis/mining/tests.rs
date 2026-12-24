@@ -2374,3 +2374,59 @@ fn test_attribute_delimiter_is_the_quote_around_the_value() {
         );
     }
 }
+
+#[test]
+fn a_javascript_url_that_the_value_continues_is_script() {
+    use DelimiterType::{DoubleQuote, SingleQuote};
+    use InjectionContext::{AttributeUrl, Javascript};
+    let m = crate::scanning::markers::open_marker();
+    for (body, context) in [
+        (
+            format!("<a href=\"javascript:go('{m}')\">x</a>"),
+            Javascript(Some(SingleQuote)),
+        ),
+        (
+            format!("<a href='java&#115;cript:go({m})'>x</a>"),
+            Javascript(None),
+        ),
+        // The whole URL, or one that is not script, is a URL.
+        (
+            format!("<a href=\"{m}\">x</a>"),
+            AttributeUrl(Some(DoubleQuote)),
+        ),
+        (
+            format!("<a href=\"/go?to=javascript:{m}\">x</a>"),
+            AttributeUrl(Some(DoubleQuote)),
+        ),
+    ] {
+        assert_eq!(detect_injection_context(&body), context, "{body}");
+    }
+}
+
+#[test]
+fn the_closer_leads_out_of_elements_whose_content_does_not_run() {
+    let closer = |body: &str| detect_inert_closer(&body.replace("{}", "MARK"), "MARK");
+    for (body, expected) in [
+        ("<title>{}</title>", Some("</title>")),
+        ("<textarea>{}</textarea>", Some("</textarea>")),
+        ("<template><p>{}</p></template>", Some("</template>")),
+        (
+            "<template><textarea>{}</textarea></template>",
+            Some("</textarea></template>"),
+        ),
+        (
+            "<template><input value=\"{}\"></template>",
+            Some("</template>"),
+        ),
+        ("<textarea title=\"{}\"></textarea>", Some("</textarea>")),
+        ("<title>{}</title><textarea>{}</textarea>", Some("</title>")),
+        // A copy in the open needs none.
+        ("<title>{}</title><p>{}</p>", None),
+        ("<p>{}</p>", None),
+        ("<template shadowrootmode=open>{}</template>", None),
+        ("<svg><title>{}</title></svg>", None),
+        ("<p>nothing</p>", None),
+    ] {
+        assert_eq!(closer(body).as_deref(), expected, "{body}");
+    }
+}
