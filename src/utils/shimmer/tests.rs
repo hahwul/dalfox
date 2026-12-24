@@ -127,14 +127,6 @@ fn shimmer_spinner_inc_advances_wrapped_bar() {
 }
 
 #[test]
-fn shimmer_spinner_finish_and_clear_marks_finished() {
-    let sp = hidden_spinner();
-    assert!(!sp.bar().is_finished());
-    sp.finish_and_clear();
-    assert!(sp.bar().is_finished());
-}
-
-#[test]
 fn shimmer_spinner_println_does_not_panic() {
     // `println` prints above the live redraw; on a hidden bar it is a
     // no-op, but it must not panic so mining progress logs stay safe.

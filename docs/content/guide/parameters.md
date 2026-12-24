@@ -63,8 +63,10 @@ With no `-W` or remote wordlist, Dalfox uses its built-in list: XSS-oriented nam
 
 Some pages echo every parameter you send (a search page that prints the whole query, for example). On those, every wordlist name would reflect and the scan would test each one. Dalfox handles this in two ways:
 
-- **Sentinel pre-probe:** Before the wordlist runs, Dalfox tests three made-up parameter names that no real app uses. If all three reflect, the page echoes anything. Mining is skipped and one synthetic `any` query parameter takes its place. This costs at most 3 requests and only runs when the wordlist has more than 15 entries.
+- **Sentinel pre-probe:** Before the wordlist runs, Dalfox tests three made-up parameter names that no real app uses. If all three reflect, the page echoes anything, and one synthetic `any` query parameter takes the place of the wordlist. This costs at most 3 requests and only runs when the wordlist has more than 15 entries.
 - **EWMA collapse:** After the buckets are done, Dalfox looks at the rolling reflection ratio. If it is 85% or higher after at least 15 candidate names and 5 reflections, Dalfox runs the sentinel check (for lists too small to have run it up front). If the sentinels reflect, the mined query parameters are folded into the same `any` parameter. If they don't, every reflected name is kept, so a selective page never loses coverage.
+
+A page can echo every name and still use some of them. A canonical link that contains the whole query is a common case. So before the names are folded, Dalfox sends them in buckets next to made-up names. A name whose value shows up in more places than a made-up one, or in a field of its own, stays a parameter next to `any`. This takes one request per bucket of up to 64 names.
 
 ## Forms, CSRF tokens and cookies
 

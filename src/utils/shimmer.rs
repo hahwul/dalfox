@@ -214,11 +214,6 @@ impl ShimmerSpinner {
         self.bar.set_length(len);
     }
 
-    /// Delegate to the wrapped bar.
-    pub(crate) fn finish_and_clear(&self) {
-        self.bar.finish_and_clear();
-    }
-
     /// Print a line above the spinner without shredding the live redraw.
     pub(crate) fn println(&self, msg: impl AsRef<str>) {
         self.bar.println(msg);
