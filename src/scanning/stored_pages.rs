@@ -346,12 +346,16 @@ const ACTS_WHEN_LOADED: &str = "\
 
 /// Whether loading `url` may log the visitor out or change data. Browsers do not
 /// follow links on their own, so sites have such links.
-fn acts_when_loaded(url: &Url) -> bool {
+pub(crate) fn acts_when_loaded(url: &Url) -> bool {
     let address = [url.path(), url.query().unwrap_or("")].join("?");
-    let address = urlencoding::decode(&address).unwrap_or_default();
+    names_an_action(&urlencoding::decode(&address).unwrap_or_default())
+}
+
+/// Whether one of the words in `text` is what such a link is called.
+pub(crate) fn names_an_action(text: &str) -> bool {
     let mut words: Vec<String> = Vec::new();
     let mut last = ' ';
-    for c in address.chars() {
+    for c in text.chars() {
         if c.is_alphanumeric() {
             // `signOut` is two words.
             if !last.is_alphanumeric() || (c.is_uppercase() && last.is_lowercase()) {

@@ -2,6 +2,45 @@
 
 use super::*;
 
+/// Whether a server is likely to give what follows `segment` in the path to the
+/// script that it names, so `/index.php/more` is the page of `/index.php`.
+fn names_script(segment: &str) -> bool {
+    const EXTENSIONS: &str = "php php3 php4 php5 php7 php8 phtml cgi pl asp aspx cfm";
+    segment.rsplit_once('.').is_some_and(|(_, ext)| {
+        let mut known = EXTENSIONS.split(' ');
+        known.any(|e| ext.eq_ignore_ascii_case(e))
+    })
+}
+
+/// A script that writes the path it was called with, such as PHP's `PHP_SELF`
+/// in a form's `action`. The segment after the last one is only a parameter if
+/// `<` and `>` come back.
+async fn path_info(client: &reqwest::Client, target: &Target, idx: usize) -> Option<Param> {
+    let marker = crate::scanning::markers::bracketed_marker();
+    let segment = format!("%3C{marker}%3E");
+    let mut url = target.url.clone();
+    url.set_path(&crate::scanning::url_inject::with_path_segment(
+        url.path(),
+        idx,
+        &segment,
+    )?);
+    let build = || {
+        crate::utils::build_request(
+            client,
+            target,
+            target.parse_method(),
+            url.clone(),
+            target.request_body(),
+        )
+    };
+    let text = crate::parameter_analysis::fetch_text_with_body(target, build).await?;
+    let raw = format!("<{marker}>");
+    text.contains(&raw).then(|| {
+        Param::new(format!("path_segment_{idx}"), "", Location::Path)
+            .with_reflection_analysis(&text.replace(&raw, marker))
+    })
+}
+
 /// Discover reflections in path segments by replacing each segment with the test marker
 pub async fn check_path_discovery(
     target: &Target,
@@ -176,6 +215,21 @@ pub async fn check_path_discovery(
         ));
         handles.push(handle);
         join_full_chunk(&reflection_params, &mut handles).await;
+    }
+
+    if segments.last().is_some_and(|last| names_script(last)) {
+        let idx = segments.len();
+        handles.push(tokio::spawn(crate::with_job_scopes(
+            crate::JobScopes::capture(),
+            async move {
+                let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
+                let found = path_info(&client, &arc_target, idx).await;
+                if arc_target.delay > 0 {
+                    sleep(Duration::from_millis(arc_target.delay)).await;
+                }
+                found
+            },
+        )));
     }
 
     extend_with_joined(&reflection_params, handles).await;

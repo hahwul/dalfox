@@ -304,7 +304,8 @@ async fn a_first_block_that_also_trips_an_early_exit_still_switches() {
     let from = reflection + 1 + DEFAULT_WORKERS;
     let seen = Arc::new(AtomicUsize::new(0));
     let switched = scan(Waf::Passive, args(), &["q"], move |name: &str, v: &str| {
-        let harmless = v == crate::scanning::markers::bracketed_marker();
+        // Nor what asks for the elements that come back.
+        let harmless = v.starts_with(crate::scanning::markers::open_marker());
         if !harmless
             && (from..from + DEFAULT_WORKERS).contains(&seen.fetch_add(1, Ordering::Relaxed))
         {
@@ -387,4 +388,25 @@ async fn bypass_off_never_switches_on() {
     assert!(passive.stats.snapshot().variants.is_empty());
     // The values, not the counts: a detected WAF still turns DOM reuse off.
     assert!(passive.sent["q"].keys().eq(plain.sent["q"].keys()));
+}
+
+/// The payloads for the elements the application lets through are what the scan
+/// knows best. The block that brings the bypass list must not take them away.
+#[tokio::test]
+async fn a_block_keeps_the_payloads_for_allowed_elements() {
+    let answer = |_: &str, v: &str| {
+        if v.starts_with("<body on") && !v.contains("onresize") {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let tags = v.matches('<').count();
+        let allowed = tags == v.matches("<body").count() && (tags > 0 || !v.contains(['(', '&']));
+        let shown = if allowed { v } else { "Not allowed" };
+        Html(format!("<html><h1>{shown}</h1></html>")).into_response()
+    };
+    let run = scan_with(1, Waf::Passive, args(), &["q"], answer).await;
+    assert!(run.bypass_ran());
+    let found: Vec<&str> = run.found.iter().map(|f| &*f.payload).collect();
+    assert_eq!(found, ["<body onresize=alert(1)>"]);
+    let sent: usize = run.sent["q"].values().sum();
+    assert!(sent < 90, "{sent}");
 }

@@ -134,6 +134,28 @@ async fn spawn_app() -> (String, Mode) {
                 .into_response()
             }),
         )
+        .route(
+            "/list.php/{rest}",
+            get(|State(mode): State<Mode>, Path(rest): Path<String>| async move {
+                echo(&mode, &rest)
+            }),
+        )
+        .route("/list.php", get(|State(mode): State<Mode>| async move { echo(&mode, "") }))
+        // Shows both values between quotes that do not come through.
+        .route(
+            "/pair",
+            get(|State(mode): State<Mode>, Query(q): Query<Fields>| async move {
+                let removed: &[char] = match mode.load(Ordering::SeqCst) {
+                    VULNERABLE => &['\'', '"', '<', '>'],
+                    FIXED => &['\'', '"', '<', '>', '\\'],
+                    _ => return echo(&mode, ""),
+                };
+                let show = |name| field(&q, name).replace(removed, "");
+                let (a, b) = (show("a"), show("b"));
+                Html(format!("<html><script>var a='{a}', b='{b}';</script></html>"))
+                    .into_response()
+            }),
+        )
         .with_state(mode.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -257,6 +279,32 @@ async fn a_report_is_tested_again_finding_by_finding() {
 }
 
 /// A page can look the same to a visitor, minus the part that needs a login.
+/// Neither request is the scanned URL with another value for the parameter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finding_that_changed_more_than_its_parameter_is_tested_again() {
+    let _guard = RUN_SCAN_LOCK.lock().await;
+    for (path, param) in [("/list.php", "path_segment_1"), ("/pair?a=1&b=2", "b")] {
+        let (base, mode) = spawn_app().await;
+        let (outcome, report) = scan(ScanArgs {
+            targets: vec![format!("{base}{path}")],
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(outcome, ScanOutcome::Findings, "{path}");
+        let report = save(&report);
+        for (state, status) in [
+            (VULNERABLE, "found"),
+            (FIXED, "not_found"),
+            (LOGIN, "not_tested"),
+        ] {
+            mode.store(state, Ordering::SeqCst);
+            let (_, again) = scan(retest(&report)).await;
+            let expected = [(param.to_string(), status.to_string())];
+            assert_eq!(statuses(&again), expected, "{path}: {again}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_scan_with_a_login_is_not_tested_again_without_one() {
     let _guard = RUN_SCAN_LOCK.lock().await;

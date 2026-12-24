@@ -322,3 +322,48 @@ async fn a_scan_budget_stops_the_search_for_shown_values() {
         })
         .await;
 }
+
+/// `<a href="…">` for a URL with a host, whatever its scheme.
+#[tokio::test]
+async fn a_check_for_a_host_leaves_a_script_url() {
+    let has_host = |v: &str| {
+        v.split_once("://")
+            .is_some_and(|(scheme, rest)| scheme.len() < 12 && rest.contains(".test/"))
+    };
+    let page = "<a href=\"{}\">x</a>";
+    let (found, _) = run(has_host, "q=https://a.test/", page).await;
+    assert_eq!(found.len(), 1);
+    // The server reads `%0a`, which the browser decodes.
+    assert_eq!(sent(&found[0]), "javascript://a.test/%250aX");
+    assert!(matches!(
+        found[0].injection_context,
+        Some(InjectionContext::AttributeUrl(_))
+    ));
+}
+
+/// Every payload is sent in the wrapping that is found, and one for a script URL
+/// is of no use in an attribute that does not run it.
+#[tokio::test]
+async fn a_script_url_is_only_for_an_attribute_that_runs_it() {
+    let has_scheme = |v: &str| {
+        let scheme = v.split_once(':').map_or("", |(scheme, _)| scheme);
+        !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_lowercase())
+    };
+    for page in ["<img src=\"{}\">", "<a href=\"/go?u={}\">x</a>"] {
+        let (found, _) = run(has_scheme, "q=https://a.test/x", page).await;
+        assert_eq!(sent(&found[0]), "https://a.test/xX", "{page}");
+    }
+    let (found, _) = run(has_scheme, "q=https://a.test/x", "<a href=\"{}\">x</a>").await;
+    assert_eq!(sent(&found[0]), "Xhttps://a.test/x");
+}
+
+/// An address has to end like one, and a marker alone would.
+#[tokio::test]
+async fn a_word_at_the_end_of_an_address_is_no_proof() {
+    let address = |v: &str| {
+        let word = |s: &str| !s.is_empty() && s.chars().all(char::is_alphanumeric);
+        !v.contains(' ') && v.rsplit_once('.').is_some_and(|(_, end)| word(end)) && v.contains('@')
+    };
+    let (found, _) = run(address, "q=a@example.com", "<p>{}</p>").await;
+    assert_eq!(sent(&found[0]), "Xa@example.com");
+}

@@ -253,6 +253,18 @@ fn wrapped(param: &Param, prefix: &str, suffix: &str) -> Param {
     }
 }
 
+/// The start of a `javascript:` URL on `host`, after which a line of script
+/// starts: `//host/` is a comment, and the browser decodes the `%0a` that ends it.
+/// A line feed as such would be dropped from the URL, so the server has to be
+/// given `%0a`, and in a query that is `%250a`.
+fn script_line_of_host(param: &Param, host: &str) -> String {
+    let line_feed = match param.location {
+        Location::Query => "%250a",
+        _ => "%0a",
+    };
+    format!("javascript://{host}/{line_feed}")
+}
+
 /// The least that has to stay next to the marker for `param` to reflect it.
 pub(super) async fn find_wrapping(
     target: &Target,
@@ -288,13 +300,42 @@ pub(super) async fn find_wrapping(
         return Some(param.with_reflection_analysis(&text));
     };
     // A `javascript:` URL has to come first in the attribute.
-    let ends = match detect_injection_context(&text) {
-        InjectionContext::AttributeUrl(_) => [("", value), (value, "")],
+    let context = detect_injection_context(&text);
+    let ends = match context {
+        InjectionContext::AttributeUrl(_) => {
+            // The check may read the scheme or want a host.
+            let script = format!("javascript:{marker}//");
+            let host = url::Url::parse(value)
+                .ok()
+                .and_then(|url| Some(script_line_of_host(&param, url.host_str()?)));
+            for prefix in std::iter::once(String::new()).chain(host) {
+                let (probe, suffix) = if prefix.is_empty() {
+                    (&*script, value)
+                } else {
+                    (marker, "")
+                };
+                let url = wrapped(&param, &prefix, suffix);
+                // Every payload is sent this way from here on, so it has to be
+                // where a script URL runs: not in `<img src>` or `/go?u=`.
+                if let Some(text) = echo(&url, probe).await
+                    && crate::scanning::live_code::starts_script_in_url(&text, marker)
+                {
+                    // The probe made it script; it is the whole URL.
+                    return Some(Param {
+                        injection_context: Some(context),
+                        ..url.with_reflection_analysis(&text)
+                    });
+                }
+            }
+            [("", value), (value, "")]
+        }
         _ => [(value, ""), ("", value)],
     };
+    // No payload is a word, which alone would pass for the end of a host name.
+    let marker = format!("{marker})");
     for (prefix, suffix) in ends {
         let one = wrapped(&param, prefix, suffix);
-        if let Some(text) = echo(&one, marker).await {
+        if let Some(text) = echo(&one, &marker).await {
             return Some(one.with_reflection_analysis(&text));
         }
     }

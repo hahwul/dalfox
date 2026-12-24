@@ -154,18 +154,39 @@ pub(super) struct QueryMiningContext<'a> {
     pub(super) client: Client,
 }
 
+/// The names one mining stage tries.
+pub(super) struct QueryCandidates {
+    pub(super) names: Vec<String>,
+    /// Names with little to say for them. On a page that shows every parameter
+    /// each would pass for one, so there they are left out.
+    pub(super) guessed: Vec<String>,
+}
+
+impl From<Vec<String>> for QueryCandidates {
+    fn from(names: Vec<String>) -> Self {
+        Self {
+            names,
+            guessed: Vec::new(),
+        }
+    }
+}
+
 /// Mine a raw set of query candidates. `baseline_seed` is used by the DOM
 /// miner because it already fetched the untouched HTML response; dictionary
 /// mining passes `None` and pays for one clean baseline sample here. Same-width
 /// controls handle response changes caused by the candidate names themselves.
 pub(super) async fn probe_query_candidates(
     ctx: &QueryMiningContext<'_>,
-    raw_candidates: Vec<String>,
+    candidates: QueryCandidates,
     preexisting: std::collections::HashSet<String>,
     stage_label: &'static str,
     baseline_seed: Option<QueryBaseline>,
 ) {
-    if raw_candidates.is_empty() {
+    let QueryCandidates {
+        names: mut raw_candidates,
+        guessed,
+    } = candidates;
+    if raw_candidates.is_empty() && guessed.is_empty() {
         return;
     }
 
@@ -189,8 +210,15 @@ pub(super) async fn probe_query_candidates(
     let sentinel_eligible = raw_candidates.len() > SENTINEL_PROBE_COUNT * 5 || query_any_present;
     let client_for_sentinel = ctx.client.clone();
     let mut arbitrary_names_disproved = false;
-    if sentinel_eligible {
-        if let Some(text) = pre_collapse_query_probe(&client_for_sentinel, ctx.target).await {
+    if sentinel_eligible || !guessed.is_empty() {
+        let shows_any = pre_collapse_query_probe(&client_for_sentinel, ctx.target).await;
+        arbitrary_names_disproved = shows_any.is_none();
+        if arbitrary_names_disproved {
+            raw_candidates.extend(guessed);
+        } else if raw_candidates.is_empty() {
+            return;
+        }
+        if let Some(text) = shows_any.filter(|_| sentinel_eligible) {
             if !silence {
                 crate::ceprintln!(
                     "[mining-collapse] sentinel pre-probe collapsed {stage_label} mining: \
@@ -209,7 +237,6 @@ pub(super) async fn probe_query_candidates(
             }
             return;
         }
-        arbitrary_names_disproved = true;
     }
 
     let candidates =

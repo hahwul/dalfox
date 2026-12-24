@@ -176,6 +176,14 @@ impl SavedFinding {
         let holds_payload =
             |text: &str| !self.payload.is_empty() && text.contains(self.payload.as_str());
         if let Some(index) = self.path_segment().filter(|_| self.location != "Header") {
+            // A `/` in the payload is not one of the page's.
+            if self.payload.contains('/')
+                && let Ok(path) = urlencoding::decode(url.path())
+                && holds_payload(&path)
+            {
+                let path = path.replacen(&self.payload, PLACEHOLDER, 1);
+                url.set_path(&path);
+            }
             let path = crate::scanning::url_inject::replace_nonempty_path_segment(
                 url.path(),
                 index,
@@ -300,7 +308,7 @@ fn same_page(a: &Url, b: &Url, segment: Option<usize>) -> bool {
     let path = |url: &Url| {
         segment
             .and_then(|index| {
-                crate::scanning::url_inject::replace_nonempty_path_segment(url.path(), index, "*")
+                crate::scanning::url_inject::with_path_segment(url.path(), index, "*")
             })
             .unwrap_or_else(|| url.path().to_string())
             .trim_end_matches('/')
@@ -369,6 +377,18 @@ fn requests_for(
         if !exact.is_empty() {
             chosen = exact;
         }
+    }
+    // A `\` in another parameter ends the string before the payload's: the report
+    // has it, the scanned URL does not.
+    let ends_string = |url: &Url| {
+        url.query_pairs()
+            .any(|(name, value)| name != finding.param && value.ends_with('\\'))
+    };
+    if finding.location == "Query"
+        && ends_string(&page)
+        && !chosen.iter().any(|s| ends_string(&s.url))
+    {
+        chosen.clear();
     }
     if chosen.is_empty() && (finding.location == "Path" || segment.is_some()) {
         return Err("the report does not hold the URL that was scanned".to_string());

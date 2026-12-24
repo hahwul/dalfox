@@ -2265,6 +2265,23 @@ fn test_trapped_in_url_value_keeps_breakout_and_scheme_start() {
     assert!(!reflection_trapped_in_url_value(body, "foobar123"));
 }
 
+/// `javascript://host/` and `%0a`: what follows is a line of script. Anywhere
+/// else in such a URL it may be in a string or a comment.
+#[test]
+fn a_line_of_script_in_a_url_is_not_trapped() {
+    let trapped = |lead: &str| {
+        let html = format!("<a href=\"{lead}alert(1)//\">x</a>");
+        reflection_trapped_in_url_value(&html, "alert(1)//")
+    };
+    assert!(!trapped("javascript://h.test/%0a"));
+    assert!(trapped("javascript://h.test/"));
+    assert!(trapped("javascript:go(1);x=/%0a"));
+    assert!(trapped("https://h.test/%0a"));
+    // Dropped from the URL, or decoded to the text `%0a`.
+    assert!(trapped("javascript://h.test/\n"));
+    assert!(trapped("javascript://h.test/%250a"));
+}
+
 #[test]
 fn test_trapped_in_url_value_suppresses_encoded_scheme_with_quotes_in_self_link() {
     // Residual #1153 FP (verified against the live binary on a faithful ASP.NET

@@ -163,7 +163,7 @@ fn raw_slash(segment: &str) -> bool {
 
 /// Whether `quote`, or `\` and `quote`, ends a JS string for the server that
 /// turned the probe into `segment`. The probe has a `\` in front of its `'`.
-fn closes_js_string(segment: &str, quote: char) -> bool {
+pub(super) fn closes_js_string(segment: &str, quote: char) -> bool {
     let Some(at) = segment.find(quote) else {
         return false;
     };

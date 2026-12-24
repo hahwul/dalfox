@@ -660,18 +660,6 @@ pub(crate) fn constrained_payloads(
             }
         }
     }
-    if let Ctx::Javascript(Some(delim)) = context {
-        let quote = match delim {
-            DelimiterType::SingleQuote => Some(('\'', ["&#39;", "%27"])),
-            DelimiterType::DoubleQuote => Some(('"', ["&#34;", "%22"])),
-            _ => None,
-        };
-        // The browser decodes the reference in an attribute, and the percent
-        // escape in a `javascript:` URL.
-        if let Some((_, encoded)) = quote.filter(|(q, _)| invalid_specials.contains(q)) {
-            out.extend(encoded.map(|quote| format!("{quote}-alert(1)-{quote}")));
-        }
-    }
     out.retain(|p| profile.allows_str(p));
     out.iter()
         .map(|p| crate::scanning::markers::fill_markers(p))

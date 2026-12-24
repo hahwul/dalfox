@@ -670,22 +670,32 @@ fn dangerous_scheme_reflection_is_inert(echo: &Echo) -> bool {
     found
 }
 
-/// True when byte offset `at` sits inside the value of a *quoted* URL-valued
-/// attribute (anywhere in the value — scheme, path, query, or fragment).
+/// Whether what follows `lead` in a URL starts a line of script: a
+/// `javascript:` URL whose first line is a comment (see `kept_value`).
+fn starts_script_line(lead: &[u8]) -> bool {
+    const SCRIPT: &[u8] = b"javascript://";
+    lead.len() >= SCRIPT.len()
+        && lead[..SCRIPT.len()].eq_ignore_ascii_case(SCRIPT)
+        && lead[lead.len() - 3..].eq_ignore_ascii_case(b"%0a")
+}
+
+/// What is before byte offset `at` in the value of a *quoted* URL-valued
+/// attribute, if that is where it sits (anywhere in the value — scheme, path,
+/// query, or fragment).
 /// Walks back to the value's opening quote without crossing a tag boundary,
 /// then checks the quote opens a URL-valued attribute. Unlike
 /// [`scheme_at_url_attr_value_start`] this does not require the scheme position;
 /// unlike [`occurrence_is_in_url_attr`] it correctly handles values that contain
 /// `=` / `?` / `&` (a self-link's query string).
-fn occurrence_inside_url_attr_value(bytes: &[u8], at: usize) -> bool {
+fn url_attr_value_before(bytes: &[u8], at: usize) -> Option<&[u8]> {
     if at > bytes.len() {
-        return false;
+        return None;
     }
     let mut i = at;
     // Same floor as the sibling backwalks: without it every occurrence inside
     // one long quoted value walks back to the opening quote (occurrences x
-    // value length). Past the floor the answer is unknown, and `false` is the
-    // keep-the-finding polarity for the only caller (`escapes` = `!inside`).
+    // value length). Past the floor the answer is unknown, and `None` is the
+    // keep-the-finding polarity for the only caller.
     let floor = at.saturating_sub(MAX_ATTR_BACKWALK);
     while i > floor {
         i -= 1;
@@ -697,16 +707,21 @@ fn occurrence_inside_url_attr_value(bytes: &[u8], at: usize) -> bool {
                     k -= 1;
                 }
                 if k == 0 || bytes[k - 1] != b'=' {
-                    return false;
+                    return None;
                 }
-                return url_valued_attr_name_before_eq(bytes, k - 1);
+                return url_valued_attr_name_before_eq(bytes, k - 1).then(|| &bytes[i + 1..at]);
             }
             // Crossing a tag boundary means we're not inside an attribute value.
-            b'<' | b'>' => return false,
+            b'<' | b'>' => return None,
             _ => {}
         }
     }
-    false
+    None
+}
+
+/// Whether byte offset `at` sits inside such a value.
+fn occurrence_inside_url_attr_value(bytes: &[u8], at: usize) -> bool {
+    url_attr_value_before(bytes, at).is_some()
 }
 
 /// True when a break-out-bearing payload variant (one carrying a raw
@@ -760,7 +775,10 @@ fn reflection_trapped_in_url_value(echo: &Echo) -> bool {
     let escapes = |bytes: &[u8], at: usize| {
         scheme_at_url_attr_value_start(bytes, at) || !occurrence_inside_url_attr_value(bytes, at)
     };
-    let (mut found, escaped) = scan_variant_occurrences(echo.body, &safe, escapes);
+    // The browser decodes the `%0a` of the page once, so not in the decoded view.
+    let (mut found, escaped) = scan_variant_occurrences(echo.body, &safe, |bytes, at| {
+        escapes(bytes, at) || url_attr_value_before(bytes, at).is_some_and(starts_script_line)
+    });
     if escaped {
         return false;
     }

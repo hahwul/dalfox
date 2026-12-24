@@ -191,6 +191,7 @@ fn payload_shape(param: &Param) -> Param {
         length_limited: param.length_limited,
         allowed_tag: param.allowed_tag,
         inert_closer: param.inert_closer.clone(),
+        observed_payloads: param.observed_payloads.clone(),
         in_cdata: param.in_cdata,
         framework_sink: param.framework_sink.clone(),
         xml_namespace_candidate: param.xml_namespace_candidate.clone(),
@@ -457,10 +458,10 @@ impl PayloadLists {
         // These have a `<` although the prune above removes it: in the one tag the
         // filter leaves, or where a framework undoes the escaping.
         if !args.only_custom_payload {
-            let mut first = match param.allowed_tag {
-                Some(tag) => crate::payload::synthesis::allowed_tag_payloads(tag),
-                None => Vec::new(),
-            };
+            let mut first = param.observed_payloads.clone();
+            if let Some(tag) = param.allowed_tag {
+                first.extend(crate::payload::synthesis::allowed_tag_payloads(tag));
+            }
             if param.framework_sink.is_some() {
                 first.push(crate::payload::synthesis::inner_html_payload());
             }
