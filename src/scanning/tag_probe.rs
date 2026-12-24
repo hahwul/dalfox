@@ -136,7 +136,7 @@ fn payloads_from(allowed: &[&str]) -> Vec<String> {
     let has = |tag: &&str| allowed.contains(tag);
     let mut out: Vec<String> = WITH_TAGS
         .iter()
-        .filter(|(needs, _)| needs.iter().all(|tag| has(tag)))
+        .filter(|(needs, _)| needs.iter().all(&has))
         .map(|(_, payload)| crate::scanning::markers::fill_markers(payload))
         .collect();
     // Which one hardly matters: a filter looks at handler names on their own.
