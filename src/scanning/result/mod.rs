@@ -276,6 +276,18 @@ pub struct Result {
     /// the answer to the injection itself, and outside `--sxss`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stored_on: Option<String>,
+    /// Where the flow is in the file `dalfox analyze` read it from. Never
+    /// serialized: `evidence` starts with it, and SARIF has its own place.
+    #[serde(skip)]
+    pub file: Option<FileLocation>,
+}
+
+/// A place in a file on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileLocation {
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
 }
 
 /// Stamp `origin_target` (a target's `state_key`) on findings that don't
@@ -474,6 +486,7 @@ impl Result {
                 response: None,
                 filter: None,
                 stored_on: None,
+                file: None,
             },
         }
     }

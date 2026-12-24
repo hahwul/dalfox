@@ -388,6 +388,8 @@ dalfox scan urls.txt -f sarif -o dalfox.sarif
 
 Upload `dalfox.sarif` with GitHub's `upload-sarif` action, and findings appear in the repository's **Security → Code scanning** tab.
 
+A scan's results point at URLs. `dalfox analyze src/ -f sarif` gives the file and line, so run it from the repository root and code scanning can show each result in the source.
+
 ## CI example
 
 ```yaml

@@ -7,7 +7,7 @@ toc = true
 
 Dalfox는 여러 형태의 대상을 받아들입니다. 모든 모드는 동일한 탐색, 페이로드, 검증 엔진을 공유하며, URL을 입력하는 방식과 결과가 어디로 가는지만 다릅니다.
 
-Dalfox에서 실제 작업을 하는 서브커맨드는 네 개입니다: `scan`(스캐너), `server`(장시간 유지되는 REST API), `payload`(페이로드 유틸리티), `mcp`(Model Context Protocol stdio 서버). 여기에 셸 자동완성 스크립트를 출력하는 `completion`이 있습니다. 아래의 URL, File, Pipe, Raw HTTP, HAR, OpenAPI / Postman 모드는 `scan`이 `--input-type`으로 읽는 입력 형태이고, 저장형 XSS와 Blind XSS는 `scan`의 플래그입니다. 어느 것도 별도 서브커맨드가 아닙니다.
+Dalfox에서 실제 작업을 하는 서브커맨드는 다섯 개입니다: `scan`(스캐너), `analyze`(로컬 파일의 DOM XSS 분석), `server`(장시간 유지되는 REST API), `payload`(페이로드 유틸리티), `mcp`(Model Context Protocol stdio 서버). 여기에 셸 자동완성 스크립트를 출력하는 `completion`이 있습니다. 아래의 URL, File, Pipe, Raw HTTP, HAR, OpenAPI / Postman 모드는 `scan`이 `--input-type`으로 읽는 입력 형태이고, 저장형 XSS와 Blind XSS는 `scan`의 플래그입니다. 어느 것도 별도 서브커맨드가 아닙니다.
 
 > 팬아웃 입력 형태(`file`, `pipe`, `raw-http`, `har`, `openapi`, `postman`)는 `scan` 전용입니다. 각각 하나의 입력을 여러 대상으로 확장합니다. `server`와 `mcp`는 호출 한 번에 대상 하나를 받습니다. URL 하나와 명시적인 메서드, 헤더, 쿠키, 본문(HAR 항목 하나에 담기는 정보)입니다. 그쪽에서 캡처한 세션을 재생하려면 요청마다 한 번씩 호출하세요.
 
@@ -289,6 +289,16 @@ Dalfox는 **프리플라이트** 단계의 두 경우도 표시합니다. 응답
 
 `dalfox server`와 MCP 잡도 같은 감지 규칙을 쓰며, 잡의 기준 응답과 스캔이 끝난 뒤 한 번 확인합니다. 세션이 끊어졌다면 잡은 `SESSION_LOST:` 메시지와 함께 `error`로 끝납니다. 잡에는 `--session-check`에 해당하는 옵션이 없으므로 휴리스틱만 사용합니다.
 
+## 오프라인 파일
+
+`dalfox analyze`는 빌드 디렉터리나 저장해 둔 응답처럼 이미 가지고 있는 JavaScript와 HTML에서 DOM XSS를 찾습니다. 요청은 보내지 않습니다:
+
+```bash
+dalfox analyze dist/ --url https://target.app/
+```
+
+DOM XSS만 다룹니다. 반사형과 저장형 XSS는 서버의 응답이 있어야 확인할 수 있습니다. 플래그와 한계는 [`dalfox analyze`](../../reference/cli/)를 참고하세요.
+
 ## 서버 모드
 
 Dalfox를 장시간 유지되는 HTTP 서비스로 실행합니다. REST로 스캔을 제출하고, 결과를 폴링하고, 실행 중인 작업을 취소합니다:
@@ -332,6 +342,7 @@ dalfox payload uri-scheme        # javascript:/data: 페이로드 출력
 | API 명세가 설명하는 모든 엔드포인트 스캔 | OpenAPI / Postman |
 | 다른 페이지에 기록하는 폼 테스트 | SXSS |
 | 나중에 보이지 않는 곳에서 실행되는 페이로드 잡기 | Blind (`-b` / `--blind-oob`) |
+| 요청 없이 JavaScript나 HTML 파일 확인 | `dalfox analyze` |
 | 대시보드나 CI에서 여러 스캔 실행 | Server |
 | AI 에이전트가 스캔을 구동하게 하기 | MCP |
 | 공격 없이 Dalfox가 보낼 것만 확인 | Payload 유틸리티(페이로드 목록)나 `--dry-run`(대상별 계획과 요청 수 추정) |

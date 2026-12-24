@@ -456,17 +456,9 @@ pub(crate) async fn fetch_and_analyze_external_js(
                 &mut Default::default(),
             );
 
-        // Normalized once per script, not once per finding.
-        let mut normalized_js: Option<String> = None;
+        let script = crate::scanning::ast_integration::ScriptText::new(file_index, &body);
         for (vuln, payload, description) in findings {
-            let normalized_js = normalized_js.get_or_insert_with(|| {
-                crate::scanning::ast_integration::normalize_js_for_pattern_matching(&body)
-            });
-            let self_bootstrap_verified =
-                crate::scanning::ast_integration::has_self_bootstrap_verification_normalized(
-                    normalized_js,
-                    &vuln.source,
-                );
+            let self_bootstrap_verified = script.self_bootstraps(&vuln.source);
             let message =
                 format!("{description} (needs runtime confirmation) [external JS: {url_str}]");
             let evidence = format!(

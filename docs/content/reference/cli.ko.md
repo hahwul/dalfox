@@ -1,11 +1,11 @@
 +++
 title = "CLI 레퍼런스"
-description = "scan, server, payload, MCP, completion, 숨겨진 호환 명령과 모든 플래그를 다루는 Dalfox CLI 레퍼런스입니다."
+description = "scan, analyze, server, payload, MCP, completion, 숨겨진 호환 명령과 모든 플래그를 다루는 Dalfox CLI 레퍼런스입니다."
 weight = 1
 toc = true
 +++
 
-Dalfox에는 서브커맨드 다섯 개와 기본 제공 `help`가 있습니다. 대상만 넘기면 `scan`이 실행됩니다. 이 축약형은 대상과 아래 전역 플래그만 받으므로, 그 밖의 스캔 플래그를 쓰려면 서브커맨드를 적어야 합니다. `dalfox scan <TARGET> --workers 20`은 동작하지만 `dalfox <TARGET> --workers 20`은 예상하지 못한 인자로 거부됩니다. 대상을 파이프로 그냥 `dalfox`에 넘기는 것도 됩니다.
+Dalfox에는 서브커맨드 여섯 개와 기본 제공 `help`가 있습니다. 대상만 넘기면 `scan`이 실행됩니다. 이 축약형은 대상과 아래 전역 플래그만 받으므로, 그 밖의 스캔 플래그를 쓰려면 서브커맨드를 적어야 합니다. `dalfox scan <TARGET> --workers 20`은 동작하지만 `dalfox <TARGET> --workers 20`은 예상하지 못한 인자로 거부됩니다. 대상을 파이프로 그냥 `dalfox`에 넘기는 것도 됩니다.
 
 ```
 dalfox [SUBCOMMAND] [TARGET] [FLAGS]
@@ -14,6 +14,7 @@ dalfox [SUBCOMMAND] [TARGET] [FLAGS]
 | 서브커맨드 | 용도 |
 |------------|---------|
 | `scan` | 대상에서 XSS를 스캔합니다 (생략 시 기본값) |
+| `analyze` | 요청 없이 JavaScript와 HTML 파일에서 DOM XSS를 찾습니다 |
 | `server` | REST API 서버를 실행합니다 |
 | `payload` | 내장/원격 페이로드를 나열하거나 가져옵니다 |
 | `mcp` | Model Context Protocol stdio 서버를 실행합니다 |
@@ -243,6 +244,44 @@ dalfox server [FLAGS]
 | `--max-body-bytes` | `1048576` | `POST /scan` 및 `/preflight`가 허용하는 최대 요청 본문 크기(바이트). 초과 시 핸들러가 파싱하기 전에 `413`으로 거부 |
 
 엔드포인트는 [REST API 서버](../../integrations/server/)를 참고하세요.
+
+---
+
+## `dalfox analyze`
+
+디스크에 있는 JavaScript와 HTML 파일에서 DOM XSS를 찾습니다. `scan`이 페이지에 쓰는 분석기를 그대로 쓰며, 요청은 보내지 않습니다.
+
+```bash
+dalfox analyze [PATH]... [FLAGS]
+```
+
+```bash
+dalfox analyze dist/                                  # 디렉터리 아래의 모든 스크립트와 페이지
+dalfox analyze app.js --url https://target.app/list   # 스크립트를 불러오는 페이지 주소로 PoC 링크 생성
+curl -s https://target.app/app.js | dalfox analyze    # stdin은 -로도 지정 가능
+dalfox analyze src/ -f sarif -o dalfox.sarif          # 코드 스캐닝용 파일/줄 위치
+```
+
+디렉터리에서는 `.js`, `.mjs`, `.cjs`, `.html`, `.htm`, `.xhtml`, `.svg` 파일을 찾습니다. 숨김 디렉터리와 `node_modules`는 제외하고, 심볼릭 링크로 연결된 디렉터리에는 들어가지 않습니다. 직접 지정한 파일은 확장자와 관계없이 읽습니다.
+
+| 플래그 | 기본값 | 설명 |
+|------|---------|-------------|
+| `--url <URL>` | 파일의 `file://` URL | 이 스크립트를 실행하는 페이지. PoC 링크를 이 주소로 만듭니다 |
+| `-f`, `--format` | `plain` | `plain`, `json`, `jsonl`, `markdown`, `sarif`, `toml` |
+| `-o`, `--output` |  | 출력을 파일에 기록합니다 |
+| `--min-confidence` | `low` | 이 신뢰도보다 낮은 결과를 제외합니다 |
+| `--tier-model` | `legacy` | `legacy` 또는 `confidence` |
+| `--baseline`, `--baseline-mode` |  | `scan`과 같은 방식으로 이전 리포트와 비교합니다 |
+| `--fail-on` | `any` | 종료 코드 `1`로 끝낼 결과의 기준 |
+
+이 옵션들은 설정 파일의 `[scan]` 섹션에서도 읽습니다. 그 섹션의 다른 키는 적용되지 않습니다.
+
+- 모든 결과는 `A` 타입이고, `evidence`는 `경로:줄:열`로 시작합니다. 페이지 안에 있는 스크립트도 파일 기준의 줄과 열로 표시합니다.
+- 페이지의 `<meta>` CSP는 스캔과 마찬가지로 신뢰도를 낮춥니다. 응답 헤더로 보내는 CSP는 파일에 없으므로 반영되지 않습니다.
+- 페이지가 링크만 한 스크립트는 가져오지 않습니다. 그 파일도 함께 지정하세요. 파일은 하나씩 따로 분석하므로 여러 파일에 걸친 흐름은 찾지 못합니다.
+- 512 KiB를 넘거나 파싱되지 않는 스크립트는 분석하지 않습니다. 리포트에는 `skipped`로, 페이지의 일부라면 `incomplete`로 표시됩니다.
+
+종료 코드는 `scan`과 같습니다. 직접 지정한 파일을 끝까지 분석하지 못했는데 다른 결과도 없으면 `2`로 끝납니다. 디렉터리에서 찾은 파일이면 리포트에만 남고 종료 코드는 바뀌지 않습니다. 단, 분석한 파일이 하나도 없으면 `2`입니다.
 
 ---
 

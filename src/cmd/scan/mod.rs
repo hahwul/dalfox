@@ -31,6 +31,7 @@ mod analysis;
 mod args;
 mod baseline;
 mod blind;
+mod file_report;
 mod input;
 mod logging;
 mod output;
@@ -63,6 +64,8 @@ pub(crate) use args::{
     MIN_CONFIDENCE_HIGH, parse_base_url_arg, parse_force_waf_arg, parse_http_method_arg,
     url_in_scope,
 };
+pub(crate) use file_report::{FileReport, FileStatus, check_report_paths, report_files};
+pub(crate) use input::file_read_error_code;
 pub(crate) use logging::log_info;
 pub(crate) use postprocess::{ast_dedup_parts, dedupe_ast_results_for_model};
 pub(crate) use preflight::finish_waf_detection;
@@ -179,9 +182,41 @@ pub(crate) struct ScanState {
     pub(crate) streamed_findings: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
+impl ScanState {
+    /// The state of a run that scans no target: the findings it has, and
+    /// nothing else.
+    pub(crate) fn with_results(results: Vec<Result>) -> Self {
+        ScanState {
+            results: Arc::new(Mutex::new(results)),
+            findings_count: Default::default(),
+            skipped_targets: Default::default(),
+            target_meta: Default::default(),
+            target_mutation_stats: Default::default(),
+            session_baselines: Default::default(),
+            session_lost: Default::default(),
+            interrupted_targets: Default::default(),
+            ast_skipped: Default::default(),
+            multi_pb: None,
+            preflight_idx: Default::default(),
+            analyze_idx: Default::default(),
+            scan_idx: Default::default(),
+            overall_done: Default::default(),
+            total_targets: 0,
+            preview_interrupted_targets: 0,
+            spinner_allowed: false,
+            no_color: true,
+            dedup: Default::default(),
+            unparsable_lines: 0,
+            state_file: None,
+            resumed_skipped: 0,
+            streamed_findings: Default::default(),
+        }
+    }
+}
+
 /// Emit a structured error to stderr for JSON/JSONL, or a plain diagnostic.
 /// A closed stderr must still allow the caller to return its error outcome.
-fn emit_error(format: &str, code: &str, message: &str) {
+pub(crate) fn emit_error(format: &str, code: &str, message: &str) {
     use std::io::Write as _;
 
     use crate::utils::diagnostics;

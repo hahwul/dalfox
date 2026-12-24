@@ -383,6 +383,8 @@ dalfox scan urls.txt -f sarif -o dalfox.sarif
 
 GitHub의 `upload-sarif` 액션으로 `dalfox.sarif`를 업로드하면, 탐지 결과가 리포지토리의 **Security → Code scanning** 탭에 나타납니다.
 
+스캔 결과는 URL을 가리킵니다. `dalfox analyze src/ -f sarif`는 파일과 줄을 기록하므로, 리포지토리 루트에서 실행하면 코드 스캐닝이 각 결과를 소스 위치에 표시할 수 있습니다.
+
 ## CI 예시
 
 ```yaml

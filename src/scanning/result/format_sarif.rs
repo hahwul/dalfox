@@ -197,15 +197,7 @@ impl Result {
                     "message": {
                         "text": full_message
                     },
-                    // A SARIF region requires a start line or offset in this
-                    // artifact. We have a URL and a payload, not a file range.
-                    "locations": [{
-                        "physicalLocation": {
-                            "artifactLocation": {
-                                "uri": r.data.clone()
-                            }
-                        }
-                    }],
+                    "locations": [{ "physicalLocation": physical_location(r) }],
                     "partialFingerprints": {
                         // SARIF §3.27.17 requires versioned names and values
                         // that contribute to the stable identity of a result.
@@ -249,6 +241,34 @@ impl Result {
     }
 }
 
+/// Where a viewer opens the finding. A SARIF region requires a start line or
+/// offset in the artifact, and a finding from a scan has a URL and a payload,
+/// not a file range; one from `dalfox analyze` has both.
+fn physical_location(finding: &Result) -> serde_json::Value {
+    use serde_json::json;
+
+    let Some(file) = &finding.file else {
+        return json!({ "artifactLocation": { "uri": finding.data } });
+    };
+    json!({
+        "artifactLocation": { "uri": file_uri(&file.path) },
+        "region": { "startLine": file.line, "startColumn": file.column },
+    })
+}
+
+/// A path as a SARIF artifact URI: a relative one stays relative, which is how
+/// a code host maps it to the repository.
+fn file_uri(path: &str) -> String {
+    if let Ok(url) = url::Url::from_file_path(path) {
+        return url.into();
+    }
+    path.split(std::path::is_separator)
+        .filter(|segment| *segment != ".")
+        .map(urlencoding::encode)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Fingerprint the endpoint and finding fields that survive across scans.
 fn finding_fingerprint(finding: &Result) -> String {
     let endpoint = finding_endpoint(finding);
@@ -268,6 +288,9 @@ fn finding_fingerprint(finding: &Result) -> String {
 }
 
 fn finding_endpoint(finding: &Result) -> Cow<'_, str> {
+    if let Some(file) = &finding.file {
+        return Cow::Borrowed(&file.path);
+    }
     let endpoint = finding.data.split(['?', '#']).next().unwrap_or_default();
     let path_index = if matches!(finding.location.as_str(), "Path" | "") {
         finding

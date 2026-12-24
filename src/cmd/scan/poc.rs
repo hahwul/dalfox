@@ -696,6 +696,9 @@ pub(crate) fn render_finding_block(
     };
 
     let mut sections: Vec<&str> = vec!["Issue", "Payload"];
+    if result.file.is_some() {
+        sections.push("File");
+    }
     if result.stored_on.is_some() {
         sections.push("Stored on");
     }
@@ -767,6 +770,17 @@ pub(crate) fn render_finding_block(
         sanitize_display(&result.payload)
     ));
     idx += 1;
+
+    if let Some(file) = &result.file {
+        output.push_str(&format!(
+            "  \x1b[90m{}\x1b[0m \x1b[38;5;247mFile:\x1b[0m \x1b[38;5;247m{}:{}:{}\x1b[0m\n",
+            bullet_for(idx),
+            sanitize_display(&file.path),
+            file.line,
+            file.column
+        ));
+        idx += 1;
+    }
 
     if let Some(page) = &result.stored_on {
         output.push_str(&format!(

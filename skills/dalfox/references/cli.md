@@ -184,6 +184,22 @@ On loss: `SESSION LOST` on stderr, `meta.incomplete: true`, and the target
 marked `incomplete`/`SESSION_LOST` — never `clean`. Logging in is out of scope;
 this is detection only.
 
+## `dalfox analyze`: files, no requests
+
+DOM-XSS analysis of JavaScript/HTML on disk. Needs no target authorization: it
+sends nothing.
+
+```bash
+dalfox analyze dist/ --url https://target/page -f json
+cat app.js | dalfox analyze -f json
+```
+
+Own flags: `--url`, `-f`, `-o`, `--min-confidence`, `--tier-model`,
+`--baseline`, `--baseline-mode`, `--fail-on`. Findings are type `A`; `evidence`
+starts with `path:line:column` of the file. Linked scripts are not fetched and
+flows across files are not followed. Read `meta.target_summary`: a script over
+512 KiB or one that does not parse is `skipped` or `incomplete`, not clean.
+
 ## Exit Codes
 
 See `references/results.md`.

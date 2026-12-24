@@ -1109,7 +1109,7 @@ fn stdin_merge_wait_ms() -> u64 {
 /// on its own; telling a Windows operator whose PowerShell-written UTF-16
 /// list won't open that it is "too large" is the worse half of it. Only a
 /// real cap hit keeps `INPUT_TOO_LARGE`.
-fn file_read_error_code(e: &std::io::Error) -> &'static str {
+pub(crate) fn file_read_error_code(e: &std::io::Error) -> &'static str {
     if crate::utils::fs::is_over_cap(e) {
         crate::cmd::error_codes::INPUT_TOO_LARGE
     } else {

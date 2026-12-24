@@ -185,6 +185,14 @@ fn identity_path<'a>(id: &FindingIdentity<'a>) -> Cow<'a, str> {
     Cow::Borrowed(endpoint)
 }
 
+/// The file in `<file>:<line>:<col> - …`, or `None` when it is a URL.
+fn evidence_file(evidence: &str) -> Option<&str> {
+    let (position, _) = evidence.split_once(" - DOM-based XSS via ")?;
+    let (rest, _column) = position.rsplit_once(':')?;
+    let (file, _line) = rest.rsplit_once(':')?;
+    (!file.contains("://")).then_some(file)
+}
+
 /// Reduce an evidence string to the part that is stable across runs.
 ///
 /// AST evidence looks like `"<url>:<line>:<col> - <desc> (Source: <s>, Sink:
@@ -204,7 +212,13 @@ fn evidence_family(evidence: &str, detection_method: &str) -> String {
             .map(|(sink, _)| sink)
             .or_else(|| tail.strip_suffix(')'))
             .unwrap_or(tail);
-        return format!("src={};sink={}", source.trim(), sink.trim());
+        let flow = format!("src={};sink={}", source.trim(), sink.trim());
+        // Evidence from `dalfox analyze` starts with a file, and with `--url`
+        // every file has the same address.
+        return match evidence_file(evidence) {
+            Some(file) => format!("{flow};file={file}"),
+            None => flow,
+        };
     }
     detection_method.to_string()
 }

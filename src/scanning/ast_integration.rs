@@ -478,6 +478,20 @@ pub(crate) fn js_blocks_with_scope(document: &Html) -> Vec<JsBlock> {
     js_code
 }
 
+/// How many scripts a document loads with `<script src>`.
+pub(crate) fn linked_script_count(html: &str) -> usize {
+    crate::utils::html::parse_document_bounded(html)
+        .select(selectors::script())
+        .filter(|script| {
+            script_type_is_javascript(script.value())
+                && script
+                    .value()
+                    .attr("src")
+                    .is_some_and(|src| !src.trim().is_empty())
+        })
+        .count()
+}
+
 /// HTML's script preparation rules use a MIME *essence match*, not a
 /// Content-Type parser: parameters such as `; charset=utf-8` are invalid here.
 /// https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element
@@ -1636,25 +1650,52 @@ pub(crate) fn analyze_javascript_for_dom_xss_with_html_context(
     String,
     String,
 )> {
-    let analyzer = crate::scanning::ast_dom_analysis::AstDomAnalyzer::new()
+    // A script that does not parse (too complex, malformed) has no findings.
+    script_findings(
+        js_code,
+        script_element_ids,
+        reflected_markup,
+        trusted_types_enforced,
+        globals,
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .map(|found| (found.vuln, found.payload, found.description))
+    .collect()
+}
+
+/// One DOM-XSS flow of a script, with the payload and text a report shows.
+pub(crate) struct ScriptFinding {
+    pub vuln: crate::scanning::ast_dom_analysis::DomXssVulnerability,
+    pub payload: String,
+    pub description: String,
+}
+
+/// [`analyze_javascript_for_dom_xss_with_html_context`], with the parse error
+/// of a script that could not be read.
+pub(crate) fn script_findings(
+    js_code: &str,
+    script_element_ids: &Arc<HashSet<String>>,
+    reflected_markup: &Arc<crate::scanning::ast_dom_analysis::PageMarkup>,
+    trusted_types_enforced: bool,
+    globals: &mut crate::scanning::ast_dom_analysis::CarriedGlobals,
+) -> Result<Vec<ScriptFinding>, String> {
+    let vulnerabilities = crate::scanning::ast_dom_analysis::AstDomAnalyzer::new()
         .with_script_element_ids(Arc::clone(script_element_ids))
         .with_reflected_markup(Arc::clone(reflected_markup))
-        .with_trusted_types_enforced(trusted_types_enforced);
-
-    match analyzer.analyze_after(js_code, globals) {
-        Ok(vulnerabilities) => {
-            let mut findings = Vec::new();
-            for vuln in vulnerabilities {
-                let (payload, description) = generate_dom_xss_poc(&vuln.source, &vuln.sink);
-                findings.push((vuln, payload, description));
+        .with_trusted_types_enforced(trusted_types_enforced)
+        .analyze_after(js_code, globals)?;
+    Ok(vulnerabilities
+        .into_iter()
+        .map(|vuln| {
+            let (payload, description) = generate_dom_xss_poc(&vuln.source, &vuln.sink);
+            ScriptFinding {
+                vuln,
+                payload,
+                description,
             }
-            findings
-        }
-        Err(_) => {
-            // Parse error - JavaScript might be too complex or malformed
-            Vec::new()
-        }
-    }
+        })
+        .collect())
 }
 
 /// Build a DOM-XSS `Result` from a single AST finding, applying the
@@ -1817,85 +1858,141 @@ pub(crate) fn run_initial_ast_dom_analysis_with_skips(
     target_method: &str,
     posture: PageSecurityPosture,
 ) -> (Vec<crate::scanning::result::Result>, AstSkips) {
+    let mut out: Vec<crate::scanning::result::Result> = Vec::new();
+    let read = walk_document_scripts(
+        response_text,
+        content_type,
+        posture.trusted_types_enforced,
+        |script, found| {
+            let evidence = format!(
+                "{}:{}:{} - {} (Source: {}, Sink: {})",
+                target_url,
+                found.vuln.line,
+                found.vuln.column,
+                found.description,
+                found.vuln.source,
+                found.vuln.sink
+            );
+            out.push(build_ast_dom_xss_result(AstDomFinding {
+                target_url,
+                target_method,
+                message: page_finding_message(target_url, &found),
+                vuln: &found.vuln,
+                payload: found.payload,
+                evidence,
+                self_bootstrap_verified: script.self_bootstraps(&found.vuln.source),
+                posture,
+            }));
+        },
+    );
+    (out, read.skips)
+}
+
+/// The message of a finding in a page's own script: what it is, and how to
+/// reproduce it when a link alone does not.
+pub(crate) fn page_finding_message(page_url: &str, found: &ScriptFinding) -> String {
+    let description = &found.description;
+    match build_dom_xss_manual_poc_hint(page_url, &found.vuln.source, &found.payload) {
+        Some(hint) => format!("{description} (needs runtime confirmation) [manual POC: {hint}]"),
+        // URL-carried sources need no setup hint — the POC URL on the
+        // finding is the reproduction step. The old
+        // `[light check: no parameter]` suffix here was internal
+        // wording that read like a scan result (#1238).
+        None => format!("{description} (needs runtime confirmation)"),
+    }
+}
+
+/// A script being reported on by [`walk_document_scripts`].
+pub(crate) struct ScriptText<'a> {
+    /// Its position among the document's scripts.
+    pub index: usize,
+    pub code: &'a str,
+    /// Normalized once per script, not once per finding.
+    normalized: std::cell::OnceCell<String>,
+}
+
+impl<'a> ScriptText<'a> {
+    pub(crate) fn new(index: usize, code: &'a str) -> Self {
+        Self {
+            index,
+            code,
+            normalized: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// See [`has_self_bootstrap_verification_normalized`].
+    pub(crate) fn self_bootstraps(&self, source: &str) -> bool {
+        let normalized = self
+            .normalized
+            .get_or_init(|| normalize_js_for_pattern_matching(self.code));
+        has_self_bootstrap_verification_normalized(normalized, source)
+    }
+}
+
+/// How much of a document [`walk_document_scripts`] read.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct DocumentRead {
+    pub skips: AstSkips,
+    /// Scripts that are not valid JavaScript, as in a page template.
+    pub unparsed: usize,
+}
+
+/// Analyze every script of a document in the order it runs them, handing each
+/// finding to `found` together with the script it is in.
+pub(crate) fn walk_document_scripts(
+    text: &str,
+    content_type: &str,
+    trusted_types_enforced: bool,
+    mut found: impl FnMut(&ScriptText<'_>, ScriptFinding),
+) -> DocumentRead {
+    let mut read = DocumentRead::default();
     // An unmarked body: the markup only contributes element facts (form ids).
     let (js_blocks, script_element_ids, page_markup) =
         if crate::utils::is_xml_content_type(content_type) {
-            let document = crate::utils::xml::parse_xml_document(response_text);
+            let document = crate::utils::xml::parse_xml_document(text);
             if !crate::utils::xml::document_has_markup_for_content_type(
                 content_type,
-                response_text,
+                text,
                 &document,
             ) {
-                return (Vec::new(), AstSkips::default());
+                return read;
             }
             let (js_blocks, script_ids) = extract_js_and_script_ids_from_xml_document(document);
             let js_blocks = js_blocks.into_iter().map(JsBlock::own).collect();
             (js_blocks, script_ids, Default::default())
         } else {
-            if !crate::utils::response_has_markup_document(content_type, response_text) {
-                return (Vec::new(), AstSkips::default());
+            if !crate::utils::response_has_markup_document(content_type, text) {
+                return read;
             }
-            extract_js_script_ids_and_reflected_markup(response_text)
+            extract_js_script_ids_and_reflected_markup(text)
         };
     // Shared across blocks: a per-block clone is O(blocks x ids).
     let (script_element_ids, page_markup) = (Arc::new(script_element_ids), Arc::new(page_markup));
-    let mut out: Vec<crate::scanning::result::Result> = Vec::new();
-    let mut skips = AstSkips::default();
     // The page's classic scripts share one global scope, in this order.
     let mut page_globals = crate::scanning::ast_dom_analysis::CarriedGlobals::new();
-    for block in js_blocks {
+    for (index, block) in js_blocks.into_iter().enumerate() {
         let mut own_globals = Default::default();
         let Some(globals) = block.globals(&mut page_globals, &mut own_globals) else {
             continue;
         };
-        let repeat = block.is_repeat();
-        let js_code = block.code;
-        let findings = analyze_javascript_for_dom_xss_with_html_context(
-            &js_code,
+        let findings = script_findings(
+            &block.code,
             &script_element_ids,
             &page_markup,
-            posture.trusted_types_enforced,
+            trusted_types_enforced,
             globals,
         );
-        if repeat {
+        if block.is_repeat() {
             continue;
         }
-        skips.record(&js_code);
-        // Normalized once per block, not once per finding.
-        let mut normalized_js: Option<String> = None;
-        for (vuln, payload, description) in findings {
-            let normalized_js =
-                normalized_js.get_or_insert_with(|| normalize_js_for_pattern_matching(&js_code));
-            let self_bootstrap_verified =
-                has_self_bootstrap_verification_normalized(normalized_js, &vuln.source);
-            let message = if let Some(hint) =
-                build_dom_xss_manual_poc_hint(target_url, &vuln.source, &payload)
-            {
-                format!("{description} (needs runtime confirmation) [manual POC: {hint}]")
-            } else {
-                // URL-carried sources need no setup hint — the POC URL on the
-                // finding is the reproduction step. The old
-                // `[light check: no parameter]` suffix here was internal
-                // wording that read like a scan result (#1238).
-                format!("{description} (needs runtime confirmation)")
-            };
-            let evidence = format!(
-                "{}:{}:{} - {} (Source: {}, Sink: {})",
-                target_url, vuln.line, vuln.column, description, vuln.source, vuln.sink
-            );
-            out.push(build_ast_dom_xss_result(AstDomFinding {
-                target_url,
-                target_method,
-                vuln: &vuln,
-                payload,
-                evidence,
-                message,
-                self_bootstrap_verified,
-                posture,
-            }));
+        read.skips.record(&block.code);
+        let script = ScriptText::new(index, &block.code);
+        match findings {
+            Ok(findings) => findings.into_iter().for_each(|one| found(&script, one)),
+            Err(_) => read.unparsed += 1,
         }
     }
-    (out, skips)
+    read
 }
 
 #[cfg(test)]

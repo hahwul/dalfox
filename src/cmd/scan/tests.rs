@@ -1005,31 +1005,7 @@ fn refs(urls: &[String]) -> Vec<super::TargetRef> {
 
 /// A `ScanState` with empty shared handles and the supplied results preloaded.
 fn make_scan_state(results: Vec<ScanResult>) -> ScanState {
-    ScanState {
-        results: Arc::new(Mutex::new(results)),
-        findings_count: Arc::new(AtomicUsize::new(0)),
-        skipped_targets: Arc::new(Mutex::new(HashMap::new())),
-        target_meta: Arc::new(Mutex::new(HashMap::new())),
-        target_mutation_stats: Arc::new(Mutex::new(HashMap::new())),
-        session_baselines: Arc::new(Mutex::new(HashMap::new())),
-        session_lost: Arc::new(Mutex::new(HashMap::new())),
-        interrupted_targets: Arc::new(Mutex::new(HashMap::new())),
-        ast_skipped: Arc::new(Mutex::new(HashMap::new())),
-        multi_pb: None,
-        preflight_idx: Arc::new(AtomicUsize::new(0)),
-        analyze_idx: Arc::new(AtomicUsize::new(0)),
-        scan_idx: Arc::new(AtomicUsize::new(0)),
-        overall_done: Arc::new(AtomicUsize::new(0)),
-        total_targets: 0,
-        preview_interrupted_targets: 0,
-        spinner_allowed: false,
-        no_color: true,
-        dedup: Default::default(),
-        unparsable_lines: 0,
-        state_file: None,
-        resumed_skipped: 0,
-        streamed_findings: Arc::new(Mutex::new(std::collections::HashSet::new())),
-    }
+    ScanState::with_results(results)
 }
 
 /// Per-test temp file path (test names are unique, so paths never collide).
