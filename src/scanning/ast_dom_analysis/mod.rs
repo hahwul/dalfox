@@ -373,6 +373,10 @@ impl DomXssVulnerability {
 /// A finding's place and sink: `(line, column, sink)`.
 type Report = (u32, u32, String);
 
+/// Sinks of a helper that get the request behind their response named. Every
+/// call of it looks at each; the rest are reported without the request.
+const MAX_NAMED_REQUESTS: usize = 16;
+
 /// Lightweight summary for a function declaration.
 /// Maps parameter index to a sink reached when that parameter is tainted.
 #[derive(Default)]

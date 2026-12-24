@@ -908,6 +908,8 @@ impl<'a> DomXssVisitor<'a> {
                 }
             }
             if !requests.is_empty() {
+                requests.sort();
+                requests.truncate(MAX_NAMED_REQUESTS);
                 summary.param_requests.insert(idx, requests);
             }
             param_reports.push((

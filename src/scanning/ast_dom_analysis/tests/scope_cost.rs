@@ -187,3 +187,29 @@ fn chained_and_nested_calls_are_evaluated_once() {
         }
     }
 }
+
+/// Every call of a helper, and every helper around it, went through all of its
+/// sinks: 300 KB took 9 s.
+#[test]
+fn a_helper_names_the_request_of_a_few_sinks() {
+    let shows = "x.innerHTML = t;".repeat(500);
+    let src = format!(
+        "function f(u) {{ fetch(u).then(r => r.text()).then(t => {{ {shows} }}) }} \
+         function g(u) {{ f(u) }} g(new URLSearchParams(location.search).get('u'));"
+    );
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, &src, SourceType::default()).parse();
+    let mut visitor = DomXssVisitor::new(&src);
+    visitor.walk_statements(&ret.program.body);
+    for name in ["f", "g"] {
+        let requests = &visitor.summary(name).expect(name).param_requests[&0];
+        assert_eq!(requests.len(), MAX_NAMED_REQUESTS, "{name}");
+    }
+    visitor.name_requests();
+    let named = visitor
+        .vulnerabilities
+        .iter()
+        .filter(|v| v.request.is_some());
+    assert_eq!(named.count(), MAX_NAMED_REQUESTS);
+    assert_eq!(visitor.vulnerabilities.len(), 500);
+}
