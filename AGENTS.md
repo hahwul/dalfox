@@ -159,7 +159,9 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 - A `GET` form replaces the page's query, so its request is another one than the
   page's with the same parameter. Before the active probe only equal requests are
   folded into one `Param`, after it those that came back alike
-  (`discovery::fold_alike`).
+  (`discovery::fold_alike`) on a page without another place or script
+  (`copies::page_traits`): only the pages of a scanned parameter are read for
+  DOM XSS.
 - The operator's cookies make everything sent to a host one visitor, and loading
   a page may void the token a form is about to submit. So every request that is
   not a form submission goes through `session::send_aside`, or holds

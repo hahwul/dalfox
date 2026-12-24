@@ -259,9 +259,9 @@ A handler often looks at the other fields first: its submit button, a hidden `ac
 
 A page often has the same form many times, one per product or comment. Dalfox tests one of them, unless a hidden field says that they do different things (`action=set_name`, `action=set_bio`); then it tests up to four.
 
-A `GET` form replaces the query of the page: from `/list?q=1&page=2`, the search box leads to `/list?q=…` without `page`. Dalfox probes the parameter both ways, and scans the form's way as well if its value comes back differently there.
+A `GET` form replaces the query of the page: from `/list?q=1&page=2`, the search box leads to `/list?q=…` without `page`. Dalfox probes the parameter both ways, and scans the form's way as well if the value comes back differently there, or the page has a script that the other one lacks.
 
-This submits the forms it finds. Use `--skip-discovery` or `--exclude-url` where that must not happen. A form that logs out is never submitted: Dalfox goes by `logout`, `logoff`, `signout` and the like in its address, in a hidden field or on its button. If the form has another button as well, it is submitted with that one.
+This submits the forms it finds. Use `--skip-discovery` or `--exclude-url` where that must not happen. A form that logs out is never submitted: Dalfox goes by `logout`, `logoff`, `signout` and the like in its address, in a hidden field or on its button. A form that signs out a visitor or a loan, with a text field for the name, is submitted. If the form has another button as well, it is submitted with that one.
 
 ### Values the server checks
 
