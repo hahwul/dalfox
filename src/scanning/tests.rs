@@ -2,6 +2,7 @@ use super::*;
 use crate::parameter_analysis::{InjectionContext, Location, Param};
 use crate::target_parser::parse_target;
 
+mod allowed_tags;
 mod escaper_proof;
 mod payload_lists;
 mod request_efficiency;

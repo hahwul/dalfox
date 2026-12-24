@@ -101,6 +101,18 @@ impl<'a> Element<'a> {
         })
     }
 
+    /// Whether it gives the `<a>` around it another `href`.
+    fn animates_link(&self) -> bool {
+        let parent = self.node.and_then(|node| node.parent());
+        self.tag_is(&["animate", "set"])
+            && self
+                .attr("attributename")
+                .is_some_and(|name| matches!(name, "href" | "xlink:href"))
+            && parent
+                .and_then(scraper::ElementRef::wrap)
+                .is_some_and(|parent| parent.value().name() == "a")
+    }
+
     /// Whether the browser runs a `scheme` URL it finds in the attribute `attr`.
     ///
     /// - `javascript:` runs where a click, a submit or a frame load follows the
@@ -113,8 +125,11 @@ impl<'a> Element<'a> {
         if self.svg {
             // `<svg><iframe>` is an unknown SVG element.
             return scheme == UrlScheme::JavaScript
-                && self.tag_is(&["a"])
-                && (attr("href") || attr("xlink:href"));
+                && if self.tag_is(&["a"]) {
+                    attr("href") || attr("xlink:href")
+                } else {
+                    (attr("values") || attr("to")) && self.animates_link()
+                };
         }
         let frame = (attr("src") && self.tag_is(&["iframe", "embed", "frame"]))
             || (attr("data") && self.tag_is(&["object"]));

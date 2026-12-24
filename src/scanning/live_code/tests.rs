@@ -430,3 +430,26 @@ fn content_visibility_reaches_elements_without_a_box() {
         assert_eq!(fired, fires, "{html}");
     }
 }
+
+#[test]
+fn an_animated_href_runs_like_the_link_it_is_for() {
+    let runs = |svg: &str| {
+        let fragment = scraper::Html::parse_fragment(svg);
+        let animation = scraper::Selector::parse("animate, set").expect("valid selector");
+        let node = fragment.select(&animation).next().expect("an animation");
+        let element = Element::html(node);
+        let mut attrs = element.attrs.iter();
+        attrs.any(|(name, value)| url_runs(&element, name, value, "javascript:alert(1)"))
+    };
+    let link = "attributeName=href values=javascript:alert(1)";
+    assert!(runs(&format!("<svg><a><animate {link} />")));
+    let old_name = "attributeName=xlink:href to=javascript:alert(1)";
+    assert!(runs(&format!("<svg><a><set {old_name} />")));
+    // Another attribute, no link, or no SVG.
+    assert!(!runs(&format!(
+        "<svg><a><animate {} />",
+        link.replace("href", "x")
+    )));
+    assert!(!runs(&format!("<svg><animate {link} />")));
+    assert!(!runs(&format!("<a><animate {link} /></a>")));
+}

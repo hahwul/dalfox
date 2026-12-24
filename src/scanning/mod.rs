@@ -105,6 +105,7 @@ mod payload_families;
 mod progress;
 mod request_render;
 pub mod stored_pages;
+mod tag_probe;
 mod waf_strategy;
 
 pub(crate) use ast_dom_phase::*;
@@ -644,6 +645,9 @@ struct ParamScanState {
     escaping_disproved: bool,
     /// This parameter's payload lists were rebuilt after [`WafSwitch`] engaged.
     bypass_applied: bool,
+    /// Payloads for the elements a filter lets through (see [`tag_probe`]), which
+    /// the reflection phase put in front of the rest.
+    for_allowed_tags: Vec<Payload>,
     /// DOM list rebuilt while the reflection phase was running.
     bypass_dom: Option<Vec<Payload>>,
     /// What the reflection phase sent while bypass was held back.
@@ -1433,6 +1437,10 @@ impl ScanWorkerCtx {
         let mut redirect_streak: u32 = 0;
         let mut check_redirects = !self.args.deep_scan && !self.args.sxss;
         let mut proof = EscaperProof::new(self.escaper_candidate(param));
+        // No payload has come back in any form.
+        let mut traceless = self.may_filter_tags(param);
+        // Where the payloads end that are to be sent before the learner asks.
+        let mut learn_from = 0usize;
         let mut i = 0usize;
         loop {
             // Also reached after the last batch, whose own blocks count.
@@ -1473,7 +1481,17 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - i) as u64);
                 break;
             }
-            if state.learner.due() {
+            if traceless && i >= tag_probe::PAYLOADS_BEFORE_ASKING {
+                traceless = false;
+                let found = Box::pin(self.payloads_for_allowed_tags(param, waf_streak)).await;
+                self.resize_progress(0, found.len());
+                learn_from = i + found.len();
+                state.for_allowed_tags.clone_from(&found);
+                reflection_payloads.splice(i..i, found);
+                total = reflection_payloads.len();
+                proof.holds = false;
+            }
+            if i >= learn_from && state.learner.due() {
                 let (sent, unsent) = reflection_payloads.split_at(i);
                 self.learn_refused_tokens(param, sent, unsent, state, waf_streak)
                     .await;
@@ -1493,8 +1511,9 @@ impl ScanWorkerCtx {
             let picked = batch.picked.iter().map(|&at| &reflection_payloads[at]);
             let dom_found = state.dom_found_locally;
             let fetched = futures::future::join_all(picked.clone().map(|p| {
-                let want_dom =
-                    !dom_found && !state.bypass_applied && dom_wanted.contains(p.as_str());
+                let want_dom = !dom_found
+                    && !state.bypass_applied
+                    && (dom_wanted.contains(p.as_str()) || state.for_allowed_tags.contains(p));
                 self.fetch_reflection(param, p, waf_streak, want_dom)
             }))
             .await;
@@ -1570,6 +1589,7 @@ impl ScanWorkerCtx {
                     inert_echo == Some(check_reflection::InertEcho::Escaped),
                 );
                 proof.holds &= reflected_kind.is_none();
+                traceless &= reflected_kind.is_none() && inert_echo.is_none();
                 redirect_streak = if reflected_kind.is_some() {
                     0
                 } else {
@@ -2092,6 +2112,13 @@ impl ScanWorkerCtx {
             EscaperProof::new(!state.escaping_disproved && self.escaper_candidate(param));
         if let Some(rebuilt) = state.bypass_dom.take() {
             dom_payloads = rebuilt;
+        }
+        // One of these came back: the verdicts are known, and the rest of the list
+        // is refused.
+        let for_allowed_tags = std::mem::take(&mut state.for_allowed_tags);
+        if state.reflection_found_locally && !for_allowed_tags.is_empty() {
+            self.resize_progress(0, for_allowed_tags.len());
+            dom_payloads.splice(0..0, for_allowed_tags);
         }
         let body_dropped = std::sync::atomic::AtomicBool::new(false);
         let mut total = dom_payloads.len();
