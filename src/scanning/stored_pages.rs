@@ -52,6 +52,8 @@ pub struct StoredPages {
     from_answer: bool,
     /// These get a link to the page made for a submission.
     lists: Vec<Url>,
+    /// That link takes a while.
+    late: bool,
     /// Pages made for earlier submissions. What they show besides the value (the
     /// latest posts, say) is on the next one too.
     examples: Vec<Url>,
@@ -70,18 +72,25 @@ pub struct StoredPages {
 struct Seen(Mutex<HashSet<u64>>);
 
 impl Seen {
-    fn add(&self, links: &[Link]) {
-        for link in links {
-            self.is_new(link);
-        }
-    }
-
-    /// Whether `link` was not there before. From now on it was.
-    fn is_new(&self, link: &Link) -> bool {
-        let mut hasher = DefaultHasher::new();
-        link.url.as_str().hash(&mut hasher);
+    /// The `links` that were not there before, the likeliest to be made for a
+    /// submission first. From now on they were there.
+    fn take_new(&self, links: Vec<Link>) -> Vec<Link> {
         let mut known = lock(&self.0);
-        known.len() < MAX_SEEN && known.insert(hasher.finish())
+        let mut is_new = |part: &str, value: &str| {
+            let mut hasher = DefaultHasher::new();
+            (part, value).hash(&mut hasher);
+            known.len() < MAX_SEEN && known.insert(hasher.finish())
+        };
+        let mut new: Vec<(bool, Link)> = Vec::new();
+        for link in links {
+            // Some sites put a timestamp into every link. That is no new page.
+            let new_path = is_new("path", link.url.path());
+            if is_new("url", link.url.as_str()) {
+                new.push((new_path, link));
+            }
+        }
+        new.sort_by_key(|(new_path, link)| (!new_path, link.rank));
+        new.into_iter().map(|(_, link)| link).collect()
     }
 }
 
@@ -160,18 +169,28 @@ pub(crate) async fn pages_of_submission(
     let Some(stored) = param.stored.as_ref().filter(|s| s.reads_answer()) else {
         return pages;
     };
-    let scope = Scope { target, args };
-    let mut links = match stored.from_answer {
-        true => scope.answer_links(url, headers, body),
-        false => Vec::new(),
-    };
-    for list in &stored.lists {
-        if let Some(page) = fetch(client, scope, cookie_jar(param), list).await {
-            links.extend(scope.links(&page.text, &page.url));
+    let scope = Scope::new(target, args);
+    if stored.from_answer {
+        let links = scope.answer_links(url, headers, body);
+        pages.extend(newest(stored.seen.take_new(links)));
+    }
+    let looks = if stored.late { looks(args) } else { 1 };
+    for look in 0..looks {
+        if stored.lists.is_empty() || !wait_before(look, target).await {
+            break;
+        }
+        let mut links = Vec::new();
+        for list in &stored.lists {
+            if let Some(page) = fetch(client, scope, cookie_jar(param), list).await {
+                links.extend(scope.links(&page.text, &page.url));
+            }
+        }
+        let new = stored.seen.take_new(links);
+        if !new.is_empty() {
+            pages.extend(newest(new));
+            break;
         }
     }
-    links.retain(|link| stored.seen.is_new(link));
-    pages.extend(newest(links));
     pages
 }
 
@@ -186,7 +205,7 @@ pub(crate) async fn before_first_submission(
     let Some(stored) = &param.stored else {
         return Vec::new();
     };
-    let scope = Scope { target, args };
+    let scope = Scope::new(target, args);
     let jar = cookie_jar(param);
     remember_links(client, scope, jar, &stored.lists, &stored.seen).await;
     let mut bodies = Vec::new();
@@ -205,7 +224,7 @@ async fn remember_links(
 ) {
     for list in lists {
         if let Some(page) = fetch(client, scope, jar, list).await {
-            seen.add(&scope.links(&page.text, &page.url));
+            seen.take_new(scope.links(&page.text, &page.url));
         }
     }
 }
@@ -225,7 +244,7 @@ async fn fetch(
     jar: Option<&CookieJar>,
     url: &Url,
 ) -> Option<Page> {
-    let Scope { target, args } = scope;
+    let Scope { target, args, .. } = scope;
     let request =
         crate::utils::build_request(client, target, reqwest::Method::GET, url.clone(), None);
     crate::record_outbound_request().await;
@@ -263,11 +282,24 @@ fn mime(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-/// The links after a submission that were not there before it.
-fn newest(mut links: Vec<Link>) -> impl Iterator<Item = Url> {
-    links.sort_by_key(|link| link.rank);
-    links.truncate(MAX_NEW);
-    links.into_iter().map(|link| link.url)
+/// Those of [`Seen::take_new`] worth loading.
+fn newest(links: Vec<Link>) -> impl Iterator<Item = Url> {
+    links.into_iter().take(MAX_NEW).map(|link| link.url)
+}
+
+/// How often to look for a store that shows up late.
+fn looks(args: &EngineOptions) -> u64 {
+    u64::from(args.sxss_retries.max(1))
+}
+
+/// Wait before look number `look`, as long as the check for a payload does.
+/// `false` when the scan was stopped.
+async fn wait_before(look: u64, target: &Target) -> bool {
+    if look > 0 && !target.session.is_cancelled() {
+        let wait = (500 * look).min(crate::cmd::scan::MAX_SXSS_BACKOFF_MS);
+        sleep(Duration::from_millis(wait)).await;
+    }
+    !target.session.is_cancelled()
 }
 
 /// Which pages the search may load.
@@ -275,8 +307,11 @@ fn newest(mut links: Vec<Link>) -> impl Iterator<Item = Url> {
 struct Scope<'a> {
     target: &'a Target,
     args: &'a EngineOptions,
+    /// The search under way.
+    marker: Option<Marker>,
 }
 
+#[derive(Clone)]
 struct Link {
     url: Url,
     /// Its text or address has a number of the search in it.
@@ -286,11 +321,28 @@ struct Link {
     rank: usize,
 }
 
-/// Words in an address that say the page does something when it is loaded.
+/// What says that a page does something when it is loaded, wherever it is in the
+/// address: `deletepost.php`, `?action=trashcomment`.
+const ACTS_ANYWHERE: [&str; 13] = [
+    "delete",
+    "remove",
+    "destroy",
+    "trash",
+    "logout",
+    "logoff",
+    "signout",
+    "signoff",
+    "unsubscribe",
+    "uninstall",
+    "deactivate",
+    "approve",
+    "spam",
+];
+
+/// The same, as a word of its own only.
 const ACTS_WHEN_LOADED: &str = "\
-    logout logoff signout signoff delete del remove rm destroy erase drop purge clear empty reset \
-    revoke cancel unsubscribe disable deactivate terminate kill uninstall shutdown restart reboot \
-    restore approve reject accept confirm vote buy pay checkout ban block";
+    del rm erase drop purge clear empty reset revoke cancel disable terminate kill shutdown \
+    restart reboot restore reject accept confirm vote buy pay checkout ban block";
 
 /// Whether loading `url` may log the visitor out or change data. Browsers do not
 /// follow links on their own, so sites have such links.
@@ -311,7 +363,10 @@ fn acts_when_loaded(url: &Url) -> bool {
         }
         last = c;
     }
-    let acts = |word: &str| ACTS_WHEN_LOADED.split(' ').any(|w| w == word);
+    let acts = |word: &str| {
+        ACTS_WHEN_LOADED.split(' ').any(|w| w == word)
+            || ACTS_ANYWHERE.iter().any(|w| word.contains(w))
+    };
     words.iter().any(|word| acts(word))
         || words
             .windows(2)
@@ -343,7 +398,15 @@ fn shape(url: &Url) -> (String, Vec<u64>) {
     (shape.into_owned(), numbers)
 }
 
-impl Scope<'_> {
+impl<'a> Scope<'a> {
+    fn new(target: &'a Target, args: &'a EngineOptions) -> Self {
+        Self {
+            target,
+            args,
+            marker: None,
+        }
+    }
+
     /// `href` on `page`, if it is a page the search may load.
     fn page(&self, page: &Url, href: &str) -> Option<Url> {
         let href = href.trim();
@@ -418,7 +481,8 @@ impl Scope<'_> {
                 if acts {
                     continue;
                 }
-                if let Some(content) = attr("content") {
+                if element.value().name() == "meta" {
+                    let content = attr("content").unwrap_or("");
                     // `<meta http-equiv="refresh" content="1; url=/board">`
                     if let Some((_, href)) = content.split_once('=') {
                         add(&base, href.trim().trim_matches(['"', '\'']), false);
@@ -428,8 +492,10 @@ impl Scope<'_> {
                 let Some(href) = attr("href").or(attr("src")) else {
                     continue;
                 };
-                let marked =
-                    Marker::any_in(href) || element.text().take(MAX_ALIKE).any(Marker::any_in);
+                let marked = self.marker.is_some_and(|marker| {
+                    let has_number = |text: &str| !marker.count(text).is_empty();
+                    has_number(href) || element.text().take(MAX_ALIKE).any(has_number)
+                });
                 add(&base, href, marked);
             }
         }
@@ -488,12 +554,6 @@ impl Marker {
 
     fn number(self, index: usize) -> String {
         format!("{}{:05}{:04}", Self::LEAD, self.base, index % Self::MAX)
-    }
-
-    /// Whether `text` has a number that a search may have stored.
-    fn any_in(text: &str) -> bool {
-        text.split(|c: char| !c.is_ascii_digit())
-            .any(|n| n.len() == Self::DIGITS && n.starts_with(Self::LEAD))
     }
 
     /// How often `text` shows each number of this search.
@@ -562,11 +622,15 @@ pub(crate) async fn locate(target: &Target, args: &EngineOptions) -> Target {
     if !args.sxss_url.is_empty() || method != reqwest::Method::GET || nothing_to_store {
         return located;
     }
+    let marker = Marker::new(target);
     let mut search = Search {
         client: target.build_client_or_default(),
-        scope: Scope { target, args },
+        scope: Scope {
+            marker: Some(marker),
+            ..Scope::new(target, args)
+        },
         params: target.reflection_params.clone(),
-        marker: Marker::new(target),
+        marker,
         visitor: CookieJar::default(),
         shown: located
             .reflection_params
@@ -617,7 +681,9 @@ impl Search<'_> {
             for &i in all.iter().rev() {
                 self.submit(i, &self.marker.number(i)).await;
             }
-            self.wait_for_late_store().await;
+            for look in 0..looks(self.scope.args) {
+                wait_before(look, self.scope.target).await;
+            }
             self.search(&all).await;
         }
         let pages = self.pages_showing_any();
@@ -638,19 +704,6 @@ impl Search<'_> {
             out.push(self.follow_up(i, late).await);
         }
         out
-    }
-
-    /// As long as `--sxss-retries` waits for a store that shows up late.
-    async fn wait_for_late_store(&self) {
-        if self.stopped() {
-            return;
-        }
-        let retries = u64::from(self.scope.args.sxss_retries.max(1));
-        let wait = 500 * (retries * (retries - 1) / 2);
-        sleep(Duration::from_millis(
-            wait.min(crate::cmd::scan::MAX_SXSS_BACKOFF_MS),
-        ))
-        .await;
     }
 
     /// Store a number through every parameter: in one submission through all the
@@ -715,7 +768,7 @@ impl Search<'_> {
 
     /// Submit `value` through parameter `i`, and return where the answer leads.
     async fn submit(&mut self, i: usize, value: &str) -> Vec<Url> {
-        let Scope { target, args } = self.scope;
+        let Scope { target, args, .. } = self.scope;
         if self.stopped() {
             return Vec::new();
         }
@@ -742,11 +795,15 @@ impl Search<'_> {
         let Ok(answer) = answer else {
             return Vec::new();
         };
+        let status = answer.status().as_u16();
         let (url, headers) = (answer.url().clone(), answer.headers().clone());
         let Ok(text) = crate::utils::http::read_body_counted(answer).await else {
             return Vec::new();
         };
-        self.in_answer.extend(self.marker.count(&text).into_keys());
+        // As for a payload: an API that repeats the value in JSON shows it to no one.
+        if check_reflection::answer_renders(status, &headers, &text, &param, args) {
+            self.in_answer.extend(self.marker.count(&text).into_keys());
+        }
         let mut new = self.scope.answer_links(&url, &headers, &text);
         let files =
             check_reflection::uploaded_file_urls(target, &param, args, &url, &headers, &text);
@@ -755,8 +812,7 @@ impl Search<'_> {
             marked: false,
             rank: 0,
         }));
-        new.retain(|link| self.seen.is_new(link));
-        new.sort_by_key(|link| link.rank);
+        let mut new = self.seen.take_new(new);
         new.truncate(MAX_CANDIDATES);
         let urls = new.iter().take(MAX_NEW).map(|l| l.url.clone()).collect();
         self.answers.extend(new);
@@ -793,30 +849,26 @@ impl Search<'_> {
         noted
     }
 
-    /// Where the search starts: the pages of the forms, the target, the page the
-    /// operator's request came from, and the site's front page.
+    /// Where the search starts: the pages a scan without it would check, whatever
+    /// their address says, the page the operator's request came from, and the site's
+    /// front page.
     fn starts(&self) -> Vec<Url> {
-        let Scope { target, .. } = self.scope;
-        let mut starts: Vec<Url> = Vec::new();
-        let forms = self
+        let Scope { target, args, .. } = self.scope;
+        let known = self
             .params
             .iter()
-            .flat_map(|p| [&p.form_origin_url, &p.form_action_url])
-            .flatten()
-            .map(String::as_str);
+            .flat_map(|param| check_reflection::resolve_sxss_check_urls(target, param, args));
         let referer = target
             .headers
             .iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case("referer"))
             .map(|(_, value)| value.as_str());
-        for page in forms
-            .chain([target.url.as_str()])
-            .chain(referer)
+        let others = referer
             .chain(["/"])
-        {
-            if let Some(url) = self.scope.page(&target.url, page)
-                && !starts.contains(&url)
-            {
+            .filter_map(|page| self.scope.page(&target.url, page));
+        let mut starts: Vec<Url> = Vec::new();
+        for url in known.chain(others) {
+            if !starts.contains(&url) {
                 starts.push(url);
             }
         }
@@ -898,7 +950,7 @@ impl Search<'_> {
                 continue;
             }
             let mut links = self.scope.links(&page.text, &page.url);
-            self.seen.add(&links);
+            self.seen.take_new(links.clone());
             links.retain(|link| link.marked || link.rank < MAX_ALIKE);
             links.sort_by_key(|link| (!link.marked, link.rank));
             links.truncate(MAX_CANDIDATES);
@@ -931,7 +983,7 @@ impl Search<'_> {
     /// Submit a second number through parameter `i`, and see whether the pages
     /// that showed the first one show it too, or how else to get to it.
     async fn follow_up(&mut self, i: usize, late: bool) -> StoredPages {
-        let Scope { target, args } = self.scope;
+        let Scope { target, args, .. } = self.scope;
         let known = check_reflection::resolve_sxss_check_urls(target, &self.params[i], args);
         let (others, mut shown): (Vec<Shown>, _) = std::mem::take(&mut self.shown[i])
             .into_iter()
@@ -958,12 +1010,10 @@ impl Search<'_> {
 
         let second = self.params.len() + i;
         let answer = self.submit(i, &self.marker.number(second)).await;
-        for wait in [false, true] {
-            if wait && !late {
+        let looks = if late { looks(args) } else { 1 };
+        for look in 0..looks {
+            if shown.is_empty() || !wait_before(look, target).await {
                 break;
-            }
-            if wait && !shown.is_empty() {
-                self.wait_for_late_store().await;
             }
             for page in std::mem::take(&mut shown) {
                 match self.shows(second, [page.url.clone()]).await {
@@ -971,25 +1021,25 @@ impl Search<'_> {
                     false => shown.push(page),
                 }
             }
+            if shown.is_empty() || stored.reads_answer() {
+                continue;
+            }
+            stored.from_answer = self.shows(second, answer.clone()).await;
+            for list in &lists {
+                if stored.reads_answer() {
+                    break;
+                }
+                let Some(page) = self.load(list).await else {
+                    continue;
+                };
+                let links = self.scope.links(&page.text, &page.url);
+                if self.shows(second, newest(self.seen.take_new(links))).await {
+                    stored.lists.push(list.clone());
+                    stored.late = look > 0;
+                }
+            }
         }
         stored.examples = shown.into_iter().map(|page| page.url).collect();
-        if stored.examples.is_empty() {
-            return stored;
-        }
-        stored.from_answer = self.shows(second, answer).await;
-        for list in lists {
-            if stored.reads_answer() {
-                break;
-            }
-            let Some(page) = self.load(&list).await else {
-                continue;
-            };
-            let mut links = self.scope.links(&page.text, &page.url);
-            links.retain(|link| self.seen.is_new(link));
-            if self.shows(second, newest(links)).await {
-                stored.lists.push(list);
-            }
-        }
         if stored.pages.is_empty() && !stored.reads_answer() {
             // It was there once. Maybe the server takes one submission a minute.
             stored.pages.append(&mut stored.examples);

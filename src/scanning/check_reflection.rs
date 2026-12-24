@@ -3025,6 +3025,23 @@ fn record_sxss_gate_fail_open(body: &str, payload: &str) {
     }
 }
 
+/// Whether a payload in this answer to an injection could run, going by all but the
+/// payload.
+pub(crate) fn answer_renders(
+    status: u16,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+    param: &Param,
+    args: &crate::engine_options::EngineOptions,
+) -> bool {
+    let content_type = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    !injection_response_suppressed(status, headers, param, args)
+        && response_body_supports_xss(content_type, body)
+}
+
 /// Capture the pre-injection baseline for `param`'s stored-XSS retrieval URLs:
 /// one GET of each candidate the reflection/DOM phases will later read, so a
 /// payload already present before this parameter injects is not credited to it.

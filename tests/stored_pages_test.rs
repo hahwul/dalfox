@@ -24,6 +24,7 @@ struct Answer {
     location: Option<String>,
     cookie: Option<String>,
     body: String,
+    is_json: bool,
 }
 
 fn page(body: impl Into<String>) -> Answer {
@@ -124,6 +125,10 @@ async fn scan(answer: impl Fn(&Ask) -> Answer + Send + Sync + 'static, args: &[&
             fields: fields(&body),
         });
         let mut response = Html(answer.body).into_response();
+        if answer.is_json {
+            let headers = response.headers_mut();
+            headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        }
         if let Some(to) = answer.location {
             *response.status_mut() = StatusCode::FOUND;
             let headers = response.headers_mut();
@@ -453,6 +458,90 @@ async fn a_value_that_shows_up_late_is_found() {
     )
     .await;
     assert_eq!(run.verified(), BTreeSet::from(["title"]));
+}
+
+/// The same with a page for each post, which only the list names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_is_listed_late_is_found() {
+    let posts = Mutex::new(Vec::<(Instant, String)>::new());
+    let run = scan(
+        move |ask| {
+            let mut posts = posts.lock().unwrap();
+            let ready = |post: &&(Instant, String)| post.0.elapsed() > Duration::from_millis(700);
+            let id = ask.path.strip_prefix("/post/");
+            let post = id.and_then(|id| posts.get(id.parse::<usize>().ok()?));
+            if let Some((_, title)) = post.filter(ready) {
+                return page(title);
+            }
+            match ask.path {
+                "/write" => page(format!("{}{FORM}", links(&["/board"]))),
+                "/save" if ask.post => {
+                    posts.push((Instant::now(), text(&ask.fields, "title").to_string()));
+                    page("Thank you.")
+                }
+                "/board" => page(
+                    (0..posts.iter().filter(ready).count())
+                        .map(|i| format!("<a href=/post/{i}>more</a>"))
+                        .collect::<String>(),
+                ),
+                _ => page("Nothing here."),
+            }
+        },
+        &["-p", "title:body"],
+    )
+    .await;
+    assert_eq!(run.verified(), BTreeSet::from(["title"]));
+    assert!(run.stored_on("title").starts_with("/post/"));
+}
+
+/// The words that keep the search off a link do not count for the pages of the form.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_of_the_form_is_checked_whatever_its_name() {
+    let posts = Posts::default();
+    let run = scan(
+        move |ask| {
+            let mut posts = posts.lock().unwrap();
+            if ask.post {
+                posts.push(ask.fields.clone());
+                return page("Thank you.");
+            }
+            let title = posts.last().map_or("", |post| text(post, "title"));
+            match ask.path {
+                "/write" => page(format!(
+                    "{}{}",
+                    links(&["/board"]),
+                    FORM.replace("/save", "/confirm")
+                )),
+                "/confirm" => page(title),
+                "/board" => page(escaped(title)),
+                _ => page("Nothing here."),
+            }
+        },
+        &["-p", "title:body"],
+    )
+    .await;
+    assert_eq!(run.verified(), BTreeSet::from(["title"]));
+    assert_eq!(run.stored_on("title"), "/confirm");
+}
+
+/// An API that repeats what it was sent shows it to no one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_repeated_as_json_only_is_pointed_out() {
+    let run = scan(
+        |ask| match ask.path {
+            "/write" => page(FORM),
+            "/save" if ask.post => Answer {
+                body: format!("{{\"title\": {:?}}}", text(&ask.fields, "title")),
+                is_json: true,
+                ..Answer::default()
+            },
+            _ => page("Nothing here."),
+        },
+        &[],
+    )
+    .await;
+    assert_eq!((run.exit, run.findings.len()), (0, 0));
+    assert!(run.stderr.contains("--sxss-url"), "{}", run.stderr);
 }
 
 /// Nothing is ever shown. That is no clean result, and the operator may know more.

@@ -11,10 +11,7 @@ fn options() -> EngineOptions {
 /// The paths `html` leads to from `/board/write`, in the order they are found.
 fn paths(html: &str) -> Vec<String> {
     let (target, args) = (target(), options());
-    let scope = Scope {
-        target: &target,
-        args: &args,
-    };
+    let scope = Scope::new(&target, &args);
     let links = scope.links(html, &target.url);
     links
         .iter()
@@ -43,12 +40,18 @@ fn an_address_that_does_something_is_told_by_its_words() {
         "/index.php?act=DELETE&id=3",
         "/index.php?do=%64elete",
         "/cart/removeItem/2",
+        "/deletepost.php?id=3",
+        "/userdelete.php",
+        "/comment.php?c=3&action=trashcomment",
+        "/member/logoutProc.do",
     ] {
         assert!(acts_when_loaded(&url(path)), "{path}");
     }
     for path in [
         "/board",
-        "/deleted-scenes",
+        "/delivery",
+        "/clearance",
+        "/blockchain",
         "/blog/outlook",
         "/login",
         "/sign/up",
@@ -85,6 +88,10 @@ fn links_are_taken_from_all_that_leads_to_a_page() {
         ["/by-script", "/by-replace", "/forum/list", "/frame", "/e"]
     );
     assert_eq!(
+        paths(r#"<a itemprop="url" content="Board" href="/board">Board</a>"#),
+        ["/board"]
+    );
+    assert_eq!(
         paths(r#"<meta http-equiv="refresh" content="1; url='/next'">"#),
         ["/next"]
     );
@@ -95,10 +102,7 @@ fn links_out_of_scope_are_left_out() {
     let mut args = options();
     args.exclude_url = vec!["https://a.test/private".to_string()];
     let target = target();
-    let scope = Scope {
-        target: &target,
-        args: &args,
-    };
+    let scope = Scope::new(&target, &args);
     assert!(scope.page(&target.url, "/public").is_some());
     assert!(scope.page(&target.url, "/private/1").is_none());
     assert!(scope.page(&target.url, "//a.test:8443/public").is_none());
@@ -109,7 +113,40 @@ fn links_out_of_scope_are_left_out() {
 /// Of the links that differ only in numbers, in the order `newest` takes them.
 fn newest_of(paths: &[&str]) -> Vec<String> {
     let links = ranked(paths.iter().map(|path| (url(path), false)).collect());
+    let links = Seen::default().take_new(links);
     newest(links).map(|url| url.path().to_string()).collect()
+}
+
+#[test]
+fn a_timestamp_in_every_link_makes_no_new_page() {
+    let seen = Seen::default();
+    let new = |paths: &[&str]| {
+        let links = ranked(paths.iter().map(|path| (url(path), false)).collect());
+        let new = newest(seen.take_new(links));
+        new.map(|url| url.path().to_string()).collect::<Vec<_>>()
+    };
+    new(&["/home?t=1", "/about?t=1", "/help?t=1", "/faq?t=1"]);
+    let after = ["/home?t=2", "/about?t=2", "/help?t=2", "/post/31?t=2"];
+    assert_eq!(new(&after)[0], "/post/31");
+    assert!(new(&after).is_empty());
+}
+
+#[test]
+fn only_the_numbers_of_this_search_mark_a_link() {
+    let (target, args) = (target(), options());
+    let marker = Marker { base: 42 };
+    let scope = Scope {
+        marker: Some(marker),
+        ..Scope::new(&target, &args)
+    };
+    let html = format!(
+        "<a href=/item/9123456780>a</a><a href=/p/1>{}</a><a href=/{}>b</a>",
+        marker.number(3),
+        marker.number(4)
+    );
+    let links = scope.links(&html, &target.url);
+    let marked: Vec<bool> = links.iter().map(|link| link.marked).collect();
+    assert_eq!(marked, [false, true, true]);
 }
 
 #[test]
@@ -140,8 +177,6 @@ fn numbers_are_told_apart() {
     );
     assert_eq!(marker.number(7), "9000420007");
     assert_eq!(marker.count(&text), HashMap::from([(7, 2), (512, 1)]));
-    assert!(Marker::any_in(&other.number(1)));
-    assert!(!Marker::any_in("1766563200 90004200071 9000420"));
 }
 
 #[test]
