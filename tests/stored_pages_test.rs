@@ -611,5 +611,155 @@ async fn a_value_escaped_everywhere_does_not_cost_every_payload() {
     )
     .await;
     assert_eq!((run.exit, run.findings.len()), (0, 0));
-    assert!(run.posts() < 2000, "{} submissions", run.posts());
+    assert!(run.posts() < 250, "{} submissions", run.posts());
+}
+
+/// The token lasts for the session, and the search submits in the session that its
+/// own first submission got. A refused one is answered like any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_search_sends_tokens_of_its_own_session() {
+    let state = Mutex::new((0, Vec::<String>::new()));
+    let answer = move |ask: &Ask| {
+        let (sessions, posts) = &mut *state.lock().unwrap();
+        let sid = ask.cookie.strip_prefix("sid=").map(str::to_string);
+        if ask.post {
+            let token = sid.map(|sid| format!("tok{sid}"));
+            if token.as_deref() != Some(text(&ask.fields, "csrf_token")) {
+                return page("the form expired");
+            }
+            posts.push(text(&ask.fields, "msg").to_string());
+            return page(format!("Thanks for {}", escaped(posts.last().unwrap())));
+        }
+        if let Some(number) = ask.path.strip_prefix("/post/") {
+            return page(posts[number.parse::<usize>().unwrap()].clone());
+        }
+        if ask.path == "/board" {
+            let links = (0..posts.len()).map(|i| format!("<a href=/post/{i}>post</a>"));
+            return page(links.collect::<String>());
+        }
+        let new = sid.is_none().then(|| {
+            *sessions += 1;
+            sessions.to_string()
+        });
+        let sid = sid.or(new.clone()).unwrap();
+        Answer {
+            cookie: new.map(|sid| format!("sid={sid}; Path=/")),
+            ..page(format!(
+                "<a href=/board>all</a><form method=post action=/save><input type=hidden \
+                 name=csrf_token value=tok{sid}><input name=msg></form>"
+            ))
+        }
+    };
+    let run = scan(answer, &[]).await;
+    assert_eq!(run.verified(), ["msg"].into(), "{:?}", run.findings);
+}
+
+/// The answer repeats the value, escaped or as JSON, long before the list has it as
+/// it was written.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_repeats_the_value_does_not_hide_a_late_page() {
+    for (is_json, args) in [
+        (false, &["--sxss-url", "{base}/board"][..]),
+        (true, &["--sxss-url", "{base}/board"][..]),
+        (false, &[][..]),
+    ] {
+        let posts = Mutex::new(Vec::<(Instant, String)>::new());
+        let run = scan(
+            move |ask| {
+                let mut posts = posts.lock().unwrap();
+                let title = text(&ask.fields, "title").to_string();
+                match ask.path {
+                    "/write" => page(format!("{}{FORM}", links(&["/board"]))),
+                    "/save" if ask.post => {
+                        let body = match is_json {
+                            true => format!("{{\"title\": {title:?}}}"),
+                            false => format!("<p>Thanks for {}</p>", escaped(&title)),
+                        };
+                        posts.push((Instant::now(), title));
+                        Answer {
+                            body,
+                            is_json,
+                            ..Answer::default()
+                        }
+                    }
+                    "/board" => {
+                        let ready = |post: &&(Instant, String)| {
+                            post.0.elapsed() > Duration::from_millis(700)
+                        };
+                        let last = posts.iter().rfind(ready);
+                        page(last.map_or("", |(_, title)| title))
+                    }
+                    _ => page("Nothing here."),
+                }
+            },
+            &[&["-p", "title:body"], args].concat(),
+        )
+        .await;
+        assert_eq!(run.verified(), ["title"].into(), "{is_json} {args:?}");
+        assert_eq!(run.stored_on("title"), "/board");
+    }
+}
+
+/// Where the value is shown escaped: on the page the operator named, or only in the
+/// answer to the submission.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_escaped_value_costs_little_wherever_it_is_shown() {
+    for (in_answer, args) in [
+        (false, &["--sxss-url", "{base}/board"][..]),
+        (true, &[][..]),
+    ] {
+        let posts = Posts::default();
+        let run = scan(
+            move |ask| {
+                let mut posts = posts.lock().unwrap();
+                let shown = |post: Option<&Fields>| {
+                    page(post.map_or(String::new(), |post| escaped(text(post, "title"))))
+                };
+                match ask.path {
+                    "/write" => page(FORM),
+                    "/save" if ask.post && in_answer => shown(Some(&ask.fields)),
+                    "/save" if ask.post => {
+                        posts.push(ask.fields.clone());
+                        page("Thank you.")
+                    }
+                    "/board" => shown(posts.last()),
+                    _ => page("Nothing here."),
+                }
+            },
+            &[&["-p", "title:body"], args].concat(),
+        )
+        .await;
+        assert_eq!((run.exit, run.findings.len()), (0, 0));
+        assert!(run.seen.len() < 500, "{in_answer}: {}", run.seen.len());
+    }
+}
+
+/// The list escapes `<` alone, but lets one harmless element through as it is, with
+/// all its attributes. Payloads that come back escaped are no proof against that.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_element_that_the_list_allows_is_still_found() {
+    let posts = Posts::default();
+    let run = scan(
+        move |ask| {
+            let mut posts = posts.lock().unwrap();
+            match ask.path {
+                "/write" => page(format!("{}{FORM}", links(&["/board"]))),
+                "/save" if ask.post => {
+                    posts.push(ask.fields.clone());
+                    page("Thank you.")
+                }
+                "/board" => {
+                    let title = posts.last().map_or("", |post| text(post, "title"));
+                    page(match title.to_ascii_lowercase().contains("<details") {
+                        true => title.to_string(),
+                        false => escaped(title),
+                    })
+                }
+                _ => page("Nothing here."),
+            }
+        },
+        &["-p", "title:body"],
+    )
+    .await;
+    assert_eq!(run.verified(), ["title"].into(), "{} posts", run.posts());
 }

@@ -29,11 +29,11 @@ The write endpoint does not need to echo what you submit. A submit response that
 Every field gets the same payloads, and a stored value stays on the page, so before a parameter sends its payloads Dalfox does two things:
 
 - **Snapshot.** It fetches each retrieval page once. A payload is credited to the parameter only when that parameter's injection makes it appear *more* often than the snapshot showed, so a copy another field stored earlier is never credited to the wrong field. This costs one GET per retrieval URL per parameter.
-- **Store probe.** It injects a marker: a long one, then a short one for sinks that keep only short values. If neither raises the count on a retrieval page (or in the write response), the field does not store and its payloads are skipped.
+- **Store probe.** It injects a marker: a long one, then a short one for sinks that keep only short values. If neither raises the count on a retrieval page (or in the write response), the field does not store and its payloads are skipped. A write response that repeats the value does not end the wait for a page that you or the search named: "Thanks for your comment" may come long before the list has it.
 
 The probe also shows *when* the store becomes visible. If it is visible at once, Dalfox checks each payload with a single retrieval pass. If it shows up only after a delay (a write-behind store), every payload keeps the full retrieval retries. For a target that stores slower than that, raise `--sxss-retries` (default `3`, maximum `20`); retry *n* waits 500 ms × *n*, at most 5 s per wait. `--deep-scan` skips the store probe and runs every payload on every field.
 
-Once every page that shows a field has returned some hundred payloads escaped, the rest are skipped, as in a normal scan. `--deep-scan` sends them all.
+Once everything that shows a field has returned some fifty payloads escaped, and one for each HTML element Dalfox uses, the rest are skipped, as in a normal scan. `--deep-scan` sends them all.
 
 ## How the page is found
 
@@ -61,7 +61,7 @@ Links added by JavaScript are not seen. If no page showed a stored value, Dalfox
 | `PATCH /profile` | `GET /u/myself` |
 | `POST /support/ticket` | `GET /admin/tickets` (if you have admin access) |
 
-With `--sxss-url`, Dalfox reads these pages in this order: each `--sxss-url`, the page the form was found on, the form's `action` endpoint (only when it is on the target's origin, or the same host upgraded to HTTPS), and the injection target itself. Duplicates are fetched once. The last three are also what it reads when the search found nothing. `--sxss-url` does nothing without `--sxss`; Dalfox warns when you pass it alone.
+With `--sxss-url`, Dalfox reads these pages in this order: each `--sxss-url`, the page the form was found on, the form's `action` endpoint (only when it is on the target's origin, or the same host upgraded to HTTPS), and the injection target itself. Duplicates are fetched once. The last three are also what it reads when the search found nothing; those that do not show the marker of the store probe are left out from then on. `--sxss-url` does nothing without `--sxss`; Dalfox warns when you pass it alone.
 
 Repeat `--sxss-url` when the value shows up in more than one place, such as a list view and a detail view:
 

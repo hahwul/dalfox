@@ -446,10 +446,15 @@ impl EscaperProof {
             .map(|m| m.as_str().to_ascii_lowercase())
     }
 
+    /// Whether `payload` needs one of the four characters.
+    fn counts(payload: &str) -> bool {
+        payload.contains(['<', '>', '"', '\''])
+    }
+
     /// Fold in one response: `escaped` when `payload` came back whole and
     /// escaped everywhere it landed.
     fn observe(&mut self, payload: &str, escaped: bool) {
-        if !self.holds || !payload.contains(['<', '>', '"', '\'']) {
+        if !self.holds || !Self::counts(payload) {
             return;
         }
         if escaped {
@@ -955,26 +960,33 @@ impl ScanWorkerCtx {
     /// Whether [`EscaperProof`] may be tried on `param`. Only for plain HTML text
     /// and attribute values: an escaped echo in a JS, URL, CSS, comment or
     /// framework-HTML sink, or behind an extra decoding step, can still fire.
+    ///
+    /// Under `--sxss` the pages that show the value decide, not the answer to the
+    /// submission that `param` was analyzed with.
     fn escaper_candidate(&self, param: &Param) -> bool {
         use crate::parameter_analysis::InjectionContext;
-        !self.args.deep_scan
-            && !self.args.sxss
-            && !self.args.only_custom_payload
-            && !self.waf_active()
-            && matches!(
+        let escapes_as_text = || {
+            matches!(
                 param.injection_context,
                 Some(InjectionContext::Html(None) | InjectionContext::Attribute(_))
-            )
-            && param.framework_sink.is_none()
+            ) && param.framework_sink.is_none()
+                && !param.in_js_exec_sink
+                && param
+                    .filter
+                    .as_ref()
+                    .is_some_and(|f| ['<', '>', '"', '\''].iter().all(|c| f.encoded.contains(c)))
+        };
+        !self.args.deep_scan
+            && !self.args.only_custom_payload
+            && !self.waf_active()
             && param.allowed_tag.is_none()
-            && !param.in_js_exec_sink
             && param.pre_encoding.is_none()
             && param.pre_encoding_pipeline.is_none()
             && param.xml_namespace_candidate.is_none()
-            && param
-                .filter
-                .as_ref()
-                .is_some_and(|f| ['<', '>', '"', '\''].iter().all(|c| f.encoded.contains(c)))
+            && match self.args.sxss {
+                true => stored_pages::is_shown_as_text(param),
+                false => escapes_as_text(),
+            }
     }
 
     /// The status `param` answers to a harmless value, asked at most once. `0`
@@ -1035,6 +1047,24 @@ impl ScanWorkerCtx {
         let mut batch = std::mem::take(local_results);
         crate::scanning::result::stamp_origin(&mut batch, &self.target.state_key());
         accumulate_findings(&self.results, &self.findings_count, batch, &self.args).await;
+    }
+
+    /// The payloads for a stored value are made for any context, since the search for
+    /// its pages does not say which one it is. If the probe saw text only, start with
+    /// what [`EscaperProof`] goes by: between two of these lie five others.
+    fn in_sending_order(&self, param: &Param, payloads: PayloadList) -> Vec<Payload> {
+        let payloads = payloads.into_vec();
+        if !self.args.sxss || !self.escaper_candidate(param) {
+            return payloads;
+        }
+        let mut wanted = ESCAPED_PAYLOAD_BUDGET;
+        let (mut ordered, rest): (Vec<_>, Vec<_>) = payloads.into_iter().partition(|payload| {
+            let is_first = wanted > 0 && EscaperProof::counts(payload);
+            wanted -= u32::from(is_first);
+            is_first
+        });
+        ordered.extend(rest);
+        ordered
     }
 
     /// Scan a single parameter end-to-end: acquire a worker permit, probe
@@ -1177,7 +1207,7 @@ impl ScanWorkerCtx {
                 if let PhaseFlow::Abort = self
                     .run_reflection_phase(
                         &param,
-                        reflection_payloads.into_vec(),
+                        self.in_sending_order(&param, reflection_payloads),
                         &dom_payloads,
                         &mut state,
                         &waf_streak,
@@ -1192,8 +1222,16 @@ impl ScanWorkerCtx {
                 // framework was fingerprinted. Cheap (at most one request) and
                 // never preempts a higher-signal reflection finding.
                 self.run_csti_phase(&param, &mut state, &waf_streak).await;
+                // DOM verification reads the pages that show a stored value, never
+                // the answer to the submission.
+                let dom_payloads = if stored_pages::is_only_in_answer(&param) {
+                    self.inc_progress(dom_payloads.len() as u64);
+                    Vec::new()
+                } else {
+                    self.in_sending_order(&param, dom_payloads)
+                };
                 if let PhaseFlow::Abort = self
-                    .run_dom_phase(&param, dom_payloads.into_vec(), &mut state, &waf_streak)
+                    .run_dom_phase(&param, dom_payloads, &mut state, &waf_streak)
                     .await
                 {
                     self.flush_results(&mut state.local_results).await;

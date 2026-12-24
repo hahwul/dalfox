@@ -558,6 +558,16 @@ impl ReflectionAnalysis {
         Self::of_with_marker(body, marker)
     }
 
+    /// Whether the marker stands in the text of the page or in an attribute that is
+    /// no URL and runs nothing. An escaped payload does nothing there.
+    pub(crate) fn is_plain_text(&self) -> bool {
+        !self.in_js_exec_sink
+            && matches!(
+                self.injection_context,
+                InjectionContext::Html(None) | InjectionContext::Attribute(_)
+            )
+    }
+
     /// Analyze a response body relative to a specific marker occurrence.
     ///
     /// Batched query mining can receive several reflected canaries in one

@@ -2532,7 +2532,8 @@ fn ascii_ci_contains(haystack: &str, needle: &str) -> bool {
 /// 3. param.form_action_url -> form action (GET to check stored output)
 /// 4. target.url -> fallback
 ///
-/// Deduplicates URLs to avoid redundant checks.
+/// Deduplicates URLs to avoid redundant checks. The last three are guesses, and
+/// left out once the store probe has read them and not seen its value there.
 pub(crate) fn resolve_sxss_check_urls(
     target: &Target,
     param: &Param,
@@ -2587,6 +2588,11 @@ pub(crate) fn resolve_sxss_check_urls(
             urls.push(target.url.clone());
         }
     }
+    let is_guess = |url: &url::Url| {
+        let mut named = args.sxss_url.iter();
+        !named.any(|given| url::Url::parse(given).is_ok_and(|given| given == *url))
+    };
+    urls.retain(|url| !(is_guess(url) && stored_pages::is_silent(param, url)));
 
     urls
 }
@@ -3123,6 +3129,12 @@ fn store_probe_attempts(args: &crate::engine_options::EngineOptions, url_count: 
 /// are tried, so a length-capped or long-token-filtering sink (which passes
 /// Stage 0 only on the numeric marker) is not wrongly judged non-storing.
 ///
+/// Every page is read, also after one showed the marker, so that the payload phases
+/// know which ones matter ([`stored_pages::Probed`]). An answer to the submission
+/// that shows it settles the matter only if there is no page to wait for: a form
+/// that says "thanks for …" is no reason to miss the list that has it raw a second
+/// later.
+///
 /// Must be called inside the `SXSS_BASELINE` scope (it consults the credit
 /// gate) and *outside* the `SXSS_SKIP_PAYLOAD_RETRIES` scope (it needs the full
 /// backoff window to detect a write-behind store).
@@ -3138,6 +3150,18 @@ pub(crate) async fn sxss_store_probe(
         crate::scanning::markers::bracketed_marker(),
         NUMERIC_PROBE_MARKER,
     ];
+    let expects_page = stored_pages::expects_page(param, args);
+    let mut probed = stored_pages::Probed::new();
+    let done = |probed: stored_pages::Probed, synchronous| {
+        let stored = probed.in_answer || probed.on_a_page();
+        if stored {
+            stored_pages::note_probed(param, probed);
+        }
+        StoreProbeOutcome {
+            stored,
+            synchronous: stored && synchronous,
+        }
+    };
     for marker in markers {
         // Write the marker through the same per-location injection builder the
         // payload phases use (so a body / header / cookie field is written the
@@ -3158,21 +3182,30 @@ pub(crate) async fn sxss_store_probe(
         if let Ok(resp) = inject_resp {
             let headers = resp.headers().clone();
             let response_url = resp.url().clone();
+            let status = resp.status().as_u16();
             if let Ok(text) = crate::utils::http::read_body_counted(resp).await {
-                if classify_reflection(&text, marker).is_some()
+                // A JSON ack shows it to no one. Without a type it depends on the
+                // payload.
+                let renders = answer_renders(status, &headers, &text, param, args)
+                    || !headers.contains_key(reqwest::header::CONTENT_TYPE);
+                if renders
+                    && classify_reflection(&text, marker).is_some()
                     && sxss_injection_credited(&text, marker)
                 {
-                    return StoreProbeOutcome {
-                        stored: true,
-                        synchronous: true,
-                    };
+                    probed.in_answer = true;
+                    probed.saw(&text, marker);
                 }
                 let answer = (&response_url, &headers, &*text);
                 new_pages =
                     stored_pages::pages_of_submission(client, target, param, args, answer).await;
             }
         }
-        let check_urls = with_extra_urls(check_urls.clone(), new_pages);
+        let check_urls = with_extra_urls(check_urls.clone(), new_pages.clone());
+        let attempts = if probed.in_answer && !expects_page {
+            1
+        } else {
+            attempts
+        };
 
         for attempt in 0u64..attempts {
             if check_urls.is_empty() {
@@ -3184,6 +3217,7 @@ pub(crate) async fn sxss_store_probe(
                 ))
                 .await;
             }
+            probed.silent.clear();
             for url in &check_urls {
                 let method = args.sxss_method.parse().unwrap_or(reqwest::Method::GET);
                 let request =
@@ -3193,21 +3227,30 @@ pub(crate) async fn sxss_store_probe(
                     // A download never renders: not a stored sink.
                     && !crate::utils::http::is_attachment(resp.headers())
                     && let Ok(text) = crate::utils::http::read_body_counted(resp).await
-                    && classify_reflection(&text, marker).is_some()
-                    && sxss_injection_credited(&text, marker)
                 {
-                    return StoreProbeOutcome {
-                        stored: true,
-                        synchronous: attempt == 0,
-                    };
+                    if classify_reflection(&text, marker).is_none()
+                        || !sxss_injection_credited(&text, marker)
+                    {
+                        probed.silent.push(url.clone());
+                        continue;
+                    }
+                    probed.saw(&text, marker);
+                    if new_pages.contains(url) {
+                        probed.on_new_page = true;
+                    } else {
+                        probed.pages.push(url.clone());
+                    }
                 }
             }
+            if probed.on_a_page() {
+                return done(probed, attempt == 0);
+            }
+        }
+        if probed.in_answer && !expects_page {
+            break;
         }
     }
-    StoreProbeOutcome {
-        stored: false,
-        synchronous: false,
-    }
+    done(probed, true)
 }
 
 async fn fetch_injection_response(

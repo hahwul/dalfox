@@ -885,7 +885,8 @@ async fn verify_sxss_dom(
         }
     }
     // The answer to the injection is not looked at here, so it has no say.
-    let reflected = stored_pages::is_escaped_everywhere(param, &escaped_on, &new_pages, || true);
+    let on_a_page = || !escaped_on.is_empty();
+    let reflected = stored_pages::is_escaped_everywhere(param, &escaped_on, &new_pages, on_a_page);
     DomVerifyEvidenceOutcome {
         outcome: DomVerifyOutcome {
             reflected,

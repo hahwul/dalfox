@@ -10,7 +10,7 @@
 //! goes that way after every payload.
 
 use crate::engine_options::EngineOptions;
-use crate::parameter_analysis::{Location, Param};
+use crate::parameter_analysis::{Location, Param, ReflectionAnalysis};
 use crate::scanning::check_reflection;
 use crate::scanning::url_inject::{cookie_jar, send_injection};
 use crate::target_parser::Target;
@@ -20,7 +20,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, LOCATION};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tokio::time::sleep;
 use url::Url;
@@ -62,8 +62,49 @@ pub struct StoredPages {
     /// So did the answer to the submission.
     in_answer: bool,
     seen: Arc<Seen>,
+    /// What the store probe saw, before the first payload.
+    probed: OnceLock<Probed>,
     /// Where the payload checked last was found.
     shown_on: Mutex<Option<Url>>,
+}
+
+/// Where a harmless value sent through a parameter came back.
+#[derive(Debug)]
+pub(crate) struct Probed {
+    /// The pages to check that showed it, and those that did not.
+    pub(crate) pages: Vec<Url>,
+    pub(crate) silent: Vec<Url>,
+    /// A page made for that submission showed it.
+    pub(crate) on_new_page: bool,
+    /// The answer to the submission did.
+    pub(crate) in_answer: bool,
+    /// All of these had it as text or in an attribute, where an escaped payload does
+    /// nothing.
+    as_text: bool,
+}
+
+impl Probed {
+    pub(crate) fn new() -> Self {
+        Self {
+            pages: Vec::new(),
+            silent: Vec::new(),
+            on_new_page: false,
+            in_answer: false,
+            as_text: true,
+        }
+    }
+
+    /// Note how `page` shows `marker`.
+    pub(crate) fn saw(&mut self, page: &str, marker: &str) {
+        use crate::parameter_analysis::mining::detect_framework_html_sink;
+        self.as_text = self.as_text
+            && ReflectionAnalysis::of_with_marker(page, marker).is_plain_text()
+            && detect_framework_html_sink(page, marker).is_none();
+    }
+
+    pub(crate) fn on_a_page(&self) -> bool {
+        !self.pages.is_empty() || self.on_new_page
+    }
 }
 
 /// Links that were there before the submission at hand, as hashes: the target
@@ -128,6 +169,39 @@ pub(crate) fn shown_on(param: &Param) -> Option<String> {
     Some(page.into())
 }
 
+/// Note where the store probe saw its value.
+pub(crate) fn note_probed(param: &Param, probed: Probed) {
+    if let Some(stored) = &param.stored {
+        // A parameter is probed once.
+        let _ = stored.probed.set(probed);
+    }
+}
+
+fn probed(param: &Param) -> Option<&Probed> {
+    param.stored.as_ref()?.probed.get()
+}
+
+/// Whether to wait for a page to show the value although the answer to the
+/// submission has it: the operator or the search named one.
+pub(crate) fn expects_page(param: &Param, args: &EngineOptions) -> bool {
+    !args.sxss_url.is_empty() || param.stored.as_ref().is_some_and(|s| s.found().is_some())
+}
+
+/// Whether the page at `url` was read by the store probe and did not have its value.
+pub(crate) fn is_silent(param: &Param, url: &Url) -> bool {
+    probed(param).is_some_and(|probed| probed.silent.contains(url))
+}
+
+/// Whether only the answer to a submission shows the value of `param`.
+pub(crate) fn is_only_in_answer(param: &Param) -> bool {
+    probed(param).is_some_and(|probed| probed.in_answer && !probed.on_a_page())
+}
+
+/// Whether all that shows the value of `param` has it as text or in an attribute.
+pub(crate) fn is_shown_as_text(param: &Param) -> bool {
+    probed(param).is_some_and(|probed| probed.as_text)
+}
+
 /// Whether every page known to show the value of `param` has the payload just sent
 /// escaped, given the pages that do. One that strips it instead may let a later
 /// payload through. `in_answer` says it for the answer to the injection.
@@ -137,15 +211,24 @@ pub(crate) fn is_escaped_everywhere(
     new_pages: &[Url],
     in_answer: impl FnOnce() -> bool,
 ) -> bool {
-    let Some(stored) = param.stored.as_ref().filter(|_| !escaped_on.is_empty()) else {
+    let Some(stored) = &param.stored else {
         return false;
     };
-    let mut fixed = stored.pages.iter().chain(&stored.others).peekable();
-    let is_known = fixed.peek().is_some() || stored.reads_answer();
+    let probed = stored.probed.get();
+    let answer_shows = stored.in_answer || probed.is_some_and(|p| p.in_answer);
+    let new_page_shows = stored.reads_answer() || probed.is_some_and(|p| p.on_new_page);
+    let mut fixed = stored
+        .pages
+        .iter()
+        .chain(&stored.others)
+        .chain(probed.iter().flat_map(|p| &p.pages))
+        .peekable();
+    // The answer alone will do only if the probe has looked for a page.
+    let is_known = fixed.peek().is_some() || new_page_shows || is_only_in_answer(param);
     is_known
         && fixed.all(|page| escaped_on.contains(page))
-        && (!stored.reads_answer() || new_pages.iter().any(|page| escaped_on.contains(page)))
-        && (!stored.in_answer || in_answer())
+        && (!new_page_shows || new_pages.iter().any(|page| escaped_on.contains(page)))
+        && (!answer_shows || in_answer())
 }
 
 /// Whether the answer to an injection has to be read for [`pages_of_submission`].

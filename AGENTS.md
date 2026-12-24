@@ -170,8 +170,11 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 - `stored_pages::locate` loads links with the operator's cookies. A new source of
   links goes through `Scope::page`, which keeps to the target's origin and URL
   scope and leaves out links that act when loaded (logout, delete).
-- Under `--sxss` an escaped echo ends a phase early only when every page known to
-  show the value escapes it (`stored_pages::is_escaped_everywhere`).
+- Under `--sxss` the store probe reads every page and notes which show the value
+  and how (`stored_pages::Probed`). An answer that repeats it does not end the wait
+  for a page that the operator or the search named. An escaped echo ends a phase
+  early only when all that shows the value escapes it
+  (`stored_pages::is_escaped_everywhere`).
 - Futures on this path that rarely run are boxed. Inlining them overflowed the
   worker stack in debug builds.
 
