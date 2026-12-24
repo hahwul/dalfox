@@ -404,6 +404,7 @@ impl<'a> DomXssVisitor<'a> {
                     target_name,
                     &assign.right,
                     assign.operator != AssignmentOperator::Assign,
+                    false,
                 );
 
                 // No sink check here: a bare `href = tainted` assigns a plain

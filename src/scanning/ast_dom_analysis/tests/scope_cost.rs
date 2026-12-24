@@ -223,3 +223,20 @@ fn a_helper_names_the_request_of_a_few_sinks() {
     assert_eq!(named.count(), MAX_NAMED_REQUESTS);
     assert_eq!(visitor.vulnerabilities.len(), 500);
 }
+
+/// Of many sinks, the one that shows an answer from any host is not left out.
+#[test]
+fn the_widest_request_of_a_helper_is_named() {
+    let narrow = "fetch('/a/' + u).then(r => r.text()).then(t => { x.innerHTML = t });";
+    let src = format!(
+        "function f(u) {{ {} fetch(u).then(r => r.text()).then(t => {{ x.innerHTML = t }}) }} \
+         f(new URLSearchParams(location.search).get('u'));",
+        narrow.repeat(MAX_NAMED_REQUESTS)
+    );
+    let found = AstDomAnalyzer::new().analyze(&src).expect("valid script");
+    let whole = found.iter().filter(|v| {
+        let request = v.request.as_ref();
+        request.is_some_and(|r| r.reach == UrlReach::Whole)
+    });
+    assert_eq!(whole.count(), 1);
+}

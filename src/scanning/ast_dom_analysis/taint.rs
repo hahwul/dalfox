@@ -53,29 +53,16 @@ impl<'a> DomXssVisitor<'a> {
         if let Some(known) = self.call_results.borrow().get(&key) {
             return known.clone();
         }
-        if key.1 == SinkCtx::Html && Self::percent_decodes(call) {
-            self.sink_ctx.set(SinkCtx::DecodedHtml);
-        }
         let depth = self.call_depth.get();
         self.call_depth.set(depth + 1);
         let result = self.evaluate_call(call);
         self.call_depth.set(depth);
-        self.sink_ctx.set(key.1);
         if depth == 0 {
             self.call_results.take();
         } else {
             self.call_results.borrow_mut().insert(key, result.clone());
         }
         result
-    }
-    /// `unescape(x)`, `decodeURIComponent(escape(x))`: the latter reads UTF-8.
-    fn percent_decodes(call: &CallExpression<'a>) -> bool {
-        let name = match &call.callee {
-            Expression::Identifier(id) => id.name.as_str(),
-            Expression::StaticMemberExpression(member) => member.property.name.as_str(),
-            _ => return false,
-        };
-        matches!(name, "unescape" | "decodeURIComponent" | "decodeURI")
     }
     fn evaluate_call(&self, call: &CallExpression<'a>) -> (bool, Option<String>) {
         // `f.bind(thisArg, …)` is the function `f`, whatever it is bound to:
@@ -134,7 +121,6 @@ impl<'a> DomXssVisitor<'a> {
                     || self.overridden_coercions.contains(builtin));
             let helps_here = match self.sink_ctx.get() {
                 SinkCtx::Html => true,
-                SinkCtx::DecodedHtml => builtin != "escape",
                 SinkCtx::Url => coercion || builtin == "encodeURIComponent",
                 SinkCtx::Code => coercion,
             };
@@ -153,7 +139,7 @@ impl<'a> DomXssVisitor<'a> {
 
         // Angular's `DomSanitizer.sanitize(SecurityContext.HTML, v)`; the
         // enum member is `1` once compiled.
-        if matches!(self.sink_ctx.get(), SinkCtx::Html | SinkCtx::DecodedHtml)
+        if self.sink_ctx.get() == SinkCtx::Html
             && call.arguments.len() == 2
             && self.get_callee_property_name(&call.callee).as_deref() == Some("sanitize")
             && call.arguments[0].as_expression().is_some_and(|ctx| {
@@ -1424,8 +1410,10 @@ pub(super) fn page_defined_methods(src: &str) -> HashSet<&'static str> {
             // A global is also replaced by `var DOMPurify = …` and by
             // `defineProperty(window, 'DOMPurify', …)`.
             let global = GLOBAL_SANITIZERS.contains(name);
-            // `unescape` gives the text back, maybe by way of a variable.
-            if *name == "escape" && src.contains("unescape(") {
+            // These give the text back, maybe by way of a variable. So does the
+            // browser for a `javascript:` URL.
+            const DECODES: &[&str] = &["unescape", "decodeURI", "fromCharCode", "javascript:"];
+            if *name == "escape" && DECODES.iter().any(|word| src.contains(word)) {
                 return true;
             }
             src.match_indices(name).any(|(i, _)| {

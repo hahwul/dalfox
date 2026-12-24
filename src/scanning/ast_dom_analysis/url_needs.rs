@@ -20,7 +20,7 @@ pub enum UrlNeed {
     Fragment(Option<String>),
     /// This parameter with this value in a fragment written like a query.
     FragmentParam(String, Option<String>),
-    /// The URL in this source must be on a host the page picks. For
+    /// This URL (see `url_identity`) must be on a host the page picks. For
     /// `requested_url`; a finding never has one.
     OwnHost(String),
 }
@@ -32,7 +32,7 @@ impl UrlNeed {
             UrlNeed::Query(key, _) => (false, Some(key)),
             UrlNeed::Fragment(_) => (true, None),
             UrlNeed::FragmentParam(key, _) => (true, Some(key)),
-            UrlNeed::OwnHost(source) => (false, Some(source)),
+            UrlNeed::OwnHost(url) => (false, Some(url)),
         }
     }
 
@@ -77,7 +77,8 @@ enum Subject {
 /// A part of the URL, and the text that was cut off its start.
 type Copied = (Subject, String);
 
-/// Longest `.slice(n)` whose text is put back.
+/// Longest `.slice(n)` whose text is put back. Of several, no more than
+/// [`MAX_NEED_LEN`]: every variable on the way keeps a copy.
 const MAX_CUT: f64 = 16.0;
 
 impl Condition {
@@ -187,10 +188,19 @@ impl<'a> DomXssVisitor<'a> {
             _ => Condition::default(),
         };
         condition.copy = self.url_subject(value);
-        let same_text = match &condition.copy {
-            Some((_, cut)) => cut.is_empty(),
-            None => !self.var_aliases.contains_key(name) && !self.is_tainted(value),
-        };
+        let mut same_text = (condition.copy.as_ref()).is_some_and(|(_, cut)| cut.is_empty());
+        if condition.copy.is_none() {
+            // As if it had the text of the URL, unless it is known to differ.
+            let is_tainted = self.is_tainted(value);
+            same_text = match is_tainted {
+                true => !Self::changes_text(value),
+                false => !self.var_aliases.contains_key(name),
+            };
+            condition.copy = (is_tainted && same_text)
+                .then(|| subject_of_source(&self.find_source_in_expr(value)?))
+                .flatten()
+                .map(|subject| (subject, String::new()));
+        }
         if same_text && condition.is_empty() {
             self.url_flags.remove(name);
         } else {
@@ -264,11 +274,13 @@ impl<'a> DomXssVisitor<'a> {
                 // Either side is enough for `a || b` to hold, and for `a && b`
                 // not to.
                 let both = (logical.operator == LogicalOperator::And) == outcome;
+                // The host that passes one side may not be the page's.
+                let counts = |need: &UrlNeed| both || !matches!(need, UrlNeed::OwnHost(_));
+                left.retain(counts);
                 if both || left.is_empty() {
                     self.collect_needs(&logical.right, outcome, &mut left);
                 }
-                // The host that passes one side may not be the page's.
-                left.retain(|need| both || !matches!(need, UrlNeed::OwnHost(_)));
+                left.retain(counts);
                 left.into_iter().for_each(|need| add_need(out, need));
             }
             Expression::BinaryExpression(binary) => self.comparison_needs(binary, outcome, out),
@@ -497,7 +509,7 @@ impl<'a> DomXssVisitor<'a> {
             }
             _ => return None,
         };
-        fixed.then(|| self.find_source_in_expr(url).map(UrlNeed::OwnHost))?
+        fixed.then(|| self.url_identity(url).map(UrlNeed::OwnHost))?
     }
 
     /// `url.origin`, `new URL(u, base).host` compared with a host of the page's.
@@ -506,14 +518,46 @@ impl<'a> DomXssVisitor<'a> {
             return None;
         };
         let part = member.property.name.as_str();
-        (matches!(part, "origin" | "host" | "hostname") && !self.is_tainted(host))
-            .then(|| self.url_object_source_for_expr(&member.object))?
-            .map(UrlNeed::OwnHost)
+        let fixed = matches!(part, "origin" | "host" | "hostname")
+            && !self.is_tainted(host)
+            && self.url_object_source_for_expr(&member.object).is_some();
+        fixed.then(|| self.url_identity(&member.object).map(UrlNeed::OwnHost))?
     }
 
     /// The part of the URL `expr` is a copy of, through conversions that keep
     /// the text comparable or cut off its start.
     fn url_subject(&self, expr: &Expression<'a>) -> Option<Copied> {
+        self.url_subject_of(expr)
+            .filter(|(_, cut)| cut.len() <= MAX_NEED_LEN)
+    }
+
+    /// Whether `expr`, which is no copy that [`Self::url_subject`] can follow,
+    /// has another text than the URL for certain.
+    fn changes_text(expr: &Expression<'a>) -> bool {
+        let method_of = |call: &CallExpression<'a>| match &call.callee {
+            Expression::StaticMemberExpression(member) => member.property.name.as_str(),
+            _ => "",
+        };
+        match expr.without_parentheses() {
+            Expression::BinaryExpression(_) | Expression::TemplateLiteral(_) => true,
+            Expression::CallExpression(call) => matches!(
+                method_of(call),
+                "slice" | "substring" | "substr" | "replace" | "replaceAll" | "concat"
+            ),
+            Expression::ComputedMemberExpression(member) => {
+                matches!(&member.object, Expression::CallExpression(call) if method_of(call) == "split")
+            }
+            Expression::LogicalExpression(logical) => {
+                Self::changes_text(&logical.left) || Self::changes_text(&logical.right)
+            }
+            Expression::ConditionalExpression(cond) => {
+                Self::changes_text(&cond.consequent) || Self::changes_text(&cond.alternate)
+            }
+            _ => false,
+        }
+    }
+
+    fn url_subject_of(&self, expr: &Expression<'a>) -> Option<Copied> {
         let _guard = self.enter_recursion()?;
         match expr.without_parentheses() {
             Expression::Identifier(id) => {
@@ -527,11 +571,49 @@ impl<'a> DomXssVisitor<'a> {
             Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::UnaryPlus => {
                 self.url_subject(&unary.argument)
             }
-            Expression::LogicalExpression(logical)
-                if logical.operator != LogicalOperator::And
-                    && Self::is_plain_literal(&logical.right) =>
+            // `p.get('v') || 'list'`, `p.has('v') && p.get('v')`
+            Expression::LogicalExpression(logical) => (logical.operator != LogicalOperator::And)
+                .then(|| self.url_subject(&logical.left))
+                .flatten()
+                .or_else(|| self.url_subject(&logical.right)),
+            Expression::ConditionalExpression(cond) => self
+                .url_subject(&cond.consequent)
+                .or_else(|| self.url_subject(&cond.alternate)),
+            // `x + ''`, `` `${x}` ``
+            Expression::BinaryExpression(binary) if binary.operator == BinaryOperator::Addition => {
+                let empty = |side: &Expression<'a>| matches!(side, Expression::StringLiteral(s) if s.value.is_empty());
+                match (empty(&binary.left), empty(&binary.right)) {
+                    (_, true) => self.url_subject(&binary.left),
+                    (true, _) => self.url_subject(&binary.right),
+                    _ => None,
+                }
+            }
+            Expression::TemplateLiteral(t)
+                if t.expressions.len() == 1 && t.quasis.iter().all(|q| q.value.raw.is_empty()) =>
             {
-                self.url_subject(&logical.left)
+                self.url_subject(&t.expressions[0])
+            }
+            // `hash.split('?')[0]`, `hash.split('#')[1]`
+            Expression::ComputedMemberExpression(member) => {
+                let (Expression::CallExpression(call), Expression::NumericLiteral(index)) =
+                    (&member.object, &member.expression)
+                else {
+                    return None;
+                };
+                if self.get_callee_property_name(&call.callee).as_deref() != Some("split") {
+                    return None;
+                }
+                let copied = self.url_subject(self.get_callee_object_expr(&call.callee)?)?;
+                let after_marker = || {
+                    let by = Self::extract_static_string_argument(call, 0)?;
+                    (by == "#" && copied == (Subject::Fragment, String::new()))
+                        .then_some((Subject::Fragment, by))
+                };
+                match index.value {
+                    1.0 => after_marker(),
+                    0.0 => Some(copied),
+                    _ => None,
+                }
             }
             Expression::ChainExpression(chain) => match &chain.expression {
                 ChainElement::CallExpression(call) => self.url_subject_of_call(call),
@@ -557,12 +639,23 @@ impl<'a> DomXssVisitor<'a> {
     }
 
     fn url_subject_of_call(&self, call: &CallExpression<'a>) -> Option<Copied> {
-        if let Expression::Identifier(id) = &call.callee {
-            return matches!(
-                id.name.as_str(),
-                "Number" | "String" | "parseInt" | "parseFloat" | "decodeURIComponent"
-            )
-            .then(|| self.url_subject(call.arguments.first()?.as_expression()?))?;
+        let name = self.get_expr_string(&call.callee).unwrap_or_default();
+        if matches!(
+            super::sinks::strip_global_object(&name),
+            "Number"
+                | "String"
+                | "parseInt"
+                | "parseFloat"
+                | "decodeURIComponent"
+                | "decodeURI"
+                | "unescape"
+        ) {
+            return self.url_subject(call.arguments.first()?.as_expression()?);
+        }
+        if let Expression::Identifier(_) = &call.callee {
+            // `getParam('v')` of the page's own.
+            let (_, source) = self.call_taint_and_source(call);
+            return Some((subject_of_source(&source?)?, String::new()));
         }
         let receiver = self.get_callee_object_expr(&call.callee)?;
         match self.get_callee_property_name(&call.callee)?.as_str() {
@@ -570,7 +663,8 @@ impl<'a> DomXssVisitor<'a> {
                 let source = self.url_search_params_get_source(call, receiver)?;
                 Some((subject_of_source(&source)?, String::new()))
             }
-            "toLowerCase" | "toUpperCase" | "trim" | "toString" => self.url_subject(receiver),
+            "toLowerCase" | "toUpperCase" | "toLocaleLowerCase" | "toLocaleUpperCase" | "trim"
+            | "trimStart" | "trimEnd" | "toString" => self.url_subject(receiver),
             "slice" | "substring" | "substr" => {
                 let copied = self.url_subject(receiver)?;
                 match call.arguments.first()?.as_expression()? {
@@ -579,10 +673,19 @@ impl<'a> DomXssVisitor<'a> {
                     }
                     // Counted from the end.
                     Expression::UnaryExpression(_) => Some(copied),
+                    // `.slice('#tab='.length)`
+                    Expression::StaticMemberExpression(member)
+                        if member.property.name == "length" =>
+                    {
+                        let Expression::StringLiteral(text) = &member.object else {
+                            return None;
+                        };
+                        Some((copied.0, copied.1 + text.value.as_str()))
+                    }
                     _ => None,
                 }
             }
-            "replace" => {
+            "replace" | "replaceAll" => {
                 let (subject, cut) = self.url_subject(receiver)?;
                 let start = match call.arguments.first()?.as_expression()? {
                     Expression::StringLiteral(text) => text.value.to_string(),
@@ -596,7 +699,8 @@ impl<'a> DomXssVisitor<'a> {
                     return Some((subject, cut));
                 }
                 let by = Self::extract_static_string_argument(call, 1)?;
-                by.is_empty().then_some((subject, start))
+                // `.replace(/^#(\w+).*/, '$1')` keeps what comes after the `#`.
+                (by.is_empty() || by == "$1").then_some((subject, start))
             }
             _ => None,
         }
@@ -619,9 +723,8 @@ fn one_per_place<'n>(all: impl Iterator<Item = &'n UrlNeed>) -> Vec<UrlNeed> {
 /// Every URL that starts with `text` is on the same host: `/api/` or
 /// `https://a.test/`, but not `/`, which `//evil.test` starts with too.
 fn fixes_host(text: &str) -> bool {
-    let text = text.trim_start_matches('#');
     match text.split_once("//") {
-        Some((_, host)) => host.contains('/'),
+        Some((_, rest)) => (rest.split_once('/')).is_some_and(|(host, _)| !host.is_empty()),
         None => text.len() > 1 && text.starts_with('/') && !text.starts_with("/\\"),
     }
 }
@@ -638,7 +741,12 @@ fn regex_fixes_host(pattern: &str) -> bool {
         None => rest.split_at(rest.chars().next().map_or(0, char::len_utf8)),
     };
     let next = next.replace("\\w", "w").replace("\\d", "0");
+    // `[A-z]` has the backslash in it.
+    let class = |c: &u8| (c.is_ascii_digit(), c.is_ascii_uppercase());
+    let is_wide =
+        (next.as_bytes().windows(3)).any(|w| w[1] == b'-' && class(&w[0]) != class(&w[2]));
     !next.is_empty()
+        && !is_wide
         && (next.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         && !after.starts_with(['*', '?', '{'])
         && !rest.contains('|')
@@ -903,6 +1011,37 @@ mod tests {
         assert_eq!(needs(code), ["#*"]);
     }
 
+    /// The text of the URL in another wrapping, or read by the page's own function.
+    #[test]
+    fn a_tested_variable_need_not_be_a_plain_copy() {
+        for (value, want) in [
+            ("p.get('v') || window.mode", "v=a"),
+            ("p.get('v') ?? cfg.view", "v=a"),
+            ("p.has('v') && p.get('v')", "v=a"),
+            ("p.has('v') ? p.get('v') : 'list'", "v=a"),
+            ("p.get('v').split(',')[0]", "v=a"),
+            ("`${p.get('v')}`", "v=a"),
+            ("p.get('v') + ''", "v=a"),
+            ("unescape(p.get('v'))", "v=a"),
+            ("window.decodeURIComponent(p.get('v'))", "v=a"),
+            ("p.get('v').trimEnd().toLocaleLowerCase()", "v=a"),
+            ("mode()", "v=a"),
+            ("location.hash ? location.hash.substring(2) : 'home'", "#/a"),
+            ("location.hash.split('#')[1]", "#a"),
+            ("location.hash.slice(2).split('?')[0]", "#/a"),
+            ("location.hash.match(/^#(\\w+)/)[1]", "#a"),
+            ("location.hash.replace(/^#(\\w+).*/, '$1')", "#a"),
+            ("location.hash.replaceAll('#', '')", "#a"),
+            ("location.hash.slice('#tab='.length)", "#tab=a"),
+        ] {
+            let code = format!(
+                "function mode() {{ return new URLSearchParams(location.search).get('v') }} \
+                 const x = {value}; if (x === 'a') document.write(p.get('q'));"
+            );
+            assert_eq!(needs(&code), [want], "{value}");
+        }
+    }
+
     /// Each of these made the needs grow without limit: doubled by every flag,
     /// or copied for every value picked after a pile of early returns.
     #[test]
@@ -931,6 +1070,11 @@ mod tests {
         visitor.walk_statements(&ret.program.body);
         let kept = visitor.source_needs.get("URLSearchParams.get(q)");
         assert_eq!(kept.map(Vec::len), Some(super::MAX_NEEDS));
+
+        // Each variable keeps the text that was cut off.
+        let cuts = "x = x.slice(16);".repeat(100);
+        let code = format!("let x = location.hash; {cuts} if (x === 'a') {sink}");
+        assert_eq!(needs(&code), [""; 0]);
 
         let long = "k".repeat(super::MAX_NEED_LEN + 1);
         assert_eq!(needs(&format!("if (p.has('{long}')) {sink}")), [""; 0]);

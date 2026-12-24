@@ -375,7 +375,7 @@ type Report = (u32, u32, String);
 
 /// Sinks of a helper that get the request behind their response named. Every
 /// call of it looks at each; the rest are reported without the request.
-const MAX_NAMED_REQUESTS: usize = 16;
+const MAX_NAMED_REQUESTS: usize = 64;
 
 /// Lightweight summary for a function declaration.
 /// Maps parameter index to a sink reached when that parameter is tainted.
@@ -803,6 +803,10 @@ struct DomXssVisitor<'a> {
     url_flags: ScopedMap<String, url_needs::Condition>,
     /// How much of a URL a tainted variable is (see `request_url`).
     url_reaches: ScopedMap<String, UrlReach>,
+    /// What tainted variables hold a copy of, for `url_identity`, and a count to
+    /// tell those apart that hold something new.
+    same_urls: ScopedMap<String, String>,
+    urls_seen: usize,
     /// `XMLHttpRequest` variables opened on a URL the attacker picks.
     xhr_requests: HashMap<String, RequestedUrl>,
     /// The inputs that callers pass to a function which requests them and
@@ -857,8 +861,6 @@ type CallResults = HashMap<(*const (), SinkCtx), (bool, Option<String>)>;
 enum SinkCtx {
     /// Parsed as markup: every recognised sanitizer applies.
     Html,
-    /// The same, but percent-decoded first, which undoes `escape`.
-    DecodedHtml,
     /// Used as a URL: only a number or `encodeURIComponent` (which encodes
     /// the `:` a scheme needs) is safe.
     Url,
@@ -1250,6 +1252,8 @@ impl<'a> DomXssVisitor<'a> {
             url_needs: Vec::new(),
             url_flags: Default::default(),
             url_reaches: Default::default(),
+            same_urls: Default::default(),
+            urls_seen: 0,
             xhr_requests: HashMap::new(),
             named_requests: HashMap::new(),
             source_needs: Default::default(),

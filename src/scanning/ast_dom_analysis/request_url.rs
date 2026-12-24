@@ -151,15 +151,103 @@ impl<'a> DomXssVisitor<'a> {
 
     /// The input that picks where a request to `expr` goes.
     pub(super) fn requested_url(&self, expr: &Expression<'a>) -> Option<RequestedUrl> {
-        // Tainted here is what is tainted in a URL: an HTML escaper leaves
-        // `../` alone, `encodeURIComponent` does not.
-        let mut request = self.for_sink("href", |v| v.requested_url_in_context(expr))?;
-        // A test around the request leaves it on a host the page picks.
-        let own_host = UrlNeed::OwnHost(request.source.clone());
-        if self.url_needs.contains(&own_host) {
-            request.reach = request.reach.min(UrlReach::Path);
+        let mut request = self.untested_url(expr)?;
+        if request.reach == UrlReach::Whole && self.host_is_tested(expr) {
+            request.reach = UrlReach::Path;
         }
         Some(request)
+    }
+
+    /// The same without regard to the tests around it, for a value that may be
+    /// requested after them.
+    fn untested_url(&self, expr: &Expression<'a>) -> Option<RequestedUrl> {
+        // Tainted here is what is tainted in a URL: an HTML escaper leaves
+        // `../` alone, `encodeURIComponent` does not.
+        self.for_sink("href", |v| v.requested_url_in_context(expr))
+    }
+
+    /// Whether a test around this statement holds only for URLs on a host the
+    /// page picks, and what it tested is what `expr` starts with.
+    fn host_is_tested(&self, expr: &Expression<'a>) -> bool {
+        let is_host = |need: &&UrlNeed| matches!(need, UrlNeed::OwnHost(_));
+        let mut tested = self.url_needs.iter().filter(is_host).peekable();
+        if tested.peek().is_none() {
+            return false;
+        }
+        let mut parts = Vec::new();
+        self.concat_parts(expr, &mut parts);
+        let first = (parts.iter()).find(|part| !matches!(part, UrlPart::Text(t) if t.is_empty()));
+        let Some(UrlPart::Expr(first)) = first else {
+            return false;
+        };
+        (self.url_identity(first).map(UrlNeed::OwnHost))
+            .is_some_and(|url| tested.any(|need| *need == url))
+    }
+
+    /// A name for the URL `expr` holds, the same one for another expression that
+    /// goes to the same place. The parts of a URL and what is left of one that was
+    /// cut are others.
+    pub(super) fn url_identity(&self, expr: &Expression<'a>) -> Option<String> {
+        let url = self.bare_url(expr)?;
+        let source = self
+            .url_object_source_for_expr(url)
+            .or_else(|| self.find_source_in_expr(url))?;
+        // The name may be a parameter's here that hides the variable tested.
+        Some(format!("{} {source}", self.same_url(url)?))
+    }
+
+    /// `u` for `new URL(u, base).href`, `new Request(u)`, `String(u)` and the like.
+    fn bare_url<'b>(&self, expr: &'b Expression<'a>) -> Option<&'b Expression<'a>> {
+        let _guard = self.enter_recursion()?;
+        let expr = expr.without_parentheses();
+        let inner = match expr {
+            Expression::NewExpression(new) if matches!(&new.callee, Expression::Identifier(id) if matches!(id.name.as_str(), "URL" | "Request")) => {
+                new.arguments.first()?.as_expression()?
+            }
+            Expression::CallExpression(call) => {
+                match self.get_callee_property_name(&call.callee).as_deref() {
+                    Some("trim" | "toString") => self.get_callee_object_expr(&call.callee)?,
+                    None if matches!(&call.callee, Expression::Identifier(id) if id.name == "String") => {
+                        call.arguments.first()?.as_expression()?
+                    }
+                    _ => return Some(expr),
+                }
+            }
+            Expression::StaticMemberExpression(member)
+                if member.property.name == "href"
+                    && self.url_object_source_for_expr(&member.object).is_some() =>
+            {
+                &member.object
+            }
+            _ => return Some(expr),
+        };
+        self.bare_url(inner)
+    }
+
+    /// What `url` was copied from if it is a variable, else its text.
+    fn same_url(&self, url: &Expression<'a>) -> Option<String> {
+        const MAX_LEN: usize = 256;
+        let is_text = matches!(
+            url,
+            Expression::Identifier(_)
+                | Expression::CallExpression(_)
+                | Expression::StaticMemberExpression(_)
+        );
+        let span = is_text.then(|| url.span())?;
+        let text = self
+            .source_code
+            .get(span.start as usize..span.end as usize)?;
+        let same = self.same_urls.get(text).map_or(text, String::as_str);
+        (same.len() <= MAX_LEN).then(|| same.to_string())
+    }
+
+    /// The variable `name` holds another URL from here on: that of `value`, if one
+    /// is given and is a copy.
+    fn note_new_url(&mut self, name: &str, value: Option<&Expression<'a>>) {
+        let same = value.and_then(|value| self.same_url(self.bare_url(value)?));
+        self.urls_seen += 1;
+        let same = same.unwrap_or_else(|| format!("{name}#{}", self.urls_seen));
+        self.same_urls.insert(name.to_string(), same);
     }
 
     fn requested_url_in_context(&self, expr: &Expression<'a>) -> Option<RequestedUrl> {
@@ -310,12 +398,23 @@ impl<'a> DomXssVisitor<'a> {
         self.call_taint_and_source(call).1
     }
 
-    /// Record how much of a URL `name` is after `name = value`.
-    /// `appended`: `name += value`.
-    pub(super) fn note_url_reach(&mut self, name: &str, value: &Expression<'a>, appended: bool) {
+    /// Record how much of a URL `name` is after `name = value`, or with
+    /// `appended` after `name += value`. `declared`: it held nothing before.
+    pub(super) fn note_url_reach(
+        &mut self,
+        name: &str,
+        value: &Expression<'a>,
+        appended: bool,
+        declared: bool,
+    ) {
         let tainted = self.tainted_vars.contains(name) || self.global_taints.contains(name);
+        if tainted {
+            // After a branch, it may still hold what it did before.
+            let is_copy = declared || (!appended && self.branch_depth == self.branch_base);
+            self.note_new_url(name, is_copy.then_some(value));
+        }
         let reach = tainted
-            .then(|| self.requested_url(value))
+            .then(|| self.untested_url(value))
             .flatten()
             .map(|request| request.reach);
         match (reach, self.url_reaches.get(name).copied()) {

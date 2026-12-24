@@ -2581,7 +2581,7 @@ fn flow_poc(script: &str) -> (String, String) {
     assert_eq!(found.len(), 1, "one flow expected in {script}");
     let link = build_flow_poc_url("https://a.test/p?x=1", &found[0].vuln, &found[0].payload);
     let marker = found[0].payload.split("class=").nth(1).unwrap_or_default();
-    let marker = marker.trim_end_matches('>');
+    let marker = marker.split('>').next().unwrap_or_default();
     (
         link.replace(marker, "M"),
         found[0].payload.replace(marker, "M"),
@@ -2679,6 +2679,12 @@ fn a_fragment_parameter_gets_its_payload_in_the_fragment() {
             "location.hash.startsWith('#/find?')",
             "h.get('q')",
             format!("?x=1#/find?q={encoded}"),
+        ),
+        // It ends in the payload's own parameter.
+        (
+            "location.hash.startsWith('#/find?q=') && h.get('on') === '1'",
+            "h.get('q')",
+            format!("?x=1#/find?q={encoded}&on=1"),
         ),
         (
             "location.hash.startsWith('#/find')",
@@ -2863,8 +2869,44 @@ fn a_tested_url_can_only_pick_a_path() {
         "id.startsWith('/api/') || id.startsWith('http')",
         "new URL(id).protocol === 'https:'",
         "new URL(p.get('x')).origin === location.origin",
+        "/^\\/[A-z]/.test(id)",
+        "id.startsWith('https:///')",
+        // Another part of the URL, or one side of two.
+        "new URL(id, location.href).pathname.startsWith('/api/')",
+        "id.replace(/^https?:\\/\\/[^\\/]+/, '').startsWith('/api/')",
+        "id.startsWith('/api/') || p.get('x') === '1'",
     ] {
         assert_eq!(grade(&format!("if ({test}) {load}")), "High", "{test}");
+    }
+    // What is requested is not what was tested, or not only.
+    for script in [
+        "if (id.startsWith('/go/')) fetch(id.slice(4))SHOW",
+        "if (id.startsWith('/go/')) { let u = id.slice(4); fetch(u)SHOW }",
+        "const u = new URL(id, location); if (u.host === location.host) fetch(u.hash.slice(1))SHOW",
+        "let u = id; if (u.startsWith('/api/')) { u = u + '?v=1' } fetch(u)SHOW",
+        "let u = id, t; if (!u.startsWith('/api/')) t = u; else t = u.trim(); fetch(t)SHOW",
+        "let u = id; const ok = u.startsWith('/api/'); u = u.slice(5); if (ok) fetch(u)SHOW",
+        "let u = id; if (u.startsWith('/go/')) { u = u.replace('/go/', ''); fetch(u)SHOW }",
+    ] {
+        let script = script.replace(
+            "SHOW",
+            ".then(r => r.text()).then(t => { o.innerHTML = t })",
+        );
+        assert_eq!(grade(&script), "High", "{script}");
+    }
+    // Copies of it are as good.
+    for script in [
+        "const u = new URL(id, location); if (u.origin === location.origin) fetch(u.href)SHOW",
+        "const u = new URL(id, location); if (u.origin === location.origin) fetch(id + '&x=1')SHOW",
+        "const u = id.trim(); if (id.startsWith('/api/')) fetch(new Request(u))SHOW",
+        "if (p.get('u').startsWith('/api/')) fetch(p.get('u'))SHOW",
+        "if (id.startsWith('/api/')) { const u = new URL(id, location); fetch(u)SHOW }",
+    ] {
+        let script = script.replace(
+            "SHOW",
+            ".then(r => r.text()).then(t => { o.innerHTML = t })",
+        );
+        assert_eq!(grade(&script), "Low", "{script}");
     }
     let after = format!("if (id.startsWith('/api/')) {{ ok() }} {load}");
     assert_eq!(grade(&after), "High", "{after}");

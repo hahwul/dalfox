@@ -399,7 +399,7 @@ impl<'a> DomXssVisitor<'a> {
             }
         }
         self.set_url_lead(var_name, old_url_lead, url_lead);
-        self.note_url_reach(var_name, init, false);
+        self.note_url_reach(var_name, init, false, true);
         self.untaint_global_alias(var_name);
     }
     /// Find a source in an expression (for alias tracking).

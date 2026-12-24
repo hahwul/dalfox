@@ -1477,6 +1477,17 @@ fn payload_past_fragment_test(
         UrlNeed::Fragment(text) => text.as_deref(),
         _ => None,
     });
+    // `startsWith('#/search?q=')` with the payload in `q`.
+    let own_key = extract_fragment_param_chain(vuln.input())
+        .and_then(|_| rest.split_inclusive('=').next())
+        .unwrap_or("=");
+    if let Some(before) = wanted.and_then(|wanted| wanted.strip_suffix(own_key))
+        && (before.is_empty() || before.ends_with(['?', '&', '/', '!', '#']))
+    {
+        let after = params.trim_end_matches('&');
+        let between = if after.is_empty() { "" } else { "&" };
+        return format!("#{before}{rest}{between}{after}");
+    }
     let start = match wanted {
         Some(wanted) if !rest.starts_with(wanted) && !params.contains(wanted) => {
             // The payload's parameter must stay one: `#error=1&msg=…`.
