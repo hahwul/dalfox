@@ -2820,6 +2820,60 @@ fn a_request_the_input_picks_is_named() {
     }
 }
 
+/// A test that keeps the request on a host the page picks leaves its path.
+#[test]
+fn a_tested_url_can_only_pick_a_path() {
+    let load = "fetch(id).then(r => r.text()).then(t => { o.innerHTML = t })";
+    let grade = |script: &str| {
+        let flows = request_flows(script, Default::default());
+        assert_eq!(flows.len(), 1, "{script}");
+        flows[0].split(' ').nth(1).unwrap().to_string()
+    };
+    for test in [
+        "id.startsWith('/api/')",
+        "id.startsWith('https://cdn.test/')",
+        "/^\\/[a-z]/.test(id)",
+        "/^\\/api\\//.test(id)",
+        "new URL(id, location.href).origin === location.origin",
+        "location.host == new URL(id, location).host",
+        "p.has('x') && id.startsWith('/api/')",
+    ] {
+        for script in [
+            format!("if ({test}) {load}"),
+            format!("(() => {{ if (!({test})) return; {load} }})()"),
+            format!("const ok = {test}; if (ok) {load}"),
+            format!("function show(id) {{ {load} }} if ({test}) show(id)"),
+        ] {
+            assert_eq!(grade(&script), "Low", "{script}");
+        }
+    }
+    for test in [
+        // `//host` passes these, a longer host or a `data:` URL the next ones.
+        "id.startsWith('/')",
+        "/^\\//.test(id)",
+        "id.startsWith('https://')",
+        "id.startsWith('https://cdn.test')",
+        "id.includes('/api/')",
+        "/^\\/api|x/.test(id)",
+        "/^\\/[a-z]*/.test(id)",
+        "/^\\/[\\w/]+/.test(id)",
+        // Browsers read `/\\host` as `//host`.
+        "/^\\/[^/]/.test(id)",
+        "id.startsWith('/\\\\')",
+        "id.startsWith('/api/') || id.startsWith('http')",
+        "new URL(id).protocol === 'https:'",
+        "new URL(p.get('x')).origin === location.origin",
+    ] {
+        assert_eq!(grade(&format!("if ({test}) {load}")), "High", "{test}");
+    }
+    let after = format!("if (id.startsWith('/api/')) {{ ok() }} {load}");
+    assert_eq!(grade(&after), "High", "{after}");
+    let inside = "function show(u) { const url = new URL(u, location.href); \
+        if (url.origin !== location.origin) return; \
+        fetch(u).then(r => r.text()).then(t => { o.innerHTML = t }) } show(id)";
+    assert_eq!(grade(inside), "Low", "{inside}");
+}
+
 /// Only the response is attacker-influenced here: the page chose the address.
 #[test]
 fn a_request_the_page_picks_names_no_input() {

@@ -1432,6 +1432,7 @@ fn meet_url_needs(
                 };
                 parsed.set_fragment(Some(&fragment));
             }
+            UrlNeed::OwnHost(_) => {}
         }
     }
     parsed.into()
@@ -1536,6 +1537,7 @@ pub(crate) fn grade_flow(
             UrlNeed::FragmentParam(key, value) => {
                 format!("#{key}={}", value.as_deref().unwrap_or("1"))
             }
+            UrlNeed::OwnHost(host) => host.clone(),
         })
         .collect();
     if !needs.is_empty() {

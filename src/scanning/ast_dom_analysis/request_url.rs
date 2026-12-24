@@ -153,7 +153,13 @@ impl<'a> DomXssVisitor<'a> {
     pub(super) fn requested_url(&self, expr: &Expression<'a>) -> Option<RequestedUrl> {
         // Tainted here is what is tainted in a URL: an HTML escaper leaves
         // `../` alone, `encodeURIComponent` does not.
-        self.for_sink("href", |v| v.requested_url_in_context(expr))
+        let mut request = self.for_sink("href", |v| v.requested_url_in_context(expr))?;
+        // A test around the request leaves it on a host the page picks.
+        let own_host = UrlNeed::OwnHost(request.source.clone());
+        if self.url_needs.contains(&own_host) {
+            request.reach = request.reach.min(UrlReach::Path);
+        }
+        Some(request)
     }
 
     fn requested_url_in_context(&self, expr: &Expression<'a>) -> Option<RequestedUrl> {

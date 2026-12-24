@@ -20,6 +20,9 @@ pub enum UrlNeed {
     Fragment(Option<String>),
     /// This parameter with this value in a fragment written like a query.
     FragmentParam(String, Option<String>),
+    /// The URL in this source must be on a host the page picks. For
+    /// `requested_url`; a finding never has one.
+    OwnHost(String),
 }
 
 impl UrlNeed {
@@ -29,13 +32,17 @@ impl UrlNeed {
             UrlNeed::Query(key, _) => (false, Some(key)),
             UrlNeed::Fragment(_) => (true, None),
             UrlNeed::FragmentParam(key, _) => (true, Some(key)),
+            UrlNeed::OwnHost(source) => (false, Some(source)),
         }
     }
 
     fn text(&self) -> Option<&str> {
-        let (UrlNeed::Query(_, text) | UrlNeed::Fragment(text) | UrlNeed::FragmentParam(_, text)) =
-            self;
-        text.as_deref()
+        match self {
+            UrlNeed::Query(_, text) | UrlNeed::Fragment(text) | UrlNeed::FragmentParam(_, text) => {
+                text.as_deref()
+            }
+            UrlNeed::OwnHost(_) => None,
+        }
     }
 
     fn same_place(&self, other: &Self) -> bool {
@@ -147,9 +154,10 @@ impl<'a> DomXssVisitor<'a> {
         let mut needs: Vec<UrlNeed> = Vec::new();
         for need in self.url_needs.iter().chain(picked) {
             // The payload is the parameter's value.
-            if payload_place
-                .as_ref()
-                .is_some_and(|own| own.same_place(need))
+            if matches!(need, UrlNeed::OwnHost(_))
+                || payload_place
+                    .as_ref()
+                    .is_some_and(|own| own.same_place(need))
             {
                 continue;
             }
@@ -270,11 +278,12 @@ impl<'a> DomXssVisitor<'a> {
                 // Either side is enough for `a || b` to hold, and for `a && b`
                 // not to.
                 let both = (logical.operator == LogicalOperator::And) == outcome;
-                let right = both || left.is_empty();
-                left.into_iter().for_each(|need| add_need(out, need));
-                if right {
-                    self.collect_needs(&logical.right, outcome, out);
+                if both || left.is_empty() {
+                    self.collect_needs(&logical.right, outcome, &mut left);
                 }
+                // The host that passes one side may not be the page's.
+                left.retain(|need| both || !matches!(need, UrlNeed::OwnHost(_)));
+                left.into_iter().for_each(|need| add_need(out, need));
             }
             Expression::BinaryExpression(binary) => self.comparison_needs(binary, outcome, out),
             Expression::Identifier(id)
@@ -311,8 +320,9 @@ impl<'a> DomXssVisitor<'a> {
                     .get_callee_property_name(&call.callee)
                     .is_some_and(|m| matches!(m.as_str(), "includes" | "startsWith" | "test")) =>
             {
-                if outcome && let Some(need) = self.containment_need(call) {
-                    add_need(out, need);
+                if outcome {
+                    let needs = [self.own_host_need(call), self.containment_need(call)];
+                    (needs.into_iter().flatten()).for_each(|need| add_need(out, need));
                 }
             }
             // The value itself: anything but an empty one.
@@ -361,8 +371,11 @@ impl<'a> DomXssVisitor<'a> {
             }
             _ => return,
         };
-        // `x.has('k') === true`
+        // `x.has('k') === true`, `new URL(u).origin === location.origin`
         for (value, literal) in [(left, right), (right, left)] {
+            if holds && let Some(need) = self.tested_host(value, literal) {
+                add_need(out, need);
+            }
             if let Expression::BooleanLiteral(literal) = literal.without_parentheses() {
                 self.collect_needs(value, literal.value == holds, out);
                 return;
@@ -483,6 +496,35 @@ impl<'a> DomXssVisitor<'a> {
         need_of(subject, Some(&wanted))
     }
 
+    /// `url.startsWith('/api/')` or `/^\/[a-z]/.test(url)` being true.
+    fn own_host_need(&self, call: &CallExpression<'a>) -> Option<UrlNeed> {
+        let receiver = self.get_callee_object_expr(&call.callee)?;
+        let (url, fixed) = match receiver.without_parentheses() {
+            Expression::RegExpLiteral(re) => {
+                let (pattern, flags) = self.regex_literal_parts(re.span)?;
+                let fixed = !flags.contains('m') && regex_fixes_host(pattern);
+                (call.arguments.first()?.as_expression()?, fixed)
+            }
+            url if self.get_callee_property_name(&call.callee)? == "startsWith" => {
+                let start = Self::extract_static_string_argument(call, 0)?;
+                (url, fixes_host(&start))
+            }
+            _ => return None,
+        };
+        fixed.then(|| self.find_source_in_expr(url).map(UrlNeed::OwnHost))?
+    }
+
+    /// `url.origin`, `new URL(u, base).host` compared with a host of the page's.
+    fn tested_host(&self, expr: &Expression<'a>, host: &Expression<'a>) -> Option<UrlNeed> {
+        let Expression::StaticMemberExpression(member) = expr.without_parentheses() else {
+            return None;
+        };
+        let part = member.property.name.as_str();
+        (matches!(part, "origin" | "host" | "hostname") && !self.is_tainted(host))
+            .then(|| self.url_object_source_for_expr(&member.object))?
+            .map(UrlNeed::OwnHost)
+    }
+
     /// The part of the URL `expr` is a copy of, through conversions that keep
     /// the text comparable or cut off its start.
     fn url_subject(&self, expr: &Expression<'a>) -> Option<Copied> {
@@ -573,6 +615,34 @@ impl<'a> DomXssVisitor<'a> {
             _ => None,
         }
     }
+}
+
+/// Every URL that starts with `text` is on the same host: `/api/` or
+/// `https://a.test/`, but not `/`, which `//evil.test` starts with too.
+fn fixes_host(text: &str) -> bool {
+    let text = text.trim_start_matches('#');
+    match text.split_once("//") {
+        Some((_, host)) => host.contains('/'),
+        None => text.len() > 1 && text.starts_with('/') && !text.starts_with("/\\"),
+    }
+}
+
+/// The same for what `pattern` matches: a slash, then text that is no other
+/// one, as in `^\/api` and `^\/[a-z]`.
+fn regex_fixes_host(pattern: &str) -> bool {
+    let rest = pattern.strip_prefix("^\\/").unwrap_or_default();
+    let (next, after) = match rest
+        .strip_prefix('[')
+        .and_then(|class| class.split_once(']'))
+    {
+        Some(class) => class,
+        None => rest.split_at(rest.chars().next().map_or(0, char::len_utf8)),
+    };
+    let next = next.replace("\\w", "w").replace("\\d", "0");
+    !next.is_empty()
+        && (next.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        && !after.starts_with(['*', '?', '{'])
+        && !rest.contains('|')
 }
 
 /// `.slice(count)`. What it cuts off after the `#` can be anything.
@@ -677,6 +747,7 @@ mod tests {
                 UrlNeed::FragmentParam(key, value) => {
                     format!("#{key}={}", value.as_deref().unwrap_or("*"))
                 }
+                UrlNeed::OwnHost(source) => source.clone(),
             })
             .collect()
     }
