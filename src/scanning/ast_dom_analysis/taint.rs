@@ -1144,9 +1144,7 @@ impl<'a> DomXssVisitor<'a> {
             .get_callee_object_expr(&call.callee)
             .map(Expression::without_parentheses)
         {
-            Some(Expression::Identifier(id)) => {
-                !self.source_code.contains(&format!("{}.set(", id.name))
-            }
+            Some(Expression::Identifier(id)) => !self.set_receivers.contains(id.name.as_str()),
             _ => true,
         }
     }
@@ -1397,6 +1395,18 @@ impl<'a> DomXssVisitor<'a> {
     }
 }
 
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The `m` of every `m.set(` in the script: collected once, because each
+/// `m.get()` asks.
+pub(super) fn set_receivers(src: &str) -> HashSet<&str> {
+    src.match_indices(".set(")
+        .map(|(end, _)| &src[src[..end].trim_end_matches(is_ident).len()..end])
+        .collect()
+}
+
 /// Names of [`INERT_RESULT_METHODS`] (plus `test`/`has`/`search`/`get`/`concat`
 /// and [`GLOBAL_SANITIZERS`]) that the script itself defines, so a call to one
 /// is not assumed built-in.
@@ -1405,7 +1415,6 @@ impl<'a> DomXssVisitor<'a> {
 /// `['name']`. Per script: a definition in another `<script>` is not seen.
 /// A false text match can also disable the rule for that name.
 pub(super) fn page_defined_methods(src: &str) -> HashSet<&'static str> {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     INERT_RESULT_METHODS
         .iter()
         .chain(&["test", "has", "search", "get", "concat"])

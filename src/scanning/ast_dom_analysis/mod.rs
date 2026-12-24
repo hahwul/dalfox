@@ -633,6 +633,8 @@ struct DomXssVisitor<'a> {
     /// Built-in method names the script defines itself (see
     /// [`taint::page_defined_methods`]), which #1663's inert-result rule skips.
     page_defined_methods: HashSet<&'static str>,
+    /// Names the script calls `.set()` on.
+    set_receivers: HashSet<&'a str>,
     /// Variables that only ever hold a URI encoder (see [`encoder_aliases`]).
     uri_encoder_aliases: HashMap<String, EncoderAlias>,
     /// Built-in collection constructors shadowed by script-level bindings.
@@ -1209,6 +1211,7 @@ impl<'a> DomXssVisitor<'a> {
             url_lead_write_epoch: 0,
             return_url_lead: None,
             page_defined_methods: taint::page_defined_methods(source_code),
+            set_receivers: taint::set_receivers(source_code),
             uri_encoder_aliases: HashMap::new(),
             shadowed_builtin_class_names: HashSet::new(),
             source_code,

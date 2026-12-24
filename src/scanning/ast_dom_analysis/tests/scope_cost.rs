@@ -103,6 +103,16 @@ fn event_handlers_and_callbacks_scale_linearly_with_field_state() {
     );
 }
 
+/// Each `m.get()` looked for `m.set(` in the whole script.
+#[test]
+fn map_reads_scale_linearly_with_the_script() {
+    assert_linear(
+        "map get",
+        "const mI=new Map();",
+        "y.innerHTML=mI.get(location.hash);",
+    );
+}
+
 fn walk_with_budget(src: &str, budget: u64) -> (Analysis, u64) {
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, src, SourceType::default()).parse();
