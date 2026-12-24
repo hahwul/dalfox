@@ -209,18 +209,24 @@ fn has_html_structural_evidence_in_doc(payload: &str, document: &scraper::Html) 
 /// has seen the raw payload in the response, so an element that carries the same
 /// code of its own does not pass by accident.
 ///
-/// Only events every element gets, or that [`Element::can_fire`] ties to certain
-/// elements: `onabort` on an `<input>` never happens.
+/// Only events every element shown gets, or that [`Element::can_fire`] ties to
+/// certain elements: `onselect` on an `<img>` never happens.
 fn has_unmarked_handler_evidence_in_doc(payload: &str, document: &scraper::Html) -> bool {
-    const COMMON: &[&str] = &[
+    const KNOWN: &[&str] = &[
+        "onauxclick",
         "onblur",
         "onclick",
+        "oncontextmenu",
+        "oncopy",
+        "oncut",
+        "ondblclick",
         "onerror",
-        "onfocus",
+        "oninput",
         "onload",
-        "onmouse",
-        "onpointer",
+        "onpaste",
+        "onwheel",
     ];
+    const KNOWN_KINDS: &[&str] = &["onfocus", "onmouse", "onpointer"];
     if payload.contains('<') {
         return false;
     }
@@ -228,9 +234,8 @@ fn has_unmarked_handler_evidence_in_doc(payload: &str, document: &scraper::Html)
     elements_with_code(document).any(|node| {
         let element = Element::html(node);
         element.attrs.iter().any(|(name, _)| {
-            COMMON
-                .iter()
-                .any(|event| name.to_ascii_lowercase().starts_with(event))
+            let name = name.to_ascii_lowercase();
+            KNOWN.contains(&name.as_str()) || KNOWN_KINDS.iter().any(|kind| name.starts_with(kind))
         }) && code.arrived_on(&element)
     })
 }

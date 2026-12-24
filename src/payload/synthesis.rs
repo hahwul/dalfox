@@ -195,7 +195,8 @@ const ATTR_SQ_TEMPLATES: &[&str] = &[
     // event but loads, or fails to. Other kinds of `<link>` do not say.
     "' rel=stylesheet onload={JS} onerror={JS} class={CLASS} x='",
     "' autofocus onfocus={JS} class={CLASS} x='",
-    "' ontoggle={JS} popover class={CLASS} x='",
+    // Every element shown gets it, and a filter's list of names often lacks it.
+    "' onwheel={JS} class={CLASS} x='",
     "' onbeforeinput={JS} contenteditable class={CLASS} x='",
     "' onmouseover={JS} id={ID} x='",
     // Paren-free / backtick-free handler, for a filter that strips `(` `)` and
@@ -245,7 +246,7 @@ const ATTR_DQ_TEMPLATES: &[&str] = &[
     "\" onmouseover={JS} class={CLASS} x=\"",
     "\" rel=stylesheet onload={JS} onerror={JS} class={CLASS} x=\"",
     "\" autofocus onfocus={JS} class={CLASS} x=\"",
-    "\" ontoggle={JS} popover class={CLASS} x=\"",
+    "\" onwheel={JS} class={CLASS} x=\"",
     "\" onbeforeinput={JS} contenteditable class={CLASS} x=\"",
     "\" onmouseover={JS} id={ID} x=\"",
     // Paren-free / backtick-free handler (inner values single-quoted to nest in
@@ -272,7 +273,7 @@ const ATTR_UNQUOTED_TEMPLATES: &[&str] = &[
     "x onmouseover={JS} class={CLASS} ",
     "x rel=stylesheet onload={JS} onerror={JS} class={CLASS} ",
     "x autofocus onfocus={JS} class={CLASS} ",
-    "x ontoggle={JS} popover class={CLASS} ",
+    "x onwheel={JS} class={CLASS} ",
     "x onmouseover={JS} id={ID} ",
     "><svg onload={JS} class={CLASS}>",
     "><img src=x onerror={JS} class={CLASS}>",

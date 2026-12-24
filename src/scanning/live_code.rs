@@ -193,7 +193,103 @@ impl<'a> Element<'a> {
                 .attr("style")
                 .is_some_and(style_arms_content_visibility);
         }
-        self.is_rendered()
+        self.is_rendered() && self.gets(&name.to_ascii_lowercase())
+    }
+
+    /// Whether the event of the handler `name` ever comes to an element of this
+    /// kind that is shown. Checked in Chrome with a mouse and a keyboard; a name
+    /// that is not listed is taken to come.
+    fn gets(&self, name: &str) -> bool {
+        const NO_CARET: &[&str] = &[
+            "audio", "canvas", "embed", "hr", "iframe", "img", "object", "select", "svg", "video",
+        ];
+        const NO_TEXT: &[&str] = &[
+            "button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit",
+        ];
+        let takes_text = |e: &Element| {
+            !e.tag_is(NO_CARET) && !(e.tag_is(&["input"]) && NO_TEXT.iter().any(|t| e.type_is(t)))
+        };
+        let editable = |e: &Element| {
+            takes_text(e)
+                && (e.tag_is(&["input", "textarea"])
+                    || e.attr("contenteditable")
+                        .is_some_and(|v| !v.eq_ignore_ascii_case("false")))
+        };
+        let changeable = |e: &Element| {
+            const BUTTONS: &[&str] = &["button", "image", "reset", "submit"];
+            editable(e)
+                || e.tag_is(&["select"])
+                || (e.tag_is(&["input"]) && !BUTTONS.iter().any(|t| e.type_is(t)))
+        };
+        // A dialog that is not open yet is opened, and closed again, by the page.
+        // One that is open from the start stays, unless `closedby` lets a click
+        // next to it close it.
+        let closes = || {
+            self.attr("open").is_none()
+                || self
+                    .attr("closedby")
+                    .is_some_and(|by| by.eq_ignore_ascii_case("any"))
+        };
+        match name {
+            "onabort" | "oncanplay" | "oncanplaythrough" | "ondurationchange" | "onemptied"
+            | "onended" | "onloadeddata" | "onloadedmetadata" | "onloadstart" | "onpause"
+            | "onplay" | "onplaying" | "onprogress" | "onratechange" | "onseeked" | "onseeking"
+            | "onstalled" | "onsuspend" | "ontimeupdate" | "onvolumechange" | "onwaiting" => {
+                self.tag_is(&["audio", "video"])
+            }
+            // Events of the window.
+            "onafterprint"
+            | "onbeforeprint"
+            | "onbeforeunload"
+            | "onhashchange"
+            | "onlanguagechange"
+            | "onmessage"
+            | "onmessageerror"
+            | "onoffline"
+            | "ononline"
+            | "onpagehide"
+            | "onpageshow"
+            | "onpopstate"
+            | "onrejectionhandled"
+            | "onstorage"
+            | "onunhandledrejection"
+            | "onunload" => self.tag_is(&["body", "frameset"]),
+            "onresize" => self.tag_is(&["body", "frameset", "svg", "video"]),
+            "onformdata" | "onreset" | "onsubmit" => self.is_or_holds(|e| e.tag_is(&["form"])),
+            "onbeforeinput" => self.is_or_holds(editable),
+            "oninput" => self.is_or_holds(changeable),
+            "oncopy" | "oncut" | "onpaste" => takes_text(self),
+            "ontoggle" => self.tag_is(&["details", "dialog"]) || self.attr("popover").is_some(),
+            "onbeforetoggle" => self.tag_is(&["dialog"]) || self.attr("popover").is_some(),
+            "oncancel" => {
+                (self.tag_is(&["dialog"]) && closes())
+                    || (self.tag_is(&["input"]) && self.type_is("file"))
+            }
+            "onclose" => {
+                let form = |e: &Element| {
+                    let method = e.attr("method").unwrap_or_default();
+                    e.tag_is(&["form"]) && method.eq_ignore_ascii_case("dialog")
+                };
+                self.tag_is(&["dialog"]) && (closes() || self.is_or_holds(form))
+            }
+            "onslotchange" => self.tag_is(&["slot"]),
+            "onsecuritypolicyviolation" => false,
+            _ => true,
+        }
+    }
+
+    /// Whether `is` holds for the element or, for an event that bubbles up to it,
+    /// something near the start of what is in it.
+    fn is_or_holds(&self, is: impl Fn(&Element) -> bool) -> bool {
+        // Elements nest, so without a bound this is quadratic on a hostile page.
+        const NODES: usize = 1000;
+        is(self)
+            || self.node.is_none_or(|node| {
+                node.descendants()
+                    .take(NODES)
+                    .filter_map(scraper::ElementRef::wrap)
+                    .any(|e| is(&Element::html(e)))
+            })
     }
 }
 
