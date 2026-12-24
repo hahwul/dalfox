@@ -793,7 +793,7 @@ struct DomXssVisitor<'a> {
     /// What the tests around the current statement ask of the page's URL
     /// (see `url_needs`), outermost first.
     url_needs: Vec<UrlNeed>,
-    /// Variables holding the result of such a test.
+    /// Variables holding the result of such a test, or changed URL text.
     url_flags: ScopedMap<String, url_needs::Condition>,
     /// How much of a URL a tainted variable is (see `request_url`).
     url_reaches: ScopedMap<String, UrlReach>,
