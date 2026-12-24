@@ -550,6 +550,11 @@ const BLOCKED_STREAK_LIMIT: u32 = 64;
 /// (`redirect_streak_window_samples_every_location_echo`).
 const REDIRECT_STREAK_LIMIT: u32 = 32;
 
+/// The limit of both streaks once a harmless value showed that a filter answers
+/// attack payloads that way. One that lets a payload through did so after 640 at
+/// the latest in a trial of thirty; the catalog has some thousand more.
+const FILTER_STREAK_LIMIT: u32 = 1024;
+
 /// True for statuses that signal the endpoint will not yield a DOM verification
 /// *and* that no payload variant could turn around: any 5xx server error. 4xx
 /// WAF blocks are intentionally excluded (see [`BLOCKED_STREAK_LIMIT`]); `0`
@@ -613,11 +618,19 @@ fn dom_phase_should_early_exit(
     inert_echo_count: u32,
     blocked_streak: u32,
     redirect_streak: u32,
+    is_filter: bool,
 ) -> bool {
+    let limit = |limit| {
+        if is_filter {
+            FILTER_STREAK_LIMIT
+        } else {
+            limit
+        }
+    };
     !deep_scan
         && (inert_echo_count >= INERT_ECHO_BUDGET
-            || blocked_streak >= BLOCKED_STREAK_LIMIT
-            || redirect_streak >= REDIRECT_STREAK_LIMIT)
+            || blocked_streak >= limit(BLOCKED_STREAK_LIMIT)
+            || redirect_streak >= limit(REDIRECT_STREAK_LIMIT))
 }
 
 /// Bypass held back because the WAF is only known from passive evidence
@@ -2208,8 +2221,8 @@ impl ScanWorkerCtx {
         // Consecutive 3xx redirects — a redirecting response can never
         // DOM-verify (see `REDIRECT_STREAK_LIMIT`).
         let mut redirect_streak: u32 = 0;
-        // Off once a harmless value showed that a streak is a filter's doing.
-        let mut check_streaks = true;
+        // A harmless value showed that a streak is a filter's doing.
+        let mut is_filter = false;
         let mut proof =
             EscaperProof::new(!state.escaping_disproved && self.escaper_candidate(param));
         if let Some(rebuilt) = state.bypass_dom.take() {
@@ -2475,11 +2488,8 @@ impl ScanWorkerCtx {
                     // The strict, byte-exact signal — not the widened
                     // `reflected` that also counts escaped echoes. See
                     // `DomVerifyOutcome::live_reflection`.
-                    if check_streaks {
-                        blocked_streak =
-                            next_blocked_streak(blocked_streak, status, live_reflection);
-                        redirect_streak = next_redirect_streak(redirect_streak, status);
-                    }
+                    blocked_streak = next_blocked_streak(blocked_streak, status, live_reflection);
+                    redirect_streak = next_redirect_streak(redirect_streak, status);
                 }
                 if early_exit.is_none()
                     && dom_phase_should_early_exit(
@@ -2487,6 +2497,7 @@ impl ScanWorkerCtx {
                         inert_echo_count,
                         blocked_streak,
                         redirect_streak,
+                        is_filter,
                     )
                 {
                     // Stop future requests, but inspect the rest of this
@@ -2506,7 +2517,7 @@ impl ScanWorkerCtx {
                 continue;
             }
             if let Some((inert, blocked, redirects)) = early_exit {
-                if inert < INERT_ECHO_BUDGET {
+                if inert < INERT_ECHO_BUDGET && !is_filter {
                     // A filter that answers attack payloads only this way is not a
                     // dead or redirecting endpoint: a later payload may get past it.
                     let harmless = self.harmless_status(param, state, waf_streak).await;
@@ -2516,9 +2527,7 @@ impl ScanWorkerCtx {
                         is_redirect_dom_status(harmless)
                     };
                     if !same {
-                        check_streaks = false;
-                        blocked_streak = 0;
-                        redirect_streak = 0;
+                        is_filter = true;
                         continue;
                     }
                 }
