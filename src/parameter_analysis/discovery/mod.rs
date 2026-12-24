@@ -265,42 +265,41 @@ fn query_beside(url: &url::Url, param: &Param) -> std::collections::BTreeSet<(St
         .collect()
 }
 
-/// Drop the query parameters that a form on the page sends to the page itself, where
-/// the probe shows no difference to the page's own parameter or to an earlier form,
-/// nor its page a place or a script that the other one has not.
+/// Drop the query parameters of a form where the probe shows no difference to the
+/// page's own parameter or to an earlier form with the same address, nor its page a
+/// place or a script that the other one has not.
 ///
 /// A browser replaces the page's query with the form's: `?q=1&page=2` and the form's
 /// `?q=1` may show the value in different places, so each is probed. There can be a
 /// form per filter of a shop, so those alike must not each get a scan.
 pub(crate) fn fold_alike(params: &mut Vec<Param>, target_url: &url::Url) {
-    use crate::scanning::url_inject::effective_query_base;
-    use std::collections::{BTreeSet, HashMap, HashSet};
+    use std::collections::{BTreeSet, HashMap};
 
-    // It may have been found through a form that sends the same.
-    let of_page = |p: &Param| {
-        let url = effective_query_base(target_url, p);
-        p.location == Location::Query
-            && url.path() == target_url.path()
-            && query_beside(&url, p) == query_beside(target_url, p)
+    let address_of = |p: &Param| {
+        let mut url = crate::scanning::url_inject::effective_query_base(target_url, p);
+        // The page's own may have been found through a form that sends the same.
+        let is_own =
+            url.path() == target_url.path() && query_beside(&url, p) == query_beside(target_url, p);
+        url.set_query(None);
+        (is_own, url)
     };
-    let mut own: HashSet<String> = HashSet::new();
-    let mut seen: HashMap<String, Vec<Arc<BTreeSet<u64>>>> = HashMap::new();
-    for p in params.iter().filter(|p| of_page(p)) {
-        own.insert(p.effective_wire_name().to_string());
-        let alike = seen.entry(probed_as(p)).or_default();
-        alike.push(p.page_traits.clone().unwrap_or_default());
+    let mut seen: HashMap<(url::Url, String), Vec<Arc<BTreeSet<u64>>>> = HashMap::new();
+    for p in params.iter().filter(|p| p.location == Location::Query) {
+        if let (true, url) = address_of(p) {
+            let alike = seen.entry((url, probed_as(p))).or_default();
+            alike.push(p.page_traits.clone().unwrap_or_default());
+        }
     }
     params.retain(|p| {
-        let candidate = p.location == Location::Query && p.marker_echoed && !of_page(p);
-        if !candidate || !own.contains(p.effective_wire_name()) {
+        if p.location != Location::Query || !p.marker_echoed {
             return true;
         }
-        let url = effective_query_base(target_url, p);
-        if url.path() != target_url.path() {
+        let (is_own, url) = address_of(p);
+        if is_own {
             return true;
         }
         let page = p.page_traits.clone().unwrap_or_default();
-        let alike = seen.entry(probed_as(p)).or_default();
+        let alike = seen.entry((url, probed_as(p))).or_default();
         let is_new = !alike.iter().any(|other| page.is_subset(other));
         if is_new {
             alike.push(page);

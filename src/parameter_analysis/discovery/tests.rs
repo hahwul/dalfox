@@ -1030,7 +1030,7 @@ fn test_dedupe_keeps_same_name_at_different_form_actions_distinct() {
 /// A form asks the page for something else than the address the user gave. Each is
 /// probed, and only one whose value comes back in another way is worth a scan.
 #[test]
-fn forms_probed_as_the_page_itself_are_folded_into_it() {
+fn forms_probed_alike_are_folded_into_one() {
     let page = url::Url::parse("https://x/y?q=1&page=news").unwrap();
     // `page=search` shows the value in one more place.
     let probed = |fields: Option<&str>, valid: &str| Param {
@@ -1061,9 +1061,10 @@ fn forms_probed_as_the_page_itself_are_folded_into_it() {
         ];
         let own = own.unwrap_or("-");
         assert_eq!(left(params.clone()), ["q=&raw=1", "q=&page=search", own]);
-        // Without a parameter of the page there is nothing to fold them into.
+        // Without a parameter of the page they are folded into the first one.
         params.pop();
-        assert_eq!(left(params).len(), 5);
+        let first = ["q=&color=1", "q=&raw=1", "q=&page=search"];
+        assert_eq!(left(params), first);
     }
 
     // Not another address, and not one that the probe says nothing about.
@@ -1072,7 +1073,11 @@ fn forms_probed_as_the_page_itself_are_folded_into_it() {
         form_action_url: Some("https://x/search".to_string()),
         ..probed(Some("q="), "(")
     };
-    assert_eq!(left(vec![own(), elsewhere]), ["-", "q="]);
+    let alike = Param {
+        form_fields: Some("q=&size=1".into()),
+        ..elsewhere.clone()
+    };
+    assert_eq!(left(vec![own(), elsewhere, alike]), ["-", "q="]);
     let mute = Param {
         marker_echoed: false,
         ..probed(Some("q="), "(")

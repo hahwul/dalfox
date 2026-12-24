@@ -1433,10 +1433,10 @@ async fn a_script_that_only_the_page_of_the_form_has_is_read() {
 }
 
 /// A shop has a form per filter and order, each with the search term. They all lead to
-/// the page itself, which shows the term in the same places.
+/// one page, which shows the term in the same places.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_form_per_filter_costs_a_few_probes_only() {
-    let scan = async |filters: usize| {
+    let scan = async |filters: usize, path: &str| {
         let site = Router::new().fallback(move |uri: Uri| {
             let sent = fields(uri.query().unwrap_or(""));
             let q = sent.get("q").cloned().unwrap_or_default();
@@ -1457,13 +1457,16 @@ async fn a_form_per_filter_costs_a_few_probes_only() {
             )))
         });
         let args = ["--skip-mining", "-p", "q"];
-        let (_, report) = scan_router(site, "/?q=x", &args).await;
+        let (_, report) = scan_router(site, path, &args).await;
         assert_eq!(params(&report), [].into(), "{report}");
         report["meta"]["total_requests"].as_u64().unwrap()
     };
-    let (one, six) = (scan(1).await, scan(6).await);
-    assert!(
-        six < one + 60,
-        "{one} requests with one filter, {six} with six"
-    );
+    // The home page has them as well.
+    for path in ["/?q=x", "/home?q=x"] {
+        let (one, six) = (scan(1, path).await, scan(6, path).await);
+        assert!(
+            six < one + 60,
+            "{path}: {one} requests with one, {six} with six"
+        );
+    }
 }
