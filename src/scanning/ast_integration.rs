@@ -971,13 +971,7 @@ impl PageSecurityPosture {
         };
         Self {
             trusted_types_enforced: csp.require_trusted_types_for,
-            // Per CSP: a nonce or hash in `script-src` makes `'unsafe-inline'`
-            // ignored, and neither helps an attribute the attacker injected —
-            // only an explicit, unpinned `'unsafe-inline'` does.
-            // `missing_script_src` means neither `script-src` nor `default-src`
-            // is present, so nothing restricts script execution.
-            inline_script_allowed: csp.missing_script_src
-                || (csp.has_unsafe_inline && !csp.is_nonce_or_hash_based()),
+            inline_script_allowed: csp.runs_inline(),
             connects_anywhere: !csp.restricts_connections,
         }
     }
