@@ -140,8 +140,10 @@ impl<'a> DomXssVisitor<'a> {
         }
         // `const r = await fetch(url)` — r holds a Response, so later
         // `r.text()` / `r.json()` reads are tainted (issue #1024).
-        if self.awaited_fetch_var(init) {
-            self.response_object_vars.insert(var_name.to_string());
+        self.xhr_requests.remove(var_name);
+        if let Some(request) = self.awaited_fetch(init) {
+            self.response_object_vars
+                .insert(var_name.to_string(), request);
         } else {
             self.response_object_vars.remove(var_name);
         }
@@ -397,6 +399,7 @@ impl<'a> DomXssVisitor<'a> {
             }
         }
         self.set_url_lead(var_name, old_url_lead, url_lead);
+        self.note_url_reach(var_name, init, false);
         self.untaint_global_alias(var_name);
     }
     /// Find a source in an expression (for alias tracking).

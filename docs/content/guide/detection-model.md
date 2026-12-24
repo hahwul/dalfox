@@ -116,6 +116,17 @@ A flow often runs only when the URL carries something else too: `if (params.get(
 
 `--skip-mining-dom` does not affect this pass. It controls harvesting parameter *names* from the page: the `id`/`name` attributes of `<input>` elements and the query keys its scripts reference. See [Parameters & Discovery](../parameters/).
 
+### Requests whose address the attacker picks
+
+`fetch('/api/items/' + id)` goes wherever `id` points: `../../` moves it to another endpoint of the site. If the page writes the answer as HTML, one endpoint that answers with attacker text (an upload, a saved profile, an open redirect) is enough to run script. This is client-side path traversal (CSPT). Dalfox follows the response into the sink and reports the parameter that picked the address:
+
+| The input picks | POC value | `confidence` |
+|------|--------|--------|
+| The whole URL: `fetch(url)` | `data:,<img src=x onerror=…>` | `high`, or `low` when `connect-src` limits the requests |
+| Part of the path: `fetch('/api/items/' + id)`, `import('/js/' + id)` | `../../../../dlx…?` | `low`: you still have to find the endpoint |
+
+Open the second kind of POC with the network panel: the request for `/dlx…` shows that the path moved. `fetch`, `XMLHttpRequest`, `axios`, `$http`, `ky` and jQuery's `$.get`, `$.post`, `$.ajax`, `$.getJSON` and `.load()` are read. A value after `?`, or inside `encodeURIComponent()`, cannot move the request, so such a finding names only the response.
+
 ## `confidence`: the grade behind the claim
 
 Every XSS finding carries a `confidence` of `high` or `low`, plus a `confidence_reason` naming the deciding signals. For request-based methods it follows the parser evidence and the evidence response's CSP header. A verified inline handler, inline `<script>` body or `javascript:` URL grades `low` under an enforcing CSP that blocks inline script, with reason `CSP does not permit inline script`. Known CSP-bypass candidates retain `high`. No policy, report-only policies retain the previous grade. Stored-XSS uses the retrieval response's policy. Only the grade changes under the default tier model. For AST findings it is graded from the flow's shape.

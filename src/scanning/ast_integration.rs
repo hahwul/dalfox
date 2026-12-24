@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::selectors;
-use crate::scanning::ast_dom_analysis::UrlNeed;
+use crate::scanning::ast_dom_analysis::{RequestedUrl, UrlNeed, UrlReach};
 
 #[derive(Default)]
 pub(crate) struct ModuleImportMap {
@@ -944,6 +944,9 @@ pub(crate) struct PageSecurityPosture {
     /// An injected event-handler attribute (`<img onerror=…>`) would execute.
     /// False under an enforcing CSP that does not permit inline script.
     pub inline_script_allowed: bool,
+    /// The page's script may request any URL. False under an enforcing CSP
+    /// whose `connect-src` (or `default-src`) lists where it may.
+    pub connects_anywhere: bool,
 }
 
 impl Default for PageSecurityPosture {
@@ -952,6 +955,7 @@ impl Default for PageSecurityPosture {
         Self {
             trusted_types_enforced: false,
             inline_script_allowed: true,
+            connects_anywhere: true,
         }
     }
 }
@@ -972,6 +976,7 @@ impl PageSecurityPosture {
             // is present, so nothing restricts script execution.
             inline_script_allowed: csp.missing_script_src
                 || (csp.has_unsafe_inline && !csp.is_nonce_or_hash_based()),
+            connects_anywhere: !csp.restricts_connections,
         }
     }
 
@@ -1130,6 +1135,48 @@ fn extract_search_param_value<'a>(payload: &'a str, key: &str) -> &'a str {
 }
 
 pub(crate) fn generate_dom_xss_poc(source: &str, sink: &str) -> (String, String) {
+    let payload = place_payload(source, sink_payload(sink));
+    let description = format!("DOM-based XSS via {source} to {sink}");
+    (payload, description)
+}
+
+/// [`generate_dom_xss_poc`] for a flow that starts at a response: the payload
+/// goes to the input that picks the request's URL.
+fn generate_request_poc(source: &str, sink: &str, request: &RequestedUrl) -> (String, String) {
+    let value = match request.reach {
+        // Any endpoint of the site: `?` cuts off what the page appends.
+        UrlReach::Path | UrlReach::Query => {
+            format!("../../../../{}?", crate::scanning::markers::class_marker())
+        }
+        UrlReach::Whole => {
+            let body = sink_payload(sink);
+            let body = match source {
+                // A JSON string; the page may want it inside an object.
+                "Response.json" => serde_json::Value::from(body).to_string(),
+                // `.load(url selector)` splits at the first space.
+                _ if sink == "jQuery.load" => body.replace(' ', "%20"),
+                _ => body,
+            };
+            format!("data:,{body}")
+        }
+    };
+    let picked = match request.reach {
+        UrlReach::Whole => "URL",
+        UrlReach::Path | UrlReach::Query => "path",
+    };
+    let description = if source == request.source {
+        format!("DOM-based XSS via {source} to {sink}, as the path of a script URL")
+    } else {
+        format!(
+            "DOM-based XSS via {source} to {sink}, from a request whose {picked} {} picks",
+            request.source
+        )
+    };
+    (place_payload(&request.source, value), description)
+}
+
+/// A payload that runs when `sink` receives it.
+fn sink_payload(sink: &str) -> String {
     let marker = crate::scanning::markers::class_marker();
     let target = crate::scanning::ast_dom_analysis::attribute_sink_target(sink);
     // Sink-aware payload shape:
@@ -1174,7 +1221,7 @@ pub(crate) fn generate_dom_xss_poc(source: &str, sink: &str) -> (String, String)
     // Navigation sinks (`location.href`, `a.href`, `window.open`, a form
     // action, …): only a `javascript:` URL runs there — a top-level `data:`
     // navigation is blocked, and an HTML payload is just a relative path.
-    let shape = if crate::scanning::ast_dom_analysis::is_navigation_sink(sink) {
+    if crate::scanning::ast_dom_analysis::is_navigation_sink(sink) {
         format!("javascript:alert(1)//{marker}")
     } else if is_url_attr_sink {
         format!("data:text/javascript,alert(1)/*{marker}*/")
@@ -1182,10 +1229,12 @@ pub(crate) fn generate_dom_xss_poc(source: &str, sink: &str) -> (String, String)
         format!("alert(1)/*{marker}*/")
     } else {
         format!("<img src=x onerror=alert(1) class={marker}>")
-    };
+    }
+}
 
-    // Where the source reads it from decides where the payload goes.
-    let payload = if let Some(chain) = extract_fragment_param_chain(source) {
+/// Where `source` reads a value from decides how it is written.
+fn place_payload(source: &str, shape: String) -> String {
+    if let Some(chain) = extract_fragment_param_chain(source) {
         format!("#{}={shape}", chain.join("="))
     } else if source.contains("location.hash") {
         format!("#{shape}")
@@ -1198,11 +1247,7 @@ pub(crate) fn generate_dom_xss_poc(source: &str, sink: &str) -> (String, String)
         format!("#{shape}")
     } else {
         shape
-    };
-
-    let description = format!("DOM-based XSS via {} to {}", source, sink);
-
-    (payload, description)
+    }
 }
 
 fn source_uses_bootstrap_query_param(source: &str) -> bool {
@@ -1344,7 +1389,7 @@ pub(crate) fn build_flow_poc_url(
     vuln: &crate::scanning::ast_dom_analysis::DomXssVulnerability,
     payload: &str,
 ) -> String {
-    let url = build_dom_xss_poc_url(page_url, &vuln.source, payload);
+    let url = build_dom_xss_poc_url(page_url, vuln.input(), payload);
     meet_url_needs(url, vuln)
 }
 
@@ -1379,7 +1424,7 @@ fn meet_url_needs(
                 }
             }
             // A payload in the fragment already starts with it.
-            UrlNeed::Fragment(_) if source_is_in_fragment(&vuln.source) => {}
+            UrlNeed::Fragment(_) if source_is_in_fragment(vuln.input()) => {}
             UrlNeed::Fragment(None) if parsed.fragment().is_some_and(|f| !f.is_empty()) => {}
             UrlNeed::Fragment(text) => parsed.set_fragment(Some(text.as_deref().unwrap_or("1"))),
         }
@@ -1407,7 +1452,7 @@ fn payload_past_fragment_test(
     });
     match (wanted, payload.strip_prefix('#')) {
         (Some(wanted), Some(rest))
-            if source_is_in_fragment(&vuln.source) && !rest.starts_with(wanted) =>
+            if source_is_in_fragment(vuln.input()) && !rest.starts_with(wanted) =>
         {
             format!("#{wanted}{rest}")
         }
@@ -1422,13 +1467,33 @@ pub(crate) fn grade_flow(
     bootstrapped_from_url: bool,
     posture: PageSecurityPosture,
 ) -> (crate::scanning::result::Confidence, String) {
-    let (confidence, mut reason) = grade_ast_finding(
-        &vuln.source,
+    use crate::scanning::result::Confidence;
+
+    let (mut confidence, mut reason) = grade_ast_finding(
+        vuln.input(),
         &vuln.sink,
         vuln.guarded,
         bootstrapped_from_url,
         posture,
     );
+    if let Some(request) = &vuln.request {
+        let missing = match request.reach {
+            UrlReach::Whole if posture.connects_anywhere => None,
+            UrlReach::Whole => Some("CSP limits which URLs the page may request"),
+            UrlReach::Path | UrlReach::Query => Some(
+                "the input picks only the path (`../`): needs a same-origin URL that answers with attacker text",
+            ),
+        };
+        match missing {
+            None => reason.push_str("; the page requests the URL it is given and uses the answer"),
+            // A flow that only this holds back drops the reasons it was High for.
+            Some(missing) if confidence == Confidence::High => {
+                confidence = Confidence::Low;
+                reason = missing.to_string();
+            }
+            Some(missing) => reason = format!("{reason}; {missing}"),
+        }
+    }
     let needs: Vec<String> = vuln
         .url_needs
         .iter()
@@ -1811,7 +1876,10 @@ pub(crate) fn script_findings(
     Ok(vulnerabilities
         .into_iter()
         .map(|vuln| {
-            let (payload, description) = generate_dom_xss_poc(&vuln.source, &vuln.sink);
+            let (payload, description) = match &vuln.request {
+                Some(request) => generate_request_poc(&vuln.source, &vuln.sink, request),
+                None => generate_dom_xss_poc(&vuln.source, &vuln.sink),
+            };
             ScriptFinding {
                 payload: payload_past_fragment_test(payload, &vuln),
                 vuln,
@@ -1858,7 +1926,6 @@ pub(crate) fn build_ast_dom_xss_result(
         self_bootstrap_verified,
         posture,
     } = finding;
-    let source = vuln.source.as_str();
     let poc_url = build_flow_poc_url(target_url, vuln, &payload);
     let (confidence, confidence_reason) = grade_flow(vuln, self_bootstrap_verified, posture);
     let mut ast_result =
@@ -1867,7 +1934,7 @@ pub(crate) fn build_ast_dom_xss_result(
             .method(target_method.to_string())
             .confidence(confidence, confidence_reason)
             .data(poc_url)
-            .param(dom_source_param_label(source))
+            .param(dom_source_param_label(vuln.input()))
             .payload(payload)
             .evidence(evidence)
             .cwe("CWE-79")
@@ -2010,7 +2077,7 @@ pub(crate) fn run_initial_ast_dom_analysis_with_skips(
 pub(crate) fn page_finding_message(page_url: &str, found: &ScriptFinding) -> String {
     let description = &found.description;
     let page_url = meet_url_needs(page_url.to_string(), &found.vuln);
-    match build_dom_xss_manual_poc_hint(&page_url, &found.vuln.source, &found.payload) {
+    match build_dom_xss_manual_poc_hint(&page_url, found.vuln.input(), &found.payload) {
         Some(hint) => format!("{description} (needs runtime confirmation) [manual POC: {hint}]"),
         // URL-carried sources need no setup hint — the POC URL on the
         // finding is the reproduction step. The old

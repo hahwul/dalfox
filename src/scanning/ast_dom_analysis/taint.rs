@@ -4,6 +4,7 @@
 //! Also holds reporting, because a finding is only ever raised from a positive
 //! taint verdict and carries the source name that verdict produced.
 
+use super::request_url::{json_label, split_label};
 use super::*;
 
 impl<'a> DomXssVisitor<'a> {
@@ -61,13 +62,23 @@ impl<'a> DomXssVisitor<'a> {
         // the promise-chain driver; the resolved string is the DOM-XSS source.
         if let Expression::StaticMemberExpression(member) = &call.callee
             && let Expression::Identifier(id) = &member.object
-            && self.response_object_vars.contains(id.name.as_str())
+            && let Some(request) = self.response_object_vars.get(id.name.as_str())
         {
-            match member.property.name.as_str() {
-                "text" => return (true, Some("Response.text".to_string())),
-                "json" => return (true, Some("Response.json".to_string())),
-                _ => {}
+            let body = match member.property.name.as_str() {
+                "text" => Some("Response.text"),
+                "json" => Some("Response.json"),
+                _ => None,
+            };
+            if let Some(body) = body {
+                let label = request
+                    .as_ref()
+                    .map_or_else(|| body.to_string(), |request| request.label(body));
+                return (true, Some(label));
             }
+        }
+        // The answer to a request, not the value that went into its URL.
+        if let Some(label) = self.response_label(call) {
+            return (label.is_some(), label);
         }
 
         // Trusted Types policy wrapper: `policy.createHTML(x)` / `.createScript`
@@ -151,7 +162,10 @@ impl<'a> DomXssVisitor<'a> {
                     let (tainted, source_hint) =
                         self.resolve_reflect_apply_param_argument_taint(call, target_alias, *idx);
                     if tainted {
-                        return (true, source_hint.or_else(|| Some(fallback_source.clone())));
+                        return (
+                            true,
+                            self.label_through_call(fallback_source, None, source_hint),
+                        );
                     }
                 }
             }
@@ -193,7 +207,10 @@ impl<'a> DomXssVisitor<'a> {
                         *idx,
                     );
                     if tainted {
-                        return (true, source_hint.or_else(|| Some(fallback_source.clone())));
+                        return (
+                            true,
+                            self.label_through_call(fallback_source, None, source_hint),
+                        );
                     }
                 }
             }
@@ -229,6 +246,11 @@ impl<'a> DomXssVisitor<'a> {
         if let Some(fn_key) = summary_key
             && let Some(summary) = self.summary(&fn_key)
         {
+            if alias.is_none()
+                && let Some(label) = self.requested_by_callee(call, summary)
+            {
+                return (true, Some(label));
+            }
             if let Some(source) = &summary.return_without_tainted_params {
                 return (true, Some(source.clone()));
             }
@@ -236,7 +258,10 @@ impl<'a> DomXssVisitor<'a> {
             for (idx, fallback_source) in &summary.tainted_param_returns {
                 let (tainted, source_hint) = self.resolve_param_argument_taint(call, alias, *idx);
                 if tainted {
-                    return (true, source_hint.or_else(|| Some(fallback_source.clone())));
+                    return (
+                        true,
+                        self.label_through_call(fallback_source, None, source_hint),
+                    );
                 }
             }
         }
@@ -287,7 +312,12 @@ impl<'a> DomXssVisitor<'a> {
             // Method call on tainted object (e.g., tainted.slice()) — not on
             // one whose only taint is a field (`cfg.load()`).
             if self.is_tainted(&member.object) && !self.is_field_only_tainted(&member.object) {
-                return (true, self.find_source_in_expr(&member.object));
+                let source = self.find_source_in_expr(&member.object);
+                let source = match member.property.name.as_str() {
+                    "json" => source.map(json_label),
+                    _ => source,
+                };
+                return (true, source);
             }
         }
         if let Expression::ComputedMemberExpression(member) = &call.callee {
@@ -384,11 +414,15 @@ impl<'a> DomXssVisitor<'a> {
         {
             return None;
         }
-        match member.property.name.as_str() {
-            "responseText" => Some("XMLHttpRequest.responseText".to_string()),
-            "response" => Some("XMLHttpRequest.response".to_string()),
-            _ => None,
-        }
+        let body = match member.property.name.as_str() {
+            "responseText" => "XMLHttpRequest.responseText",
+            "response" => "XMLHttpRequest.response",
+            _ => return None,
+        };
+        Some(match self.xhr_requests.get(id.name.as_str()) {
+            Some(request) => request.label(body),
+            None => body.to_string(),
+        })
     }
     /// Source label when `member` reads the decoded bytes of a file the user
     /// supplied (`reader.result`) on a variable known to hold a
@@ -592,9 +626,11 @@ impl<'a> DomXssVisitor<'a> {
                 continue;
             };
             if self.is_tainted(expr) {
-                return self
-                    .find_source_in_expr(expr)
-                    .or_else(|| Some(fallback_source.clone()));
+                return self.label_through_call(
+                    fallback_source,
+                    Some(expr),
+                    self.find_source_in_expr(expr),
+                );
             }
         }
         None
@@ -981,7 +1017,17 @@ impl<'a> DomXssVisitor<'a> {
         let line = (line_idx + 1) as u32;
         let column = (offset - self.line_starts[line_idx] + 1) as u32;
 
-        let source = explicit_source.unwrap_or_else(|| "unknown source".to_string());
+        let label = explicit_source.unwrap_or_else(|| "unknown source".to_string());
+        let (body, mut request) = split_label(&label);
+        let mut source = body.to_string();
+        if let Some(requested) = &request {
+            if body.is_empty() {
+                source = requested.source.clone();
+            } else if !self.collecting_tainted_returns && requested.source.starts_with("fn_param_")
+            {
+                request = None;
+            }
+        }
         // A flow is reported with the source it starts at. `fn_param_N` is a
         // summary pass's assumption about a parameter, which in the real walk
         // can only have leaked; and a value tainted by nothing that can be
@@ -994,7 +1040,10 @@ impl<'a> DomXssVisitor<'a> {
             return;
         }
 
-        let url_needs = self.needs_for(&source);
+        let input = request
+            .as_ref()
+            .map_or(&source, |requested| &requested.source);
+        let url_needs = self.needs_for(input);
         self.vulnerabilities.push(DomXssVulnerability {
             line,
             column,
@@ -1006,6 +1055,7 @@ impl<'a> DomXssVisitor<'a> {
             // flow-insensitive and still reports the finding.
             guarded: self.branch_depth > 0,
             url_needs,
+            request,
         });
     }
 }

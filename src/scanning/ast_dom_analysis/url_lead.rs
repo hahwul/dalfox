@@ -34,7 +34,7 @@ pub(super) enum UrlLead {
 }
 
 /// One operand of a string concatenation.
-enum UrlPart<'b, 'a> {
+pub(super) enum UrlPart<'b, 'a> {
     Text(String),
     Expr(&'b Expression<'a>),
 }
@@ -216,7 +216,11 @@ impl<'a> DomXssVisitor<'a> {
     }
 
     /// Flatten `a + b`, `` `${a}b` `` and `a.concat(b)` into operands.
-    fn concat_parts<'b>(&self, expr: &'b Expression<'a>, out: &mut Vec<UrlPart<'b, 'a>>) {
+    pub(super) fn concat_parts<'b>(
+        &self,
+        expr: &'b Expression<'a>,
+        out: &mut Vec<UrlPart<'b, 'a>>,
+    ) {
         let Some(_guard) = self.enter_recursion() else {
             out.push(UrlPart::Expr(expr));
             return;

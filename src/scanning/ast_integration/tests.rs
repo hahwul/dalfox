@@ -1912,6 +1912,7 @@ fn test_grade_ast_finding_csp_blocking_inline_grades_low() {
     let posture = PageSecurityPosture {
         trusted_types_enforced: false,
         inline_script_allowed: false,
+        connects_anywhere: true,
     };
     let (grade, reason) =
         super::grade_ast_finding("location.hash", "innerHTML", false, false, posture);
@@ -1926,6 +1927,7 @@ fn test_grade_ast_finding_script_executing_sink_survives_inline_block() {
     let posture = PageSecurityPosture {
         trusted_types_enforced: false,
         inline_script_allowed: false,
+        connects_anywhere: true,
     };
     for sink in ["eval", "document.write", "Function"] {
         let (grade, reason) =
@@ -1944,6 +1946,7 @@ fn test_grade_ast_finding_trusted_types_enforced_grades_low() {
     let posture = PageSecurityPosture {
         trusted_types_enforced: true,
         inline_script_allowed: true,
+        connects_anywhere: true,
     };
     let (grade, reason) =
         super::grade_ast_finding("location.hash", "innerHTML", false, false, posture);
@@ -2020,6 +2023,7 @@ fn test_build_ast_dom_xss_result_grade_can_disagree_with_legacy_tier() {
         posture: PageSecurityPosture {
             trusted_types_enforced: false,
             inline_script_allowed: false,
+            connects_anywhere: true,
         },
     });
     assert_eq!(
@@ -2053,6 +2057,7 @@ fn test_vuln(
         sink: sink.to_string(),
         guarded,
         url_needs: Vec::new(),
+        request: None,
     }
 }
 
@@ -2637,4 +2642,170 @@ fn a_fragment_parameter_gets_its_payload_in_the_fragment() {
         dom_source_param_label("URLSearchParams(location.hash).get(msg)"),
         "msg"
     );
+}
+
+/// The flows of `script` as `param grade link`, the marker written as `M`.
+fn request_flows(script: &str, posture: PageSecurityPosture) -> Vec<String> {
+    let script = format!(
+        "const p = new URLSearchParams(location.search), id = p.get('id'), \
+         o = document.querySelector('#o');{script}"
+    );
+    let marker = regex::Regex::new("dlx[0-9a-f]+").unwrap();
+    script_findings(
+        &script,
+        &Default::default(),
+        &Default::default(),
+        false,
+        &mut Default::default(),
+    )
+    .expect("valid script")
+    .iter()
+    .map(|found| {
+        let link = build_flow_poc_url("https://a.test/p", &found.vuln, &found.payload);
+        let link = marker.replace(link.trim_start_matches("https://a.test/p"), "M");
+        let grade = grade_flow(&found.vuln, false, posture).0;
+        format!(
+            "{} {grade:?} {link}",
+            dom_source_param_label(found.vuln.input())
+        )
+    })
+    .collect()
+}
+
+/// A response shown as HTML is reported with the input that picks the
+/// request's address, and a link that moves the request.
+#[test]
+fn a_request_the_input_picks_is_named() {
+    let path = "id Low ?id=..%2F..%2F..%2F..%2FM%3F";
+    let whole = "id High ?id=data%3A%2C%3Cimg+src%3Dx+onerror%3Dalert%281%29+class%3DM%3E";
+    let text = "then(r => r.text()).then(t => { o.innerHTML = t })";
+    let get = "r => r.json()).then(d => { o.innerHTML = d.html }";
+    for (script, expected) in [
+        (format!("fetch('/i/' + id).{text}"), path),
+        (format!("fetch(`/i/${{id}}/x`).then({get})"), path),
+        (format!("const u = '/i/' + id; fetch(u).{text}"), path),
+        (format!("let u = '/i/'; u += id; fetch(u).{text}"), path),
+        (format!("fetch(new URL('/i/' + id, location.origin)).{text}"), path),
+        // What `base` holds is not known, so the host is not claimed.
+        (format!("fetch(cfg.base + id).{text}"), path),
+        (format!("fetch(id).{text}"), whole),
+        (format!("fetch(id || '/x').{text}"), whole),
+        (format!("const u = id; fetch(u).{text}"), whole),
+        (
+            "(async () => { const d = await (await fetch('/i/' + id)).json(); o.innerHTML = d.x })()"
+                .into(),
+            path,
+        ),
+        (
+            "async function show(i) { const r = await fetch('/i/' + i); \
+             o.innerHTML = await r.text() } show(id)"
+                .into(),
+            path,
+        ),
+        (
+            "async function show(u) { const r = await fetch(u); o.innerHTML = await r.text() } \
+             function open(x) { show(x) } open(id)"
+                .into(),
+            whole,
+        ),
+        (
+            format!("const api = {{ get: u => fetch(u).then(r => r.json()) }}; \
+                     api.get('/i/' + id).then(d => {{ o.innerHTML = d.x }})"),
+            path,
+        ),
+        (
+            "function ok(r) { if (!r.ok) throw 1; return r.text() } \
+             fetch('/i/' + id).then(ok).then(t => { o.innerHTML = t })"
+                .into(),
+            path,
+        ),
+        ("$.get('/i/' + id, d => $('#o').html(d))".into(), path),
+        ("$.getJSON('/i/' + id).done(d => $('#o').html(d.x))".into(), path),
+        (
+            "$.ajax({ url: '/i/' + id, success: function (d) { $('#o').html(d) } })".into(),
+            path,
+        ),
+        ("$('#o').load('/i/' + id)".into(), path),
+        ("axios.get(id).then(r => { o.innerHTML = r.data })".into(), whole),
+        (
+            "const x = new XMLHttpRequest(); x.open('GET', '/i/' + id); \
+             x.onload = () => { o.innerHTML = x.responseText }"
+                .into(),
+            path,
+        ),
+        // A `data:` URL cannot go after `/js/`.
+        ("import('/js/' + id + '.js')".into(), path),
+        (
+            "const s = document.createElement('script'); s.src = '/js/' + id".into(),
+            path,
+        ),
+        (
+            "const s = document.createElement('script'); s.src = id".into(),
+            "id High ?id=data%3Atext%2Fjavascript%2Calert%281%29%2F*M*%2F",
+        ),
+    ] {
+        assert_eq!(
+            request_flows(&script, Default::default()),
+            [expected],
+            "{script}"
+        );
+    }
+}
+
+/// Only the response is attacker-influenced here: the page chose the address.
+#[test]
+fn a_request_the_page_picks_names_no_input() {
+    let show = "then(r => r.text()).then(t => { o.innerHTML = t })";
+    for script in [
+        format!("fetch('/i').{show}"),
+        format!("fetch('/i?id=' + id).{show}"),
+        format!("fetch('/i/' + encodeURIComponent(id)).{show}"),
+        format!("fetch('/i/' + parseInt(id)).{show}"),
+        format!("fetch('/i' + location.search).{show}"),
+        format!("fetch('/i', {{ method: 'POST', body: id }}).{show}"),
+    ] {
+        assert_eq!(
+            request_flows(&script, Default::default()),
+            ["Response.text Low "],
+            "{script}"
+        );
+    }
+    for script in [
+        "$('#o').load('/i?id=' + id)",
+        "$.get('/i?id=' + id, d => $('#o').html(d))",
+        "axios.get('/i').then(r => { o.innerHTML = r.data })",
+        "fetch('/i/' + id).then(r => r.json()).then(d => { o.textContent = d.x })",
+    ] {
+        assert!(
+            request_flows(script, Default::default()).is_empty(),
+            "{script}"
+        );
+    }
+}
+
+/// `connect-src` decides whether the page can load the attacker's URL.
+#[test]
+fn a_connect_src_policy_lowers_a_picked_url() {
+    let grade = |policy: &str| {
+        let csp = crate::payload::xss_csp_bypass::analyze_csp(policy);
+        let flows = request_flows(
+            "fetch(id).then(r => r.text()).then(t => { o.innerHTML = t })",
+            PageSecurityPosture::from_csp(Some(&csp)),
+        );
+        flows[0].split(' ').nth(1).unwrap().to_string()
+    };
+    for (policy, expected) in [
+        ("img-src 'self'", "High"),
+        ("connect-src *", "High"),
+        ("connect-src 'self' https:", "High"),
+        ("connect-src 'self'", "Low"),
+        ("connect-src 'self' https://api.test", "Low"),
+        ("default-src 'self' 'unsafe-inline'", "Low"),
+        (
+            "default-src 'none'; script-src 'unsafe-inline'; connect-src data:",
+            "High",
+        ),
+    ] {
+        assert_eq!(grade(policy), expected, "{policy}");
+    }
 }

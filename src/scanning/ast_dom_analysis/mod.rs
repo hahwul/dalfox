@@ -38,6 +38,7 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 pub use reflected_markup::PageMarkup;
+pub use request_url::{RequestedUrl, UrlReach};
 pub(crate) use resolve::{attribute_sink_target, is_navigation_sink};
 use scoped_state::{ScopedMap, ScopedSet};
 use url_lead::UrlLead;
@@ -53,6 +54,7 @@ use encoder_aliases::EncoderAlias;
 mod events;
 mod guards;
 mod reflected_markup;
+mod request_url;
 mod resolve;
 mod scoped_state;
 mod script_element;
@@ -402,7 +404,21 @@ pub struct DomXssVulnerability {
     pub guarded: bool,
     /// What the page's URL has to contain for those branches to be taken.
     pub url_needs: Vec<UrlNeed>,
+    /// `source` is what this input made the page load (see `request_url`).
+    pub request: Option<RequestedUrl>,
 }
+
+impl DomXssVulnerability {
+    /// The input an attacker writes to.
+    pub fn input(&self) -> &str {
+        self.request
+            .as_ref()
+            .map_or(&self.source, |request| &request.source)
+    }
+}
+
+/// A finding's place and sink: `(line, column, sink)`.
+type Report = (u32, u32, String);
 
 /// Lightweight summary for a function declaration.
 /// Maps parameter index to a sink reached when that parameter is tainted.
@@ -411,6 +427,11 @@ struct FunctionSummary {
     tainted_param_sinks: BTreeMap<usize, String>,
     /// What the branches around that sink ask of the page's URL.
     param_sink_needs: BTreeMap<usize, Vec<UrlNeed>>,
+    /// The label at that sink, when it is the response to a request the
+    /// parameter picks (see `request_url`).
+    param_sink_labels: BTreeMap<usize, String>,
+    /// Where the body shows the response to a request the parameter picks.
+    param_requests: BTreeMap<usize, Vec<(Report, UrlReach)>>,
     /// A single constructor call chain that passes this parameter to jQuery.
     selector_param: Option<usize>,
     /// For a parameter whose sink above is a navigation: the sink an
@@ -445,13 +466,15 @@ struct FunctionSummary {
 }
 
 impl FunctionSummary {
-    /// The sinks its parameters reach: `(parameter, sink, URL needs)`.
-    fn param_sinks(&self) -> Vec<(usize, String, Vec<UrlNeed>)> {
+    /// The sinks its parameters reach.
+    fn param_sinks(&self) -> Vec<ParamSink> {
         self.tainted_param_sinks
             .iter()
-            .map(|(idx, sink)| {
-                let needs = self.param_sink_needs.get(idx).cloned().unwrap_or_default();
-                (*idx, sink.clone(), needs)
+            .map(|(idx, sink)| ParamSink {
+                param: *idx,
+                sink: sink.clone(),
+                needs: self.param_sink_needs.get(idx).cloned().unwrap_or_default(),
+                label: self.param_sink_labels.get(idx).cloned(),
             })
             .collect()
     }
@@ -465,6 +488,14 @@ impl FunctionSummary {
             _ => self.tainted_param_sinks.get(&0).cloned(),
         }
     }
+}
+
+/// A sink that a parameter reaches (see [`FunctionSummary`]).
+struct ParamSink {
+    param: usize,
+    sink: String,
+    needs: Vec<UrlNeed>,
+    label: Option<String>,
 }
 
 #[derive(Clone)]
@@ -485,7 +516,7 @@ struct BoundCallableAlias {
 enum PromiseValueKind {
     /// The value is a `fetch()` `Response` object — its `.text()`/`.json()`
     /// reads are tainted network data.
-    Response,
+    Response(Option<RequestedUrl>),
     /// The value is tainted, carrying the given source label.
     Tainted(String),
     /// The value is not (known to be) tainted.
@@ -750,7 +781,7 @@ struct DomXssVisitor<'a> {
     /// network response body, which is an untrusted DOM-XSS source. The
     /// set is pushed/popped as the promise-chain driver enters and leaves
     /// each callback so the binding never leaks past its callback.
-    response_object_vars: ScopedSet<String>,
+    response_object_vars: ScopedMap<String, Option<RequestedUrl>>,
     /// Nesting depth of conditional/loop/switch/try branch bodies currently
     /// being walked. The analysis is flow-insensitive, so taint is a *union*
     /// over paths: it is always added, but only *cleared* on an unconditional
@@ -804,6 +835,13 @@ struct DomXssVisitor<'a> {
     url_needs: Vec<UrlNeed>,
     /// Variables holding the result of such a test.
     url_flags: ScopedMap<String, url_needs::Condition>,
+    /// How much of a URL a tainted variable is (see `request_url`).
+    url_reaches: ScopedMap<String, UrlReach>,
+    /// `XMLHttpRequest` variables opened on a URL the attacker picks.
+    xhr_requests: HashMap<String, RequestedUrl>,
+    /// The inputs that callers pass to a function which requests them and
+    /// shows the response, by the finding inside that function.
+    named_requests: HashMap<Report, (RequestedUrl, Vec<UrlNeed>)>,
     /// Sources read on a branch into a variable that outlives it.
     source_needs: ScopedMap<String, Vec<UrlNeed>>,
     /// Globals an early-exit guard vouched for until the body ends (see
@@ -1238,6 +1276,9 @@ impl<'a> DomXssVisitor<'a> {
             branch_base: 0,
             url_needs: Vec::new(),
             url_flags: Default::default(),
+            url_reaches: Default::default(),
+            xhr_requests: HashMap::new(),
+            named_requests: HashMap::new(),
             source_needs: Default::default(),
             body_guarded_globals: Vec::new(),
             message_origins: Default::default(),
@@ -1514,6 +1555,7 @@ impl AstDomAnalyzer {
             )
         });
         visitor.walk_script_after(&ret.program.body, globals);
+        visitor.name_requests();
         if visitor.work_steps.get() >= visitor.work_budget {
             crate::dbg_log!(
                 "[ast] DOM-XSS analysis of a {}-byte script stopped at its {}-step work budget; {} finding(s) kept",

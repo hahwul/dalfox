@@ -108,18 +108,22 @@ impl<'a> DomXssVisitor<'a> {
         needs
     }
 
-    /// Report a sink a called function reaches, on branches that ask for
-    /// `needs`.
+    /// Report a sink a called function reaches with its parameter: `source`,
+    /// or what `argument` makes the function request.
     pub(super) fn report_summary_sink(
         &mut self,
         span: oxc_span::Span,
-        sink: &str,
+        reached: &ParamSink,
+        argument: Option<&Expression<'a>>,
         source: Option<String>,
-        needs: &[UrlNeed],
     ) {
+        let source = match &reached.label {
+            Some(label) => self.label_through_call(label, argument, source),
+            None => source,
+        };
         let outer = self.url_needs.len();
-        self.url_needs.extend_from_slice(needs);
-        self.report_vulnerability_with_source(span, sink, source);
+        self.url_needs.extend_from_slice(&reached.needs);
+        self.report_vulnerability_with_source(span, &reached.sink, source);
         self.url_needs.truncate(outer);
     }
 

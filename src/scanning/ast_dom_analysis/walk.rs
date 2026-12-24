@@ -916,11 +916,12 @@ impl<'a> DomXssVisitor<'a> {
                         .or_else(|| self.summary(callee_name))
                         .map(FunctionSummary::param_sinks)
                         .unwrap_or_default();
-                    for (idx, sink_name, needs) in param_sinks {
-                        if let Some(arg) = new_expr.arguments.get(idx)
+                    for reached in param_sinks {
+                        if let Some(arg) = new_expr.arguments.get(reached.param)
                             && let (true, source) = self.argument_taint_and_source(arg)
                         {
-                            self.report_summary_sink(new_expr.span(), &sink_name, source, &needs);
+                            let argument = arg.as_expression();
+                            self.report_summary_sink(new_expr.span(), &reached, argument, source);
                             break;
                         }
                     }
@@ -1932,6 +1933,7 @@ impl<'a> DomXssVisitor<'a> {
     pub(super) fn walk_import_expression(&mut self, import_expr: &ImportExpression<'a>) {
         if self.for_sink("import", |v| v.is_tainted(&import_expr.source)) {
             let source = self.find_source_in_expr(&import_expr.source);
+            let source = self.script_url_label("import", &import_expr.source, source);
             self.report_vulnerability_with_source(import_expr.span, "import", source);
         }
         self.walk_expression(&import_expr.source);

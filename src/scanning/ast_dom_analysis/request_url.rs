@@ -1,0 +1,483 @@
+//! Requests whose address the attacker picks (client-side path traversal).
+//!
+//! `fetch('/api/items/' + id)` goes wherever `id` points: `../` walks it to
+//! any other endpoint of the site, and `fetch(url)` to any host. When the page
+//! writes the answer as HTML, one endpoint that answers with attacker text is
+//! enough to run script. The value itself never reaches the page, so the flow
+//! starts at the response and names the input that picked its address.
+//!
+//! Labels carry both while a value moves through the analysis
+//! (`Response.json @path URLSearchParams.get(id)`); a finding splits them into
+//! [`DomXssVulnerability::source`] and [`DomXssVulnerability::request`].
+
+use super::url_lead::UrlPart;
+use super::*;
+
+/// How much of a requested URL an input writes, least to most.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum UrlReach {
+    /// Text after `?` or `#`: the endpoint stays the page's choice.
+    Query,
+    /// Part of the path.
+    Path,
+    /// The whole URL, host included.
+    Whole,
+}
+
+/// The input that picked the address of a request.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RequestedUrl {
+    pub reach: UrlReach,
+    pub source: String,
+}
+
+const PATH_MARK: &str = " @path ";
+const WHOLE_MARK: &str = " @url ";
+
+/// Client libraries whose `get(url)` and friends resolve to the response.
+const REQUEST_LIBRARIES: [&str; 5] = ["$", "jQuery", "axios", "$http", "ky"];
+
+impl RequestedUrl {
+    /// The label of `body` (`Response.json`), requested from this URL.
+    pub(super) fn label(&self, body: &str) -> String {
+        // What picked the address was itself a response: nothing to name.
+        if split_label(&self.source).1.is_some() || self.source.starts_with("Response.") {
+            return body.to_string();
+        }
+        match self.reach {
+            UrlReach::Query => body.to_string(),
+            UrlReach::Path => format!("{body}{PATH_MARK}{}", self.source),
+            UrlReach::Whole => format!("{body}{WHOLE_MARK}{}", self.source),
+        }
+    }
+
+    /// This request, made with an argument that `inner` picks.
+    fn through(&self, inner: RequestedUrl) -> RequestedUrl {
+        RequestedUrl {
+            reach: self.reach.min(inner.reach),
+            source: inner.source,
+        }
+    }
+}
+
+/// `Response.json @path x` → (`Response.json`, the path picked by `x`).
+pub(super) fn split_label(label: &str) -> (&str, Option<RequestedUrl>) {
+    for (mark, reach) in [(PATH_MARK, UrlReach::Path), (WHOLE_MARK, UrlReach::Whole)] {
+        if let Some((body, source)) = label.split_once(mark) {
+            let source = source.to_string();
+            return (body, Some(RequestedUrl { reach, source }));
+        }
+    }
+    (label, None)
+}
+
+/// `.json()` on a response known only as text.
+pub(super) fn json_label(label: String) -> String {
+    match label.strip_prefix("Response.text") {
+        Some(rest) => format!("Response.json{rest}"),
+        None => label,
+    }
+}
+
+impl<'a> DomXssVisitor<'a> {
+    /// The body label and URL argument of a call that sends a request and
+    /// resolves to its response.
+    fn request_call<'b>(
+        &self,
+        call: &'b CallExpression<'a>,
+    ) -> Option<(&'static str, &'b Expression<'a>)> {
+        let first = call.arguments.first()?.as_expression()?;
+        if self.is_fetch_call(call) {
+            return Some(("Response.text", first));
+        }
+        let name = self.get_expr_string(&call.callee)?;
+        let name = super::sinks::strip_global_object(&name);
+        let name = name.strip_prefix("this.").unwrap_or(name);
+        let (library, method) = name.split_once('.').unwrap_or((name, ""));
+        let requests = REQUEST_LIBRARIES.contains(&library)
+            && match method {
+                "" => matches!(library, "axios" | "$http" | "ky"),
+                "getJSON" | "ajax" => matches!(library, "$" | "jQuery"),
+                "get" | "post" => true,
+                "request" | "put" | "patch" | "delete" => !matches!(library, "$" | "jQuery"),
+                _ => false,
+            };
+        if !requests || self.function_summaries.contains_key(name) {
+            return None;
+        }
+        let url = match first.without_parentheses() {
+            Expression::ObjectExpression(options) => {
+                options.properties.iter().find_map(|property| {
+                    let ObjectPropertyKind::ObjectProperty(property) = property else {
+                        return None;
+                    };
+                    property
+                        .key
+                        .is_specific_static_name("url")
+                        .then_some(&property.value)
+                })?
+            }
+            _ => first,
+        };
+        Some(("Response.data", url))
+    }
+
+    /// For a call that sends a request: the label of its response, when
+    /// attacker input went into the call. Outer `None`: not such a call.
+    pub(super) fn response_label(&self, call: &CallExpression<'a>) -> Option<Option<String>> {
+        let (body, url) = self.request_call(call)?;
+        let label = self
+            .requested_url(url)
+            .map(|request| request.label(body))
+            .or_else(|| {
+                call.arguments
+                    .iter()
+                    .any(|arg| self.argument_taint_and_source(arg).0)
+                    .then(|| body.to_string())
+            });
+        Some(label)
+    }
+
+    /// The label of the response to `call` when the attacker picks where a
+    /// library call (`$.get`, `axios.get`) goes.
+    pub(super) fn picked_library_response(&self, call: &CallExpression<'a>) -> Option<String> {
+        let (body, url) = self.request_call(call)?;
+        if body != "Response.data" {
+            return None;
+        }
+        let label = self.requested_url(url)?.label(body);
+        split_label(&label).1.is_some().then_some(label)
+    }
+
+    /// The input that picks where a request to `expr` goes.
+    pub(super) fn requested_url(&self, expr: &Expression<'a>) -> Option<RequestedUrl> {
+        // Tainted here is what is tainted in a URL: an HTML escaper leaves
+        // `../` alone, `encodeURIComponent` does not.
+        self.for_sink("href", |v| v.requested_url_in_context(expr))
+    }
+
+    fn requested_url_in_context(&self, expr: &Expression<'a>) -> Option<RequestedUrl> {
+        let _guard = self.enter_recursion()?;
+        // `new Request(url, …)`, `new URL(path, base)`: an absolute first
+        // argument replaces the base.
+        if let Expression::NewExpression(new) = expr.without_parentheses()
+            && matches!(&new.callee, Expression::Identifier(id) if matches!(id.name.as_str(), "URL" | "Request"))
+        {
+            return self.requested_url_in_context(new.arguments.first()?.as_expression()?);
+        }
+        let mut parts = Vec::new();
+        self.concat_parts(expr, &mut parts);
+        let mut leads = true;
+        let mut in_query = false;
+        for part in parts {
+            match part {
+                UrlPart::Text(text) => {
+                    leads &= text.is_empty();
+                    in_query |= text.contains(['?', '#']);
+                }
+                UrlPart::Expr(part) if self.is_tainted(part) => {
+                    let mut reach = self.value_reach(part);
+                    if !leads {
+                        reach = reach.min(UrlReach::Path);
+                    }
+                    if in_query {
+                        reach = UrlReach::Query;
+                    }
+                    let source = self.find_source_in_expr(part)?;
+                    return Some(RequestedUrl { reach, source });
+                }
+                UrlPart::Expr(_) => leads = false,
+            }
+        }
+        None
+    }
+
+    /// What a tainted value that is not a concatenation can be as a URL.
+    /// `Whole` only where the value is plainly the input itself.
+    fn value_reach(&self, expr: &Expression<'a>) -> UrlReach {
+        let Some(_guard) = self.enter_recursion() else {
+            return UrlReach::Path;
+        };
+        let part_of_location = |source: &str| {
+            matches!(
+                source.rsplit('.').next(),
+                Some("search" | "hash" | "href" | "URL" | "pathname" | "documentURI" | "baseURI")
+            )
+        };
+        match expr {
+            Expression::ParenthesizedExpression(p) => self.value_reach(&p.expression),
+            Expression::AwaitExpression(a) => self.value_reach(&a.argument),
+            Expression::LogicalExpression(l) => {
+                self.branch_reach(&l.left).max(self.branch_reach(&l.right))
+            }
+            Expression::ConditionalExpression(c) => self
+                .branch_reach(&c.consequent)
+                .max(self.branch_reach(&c.alternate)),
+            Expression::Identifier(id) => {
+                let name = id.name.as_str();
+                match (self.url_reaches.get(name), self.var_aliases.get(name)) {
+                    (Some(reach), _) => *reach,
+                    // A parameter, as the caller passed it.
+                    (None, Some(source)) if source.starts_with("fn_param_") => UrlReach::Whole,
+                    _ => UrlReach::Path,
+                }
+            }
+            Expression::NewExpression(_) | Expression::TemplateLiteral(_) => self
+                .requested_url_in_context(expr)
+                .map_or(UrlReach::Path, |request| request.reach),
+            Expression::BinaryExpression(_) => self
+                .requested_url_in_context(expr)
+                .map_or(UrlReach::Path, |request| request.reach),
+            // `location.hash` starts with `#`; `event.data.url` is the
+            // sender's to choose.
+            Expression::StaticMemberExpression(member) => {
+                match self.find_source_in_expr(expr).as_deref() {
+                    Some(source) if part_of_location(source) => UrlReach::Query,
+                    Some(source) if source.starts_with("location") => UrlReach::Path,
+                    Some(_) if self.url_reaches.contains_key(&*object_name(&member.object)) => {
+                        self.value_reach(&member.object)
+                    }
+                    Some(_) => UrlReach::Whole,
+                    None => UrlReach::Path,
+                }
+            }
+            // `location.hash.split('=')[1]`.
+            Expression::ComputedMemberExpression(member) => match &member.object {
+                Expression::CallExpression(call)
+                    if self.get_callee_property_name(&call.callee).as_deref() == Some("split") =>
+                {
+                    UrlReach::Whole
+                }
+                _ => UrlReach::Path,
+            },
+            Expression::CallExpression(call) => self.call_reach(call),
+            _ => UrlReach::Path,
+        }
+    }
+
+    /// One side of `a || b`: a clean one adds nothing.
+    fn branch_reach(&self, expr: &Expression<'a>) -> UrlReach {
+        self.requested_url_in_context(expr)
+            .map_or(UrlReach::Query, |request| request.reach)
+    }
+
+    fn call_reach(&self, call: &CallExpression<'a>) -> UrlReach {
+        if let Expression::Identifier(id) = &call.callee {
+            let decodes = matches!(
+                id.name.as_str(),
+                "decodeURIComponent" | "decodeURI" | "unescape" | "atob" | "String"
+            ) && self.summary(id.name.as_str()).is_none();
+            return match call.arguments.first().and_then(Argument::as_expression) {
+                Some(arg) if decodes => self.value_reach(arg),
+                _ => UrlReach::Path,
+            };
+        }
+        let (Some(method), Some(receiver)) = (
+            self.get_callee_property_name(&call.callee),
+            self.get_callee_object_expr(&call.callee),
+        ) else {
+            return UrlReach::Path;
+        };
+        match method.as_str() {
+            "get" | "getItem"
+                if self
+                    .find_source_in_expr_call(call)
+                    .is_some_and(|source| source.ends_with(')')) =>
+            {
+                UrlReach::Whole
+            }
+            // `location.hash.slice(1)`.
+            "slice" | "substring" | "substr" | "replace" | "replaceAll" => {
+                let of = self.value_reach(receiver);
+                let cuts_marker = of == UrlReach::Query
+                    && self
+                        .find_source_in_expr(receiver)
+                        .is_some_and(|source| source.ends_with("location.hash"));
+                if cuts_marker { UrlReach::Whole } else { of }
+            }
+            "trim" | "toString" | "valueOf" | "toLowerCase" => self.value_reach(receiver),
+            _ => UrlReach::Path,
+        }
+    }
+
+    fn find_source_in_expr_call(&self, call: &CallExpression<'a>) -> Option<String> {
+        self.call_taint_and_source(call).1
+    }
+
+    /// Record how much of a URL `name` is after `name = value`.
+    /// `appended`: `name += value`.
+    pub(super) fn note_url_reach(&mut self, name: &str, value: &Expression<'a>, appended: bool) {
+        let tainted = self.tainted_vars.contains(name) || self.global_taints.contains(name);
+        let reach = tainted
+            .then(|| self.requested_url(value))
+            .flatten()
+            .map(|request| request.reach);
+        match (reach, self.url_reaches.get(name).copied()) {
+            // What it held before still leads.
+            (Some(reach), old) if appended => {
+                let reach = old.unwrap_or(reach.min(UrlReach::Path));
+                self.url_reaches.insert(name.to_string(), reach);
+            }
+            (None, _) if appended => {}
+            (Some(reach), _) => {
+                self.url_reaches.insert(name.to_string(), reach);
+            }
+            (None, _) => {
+                self.url_reaches.remove(name);
+            }
+        }
+    }
+
+    /// `xhr.open('GET', url)`: where the later `xhr.responseText` comes from.
+    pub(super) fn note_xhr_open(&mut self, call: &CallExpression<'a>) {
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return;
+        };
+        let (true, Expression::Identifier(xhr), Some(url)) = (
+            member.property.name == "open",
+            &member.object,
+            call.arguments.get(1).and_then(Argument::as_expression),
+        ) else {
+            return;
+        };
+        let name = xhr.name.as_str();
+        if self.instance_classes.get(name).map(String::as_str) != Some("XMLHttpRequest") {
+            return;
+        }
+        match self.requested_url(url) {
+            Some(request) => {
+                self.xhr_requests.insert(name.to_string(), request);
+            }
+            None => {
+                self.xhr_requests.remove(name);
+            }
+        }
+    }
+
+    /// Label `source` for a script URL (`script.src = '/js/' + id`) whose
+    /// path the input picks, but not its start: a `data:` URL cannot go there.
+    pub(super) fn script_url_label(
+        &self,
+        sink: &str,
+        url: &Expression<'a>,
+        source: Option<String>,
+    ) -> Option<String> {
+        let loads_script = matches!(sink, "src" | "import" | "$.getScript" | "jQuery.getScript");
+        if !loads_script || !self.url_scheme_is_pinned(url) {
+            return source;
+        }
+        match self.requested_url(url) {
+            Some(request) if request.reach == UrlReach::Path => Some(request.label("")),
+            _ => source,
+        }
+    }
+
+    /// What a call returns or reaches when the called function's own label is
+    /// `known`: the argument's `source`, or the response to a request that the
+    /// argument picks.
+    pub(super) fn label_through_call(
+        &self,
+        known: &str,
+        argument: Option<&Expression<'a>>,
+        source: Option<String>,
+    ) -> Option<String> {
+        let (body, Some(request)) = split_label(known) else {
+            return source.or_else(|| Some(known.to_string()));
+        };
+        let inner = match argument {
+            Some(argument) => self.requested_url(argument),
+            None => source.map(|source| RequestedUrl {
+                reach: UrlReach::Path,
+                source,
+            }),
+        };
+        Some(match inner {
+            Some(inner) => request.through(inner).label(body),
+            None => body.to_string(),
+        })
+    }
+
+    /// The response `call` returns when the page function it calls requests a
+    /// URL that one of the arguments picks.
+    pub(super) fn requested_by_callee(
+        &self,
+        call: &CallExpression<'a>,
+        summary: &FunctionSummary,
+    ) -> Option<String> {
+        summary
+            .tainted_param_returns
+            .iter()
+            .find_map(|(idx, known)| {
+                split_label(known).1.as_ref()?;
+                let argument = call.arguments.get(*idx)?.as_expression()?;
+                if !self.is_tainted(argument) && self.requested_url(argument).is_none() {
+                    return None;
+                }
+                self.label_through_call(known, Some(argument), None)
+            })
+    }
+
+    /// `load(id)`, where `load` requests a URL its parameter picks and shows
+    /// the response: name the argument on the finding inside `load`.
+    pub(super) fn note_requests_of_callee(
+        &mut self,
+        call: &CallExpression<'a>,
+        requests: Vec<(usize, Vec<(Report, UrlReach)>)>,
+    ) {
+        for (idx, reports) in requests {
+            let Some(inner) = call
+                .arguments
+                .get(idx)
+                .and_then(Argument::as_expression)
+                .and_then(|argument| self.requested_url(argument))
+            else {
+                continue;
+            };
+            for (report, reach) in reports {
+                let request = RequestedUrl {
+                    reach: reach.min(inner.reach),
+                    source: inner.source.clone(),
+                };
+                if split_label(&request.label("x")).1.is_none() {
+                    continue;
+                }
+                let needs = self.needs_for(&request.source);
+                let known = self.named_requests.get(&report);
+                if known.is_none_or(|(known, _)| known.reach < request.reach) {
+                    self.named_requests.insert(report, (request, needs));
+                }
+            }
+        }
+    }
+
+    /// Put the inputs found by [`Self::note_requests_of_callee`] on the
+    /// findings they belong to.
+    pub(super) fn name_requests(&mut self) {
+        for vuln in &mut self.vulnerabilities {
+            if vuln.request.is_some() || !is_response(&vuln.source) {
+                continue;
+            }
+            let report = (vuln.line, vuln.column, vuln.sink.clone());
+            if let Some((request, needs)) = self.named_requests.remove(&report) {
+                vuln.request = Some(request);
+                for need in needs {
+                    if !vuln.url_needs.contains(&need) {
+                        vuln.url_needs.push(need);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_response(source: &str) -> bool {
+    source.starts_with("Response.") || source.starts_with("XMLHttpRequest.response")
+}
+
+/// The variable an object expression is, or an empty name.
+fn object_name<'b>(object: &'b Expression) -> std::borrow::Cow<'b, str> {
+    match object {
+        Expression::Identifier(id) => id.name.as_str().into(),
+        _ => "".into(),
+    }
+}

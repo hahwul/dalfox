@@ -107,12 +107,25 @@ AST 패스는 응답에 담긴 JavaScript를 파싱해, 위험한 소스(`locati
 
 Dalfox는 모든 AST 탐지 결과에 완성된 POC URL을 출력합니다. 랜딩 페이지에서 나온 탐지 결과 중 URL에 담을 수 없는 소스(`window.name`, `document.referrer`, 쿠키, `postMessage` 등)에는 `[manual POC: …]` 재현 힌트를 붙입니다.
 
+다른 값도 URL에 있어야 실행되는 흐름이 많습니다. `if (params.get('preview') === '1')`, `if (location.hash.startsWith('#msg='))` 같은 경우입니다. POC URL에는 이 값도 넣고, `confidence_reason`에 적습니다(`the page tests the URL for preview=1`). 쿠키나 로그인 상태처럼 URL이 아닌 조건은 표시하지 않습니다.
+
 | 플래그 | 효과 |
 |------|--------|
 | `--skip-ast-analysis` | 소스→싱크 분석을 끕니다 |
 | `--analyze-external-js` | 동일 출처 `<script src>` 번들과 `<link rel="modulepreload">` 청크도 가져와 분석합니다 |
 
 `--skip-mining-dom`은 이 패스에 영향을 주지 않습니다. 이 플래그는 페이지에서 파라미터 *이름*을 수집하는 작업만 끕니다. `<input>` 요소의 `id`/`name` 속성과 스크립트가 참조하는 쿼리 키가 대상입니다. [파라미터와 탐색](../parameters/)을 참고하세요.
+
+### 공격자가 주소를 정하는 요청
+
+`fetch('/api/items/' + id)`는 `id`가 가리키는 곳으로 요청합니다. `../../`를 넣으면 같은 사이트의 다른 엔드포인트로 바뀝니다. 페이지가 응답을 HTML로 쓰면, 공격자가 넣은 텍스트를 돌려주는 엔드포인트(업로드 파일, 저장한 프로필, 오픈 리다이렉트) 하나로 스크립트를 실행할 수 있습니다. 이를 클라이언트 측 경로 조작(CSPT)이라고 합니다. Dalfox는 응답이 싱크로 들어가는지 추적하고, 주소를 정한 파라미터를 보고합니다.
+
+| 입력이 정하는 부분 | POC 값 | `confidence` |
+|------|--------|--------|
+| URL 전체: `fetch(url)` | `data:,<img src=x onerror=…>` | `high`. `connect-src`가 요청을 제한하면 `low` |
+| 경로 일부: `fetch('/api/items/' + id)`, `import('/js/' + id)` | `../../../../dlx…?` | `low`. 이용할 엔드포인트를 직접 찾아야 합니다 |
+
+두 번째 POC는 네트워크 패널을 켜고 여세요. `/dlx…` 요청이 보이면 경로가 바뀐 것입니다. `fetch`, `XMLHttpRequest`, `axios`, `$http`, `ky`와 jQuery의 `$.get`, `$.post`, `$.ajax`, `$.getJSON`, `.load()`를 읽습니다. `?` 뒤에 들어가거나 `encodeURIComponent()`를 거친 값은 요청을 옮길 수 없으므로 응답만 소스로 표시합니다.
 
 ## `confidence`: 주장의 근거 등급
 

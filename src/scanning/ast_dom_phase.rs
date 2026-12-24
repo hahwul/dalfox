@@ -172,7 +172,7 @@ pub(crate) async fn run_ast_dom_analysis(
                     normalized_js,
                     &vuln.source,
                 );
-            let source_uses_url_surface = ast_source_uses_browser_url_surface(&vuln.source);
+            let source_uses_url_surface = ast_source_uses_browser_url_surface(vuln.input());
             // As-sent payload (pre-encoding applied) so the PoC URL reproduces
             // the finding, like the reflection / DOM phases. Raw for URL-surface
             // sources, which ride in the fragment / query / path of the page.
