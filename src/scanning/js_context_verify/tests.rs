@@ -422,16 +422,19 @@ fn deeply_nested_script_is_inert_and_does_not_crash() {
 fn deeply_nested_script_does_not_crash_exec_sink_marker_detection() {
     // Same hostile shapes as above, through the parameter-analysis entry point
     // (`detect_js_exec_sink*`), which runs its own parse. A regression aborts
-    // the run rather than failing an assert. Bracket nests trip the pre-parse
-    // guard and are inert; the bracket-free chains pass it, parse on the
-    // big-stack thread, and must still find the real `setTimeout` sink.
+    // the run rather than failing an assert. Every nest that deep trips the
+    // pre-parse guard and is inert; the depth of the deepest real scripts
+    // must still find the real `setTimeout` sink.
     let marker = "dalfoxmarker";
-    let depth = 50_000;
-    for (open, close, detected) in [
-        ("(", ")", false),
-        ("[", "]", false),
-        ("c?", ":0", true),
-        ("x=", "", true),
+    for (open, close, depth, detected) in [
+        ("(", ")", 50_000, false),
+        ("[", "]", 50_000, false),
+        ("c?", ":0", 50_000, false),
+        ("x=", "", 50_000, false),
+        ("(", ")", 400, true),
+        ("[", "]", 400, true),
+        ("c?", ":0", 400, true),
+        ("x=", "", 400, true),
     ] {
         let nested = format!("{}s{}", open.repeat(depth), close.repeat(depth));
         let html = format!(
@@ -440,7 +443,7 @@ fn deeply_nested_script_does_not_crash_exec_sink_marker_detection() {
         assert_eq!(
             detect_js_exec_sink_with_marker(&html, marker),
             detected,
-            "shape {open:?}"
+            "shape {open:?} x {depth}"
         );
     }
 }
@@ -1260,6 +1263,34 @@ fn long_literal_concatenation_stops_rereading_its_prefix() {
     assert!(!has_js_context_evidence("alert(1)", &sink(40_000)));
     assert!(
         start.elapsed() < std::time::Duration::from_secs(5),
+        "took {:?}",
+        start.elapsed()
+    );
+}
+
+/// The scan before the parse skips strings, so the code in one is checked on
+/// its own: neither one string nor many may keep the parser busy.
+#[test]
+fn code_in_a_string_is_checked_before_it_is_parsed() {
+    let evidence = |code: &str| {
+        let html = format!("<script>eval(\"{code}\");</script>");
+        has_js_context_evidence("alert(1)", &html)
+    };
+    assert!(evidence("x=(a=(b=1));alert(1)"));
+    let nest = |open: &str, close: &str, n| format!("x={}a{}", open.repeat(n), close.repeat(n));
+    let start = std::time::Instant::now();
+    for slow in [
+        nest("a satisfies (b|typeof import(({[", "]}))", 40),
+        nest("(", ")", 100_000),
+        nest("(a=", ")", 300),
+    ] {
+        assert!(!evidence(&format!("{slow};alert(1)")), "{}", &slow[..20]);
+    }
+    let many = format!("eval('{}');", nest("(a=", ")", 300)).repeat(300);
+    let html = format!("<script>{many}eval('alert(1)')</script>");
+    assert!(has_js_context_evidence("alert(1)", &html));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
         "took {:?}",
         start.elapsed()
     );

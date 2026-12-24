@@ -50,9 +50,10 @@ mod bound_calls;
 mod carried;
 mod encoder_aliases;
 pub(crate) use carried::CarriedGlobals;
-use encoder_aliases::EncoderAlias;
+use encoder_aliases::{EncoderAlias, MAX_COLLECT_DEPTH};
 mod events;
 mod guards;
+mod parse_depth;
 mod reflected_markup;
 mod request_url;
 mod resolve;
@@ -92,47 +93,59 @@ const BUILTIN_CONSTRUCTOR_ALIAS_PREFIX: &str = "\0builtin-constructor:";
 /// the findings gathered so far. The depth cap bounds the stack, not the time:
 /// the walk re-visits function bodies (once per summarized parameter, once per
 /// callback scope), so a hostile script can still multiply work without ever
-/// nesting deeply. Measured on real bundles: vue.global.js (525 KB) takes
-/// ~350k steps, katex/vueuse/the vue-eslint-parser bundle ~170–205k, and a
-/// 1.2 MB Vue app bundle (over the length cap, so never analyzed) ~520k. This
-/// sits ~30x above the largest of those while capping a pathological block
-/// at a few seconds.
-const MAX_AST_WORK_STEPS: u64 = 10_000_000;
+/// nesting deeply. Of 3,488 real scripts 13 go over this, most of them without
+/// end in sight at 170 million steps; the most any other takes is 15 million, a
+/// 2.4 MB bundle. A million steps are 30 to 70 ms.
+fn max_work_steps(source_len: usize) -> u64 {
+    10_000_000 + 8 * source_len as u64
+}
 
-/// Upper bound on the size of a single JavaScript block handed to [`analyze`].
-/// oxc's recursive-descent parser has no depth guard, and every nesting level
-/// consumes at least one source byte, so capping the input length bounds the
-/// achievable parser depth; the parse stack grows with the length (see
-/// [`STACK_BYTES_PER_SOURCE_BYTE`]), so the parser can't overflow. Scripts
-/// larger than this skip AST analysis (best-effort).
-const MAX_ANALYZE_SOURCE_BYTES: usize = 512 * 1024;
+/// Largest script analyzed once per response, so many times per target: the
+/// blocks of a page that reflects a payload.
+pub(crate) const MAX_ANALYZE_SOURCE_BYTES: usize = 512 * 1024;
+
+/// Largest script analyzed once per target: the landing page's own blocks, its
+/// external scripts, a file of `dalfox analyze`. Of 119 real scripts over
+/// 512 KiB (70 of 135 sites) this covers 110, each in under a second
+/// and ~80 MB.
+pub(crate) const MAX_BUNDLE_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+
+/// What the parser may spend on one script. It has no limits of its own, and
+/// the script comes from the scanned page.
+///
+/// A level is at most ~2.8 KB of parse stack (release build, oxc 0.133), so
+/// 1,024 of them stay under 3 MiB; of 3,488 real scripts the deepest has 369.
+/// Reading 16 MiB takes under a second and 600 MB; the most a real one needs is
+/// 5.4 MiB.
+const MAX_PARSE_COST: parse_depth::Cost = parse_depth::Cost {
+    levels: 1024,
+    bytes_read: 16 * 1024 * 1024,
+};
+
+/// Flows reported of one script, in source order. The page writes the script,
+/// and `x.innerHTML=location.hash;` fits into 4 MiB 160,000 times; the most
+/// found in a real one is 9.
+const MAX_FINDINGS_PER_SCRIPT: usize = 1000;
 
 /// Smallest stack for the dedicated thread that runs the parse + walk. The
 /// *walk* is bounded to [`MAX_AST_VISIT_DEPTH`] frames by the shared
 /// recursion guard; this floor holds those frames on any build.
 const ANALYZE_STACK_BYTES: usize = 256 * 1024 * 1024;
 
-/// Parse stack per source byte, so the parser cannot overflow whatever the
-/// pre-parse scan misses. oxc's deepest frame per byte of input (release
-/// build, oxc 0.133) is ~1,840 bytes, for a bare `((((…`; the densest input
-/// that gets past [`source_nesting_exceeds_limit`] measured ~921 (openers
-/// whose closers sit in a string the scan does not skip), and its runs reset
-/// on bytes it does not classify (`/**/`, U+00A0, `\x0b`), which keeps a
-/// `+-+-…` or `a:a:…` chain at ~576. 2,048 holds every shape the scan lets
-/// through with ~2.2× headroom (1 GiB at [`MAX_ANALYZE_SOURCE_BYTES`]), and
-/// the bare `((((…` with only ~1.1×, so keep the scan: it is what rejects
-/// the single-byte openers, and on a debug build (bare `(` ~3,600 bytes per
-/// level) the only thing that does. The reservation is virtual; a shallow
-/// script touches a few KB of it, a hostile one commits what it recurses
-/// into (~500 MiB at the cap, see [`PARSE_BUDGET_BYTES`]).
+/// Parse stack reserved per source byte. [`parse_depth`] already keeps the
+/// parse under 3 MiB. This is for what it may misjudge: an overflow is not a
+/// panic, it ends the process. oxc's deepest frame per byte of input (release
+/// build, oxc 0.133) is ~1,840 bytes, for a bare `((((…`, so 2,048 holds any
+/// script whatever its shape. The reservation is virtual: a script touches
+/// only what it recurses into.
 const STACK_BYTES_PER_SOURCE_BYTE: usize = 2048;
 
-/// The stack [`guarded_parse`] gives a `len`-byte script.
+/// The stack [`guarded_parse`] reserves for a `len`-byte script.
 fn analyze_stack_bytes(len: usize) -> usize {
     ANALYZE_STACK_BYTES.max(len.saturating_mul(STACK_BYTES_PER_SOURCE_BYTE))
 }
 
-/// Below this size [`analyze`] parses inline instead of spawning a
+/// Below this size [`guarded_parse`] parses inline instead of spawning a
 /// big-stack thread: at most this many parser levels at ~1,840 bytes each
 /// (~470 KB), well within a worker thread's 2 MiB even on a debug build, and
 /// the visitor walk is depth-capped to [`MAX_AST_VISIT_DEPTH`] regardless.
@@ -140,181 +153,105 @@ fn analyze_stack_bytes(len: usize) -> usize {
 /// pay for the stack they might need.
 const INLINE_PARSE_BYTES: usize = 256;
 
-/// Maximum source-level nesting depth accepted before parsing. oxc's
-/// recursive-descent parser has **no** internal depth/stack guard (only a 4 GiB
-/// byte-length cap), so deeply nested brackets (`((((…`, `{a:{a:…`, `[[[[…`) or
-/// long prefix-operator runs (`!!!!…`, `typeof typeof …`, `new new …`) overflow
-/// the stack *inside* `.parse()` itself — before the visitor (and its depth
-/// guard) ever runs. Empirically oxc overflows a 2 MiB worker stack at roughly
-/// 500–600 nested brackets; this conservative cap stays well below that while
-/// sitting far above any legitimate script, so `analyze` skips (rather than
-/// crashes on) pathological input. See [`source_nesting_exceeds_limit`].
-const MAX_SOURCE_NESTING_DEPTH: usize = 200;
+/// [`guarded_parse_up_to`] for a script that is parsed once per response.
+/// `None` when it was not parsed.
+pub(crate) fn guarded_parse<T: Send>(
+    source: &str,
+    parse: impl FnOnce(&[SourceType]) -> T + Send,
+) -> Option<T> {
+    guarded_parse_up_to(source, MAX_ANALYZE_SOURCE_BYTES, parse).ok()
+}
 
-/// Conservatively reject source whose structural nesting could overflow oxc's
-/// recursive-descent parser. Scans once, counting three independent things
-/// that each drive parser recursion:
-///
-/// * bracket nesting depth — `(`/`[`/`{` raise it, `)`/`]`/`}` lower it;
-/// * the length of a run of consecutive prefix-unary operators — the single
-///   chars `!`/`~`/`+`/`-` and the word operators `typeof`/`void`/`delete`/
-///   `new`/`await`/`yield`, each of which the parser descends into
-///   recursively;
-/// * the length of a run of statement labels (`a:b:c:…`), each labelling
-///   the next.
-///
-/// The scan is *not* string/comment aware, so it is a heuristic: closers in a
-/// string lower the count while the parser keeps nesting, and a byte the scan
-/// does not classify (`/**/`, U+00A0) resets a run the parser continues. The
-/// length-scaled stack ([`analyze_stack_bytes`]) is what keeps those from
-/// overflowing; this scan keeps the plain shapes from committing that stack. A comment or string holding a 200+ character run of `-`
-/// or `+` is skipped the same way. Returns `true` when any measure exceeds
-/// [`MAX_SOURCE_NESTING_DEPTH`].
-fn source_nesting_exceeds_limit(source: &str) -> bool {
-    const PREFIX_KEYWORDS: [&str; 6] = ["typeof", "void", "delete", "new", "await", "yield"];
-
-    let bytes = source.as_bytes();
-    let mut bracket_depth: usize = 0;
-    let mut unary_run: usize = 0;
-    let mut label_run: usize = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        match b {
-            b'(' | b'[' | b'{' => {
-                bracket_depth += 1;
-                if bracket_depth > MAX_SOURCE_NESTING_DEPTH {
-                    return true;
-                }
-                unary_run = 0;
-                label_run = 0;
-                i += 1;
-            }
-            b')' | b']' | b'}' => {
-                bracket_depth = bracket_depth.saturating_sub(1);
-                unary_run = 0;
-                label_run = 0;
-                i += 1;
-            }
-            // `+`/`-` too: `+-+-…x` and `++++…x` nest one level per byte,
-            // and a run broken by `!` (`+!+!…`) must still count as one.
-            b'!' | b'~' | b'+' | b'-' => {
-                unary_run += 1;
-                label_run = 0;
-                if unary_run > MAX_SOURCE_NESTING_DEPTH {
-                    return true;
-                }
-                i += 1;
-            }
-            b' ' | b'\t' | b'\r' | b'\n' => {
-                // Whitespace separates tokens without ending a unary run
-                // (`! ! !x` / `typeof typeof x` are still nested unaries).
-                i += 1;
-            }
-            b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => {
-                // Read a full identifier/keyword token.
-                let start = i;
-                while i < bytes.len() {
-                    let c = bytes[i];
-                    if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let word = &source[start..i];
-                // `a:a:a:…` labels a statement with a labelled statement,
-                // two bytes per (large) parser frame.
-                let mut j = i;
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if bytes.get(j) == Some(&b':') {
-                    label_run += 1;
-                    unary_run = 0;
-                    if label_run > MAX_SOURCE_NESTING_DEPTH {
-                        return true;
-                    }
-                    i = j + 1;
-                    continue;
-                }
-                label_run = 0;
-                if PREFIX_KEYWORDS.contains(&word) {
-                    unary_run += 1;
-                    if unary_run > MAX_SOURCE_NESTING_DEPTH {
-                        return true;
-                    }
-                } else {
-                    unary_run = 0;
-                }
-            }
-            _ => {
-                unary_run = 0;
-                label_run = 0;
-                i += 1;
-            }
-        }
-    }
-    false
+/// Whether `code`, from a string inside a script that is being parsed, may be
+/// parsed as a classic script on the same stack. The scan of the outer script
+/// skips strings, and there may be many: what is read more than 16 times is
+/// left alone, so that all of them together stay bounded.
+pub(crate) fn may_parse_within(code: &str) -> bool {
+    let limit = parse_depth::Cost {
+        bytes_read: 16 * code.len(),
+        ..MAX_PARSE_COST
+    };
+    parse_depth::read(code, limit).is_ok()
 }
 
 /// Run `parse` (an oxc parse + walk of `source`, which comes from the scanned,
-/// attacker-controlled page) without letting hostile input stack-overflow the
-/// process. oxc's recursive-descent parser has no depth guard, so this is the
-/// single entry point every oxc parse site must go through. Three layers, in
-/// order of cost:
+/// attacker-controlled page) without letting hostile input overflow the stack
+/// or run without end. oxc's recursive-descent parser has no limits, so this
+/// is the single entry point every oxc parse site must go through:
 ///
-/// 1. **Length cap** ([`MAX_ANALYZE_SOURCE_BYTES`]): every nesting level
-///    costs ≥1 source byte, so bounding length bounds the achievable parser
-///    depth. Oversized blocks are skipped (best-effort).
-/// 2. **Pre-parse scan** ([`source_nesting_exceeds_limit`]): skips the plain
-///    deep shapes (`((((…`, `!!!!…`, `a:a:…`) before they commit hundreds of
-///    MiB of stack. A heuristic that the bypasses below get past.
+/// 1. **Length cap** (`max_bytes`): bounds the memory of the parsed tree.
+/// 2. **Pre-parse scan** ([`parse_depth`]): reads the tokens as oxc does and
+///    refuses a script that would cost it more than [`MAX_PARSE_COST`], or
+///    whose cost it cannot tell.
 /// 3. **Length-scaled parse stack** ([`analyze_stack_bytes`]): the bound for
-///    what gets past the scan.
-///    Input above [`INLINE_PARSE_BYTES`] runs `parse` on a dedicated thread
-///    whose stack holds the deepest parse that many bytes can drive.
-///    `scope` keeps it synchronous and lets the closure borrow.
+///    what the scan may get wrong. Input above [`INLINE_PARSE_BYTES`] runs
+///    `parse` on a thread of its own; `scope` keeps it synchronous and lets
+///    the closure borrow.
 ///
-/// Returns `None` when the input was skipped, the thread could not be spawned,
-/// or `parse` panicked. A spawn failure must NOT fall back to an inline parse:
-/// a ~512 KiB script can need up to ~1 GiB of stack.
-pub(crate) fn guarded_parse<T: Send>(source: &str, parse: impl FnOnce() -> T + Send) -> Option<T> {
-    if let Some(reason) = parse_skip_reason(source) {
+/// `parse` may parse `source` as the types it is given and as no other: module
+/// first, then classic script, or only the latter where an HTML comment makes
+/// the two differ.
+pub(crate) fn guarded_parse_up_to<T: Send>(
+    source: &str,
+    max_bytes: usize,
+    parse: impl FnOnce(&[SourceType]) -> T + Send,
+) -> Result<T, Unparsed> {
+    let reading = parse_cost(source, max_bytes).inspect_err(|unparsed| {
         crate::dbg_log!(
-            "[ast] skipping parse of a {}-byte script ({})",
+            "[ast] skipping parse of a {}-byte script ({unparsed})",
             source.len(),
-            reason.as_str()
         );
-        return None;
-    }
+    })?;
+    let types = [SourceType::default(), SourceType::script()];
+    let types = &types[usize::from(!reading.as_module)..];
     // Fast path: the common small inline `<script>` skips the thread spawn.
     if source.len() <= INLINE_PARSE_BYTES {
-        return Some(parse());
+        return Ok(parse(types));
     }
-    let _budget = ParseBudget::acquire(source.len());
+    let _budget = ParseBudget::acquire(reading.cost.bytes_read);
+    let parse = std::sync::Mutex::new(Some(parse));
+    let run = || {
+        IN_GUARDED_PARSE.set(true);
+        let parse = parse.lock().unwrap_or_else(|e| e.into_inner()).take();
+        parse.map(|parse| parse(types))
+    };
     std::thread::scope(|scope| {
-        match std::thread::Builder::new()
-            .stack_size(analyze_stack_bytes(source.len()))
-            .spawn_scoped(scope, || {
-                IN_GUARDED_PARSE.set(true);
-                parse()
-            }) {
-            // A panic inside the parse (not a stack overflow, which would abort
-            // the process) degrades to None rather than taking down the scan.
-            Ok(h) => h.join().ok(),
-            Err(_) => None,
-        }
+        let spawn = |stack| {
+            std::thread::Builder::new()
+                .stack_size(stack)
+                .spawn_scoped(scope, run)
+        };
+        // Linux refuses to reserve more than the host's memory and swap. The
+        // floor is 80 times what the scan lets through. Never parse inline
+        // instead: a worker's stack is 2 MiB.
+        spawn(analyze_stack_bytes(source.len()))
+            .or_else(|_| spawn(ANALYZE_STACK_BYTES))
+            .map_err(|_| Unparsed::Skipped(ParseSkipReason::Memory))?
+            // A panic inside the parse (not a stack overflow, which would
+            // abort the process) must not take down the scan.
+            .join()
+            .ok()
+            .flatten()
+            .ok_or_else(|| Unparsed::Invalid("The parser failed".to_string()))
     })
 }
 
-/// Source bytes allowed in big-stack parses at once. A hostile script can
-/// commit ~921 stack bytes per source byte (see
-/// [`STACK_BYTES_PER_SOURCE_BYTE`]), so this caps what concurrent parses can
-/// commit together at ~1 GiB: without it, 20 parameters reflecting the same
-/// 512 KiB page took the scan to 7 GB RSS. A script larger than the budget
-/// still runs, alone.
-const PARSE_BUDGET_BYTES: usize = 1024 * 1024;
+fn parse_cost(source: &str, max_bytes: usize) -> Result<parse_depth::Reading, Unparsed> {
+    use parse_depth::Refusal;
+    if source.len() > max_bytes {
+        return Err(Unparsed::Skipped(ParseSkipReason::Size));
+    }
+    parse_depth::read(source, MAX_PARSE_COST).map_err(|refusal| match refusal {
+        Refusal::TooDeep => Unparsed::Skipped(ParseSkipReason::Nesting),
+        Refusal::Unclear(_) => Unparsed::Skipped(ParseSkipReason::Syntax),
+        Refusal::Invalid(at) => Unparsed::Invalid(format!("Unexpected syntax at byte {at}")),
+    })
+}
+
+/// Bytes read (see [`parse_depth::Cost`]) by big-stack parses at once: a tree
+/// takes up to ~90 bytes for each, and 20 parameters can reflect the same page.
+/// A script that needs more than the budget still runs, alone.
+const PARSE_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 
 static PARSE_BUDGET: (std::sync::Mutex<usize>, std::sync::Condvar) =
     (std::sync::Mutex::new(0), std::sync::Condvar::new());
@@ -356,13 +293,39 @@ impl Drop for ParseBudget {
     }
 }
 
-/// Why [`guarded_parse`] refuses a script without parsing it.
+/// Why [`guarded_parse_up_to`] did not parse a script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unparsed {
+    /// It may well run in a browser, but costs too much here.
+    Skipped(ParseSkipReason),
+    /// It is no JavaScript, as far as can be told.
+    Invalid(String),
+}
+
+impl std::fmt::Display for Unparsed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Skipped(reason) => f.write_str(reason.as_str()),
+            Self::Invalid(why) => f.write_str(why),
+        }
+    }
+}
+
+/// A script that was not analyzed, or not to its end, must be reported as such:
+/// an empty result reads as a clean one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ParseSkipReason {
-    /// Longer than [`MAX_ANALYZE_SOURCE_BYTES`].
+    /// Over the length cap.
     Size,
-    /// Nested past what the pre-parse guard lets the parser recurse into.
+    /// Nested past [`MAX_PARSE_COST`].
     Nesting,
+    /// Uses syntax whose cost [`parse_depth`] cannot tell.
+    Syntax,
+    /// The system would not reserve the parse stack.
+    Memory,
+    /// Parsed, but the walk stopped at [`max_work_steps`], or found more than
+    /// [`MAX_FINDINGS_PER_SCRIPT`].
+    Work,
 }
 
 impl ParseSkipReason {
@@ -370,20 +333,10 @@ impl ParseSkipReason {
         match self {
             Self::Size => "size",
             Self::Nesting => "nesting",
+            Self::Syntax => "syntax",
+            Self::Memory => "memory",
+            Self::Work => "work",
         }
-    }
-}
-
-/// The reason [`guarded_parse`] (and so [`AstDomAnalyzer::analyze`]) would
-/// skip `source`, so a caller can report a script it never read instead of
-/// taking the empty result for a clean one.
-pub(crate) fn parse_skip_reason(source: &str) -> Option<ParseSkipReason> {
-    if source.len() > MAX_ANALYZE_SOURCE_BYTES {
-        Some(ParseSkipReason::Size)
-    } else if source_nesting_exceeds_limit(source) {
-        Some(ParseSkipReason::Nesting)
-    } else {
-        None
     }
 }
 
@@ -1288,7 +1241,7 @@ impl<'a> DomXssVisitor<'a> {
             recursion_depth: Rc::new(Cell::new(0)),
             sink_ctx: Cell::new(SinkCtx::Html),
             work_steps: Cell::new(0),
-            work_budget: MAX_AST_WORK_STEPS,
+            work_budget: max_work_steps(source_code.len()),
             trusted_types_enforced: false,
             tt_policies: HashMap::new(),
             default_tt_policy: None,
@@ -1324,7 +1277,7 @@ impl<'a> DomXssVisitor<'a> {
     /// Enter one recursive analysis step. Returns `None` — telling the caller to
     /// bail with a safe default (`false` / `None` / stop walking) — once the
     /// shared recursion depth has reached [`MAX_AST_VISIT_DEPTH`] or the walk has
-    /// spent its [`MAX_AST_WORK_STEPS`] budget; otherwise increments the counter
+    /// spent its [`max_work_steps`] budget; otherwise increments the counter
     /// and hands back a [`RecursionGuard`] that restores it on scope exit. See
     /// [`recursion_depth`](DomXssVisitor::recursion_depth).
     fn enter_recursion(&self) -> Option<RecursionGuard> {
@@ -1358,6 +1311,8 @@ pub struct AstDomAnalyzer {
     /// Off by default — preserving pre-Trusted-Types behaviour for callers
     /// without CSP context.
     trusted_types_enforced: bool,
+    /// Read scripts up to [`MAX_BUNDLE_SOURCE_BYTES`].
+    bundles: bool,
 }
 
 /// All resolvable module dependencies in source order. Used by external-JS
@@ -1366,8 +1321,18 @@ pub struct AstDomAnalyzer {
 pub(crate) fn module_dependencies(source_code: &str) -> Vec<String> {
     struct Collector {
         specifiers: Vec<String>,
+        depth: usize,
     }
     impl<'a> Visit<'a> for Collector {
+        /// oxc builds `a+a+a…` without recursing; this walk would not.
+        fn visit_expression(&mut self, expr: &Expression<'a>) {
+            if self.depth < MAX_COLLECT_DEPTH {
+                self.depth += 1;
+                ast_visit_walk::walk_expression(self, expr);
+                self.depth -= 1;
+            }
+        }
+
         fn visit_import_declaration(&mut self, declaration: &ImportDeclaration<'a>) {
             self.specifiers.push(declaration.source.value.to_string());
             ast_visit_walk::walk_import_declaration(self, declaration);
@@ -1403,7 +1368,11 @@ pub(crate) fn module_dependencies(source_code: &str) -> Vec<String> {
         }
     }
 
-    guarded_parse(source_code, || {
+    guarded_parse_up_to(source_code, MAX_BUNDLE_SOURCE_BYTES, |types| {
+        // Only a module imports.
+        if !types.contains(&SourceType::default()) {
+            return Vec::new();
+        }
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, source_code, SourceType::default()).parse();
         if !parsed.errors.is_empty() {
@@ -1411,6 +1380,7 @@ pub(crate) fn module_dependencies(source_code: &str) -> Vec<String> {
         }
         let mut collector = Collector {
             specifiers: Vec::new(),
+            depth: 0,
         };
         collector.visit_program(&parsed.program);
         collector.specifiers
@@ -1448,11 +1418,22 @@ impl AstDomAnalyzer {
         self
     }
 
+    /// Read scripts up to [`MAX_BUNDLE_SOURCE_BYTES`], not just
+    /// [`MAX_ANALYZE_SOURCE_BYTES`]: for a script analyzed once per target.
+    pub(crate) fn with_bundles(mut self) -> Self {
+        self.bundles = true;
+        self
+    }
+
     /// Analyze JavaScript source code for DOM XSS vulnerabilities. The input
     /// comes from the scanned page, so the parse runs behind [`guarded_parse`];
-    /// a skipped or failed parse yields no findings.
+    /// a skipped script yields no findings.
     pub fn analyze(&self, source_code: &str) -> Result<Vec<DomXssVulnerability>, String> {
-        self.analyze_after(source_code, &mut CarriedGlobals::new())
+        let analysis = self.analyze_after(source_code, &mut CarriedGlobals::new());
+        match analysis.unread {
+            Some(Unparsed::Invalid(why)) => Err(format!("Parse errors: {why}")),
+            _ => Ok(analysis.flows),
+        }
     }
 
     /// [`Self::analyze`] for one script of a page's sequence: `globals` holds
@@ -1463,37 +1444,54 @@ impl AstDomAnalyzer {
         &self,
         source_code: &str,
         globals: &mut CarriedGlobals,
-    ) -> Result<Vec<DomXssVulnerability>, String> {
-        guarded_parse(source_code, || self.analyze_on_stack(source_code, globals))
-            .unwrap_or_else(|| Ok(Vec::new()))
+    ) -> Analysis {
+        let max_bytes = if self.bundles {
+            MAX_BUNDLE_SOURCE_BYTES
+        } else {
+            MAX_ANALYZE_SOURCE_BYTES
+        };
+        guarded_parse_up_to(source_code, max_bytes, |types| {
+            self.analyze_on_stack(source_code, types, globals)
+        })
+        .unwrap_or_else(Analysis::unread)
     }
 
-    /// Parse `source_code` and run the DOM-XSS walk, returning the findings.
-    /// Factored out of [`analyze`] so it can run on a dedicated large-stack
+    /// Parse `source_code` and run the DOM-XSS walk. Factored out of [`analyze`] so it can run on a dedicated large-stack
     /// thread.
     fn analyze_on_stack(
         &self,
         source_code: &str,
+        types: &[SourceType],
         globals: &mut CarriedGlobals,
-    ) -> Result<Vec<DomXssVulnerability>, String> {
+    ) -> Analysis {
         let allocator = Allocator::default();
+        // A page can hold as many errors as it has bytes: keep a few.
+        let parse = |source_type| {
+            let mut ret = Parser::new(&allocator, source_code, source_type).parse();
+            ret.errors.truncate(5);
+            ret.errors.shrink_to_fit();
+            ret
+        };
 
         // Module first, so `import`/`export`/top-level `await` bundles keep
         // working. Inline `<script>` bodies are classic scripts though, and
         // sloppy-only syntax (`<!--` comments, `await` as an identifier) is a
         // module parse error that would silently drop the whole block, so
         // retry as a script before giving up.
-        let mut ret = Parser::new(&allocator, source_code, SourceType::default()).parse();
-        if !ret.errors.is_empty() {
-            let script = Parser::new(&allocator, source_code, SourceType::script()).parse();
-            if script.errors.is_empty() {
-                ret = script;
+        let mut ret = parse(types[0]);
+        for other in &types[1..] {
+            if ret.errors.is_empty() {
+                break;
+            }
+            let other = parse(*other);
+            if other.errors.is_empty() {
+                ret = other;
             }
         }
 
         if !ret.errors.is_empty() {
-            let error_messages: Vec<String> = ret.errors.iter().map(ToString::to_string).collect();
-            return Err(format!("Parse errors: {}", error_messages.join(", ")));
+            let errors: Vec<String> = ret.errors.iter().map(ToString::to_string).collect();
+            return Analysis::unread(Unparsed::Invalid(errors.join(", ")));
         }
 
         let mut visitor = DomXssVisitor {
@@ -1556,16 +1554,43 @@ impl AstDomAnalyzer {
         });
         visitor.walk_script_after(&ret.program.body, globals);
         visitor.name_requests();
-        if visitor.work_steps.get() >= visitor.work_budget {
+        visitor.into()
+    }
+}
+
+/// What [`AstDomAnalyzer::analyze_after`] made of a script.
+#[derive(Debug, Default)]
+pub(crate) struct Analysis {
+    pub flows: Vec<DomXssVulnerability>,
+    /// Why the script was not read, or not to its end.
+    pub unread: Option<Unparsed>,
+}
+
+impl Analysis {
+    fn unread(why: Unparsed) -> Self {
+        Self {
+            unread: Some(why),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<DomXssVisitor<'_>> for Analysis {
+    fn from(visitor: DomXssVisitor<'_>) -> Self {
+        let mut flows = visitor.vulnerabilities;
+        let steps = visitor.work_steps.get();
+        let cut_short = steps >= visitor.work_budget || flows.len() > MAX_FINDINGS_PER_SCRIPT;
+        if cut_short {
             crate::dbg_log!(
-                "[ast] DOM-XSS analysis of a {}-byte script stopped at its {}-step work budget; {} finding(s) kept",
-                source_code.len(),
-                visitor.work_budget,
-                visitor.vulnerabilities.len()
+                "[ast] {steps} step(s), {} flow(s) in one script: over a limit",
+                flows.len(),
             );
         }
-
-        Ok(visitor.vulnerabilities)
+        flows.truncate(MAX_FINDINGS_PER_SCRIPT);
+        Self {
+            flows,
+            unread: cut_short.then_some(Unparsed::Skipped(ParseSkipReason::Work)),
+        }
     }
 }
 

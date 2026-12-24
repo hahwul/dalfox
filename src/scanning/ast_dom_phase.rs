@@ -3,12 +3,14 @@
 //! Extracted from the scanning hub; see `mod.rs` for the pipeline overview.
 
 use super::*;
+use crate::scanning::ast_dom_analysis::{MAX_ANALYZE_SOURCE_BYTES, Unparsed};
 use std::collections::HashMap;
 
 /// Maximum number of distinct same-origin external JS files fetched per target page fetch.
 pub(crate) const MAX_EXTERNAL_JS_FILES: usize = 16;
-/// Maximum bytes read from a single external JS file (matches analyzer limit).
-pub(crate) const MAX_EXTERNAL_JS_BYTES: usize = 512 * 1024;
+/// Maximum bytes read from one of them: what the analyzer reads of a script.
+pub(crate) const MAX_EXTERNAL_JS_BYTES: usize =
+    crate::scanning::ast_dom_analysis::MAX_BUNDLE_SOURCE_BYTES;
 /// Ceiling on distinct light-verify GETs per `run_ast_dom_analysis` call (one
 /// call per parameter). The page chooses how many sinks it carries, so without
 /// a bound a 512 KiB script costs ~19k sequential requests per parameter.
@@ -101,7 +103,7 @@ pub(crate) async fn run_ast_dom_analysis(
                 .map(|(key, _)| key.into_owned())
                 .collect();
             if let Some(ExternalJs::Body(body)) =
-                fetch_external_js(client, target, url, scan_args).await
+                fetch_external_js(client, target, url, scan_args, MAX_ANALYZE_SOURCE_BYTES).await
             {
                 // Not in document order with the inline blocks: it starts
                 // from no carried globals and hands none on.
@@ -345,8 +347,7 @@ pub(crate) async fn accumulate_findings(
 /// without a second fetch; the caller stores them in
 /// `Target::bundle_param_names`. Empty when mining will not use them.
 ///
-/// The third value counts the scripts fetched but not analyzed (over the
-/// byte cap, or refused by the parser guard).
+/// The third value counts the scripts that were not read to their end.
 ///
 /// Returns empty values when `--analyze-external-js` is not set.
 pub(crate) async fn fetch_and_analyze_external_js(
@@ -407,15 +408,25 @@ pub(crate) async fn fetch_and_analyze_external_js(
         }
 
         let url_str = script_url.as_str().to_owned();
-        let body = match fetch_external_js(client, target, script_url.clone(), scan_args).await {
+        let fetched = fetch_external_js(
+            client,
+            target,
+            script_url.clone(),
+            scan_args,
+            MAX_EXTERNAL_JS_BYTES,
+        );
+        let body = match fetched.await {
             Some(ExternalJs::Body(body)) => body,
             Some(ExternalJs::Oversized) => {
                 skips.size += 1;
                 continue;
             }
+            Some(ExternalJs::CutShort) => {
+                skips.download += 1;
+                continue;
+            }
             None => continue,
         };
-        skips.record(&body);
         if module_urls.contains(&url_str) {
             let mut imported_urls = Vec::new();
             let import_slots = MAX_EXTERNAL_JS_FILES.saturating_sub(script_urls.len());
@@ -444,17 +455,24 @@ pub(crate) async fn fetch_and_analyze_external_js(
             }
         }
 
-        let findings =
-            crate::scanning::ast_integration::analyze_javascript_for_dom_xss_with_html_context(
-                &body,
-                &script_element_ids,
-                &Default::default(),
-                trusted_types_enforced,
-                &mut Default::default(),
-            );
+        let (findings, unread) = crate::scanning::ast_integration::script_findings(
+            &body,
+            &script_element_ids,
+            &Default::default(),
+            trusted_types_enforced,
+            &mut Default::default(),
+        );
+        if let Some(Unparsed::Skipped(reason)) = unread {
+            skips.count(reason);
+        }
 
         let script = crate::scanning::ast_integration::ScriptText::new(file_index, &body);
-        for (vuln, payload, description) in findings {
+        for found in findings {
+            let crate::scanning::ast_integration::ScriptFinding {
+                vuln,
+                payload,
+                description,
+            } = found;
             let self_bootstrap_verified = script.self_bootstraps(&vuln.source);
             let message =
                 format!("{description} (needs runtime confirmation) [external JS: {url_str}]");
@@ -486,21 +504,24 @@ pub(crate) async fn fetch_and_analyze_external_js(
     (results, param_names, skips)
 }
 
-/// A fetched external script: its body, or the fact that it was too large to
-/// analyze (dropped unread, but worth reporting).
+/// A fetched external script: its body, or why there is none to analyze, which
+/// is worth reporting.
 enum ExternalJs {
     Body(String),
     Oversized,
+    /// The request failed, or the body did not arrive before the timeout.
+    CutShort,
 }
 
-/// GET one external script, `None` when the request fails or `url` is not on
-/// the target's origin. The URL comes from the page and the request carries the
+/// GET one external script, `None` when the server has none (404) or `url` is
+/// not on the target's origin. The URL comes from the page and the request carries the
 /// operator's headers and cookies, so the check is repeated here.
 async fn fetch_external_js(
     client: &reqwest::Client,
     target: &Target,
     url: url::Url,
     scan_args: &EngineOptions,
+    max_bytes: usize,
 ) -> Option<ExternalJs> {
     if !crate::utils::http::is_same_origin(&url, &target.url) {
         return None;
@@ -512,16 +533,19 @@ async fn fetch_external_js(
     // Count this external-JS fetch; its retries, if any, are counted inside
     // send_with_retry.
     crate::tick_request_count();
-    let resp = send_result.ok().filter(|r| r.status().is_success())?;
+    let Ok(resp) = send_result else {
+        return Some(ExternalJs::CutShort);
+    };
+    if !resp.status().is_success() {
+        return None;
+    }
     // Read one byte past the analysis cap, not the 16 MiB body cap: an
     // oversized script is discarded, so buffering the rest of it was waste.
-    let body = crate::utils::http::read_body_capped(resp, MAX_EXTERNAL_JS_BYTES + 1)
-        .await
-        .ok()?;
-    Some(if body.len() <= MAX_EXTERNAL_JS_BYTES {
-        ExternalJs::Body(body)
-    } else {
-        ExternalJs::Oversized
+    let body = crate::utils::http::read_body_capped(resp, max_bytes + 1).await;
+    Some(match body {
+        Ok(body) if body.len() <= max_bytes => ExternalJs::Body(body),
+        Ok(_) => ExternalJs::Oversized,
+        Err(_) => ExternalJs::CutShort,
     })
 }
 

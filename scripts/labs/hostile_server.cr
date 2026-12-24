@@ -153,7 +153,7 @@ end
 INDEX = <<-HTML
   <!doctype html><title>dalfox hostile lab</title><h1>hostile lab</h1><ul>
   <li>/huge?q=            — very large streamed body, reflection near the start
-  <li>/deep-js?q=&shape=  — deeply nested JS: paren|bracket|ternary|member|helper|call|unary|label|hidden|reset
+  <li>/deep-js?q=&shape=  — deeply nested JS: paren|bracket|ternary|member|helper|call|unary|label|hidden|reset|again|cast|flows
   <li>/many-reflections?q= — the input echoed an enormous number of times
   <li>/slowloris?q=       — headers, then the body one byte at a time
   <li>/redirect-loop?q=   — endless redirect chain (&self=1 for a self-redirect)
@@ -224,6 +224,23 @@ private def ep_deep_js(io, req)
     chunk(io, "var sink = ")
     repeat(io, unit, depth)
     chunk(io, "s;\ndocument.write(sink);\n")
+  when "again"
+    # The parser tries each `(a=` as arrow parameters, then reads all of it
+    # again. `depth` counts nests of 99.
+    chunk(io, "var sink = s;\n")
+    repeat(io, "x=#{"(a=" * 99}1#{")" * 99};", depth)
+    chunk(io, "document.write(sink);\n")
+  when "cast"
+    # TypeScript, which the parser reads before reporting it, in twice the
+    # time per level.
+    chunk(io, "x=")
+    repeat(io, "a satisfies (b|typeof import(({[", depth)
+    chunk(io, "a")
+    repeat(io, "]}))", depth)
+    chunk(io, ";\ndocument.write(s);\n")
+  when "flows"
+    # Not deep: `depth` flows from a source to a sink.
+    repeat(io, "x.innerHTML=location.hash;", depth)
   when "member", "helper"
     # Suffix chains: `obj.a.a.a…` / `obj.a().a().a()…`. No nesting depth at all
     # by a naive counter, yet each link is another node to descend into.

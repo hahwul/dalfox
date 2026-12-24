@@ -15,6 +15,7 @@ use crate::cmd::scan::{
     MIN_CONFIDENCE_VALUES, ScanArgs, ScanOutcome, TIER_MODEL_VALUES, emit_error,
     finalize_scan_args, report_files,
 };
+use crate::scanning::ast_dom_analysis::{ParseSkipReason, Unparsed};
 use crate::scanning::ast_integration::{
     AstDomFinding, AstSkips, PageSecurityPosture, ScriptFinding, ScriptText,
     build_ast_dom_xss_result, page_finding_message, script_findings, walk_document_scripts,
@@ -408,34 +409,44 @@ fn own_url(source: &Source) -> String {
 
 fn analyze_script(text: &str, page: &str, report: &mut FileReport) {
     report.script = true;
-    report.skips.record(text);
-    if report.skips.total() > 0 {
-        let (code, why) = if report.skips.size > 0 {
-            (error_codes::INPUT_TOO_LARGE, "over the script size limit")
-        } else {
-            (error_codes::PARSE_ERROR, "nested too deeply to parse")
-        };
-        report.status = FileStatus::Unread(code, why.to_string());
-        return;
-    }
-    let found = script_findings(
+    let (found, unread) = script_findings(
         text,
         &Default::default(),
         &Default::default(),
         false,
         &mut Default::default(),
     );
-    match found {
-        Ok(found) => {
-            let script = ScriptText::new(0, text);
-            for one in found {
-                let at = (one.vuln.line, one.vuln.column);
-                push_finding(report, page, &script, one, at, Default::default());
-            }
+    let script = ScriptText::new(0, text);
+    for one in found {
+        let at = (one.vuln.line, one.vuln.column);
+        push_finding(report, page, &script, one, at, Default::default());
+    }
+    match unread {
+        None => {}
+        Some(Unparsed::Invalid(why)) => {
+            let first = why.lines().next().unwrap_or_default();
+            let why = format!("Parse errors: {first}");
+            report.status = FileStatus::Unread(error_codes::PARSE_ERROR, why);
         }
-        Err(e) => {
-            let first = e.lines().next().unwrap_or_default().to_string();
-            report.status = FileStatus::Unread(error_codes::PARSE_ERROR, first);
+        Some(Unparsed::Skipped(reason)) => {
+            report.skips.count(reason);
+            let (code, why) = match reason {
+                ParseSkipReason::Size => {
+                    (error_codes::INPUT_TOO_LARGE, "over the script size limit")
+                }
+                ParseSkipReason::Nesting => {
+                    (error_codes::PARSE_ERROR, "nested too deeply to parse")
+                }
+                ParseSkipReason::Syntax => (error_codes::PARSE_ERROR, "in syntax not supported"),
+                ParseSkipReason::Memory => {
+                    (error_codes::INTERNAL_ERROR, "not enough memory to parse it")
+                }
+                ParseSkipReason::Work => {
+                    report.status = FileStatus::Partial(None);
+                    return;
+                }
+            };
+            report.status = FileStatus::Unread(code, why.to_string());
         }
     }
 }

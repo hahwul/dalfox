@@ -35,11 +35,11 @@ fn shape(prelude: &str, body: &str, n: usize) -> String {
 fn best_time(src: &str) -> Duration {
     (0..3)
         .map(|_| {
-            guarded_parse(src, || {
+            guarded_parse(src, |types| {
                 let start = crate::utils::thread_time();
-                AstDomAnalyzer::new()
-                    .analyze_on_stack(src, &mut CarriedGlobals::new())
-                    .expect("shape must parse");
+                let analysis =
+                    AstDomAnalyzer::new().analyze_on_stack(src, types, &mut CarriedGlobals::new());
+                assert_eq!(analysis.unread, None);
                 crate::utils::thread_time() - start
             })
             .expect("shape must be analyzed")
@@ -103,14 +103,15 @@ fn event_handlers_and_callbacks_scale_linearly_with_field_state() {
     );
 }
 
-fn walk_with_budget(src: &str, budget: u64) -> (Vec<DomXssVulnerability>, u64) {
+fn walk_with_budget(src: &str, budget: u64) -> (Analysis, u64) {
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, src, SourceType::default()).parse();
     assert!(ret.errors.is_empty(), "{src}");
     let mut visitor = DomXssVisitor::new(src);
     visitor.work_budget = budget;
     visitor.walk_statements(&ret.program.body);
-    (visitor.vulnerabilities, visitor.work_steps.get())
+    let steps = visitor.work_steps.get();
+    (visitor.into(), steps)
 }
 
 #[test]
@@ -120,18 +121,21 @@ fn work_budget_stops_the_walk_and_keeps_earlier_findings() {
     let src = format!("{head}{}eval(location.search);", "var a=1;".repeat(200));
 
     let (all, _) = walk_with_budget(&src, u64::MAX);
-    assert!(all.iter().any(|v| v.sink.contains("eval")), "{all:?}");
+    assert!(all.flows.iter().any(|v| v.sink.contains("eval")), "{all:?}");
+    assert_eq!(all.unread, None);
 
     let (cut, steps) = walk_with_budget(&src, head_steps);
     assert_eq!(steps, head_steps, "the walk must stop at its budget");
     assert!(
-        cut.iter().any(|v| v.source.contains("location.hash")),
+        cut.flows.iter().any(|v| v.source.contains("location.hash")),
         "findings before the budget ran out are kept: {cut:?}"
     );
     assert!(
-        !cut.iter().any(|v| v.sink.contains("eval")),
+        !cut.flows.iter().any(|v| v.sink.contains("eval")),
         "nothing past the budget is walked: {cut:?}"
     );
+    let why = Unparsed::Skipped(ParseSkipReason::Work);
+    assert_eq!(cut.unread, Some(why), "and not passed off as the whole");
 }
 
 #[test]
@@ -148,7 +152,7 @@ fn work_budget_is_far_above_a_large_ordinary_script() {
     }
     let (_, steps) = walk_with_budget(&src, u64::MAX);
     assert!(
-        steps * 5 < MAX_AST_WORK_STEPS,
+        steps * 5 < max_work_steps(src.len()),
         "{steps} steps for a {}-byte ordinary script leaves too little headroom",
         src.len()
     );

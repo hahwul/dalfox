@@ -172,6 +172,15 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 
 ### AST summary safety
 
+- Every oxc parse goes through `guarded_parse` or `guarded_parse_up_to`: oxc
+  recurses without a limit, and some inputs cost it exponential time. The scan
+  before the parse (`src/scanning/ast_dom_analysis/parse_depth.rs`) reads tokens
+  the way oxc does and refuses what it cannot follow. It skips strings, so code
+  inside one is parsed only if `may_parse_within` allows it. After an oxc upgrade run its
+  tests; a new path in the parser can make it count too little.
+- A script read once per target may have 4 MiB (`MAX_BUNDLE_SOURCE_BYTES`), one
+  read once per response 512 KiB (`MAX_ANALYZE_SOURCE_BYTES`). One that is not
+  read to its end is counted in `AstSkips`; otherwise it looks clean.
 - Selector-helper suppressions require stable callable/constructor bindings and
   read-only callee/argument evaluation; argument writes run before the helper body.
 - General declaration-collision resolution is bounded to direct transfers.

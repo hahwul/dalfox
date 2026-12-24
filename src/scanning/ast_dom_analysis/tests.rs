@@ -4090,72 +4090,34 @@ document.getElementById('o').innerHTML = rsp.text();
 // (attacker-controlled) page, and oxc's recursive-descent parser has no depth
 // guard, so deeply nested hostile input must not crash the scanner via an
 // uncatchable stack-overflow SIGABRT. Three layers defend it: the shared
-// visitor recursion counter (MAX_AST_VISIT_DEPTH), the pre-parse nesting scan
-// (source_nesting_exceeds_limit), and a large parse stack + length cap
-// (MAX_ANALYZE_SOURCE_BYTES). Each `analyze()` here would abort the whole test
-// process if its vector regressed.
+// visitor recursion counter (MAX_AST_VISIT_DEPTH), the pre-parse scan
+// (parse_depth), and a parse stack that grows with the script. Each
+// `analyze()` here would abort the whole test process if its vector regressed.
 
-#[test]
-fn source_nesting_guard_flags_pathological_input_only() {
-    // Real code, comfortably under the cap: not flagged.
-    assert!(!source_nesting_exceeds_limit("a.b.c.d(e, f).g[h] + !ok"));
-    assert!(!source_nesting_exceeds_limit(&format!(
-        "var x = {}1{};",
-        "(".repeat(MAX_SOURCE_NESTING_DEPTH),
-        ")".repeat(MAX_SOURCE_NESTING_DEPTH)
-    )));
-    // Many *non-nested* unary/keyword ops must not trip the run counter.
-    assert!(!source_nesting_exceeds_limit(
-        &"!a; !b; typeof c; ".repeat(MAX_SOURCE_NESTING_DEPTH + 5)
-    ));
-    // Over the cap on each independent 1-byte / keyword vector: flagged.
-    let over = MAX_SOURCE_NESTING_DEPTH + 5;
-    assert!(source_nesting_exceeds_limit(&format!(
-        "{}1{}",
-        "(".repeat(over),
-        ")".repeat(over)
-    )));
-    assert!(source_nesting_exceeds_limit(&format!(
-        "{}1{}",
-        "{a:".repeat(over),
-        "}".repeat(over)
-    )));
-    assert!(source_nesting_exceeds_limit(&format!(
-        "{}a",
-        "[".repeat(over)
-    )));
-    assert!(source_nesting_exceeds_limit(&format!(
-        "{}a",
-        "!".repeat(over)
-    )));
-    assert!(source_nesting_exceeds_limit(&format!(
-        "{}a",
-        "typeof ".repeat(over)
-    )));
-    for unit in ["+-", "+", "-", "+!", "- ", "a:", "a :"] {
-        assert!(
-            source_nesting_exceeds_limit(&format!("{}x", unit.repeat(over))),
-            "{unit:?} run"
-        );
-    }
-    // Labels, object keys, ternaries and `+`/`-` that do not chain: clean.
-    assert!(!source_nesting_exceeds_limit(
-        &"a: for(;;) break a; x = {k: v, j: 1}; y = c ? d : e; z = a - -b + +c; ".repeat(over)
-    ));
+/// What the analyzer says about `source`, read as a page's own script.
+fn refusal(source: &str) -> Option<Unparsed> {
+    AstDomAnalyzer::new()
+        .with_bundles()
+        .analyze_after(source, &mut CarriedGlobals::new())
+        .unread
 }
 
-/// A unary run and a label run at the size cap are skipped before the parse
-/// commits ~300 MiB of stack for them (they aborted the scan when the stack
-/// was a flat 256 MiB). The full-size bypass shapes, which only the
-/// length-scaled stack holds, run in `scripts/hostile_scan.cr`: on a debug
-/// build oxc's frames outgrow that stack.
+/// Dense chains at both size caps are refused before the parse commits a
+/// stack for them. The shapes no single test can enumerate are covered by
+/// `parse_depth`'s own tests and by `scripts/hostile_scan.cr`.
 #[test]
-fn analyze_survives_dense_chains_at_the_size_cap() {
-    let units = MAX_ANALYZE_SOURCE_BYTES / 2 - 8;
-    for unit in ["+-", "a:"] {
-        let src = format!("{}x", unit.repeat(units));
-        assert_eq!(parse_skip_reason(&src), Some(ParseSkipReason::Nesting));
-        assert!(AstDomAnalyzer::new().analyze(&src).unwrap().is_empty());
+fn analyze_refuses_dense_chains_at_the_size_caps() {
+    for cap in [MAX_ANALYZE_SOURCE_BYTES, MAX_BUNDLE_SOURCE_BYTES] {
+        for unit in ["+-", "a:", "x=", "a=>", "if(a)", "!", "typeof "] {
+            let src = format!("{}x", unit.repeat(cap / unit.len() - 8));
+            assert_eq!(
+                refusal(&src),
+                Some(Unparsed::Skipped(ParseSkipReason::Nesting)),
+                "{unit:?} x {}",
+                src.len()
+            );
+            assert!(AstDomAnalyzer::new().analyze(&src).unwrap().is_empty());
+        }
     }
 }
 
@@ -4231,7 +4193,7 @@ fn analyze_skips_oversize_and_dense_input() {
     assert!(huge.len() > MAX_ANALYZE_SOURCE_BYTES);
     assert_eq!(AstDomAnalyzer::new().analyze(&huge).unwrap().len(), 0);
     // Dense bracket nesting -> rejected pre-parse, returns empty.
-    let depth = MAX_SOURCE_NESTING_DEPTH * 50;
+    let depth = 10_000;
     let nested = format!("var x = {}1{};", "{a:".repeat(depth), "}".repeat(depth));
     assert_eq!(AstDomAnalyzer::new().analyze(&nested).unwrap().len(), 0);
 }

@@ -90,6 +90,10 @@ fn md_ast_skips(skips: &serde_json::Value) -> String {
     for (key, label) in [
         ("size", "size"),
         ("nesting", "nesting"),
+        ("syntax", "syntax"),
+        ("memory", "memory"),
+        ("work", "analysis limit"),
+        ("download", "download"),
         ("limit", "external script limit"),
     ] {
         if let Some(n) = skips["reasons"][key].as_u64().filter(|n| *n > 0) {

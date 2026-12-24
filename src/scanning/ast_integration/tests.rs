@@ -2362,52 +2362,57 @@ fn form_ids_prescan_and_form_action_payload() {
     );
 }
 
+/// A page's own bundle is read past what one response's script may hold.
+#[test]
+fn initial_pass_reads_an_inline_bundle() {
+    use crate::scanning::ast_dom_analysis::MAX_ANALYZE_SOURCE_BYTES;
+    let bundle = format!(
+        "{}document.body.innerHTML = location.hash;",
+        "var a=0;".repeat(MAX_ANALYZE_SOURCE_BYTES / 8)
+    );
+    let (results, skips) = run_initial_ast_dom_analysis_with_skips(
+        &format!("<html><body><script>{bundle}</script></body></html>"),
+        "text/html",
+        "http://h/",
+        "GET",
+        PageSecurityPosture::default(),
+    );
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(skips, AstSkips::default());
+}
+
 /// A script the analyzer refuses is counted by reason, so a page whose only
 /// real code went unread is not reported as a clean one.
 #[test]
 fn initial_pass_counts_scripts_it_could_not_read() {
-    let big = format!(
-        "{}document.body.innerHTML = location.hash;",
-        "var a=0;".repeat(80_000)
-    );
-    let deep = format!("x={}{};", "[".repeat(3000), "]".repeat(3000));
-    let html = format!(
-        "<html><body><script>{big}</script><script>{deep}</script><script>var ok = 1;</script></body></html>"
-    );
-    let (results, skips) = run_initial_ast_dom_analysis_with_skips(
-        &html,
-        "text/html",
-        "http://h/",
-        "GET",
-        PageSecurityPosture::default(),
-    );
-    assert!(
-        results.is_empty(),
-        "the oversized flow is skipped, not analyzed"
-    );
-    assert_eq!((skips.size, skips.nesting), (1, 1));
+    use crate::scanning::ast_dom_analysis::MAX_BUNDLE_SOURCE_BYTES;
+    let flow = "document.body.innerHTML = location.hash;";
+    let big = format!("{}{flow}", "var a=0;".repeat(MAX_BUNDLE_SOURCE_BYTES / 8));
+    let deep = format!("x={}{};{flow}", "[".repeat(3000), "]".repeat(3000));
+    let page = |scripts: &[&str]| {
+        let scripts: String = scripts
+            .iter()
+            .map(|script| format!("<script>{script}</script>"))
+            .collect();
+        run_initial_ast_dom_analysis_with_skips(
+            &format!("<html><body>{scripts}</body></html>"),
+            "text/html",
+            "http://h/",
+            "GET",
+            PageSecurityPosture::default(),
+        )
+    };
+    let unclear = format!("function a(){{}} {{}} /1/.test(1);{flow}");
+    let (results, skips) = page(&[&big, &deep, &unclear, "var ok = 1;"]);
+    assert!(results.is_empty(), "skipped, not analyzed: {results:?}");
+    assert_eq!((skips.size, skips.nesting, skips.syntax), (1, 1, 1));
     assert_eq!(
         skips.to_json(),
-        serde_json::json!({"scripts": 2, "reasons": {"size": 1, "nesting": 1}})
+        serde_json::json!({"scripts": 3, "reasons": {"size": 1, "nesting": 1, "syntax": 1}})
     );
-    let (_, none) = run_initial_ast_dom_analysis_with_skips(
-        "<html><body><script>var ok = 1;</script></body></html>",
-        "text/html",
-        "http://h/",
-        "GET",
-        PageSecurityPosture::default(),
-    );
-    assert_eq!(none.total(), 0);
-    assert_eq!(
-        AstSkips {
-            size: 2,
-            nesting: 0,
-            limit: 0,
-        }
-        .to_json(),
-        serde_json::json!({"scripts": 2, "reasons": {"size": 2}}),
-        "a zero reason is left out"
-    );
+    // What a browser would not run either is no gap in the coverage.
+    let (_, none) = page(&["var ok = 1;", "{{ template }} %}", "a satisfies b"]);
+    assert_eq!(none, AstSkips::default());
 }
 
 /// The trust-bypass sinks get the payload their binding runs: a
@@ -2572,7 +2577,7 @@ fn flow_poc(script: &str) -> (String, String) {
         false,
         &mut Default::default(),
     )
-    .expect("valid script");
+    .0;
     assert_eq!(found.len(), 1, "one flow expected in {script}");
     let link = build_flow_poc_url("https://a.test/p?x=1", &found[0].vuln, &found[0].payload);
     let marker = found[0].payload.split("class=").nth(1).unwrap_or_default();
@@ -2658,7 +2663,7 @@ fn request_flows(script: &str, posture: PageSecurityPosture) -> Vec<String> {
         false,
         &mut Default::default(),
     )
-    .expect("valid script")
+    .0
     .iter()
     .map(|found| {
         let link = build_flow_poc_url("https://a.test/p", &found.vuln, &found.payload);

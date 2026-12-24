@@ -87,18 +87,25 @@ SCENARIOS = [
     "50k-link member chain — flat to a per-call depth counter"),
   Scenario.new("deep-js-helper", "/deep-js?q=dalfox&shape=helper",
     "x.a().a().a()… re-entry — the shape that defeats per-call depth limits"),
-  # 260k levels keep the script under the 512 KiB AST size cap: one or two
-  # bytes per level, ~576 stack bytes per source byte, past the 256 MiB stack.
+  # One or two bytes per level, up to 576 stack bytes per source byte: past
+  # the 256 MiB stack, if the scan before the parse let it through.
   Scenario.new("deep-js-unary", "/deep-js?q=dalfox&shape=unary&depth=260000",
-    "+-+-…x within the size cap — one parser level per byte"),
+    "+-+-…x — one parser level per byte"),
   Scenario.new("deep-js-label", "/deep-js?q=dalfox&shape=label&depth=260000",
-    "a:a:…x labelled statements within the size cap"),
-  # Units sized to stay under 512 KiB: what only the length-scaled parse
-  # stack holds (~921 and ~565 stack bytes per source byte).
+    "a:a:…x labelled statements"),
+  # What counting brackets in the raw text does not see (~921 and ~565 stack
+  # bytes per source byte).
   Scenario.new("deep-js-hidden", "/deep-js?q=dalfox&shape=hidden&depth=1300",
     "((((…'))))'… — closers in a string fool the nesting scan"),
   Scenario.new("deep-js-reset", "/deep-js?q=dalfox&shape=reset&depth=2500",
     "+-+-…/**/+-+-… — a comment restarts the unary run count"),
+  # Bundles are read up to 4 MiB.
+  Scenario.new("deep-js-again", "/deep-js?q=dalfox&shape=again&depth=10000",
+    "(a=(a=… 4 MB of it — read once per level, 1.6 KB of memory per byte"),
+  Scenario.new("deep-js-cast", "/deep-js?q=dalfox&shape=cast&depth=40",
+    "a satisfies (…(a satisfies (… — 1.4 KB that kept the parser busy for days"),
+  Scenario.new("deep-js-flows", "/deep-js?q=dalfox&shape=flows&depth=160000",
+    "4 MB of x.innerHTML=location.hash; — 160k findings in one script"),
   Scenario.new("many-reflections", "/many-reflections?q=dalfox",
     "100k echoes — what the reflection occurrence/range caps exist for"),
   Scenario.new("slowloris", "/slowloris?q=dalfox",
