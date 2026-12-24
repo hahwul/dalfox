@@ -909,8 +909,9 @@ async fn run_target_preflight(
             // `--deep-scan` deliberately scans every content type,
             // whereas a normal scan drops denylisted types (images,
             // fonts, etc.) that can't carry reflected/DOM XSS.
-            content_type_mismatch =
-                !args_clone.deep_scan && !is_xss_scannable_content_type(&preflight.content_type);
+            content_type_mismatch = !args_clone.deep_scan
+                && !preflight.content_type_unknown
+                && !is_xss_scannable_content_type(&preflight.content_type);
         }
 
         // Report-only observations have no entry in the target's WAF strategy,

@@ -51,7 +51,7 @@ dalfox scan https://target.app --remote-wordlists burp,assetnote
 
 Only one list is used per scan. When `--remote-wordlists` loads, it wins and `-W` is ignored; `-W` is the fallback if the remote fetch fails. Mined names are tested as query parameters.
 
-Dictionary and DOM candidates are tested in buckets of up to 64 names per request (kept under an ~8 KiB request line), not one request per name. A name whose canary reflects is identified from that one response. When a bucket changes the response without reflecting anything, Dalfox compares it with a same-size control request and splits the bucket to find the name behind the change. Only those ambiguous buckets cost extra requests, so a large wordlist stays cheap.
+Dictionary and DOM candidates are tested in buckets of up to 96 names per request (kept under an ~8 KiB request line), not one request per name. A name whose canary reflects is identified from that one response. When a bucket changes the response without reflecting anything, Dalfox compares it with a same-size control request and splits the bucket to find the name behind the change. Only those ambiguous buckets cost extra requests, so a large wordlist stays cheap.
 
 On a page whose body differs between identical requests (a rotating widget, a timestamp), only a status-code change counts as such a response change. A multi-name bucket that fails, or that the server rejects for its size (a query-length limit), is split and retried rather than dropped.
 
@@ -66,7 +66,7 @@ Some pages echo every parameter you send (a search page that prints the whole qu
 - **Sentinel pre-probe:** Before the wordlist runs, Dalfox tests three made-up parameter names that no real app uses. If all three reflect, the page echoes anything, and one synthetic `any` query parameter takes the place of the wordlist. This costs at most 3 requests and only runs when the wordlist has more than 15 entries.
 - **EWMA collapse:** After the buckets are done, Dalfox looks at the rolling reflection ratio. If it is 85% or higher after at least 15 candidate names and 5 reflections, Dalfox runs the sentinel check (for lists too small to have run it up front). If the sentinels reflect, the mined query parameters are folded into the same `any` parameter. If they don't, every reflected name is kept, so a selective page never loses coverage.
 
-A page can echo every name and still use some of them. A canonical link that contains the whole query is a common case. So before the names are folded, Dalfox sends them in buckets next to made-up names. A name whose value shows up in more places than a made-up one, or in a field of its own, stays a parameter next to `any`. This takes one request per bucket of up to 64 names.
+A page can echo every name and still use some of them. A canonical link that contains the whole query is a common case. So before the names are folded, Dalfox sends them in buckets next to made-up names. A name whose value shows up in more places than a made-up one, or in a field of its own, stays a parameter next to `any`. This takes one request per bucket of up to 96 names.
 
 ## Forms, CSRF tokens and cookies
 

@@ -41,7 +41,10 @@ const REFUSED_RECHECK_MS: [u64; 3] = [1000, 2000, 4000];
 const REFUSED_RECHECK_MS: [u64; 3] = [50, 100, 200];
 /// Limits waited out in one run before names are taken as they come.
 const MAX_RECOVERIES: u32 = 3;
-const CANARY_ID_LEN: usize = 17; // `m` + 16 lower-case hex characters
+/// `m` and digits of [`CANARY_DIGITS`]. Short, because it is most of what a name
+/// costs in the URL; long enough that a page does not have one by chance.
+const CANARY_ID_LEN: usize = 9;
+const CANARY_DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 /// Made-up names at both ends of a bucket on a page that shows any name.
 const CONTROLS: usize = 2;
 /// Long enough for [`control_name`] to start with a word no page has.
@@ -874,9 +877,25 @@ async fn harmless_request_passes(
     }
 }
 
+/// The id of the canary number `sequence`, different for the first 36^8. The
+/// numbers are spread out: `m00000016` could be the end of a page's own
+/// `item00000016`.
+fn canary_id(sequence: u64) -> String {
+    let space = (CANARY_DIGITS.len() as u64).pow(CANARY_ID_LEN as u32 - 1);
+    // Any factor without a divisor in common with 36 gives each number its own id.
+    let mut rest = (u128::from(sequence) * 1_832_780_623_139 % u128::from(space)) as usize;
+    let mut id = String::with_capacity(CANARY_ID_LEN);
+    id.push('m');
+    for _ in 1..CANARY_ID_LEN {
+        id.push(CANARY_DIGITS[rest % CANARY_DIGITS.len()] as char);
+        rest /= CANARY_DIGITS.len();
+    }
+    id
+}
+
 fn fresh_canary() -> MiningCanary {
     let sequence = NEXT_MINING_CANARY.fetch_add(1, Ordering::Relaxed);
-    let id = format!("m{sequence:016x}");
+    let id = canary_id(sequence);
     let marker = format!(
         "{}{}{}",
         crate::scanning::markers::open_marker(),
