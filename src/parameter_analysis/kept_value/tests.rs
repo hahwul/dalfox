@@ -333,11 +333,28 @@ async fn a_check_for_a_host_leaves_a_script_url() {
     let page = "<a href=\"{}\">x</a>";
     let (found, _) = run(has_host, "q=https://a.test/", page).await;
     assert_eq!(found.len(), 1);
-    assert_eq!(sent(&found[0]), "javascript://a.test/\u{2028}X");
+    // The server reads `%0a`, which the browser decodes.
+    assert_eq!(sent(&found[0]), "javascript://a.test/%250aX");
     assert!(matches!(
         found[0].injection_context,
         Some(InjectionContext::AttributeUrl(_))
     ));
+}
+
+/// Every payload is sent in the wrapping that is found, and one for a script URL
+/// is of no use in an attribute that does not run it.
+#[tokio::test]
+async fn a_script_url_is_only_for_an_attribute_that_runs_it() {
+    let has_scheme = |v: &str| {
+        let scheme = v.split_once(':').map_or("", |(scheme, _)| scheme);
+        !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_lowercase())
+    };
+    for page in ["<img src=\"{}\">", "<a href=\"/go?u={}\">x</a>"] {
+        let (found, _) = run(has_scheme, "q=https://a.test/x", page).await;
+        assert_eq!(sent(&found[0]), "https://a.test/xX", "{page}");
+    }
+    let (found, _) = run(has_scheme, "q=https://a.test/x", "<a href=\"{}\">x</a>").await;
+    assert_eq!(sent(&found[0]), "Xhttps://a.test/x");
 }
 
 /// An address has to end like one, and a marker alone would.

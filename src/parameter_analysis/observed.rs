@@ -21,16 +21,20 @@ fn script_quote(param: &Param) -> Option<char> {
     }
 }
 
-/// [`script_quote`], if it does not come through.
-fn shut_in(param: &Param) -> Option<char> {
-    let quote = script_quote(param)?;
-    let filter = param.filter.as_ref()?;
-    (!filter.allowed.contains(&quote)).then_some(quote)
+/// Whether each of `chars` comes through. A page that refuses a value for one
+/// character was asked for each on its own.
+fn is_raw(param: &Param, chars: &str) -> bool {
+    let known = match &param.filter {
+        Some(filter) => Some(&filter.allowed),
+        None => param.valid_specials.as_ref(),
+    };
+    known.is_some_and(|known| chars.chars().all(|c| known.contains(&c)))
 }
 
-fn is_raw(param: &Param, chars: &str) -> bool {
-    let filter = param.filter.as_ref();
-    filter.is_some_and(|f| chars.chars().all(|c| f.allowed.contains(&c)))
+/// [`script_quote`], if it does not come through.
+fn shut_in(param: &Param) -> Option<char> {
+    let known = param.filter.is_some() || param.valid_specials.is_some();
+    script_quote(param).filter(|quote| known && !is_raw(param, quote.encode_utf8(&mut [0; 4])))
 }
 
 /// The call to make with the characters that come through.
@@ -48,7 +52,8 @@ fn statement_after_string(param: &Param, quote: char) -> String {
     format!("{};", closer.strip_prefix(quote).unwrap_or(closer))
 }
 
-/// The payloads for `param`, whose active probe `page` answers.
+/// The payloads for `param`, whose active probe `page` answers. A page that
+/// refused the probe shows nothing of it.
 pub(super) fn payloads(param: &Param, page: &str) -> Vec<String> {
     use crate::encoding::pipeline::EncodingStep;
     // A value that the page checks, with what has to stay in front of it.
@@ -77,7 +82,20 @@ pub(super) fn payloads(param: &Param, page: &str) -> Vec<String> {
     let (Some(quote), Some(call)) = (script_quote(param), call(param)) else {
         return Vec::new();
     };
+    // The browser decodes the reference in an attribute, and the percent escape in
+    // a `javascript:` URL.
+    let encoded = match quote {
+        '\'' => ["&#39;", "%27"],
+        _ => ["&#34;", "%22"],
+    }
+    .map(|quote| format!("{quote}-{call}-{quote}"));
     let (open, close) = (markers::open_marker(), markers::close_marker());
+    if !page.contains(open) {
+        return match shut_in(param) {
+            Some(_) => encoded.to_vec(),
+            None => Vec::new(),
+        };
+    }
     for segment in segments(page) {
         let text = &page[segment.start..segment.end];
         let Some(at) = text.find(open) else {
@@ -94,32 +112,21 @@ pub(super) fn payloads(param: &Param, page: &str) -> Vec<String> {
                 if copies::closes_js_string(&value, quote) {
                     return Vec::new();
                 }
-                // The browser decodes the reference in an attribute, and the
-                // percent escape in a `javascript:` URL.
-                let encoded = match quote {
-                    '\'' => ["&#39;", "%27"],
-                    _ => ["&#34;", "%22"],
-                };
                 let ways = if mining::is_event_handler_attribute(name) {
                     1
                 } else {
                     2
                 };
-                return encoded[..ways]
-                    .iter()
-                    .map(|quote| format!("{quote}-{call}-{quote}"))
-                    .collect();
+                return encoded[..ways].to_vec();
             }
-            SegmentKind::RawText { element, .. } if element.eq_ignore_ascii_case("script") => {
-                return if shut_in(param).is_some()
+            SegmentKind::RawText { element, .. }
+                if element.eq_ignore_ascii_case("script")
+                    && shut_in(param).is_some()
                     && is_raw(param, "\\/;")
-                    && repeats_on_line(text, at, quote, open, close)
-                {
-                    let end = statement_after_string(param, quote);
-                    vec![format!("{end}{call}//\\")]
-                } else {
-                    Vec::new()
-                };
+                    && repeats_on_line(text, at, quote, open, close) =>
+            {
+                let end = statement_after_string(param, quote);
+                return vec![format!("{end}{call}//\\")];
             }
             _ => {}
         }
@@ -144,10 +151,23 @@ fn repeats_on_line(script: &str, at: usize, quote: char, open: &str, close: &str
         && copies.next().is_some()
 }
 
+/// `param`, sent with `query` for the other parameters.
+pub(crate) fn with_query(param: &Param, target: &Target, query: &str) -> Param {
+    Param {
+        form_action_url: Some(target.url.to_string()),
+        form_fields: Some(query.into()),
+        ..param.clone()
+    }
+}
+
 /// Two parameters in neighbouring strings of one line: a `\` in the first takes
-/// its quote, and the second is code. One request for the whole target, if two
-/// parameters qualify.
+/// its quote, and the second is code ([`Param::paired_payload`]). One request for
+/// the whole target, if two parameters qualify.
 pub(super) async fn pair_script_strings(target: &Target, params: &mut [Param]) {
+    // A form's token would have to be renewed for it.
+    if target.data.is_some() {
+        return;
+    }
     let mut asked: Vec<usize> = (0..params.len())
         .filter(|&i| {
             let p = &params[i];
@@ -190,12 +210,8 @@ pub(super) async fn pair_script_strings(target: &Target, params: &mut [Param]) {
     };
     let number = |name: &str| asked.iter().position(|&i| params[i].name == name);
     let url = with(&|name| number(name).map(|n| format!("{open}{n}_\\")));
-    // The first parameter takes the whole query with it.
-    let probe = Param {
-        form_action_url: Some(target.url.to_string()),
-        form_fields: url.query().map(Arc::from),
-        ..Param::new(params[asked[0]].name.clone(), "", Location::Query)
-    };
+    let first = Param::new(params[asked[0]].name.clone(), "", Location::Query);
+    let probe = with_query(&first, target, url.query().unwrap_or_default());
     let client = target.build_client_or_default();
     let answer = send_probe_request_detailed(&client, target, &probe, &format!("{open}0_\\")).await;
     let Some(page) = answer.text.filter(|_| answer.actionable) else {
@@ -242,7 +258,9 @@ pub(super) async fn pair_script_strings(target: &Target, params: &mut [Param]) {
         .filter_map(|(first, second)| {
             let (taker, name) = (&params[first], &params[first].name);
             let quote = shut_in(taker)?;
-            let url = with(&|n| (n == name).then(|| "\\".to_string()));
+            // What the page takes for a value, not a lone `\`.
+            let value = format!("{}\\", taker.value.trim_end_matches('\\'));
+            let url = with(&|n| (n == name).then(|| value.clone()));
             let code = format!(
                 "{}{}//",
                 statement_after_string(taker, quote),
@@ -257,9 +275,7 @@ pub(super) async fn pair_script_strings(target: &Target, params: &mut [Param]) {
             "param {}: runs once a `\\` ends the string before it",
             param.name
         );
-        param.form_action_url = Some(target.url.to_string());
-        param.form_fields = Some(query.into());
-        param.observed_payloads = vec![code];
+        param.paired_payload = Some((query, code));
     }
 }
 

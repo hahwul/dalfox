@@ -128,7 +128,9 @@ impl<'a> Element<'a> {
                 && if self.tag_is(&["a"]) {
                     attr("href") || attr("xlink:href")
                 } else {
-                    (attr("values") || attr("to")) && self.animates_link()
+                    // An `<animate>` without a duration does not get to its `to`.
+                    (attr("values") || (attr("to") && self.tag_is(&["set"])))
+                        && self.animates_link()
                 };
         }
         let frame = (attr("src") && self.tag_is(&["iframe", "embed", "frame"]))
@@ -259,6 +261,26 @@ fn executable_url(value: &str) -> Option<(UrlScheme, String)> {
 /// Whether `value`, or the URL that it starts, is script.
 pub(crate) fn is_javascript_url(value: &str) -> bool {
     matches!(executable_url(value), Some((UrlScheme::JavaScript, _)))
+}
+
+/// Whether a link, form or frame of `page` has a `javascript:` URL with `marker`
+/// at the start of a line of its script.
+pub(crate) fn starts_script_in_url(page: &str, marker: &str) -> bool {
+    let document = crate::utils::html::parse_document_bounded(page);
+    let nodes = document.tree.nodes().filter_map(scraper::ElementRef::wrap);
+    nodes.map(Element::html).any(|element| {
+        element.attrs.iter().any(|&(name, value)| {
+            let Some((scheme @ UrlScheme::JavaScript, code)) = executable_url(value) else {
+                return false;
+            };
+            let code = url_decoded(code);
+            let lead = code.split_once(marker).map(|(lead, _)| lead);
+            element.follows_url(name, scheme)
+                && lead.is_some_and(|lead| {
+                    lead.is_empty() || lead.ends_with(['\n', '\r', '\u{2028}', '\u{2029}'])
+                })
+        })
+    })
 }
 
 /// Whether `value` is a URL whose scheme a browser may run.

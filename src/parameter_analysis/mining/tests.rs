@@ -88,7 +88,7 @@ fn dom_candidate_names_are_document_ordered_under_the_cap() {
     let html: String = (0..n)
         .map(|i| format!("<input id=i{i} name=n{i}>"))
         .collect();
-    let names = dom_candidate_names(&html, &url::Url::parse("https://h.test/").unwrap());
+    let names = dom_candidate_names(&html, &url::Url::parse("https://h.test/").unwrap()).stated;
     assert_eq!(names.len(), 2 * n);
     let (kept, capped) = cap_dom_params(names);
     assert_eq!(capped, Some(2 * n));
@@ -1780,10 +1780,25 @@ async fn reflect_everything_few_names_handler(
     ))
 }
 
+/// Its canonical link has every parameter, and `kw` is shown as well. The script
+/// gives more names than it takes to give up on a page that shows them all.
+async fn echo_in_canonical_link_handler(
+    Query(params): Query<HashMap<String, String>>,
+) -> Html<String> {
+    let echoed: String = params.values().cloned().collect::<Vec<_>>().join(" ");
+    let keys: Vec<String> = (0..20).map(|i| format!("\"k{i}\":\"v\"")).collect();
+    let kw = params.get("kw").cloned().unwrap_or_default();
+    Html(format!(
+        "<link rel=canonical href=\"/?{echoed}\"><input name=kw><script>var c={{{}}}</script><p>{kw}</p>",
+        keys.join(",")
+    ))
+}
+
 async fn start_reflect_everything_server() -> SocketAddr {
     let app = Router::new()
         .route("/echo-all", get(reflect_everything_handler))
-        .route("/echo-few", get(reflect_everything_few_names_handler));
+        .route("/echo-few", get(reflect_everything_few_names_handler))
+        .route("/echo-link", get(echo_in_canonical_link_handler));
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .expect("bind listener");
@@ -2429,4 +2444,25 @@ fn the_closer_leads_out_of_elements_whose_content_does_not_run() {
     ] {
         assert_eq!(closer(body).as_deref(), expected, "{body}");
     }
+}
+
+/// Names that a script gives a string say little. On a page that shows every
+/// parameter they are left out, and do not take the page's own input with them.
+#[tokio::test]
+async fn guessed_names_do_not_fold_the_stated_ones() {
+    let addr = start_reflect_everything_server().await;
+    let target = parse_target(&format!("http://{addr}/echo-link")).expect("parse target");
+    let found = Arc::new(Mutex::new(Vec::<Param>::new()));
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
+    probe_response_id_params(
+        &target,
+        &default_scan_args(),
+        found.clone(),
+        semaphore,
+        None,
+    )
+    .await;
+    let found = found.lock().await;
+    let names: Vec<&str> = found.iter().map(|p| &*p.name).collect();
+    assert_eq!(names, ["kw"]);
 }

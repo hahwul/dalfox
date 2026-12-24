@@ -445,6 +445,9 @@ fn an_animated_href_runs_like_the_link_it_is_for() {
     assert!(runs(&format!("<svg><a><animate {link} />")));
     let old_name = "attributeName=xlink:href to=javascript:alert(1)";
     assert!(runs(&format!("<svg><a><set {old_name} />")));
+    assert!(!runs(
+        "<svg><a><animate attributeName=href to=javascript:alert(1) />"
+    ));
     // Another attribute, no link, or no SVG.
     assert!(!runs(&format!(
         "<svg><a><animate {} />",
@@ -452,4 +455,25 @@ fn an_animated_href_runs_like_the_link_it_is_for() {
     )));
     assert!(!runs(&format!("<svg><animate {link} />")));
     assert!(!runs(&format!("<a><animate {link} /></a>")));
+}
+
+#[test]
+fn a_script_url_has_the_marker_at_the_start_of_a_line() {
+    let starts = |page: &str| starts_script_in_url(page, "MARK");
+    assert!(starts("<a href='javascript:MARK//https://a.test/'>x</a>"));
+    assert!(starts("<a href='javascript://a.test/%0aMARK'>x</a>"));
+    assert!(starts("<iframe src='javascript://a.test/&#x2028;MARK'>"));
+    for page in [
+        // What a server that leaves out or replaces the line feed makes of it.
+        "<a href='javascript://a.test/MARK'>x</a>",
+        "<a href='javascript://a.test/\nMARK'>x</a>",
+        "<a href='javascript://a.test/%250aMARK'>x</a>",
+        // Not followed, or not the start of the URL.
+        "<img src='javascript:MARK//'>",
+        "<link rel=canonical href='javascript:MARK//'>",
+        "<a href='/go?u=javascript:MARK//'>x</a>",
+        "<p>javascript:MARK//</p>",
+    ] {
+        assert!(!starts(page), "{page}");
+    }
 }

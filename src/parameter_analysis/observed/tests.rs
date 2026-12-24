@@ -60,10 +60,36 @@ fn an_attribute_decodes_what_the_filter_does_not_know() {
         }
     };
     assert_eq!(observed(handler, without_calls), ["&#39;-alert`1`-&#39;"]);
+    // A copy in a script comes first, where the reference is of no use.
+    let both = format!("<script>var q='{{}}';</script>{handler}");
+    assert_eq!(observed(&both, removed), reference);
     // Nothing to work around, or nothing that decodes.
     assert!(observed(handler, |c| c.to_string()).is_empty());
     assert!(observed(handler, |c| format!("&#{};", c as u32)).is_empty());
     assert!(observed("<script>go('{}')</script>", removed).is_empty());
+}
+
+/// The answer to the probe is an error page then, and the characters are asked
+/// for one by one.
+#[test]
+fn a_refused_quote_is_written_as_a_reference() {
+    let sent = |refused: &[char]| {
+        let known = SPECIAL_PROBE_CHARS.iter().copied();
+        let param = Param {
+            injection_context: Some(InjectionContext::Javascript(Some(
+                DelimiterType::SingleQuote,
+            ))),
+            valid_specials: Some(known.filter(|c| !refused.contains(c)).collect()),
+            invalid_specials: Some(refused.to_vec()),
+            ..Param::new("q", "1", Location::Query)
+        };
+        payloads(&param, "<p>Bad request</p>")
+    };
+    assert_eq!(
+        sent(&['\'', '"', '<', '>']),
+        ["&#39;-alert(1)-&#39;", "%27-alert(1)-%27"]
+    );
+    assert!(sent(&['<', '>']).is_empty());
 }
 
 #[test]
@@ -110,7 +136,7 @@ fn a_checked_value_gets_what_the_check_lets_through() {
     );
     assert_eq!(sent(url(), ""), first("javascript:alert(1)//"));
     assert_eq!(
-        sent(url(), "javascript://h.test/\u{2028}"),
+        sent(url(), "javascript://h.test/%250a"),
         first("alert(1)//")
     );
     assert_eq!(sent(url(), "http://h.test/"), None);
@@ -147,31 +173,20 @@ async fn found(page: &'static str) -> Vec<Param> {
 
 #[tokio::test]
 async fn a_backslash_in_one_parameter_frees_the_next() {
-    let sent = |params: &[Param]| -> Vec<(String, String)> {
-        let base = url::Url::parse("http://h.test/?a=1&b=2").unwrap();
-        params
-            .iter()
-            .filter(|p| !p.observed_payloads.is_empty())
-            .map(|p| {
-                let param = Param {
-                    form_action_url: p.form_action_url.as_ref().map(|_| base.to_string()),
-                    ..p.clone()
-                };
-                let payload = &p.observed_payloads[0];
-                let base = crate::scanning::url_inject::effective_query_base(&base, &param);
-                let url = crate::scanning::url_inject::build_injected_url(&base, &param, payload);
-                (p.name.clone(), url.split_once('?').unwrap().1.to_string())
-            })
-            .collect()
+    let pairs = |params: &[Param]| -> Vec<(String, String, String)> {
+        let paired = params.iter().filter_map(|p| {
+            // The rest of the payloads go without the changed parameter.
+            assert!(p.form_action_url.is_none() && p.form_fields.is_none());
+            let (query, payload) = p.paired_payload.clone()?;
+            Some((p.name.clone(), query, payload))
+        });
+        paired.collect()
     };
     let one = found("<html><script>f('{a}', '{b}');</script></html>").await;
     assert_eq!(
-        sent(&one),
-        [(
-            "b".to_string(),
-            "a=%5C&b=%29%3Balert%281%29%2F%2F".to_string()
-        )]
+        pairs(&one),
+        [("b".into(), "a=1%5C&b=2".into(), ");alert(1)//".into())]
     );
     let two = found("<html><script>f('{a}',\n'{b}');</script></html>").await;
-    assert_eq!(sent(&two), []);
+    assert_eq!(pairs(&two), []);
 }

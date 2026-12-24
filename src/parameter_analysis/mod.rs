@@ -28,7 +28,7 @@ pub mod discovery;
 pub(crate) mod form_context;
 mod kept_value;
 pub mod mining;
-mod observed;
+pub(crate) mod observed;
 mod spelling_probe;
 pub(crate) mod xml_inject;
 
@@ -278,6 +278,10 @@ pub struct Param {
     /// sent first. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
     pub observed_payloads: Vec<String>,
+    /// A query that has another parameter end the string before this one, and
+    /// the payload to send with it (see `observed`). Scan-internal.
+    #[serde(default, skip)]
+    pub paired_payload: Option<(String, String)>,
     /// A copy of the value is inside `<![CDATA[ … ]]>`, where markup is text
     /// until a `]]>`. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
@@ -434,6 +438,7 @@ impl Param {
             allowed_tag: None,
             inert_closer: None,
             observed_payloads: Vec::new(),
+            paired_payload: None,
             in_cdata: false,
         }
     }
@@ -1461,9 +1466,11 @@ async fn active_probe_param_shared(
         }
         param.escaped_specials = Some(escaped);
     }
+    // A page that refused the whole set was asked for each character on its own.
     if let Some(page) = batched_response
         .as_deref()
         .filter(|_| batched.markup_document)
+        .or_else(|| param.filter.is_none().then_some(""))
     {
         param.observed_payloads = observed::payloads(&param, page);
     }
@@ -1662,7 +1669,7 @@ pub async fn analyze_parameters(
         for p in probed.iter_mut() {
             p.filter = None;
         }
-    } else {
+    } else if !args.only_custom_payload {
         observed::pair_script_strings(target, &mut probed).await;
     }
     target.reflection_params = probed;

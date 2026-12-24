@@ -97,5 +97,5 @@ pub async fn probe_dictionary_params(
         .map(|base| {
             QueryBaseline::from_response(base.status, &base.body, base.location.as_deref())
         });
-    probe_query_candidates(&query_ctx, params, preexisting, "dictionary", seed).await;
+    probe_query_candidates(&query_ctx, params.into(), preexisting, "dictionary", seed).await;
 }
