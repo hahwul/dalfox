@@ -201,7 +201,7 @@ dalfox scan [TARGETS]... [FLAGS]
 | `--sxss-retries` | `3` | 저장된 출력을 가져올 때 조회 URL에 대한 재시도 횟수 (최대 `20`; 재시도마다 500 ms × 시도 횟수만큼 대기, 최대 5초) |
 | `--max-payloads-per-param` | `0` | 파라미터별로 테스트하는 기본 페이로드 수 제한 (`0`은 `--deep-scan`이 없으면 세트당 3000개의 내장 안전 상한을 적용). WAF 우회 변형과 일부 공용 페이로드는 상한 적용 뒤에 추가되므로 실제 개수는 더 많을 수 있습니다 |
 | `--skip-ast-analysis` | false | AST DOM-XSS 분석(`[A]` 결과를 만드는 source→sink 패스)을 건너뜁니다. `--skip-mining-dom`으로는 꺼지지 않습니다 |
-| `--analyze-external-js` | false | 동일 출처의 `<script src>` 번들과 `<link rel="modulepreload">` 청크를 가져와 AST DOM-XSS 분석을 수행합니다 (프리플라이트에서 대상별 1회; 최대 16개 파일, `<script src>` 우선 처리, URL마다 1회, 파일당 512 KiB; `--include-url`/`--exclude-url` 적용). 파라미터마다 `src` URL에 해당 파라미터가 포함된 스크립트도 최대 4개 가져와, 그 안의 `document.currentScript.src`를 source로 사용합니다. 번들이 참조하는 쿼리 키도 DOM 마이닝에 사용합니다 (최대 64개, 추가 fetch 없음) |
+| `--analyze-external-js` | false | 동일 출처의 `<script src>` 번들과 `<link rel="modulepreload">` 청크를 가져와 AST DOM-XSS 분석을 수행합니다 (프리플라이트에서 대상별 1회; 최대 16개 파일, `<script src>` 우선 처리, URL마다 1회, 파일당 4 MiB; `--include-url`/`--exclude-url` 적용). 파라미터마다 `src` URL에 해당 파라미터가 포함된 스크립트(512 KiB 이하)도 최대 4개 가져와, 그 안의 `document.currentScript.src`를 source로 사용합니다. 번들이 참조하는 쿼리 키도 DOM 마이닝에 사용합니다 (최대 64개, 추가 fetch 없음) |
 | `--hpp` | false | HTTP 파라미터 오염(HPP) |
 | `--detect-outdated-libs` | false | 오래되었거나 알려진 취약점이 있는 JS 라이브러리도 보고합니다 (정보성, CWE-1104; 추가 요청 0회) |
 
@@ -280,7 +280,7 @@ dalfox analyze src/ -f sarif -o dalfox.sarif          # 코드 스캐닝용 파�
 - 모든 결과는 `A` 타입이고, `evidence`는 `경로:줄:열`로 시작합니다. 페이지 안에 있는 스크립트도 파일 기준의 줄과 열로 표시합니다.
 - 페이지의 `<meta>` CSP는 스캔과 마찬가지로 신뢰도를 낮춥니다. 응답 헤더로 보내는 CSP는 파일에 없으므로 반영되지 않습니다.
 - 페이지가 링크만 한 스크립트는 가져오지 않습니다. 그 파일도 함께 지정하세요. 파일은 하나씩 따로 분석하므로 여러 파일에 걸친 흐름은 찾지 못합니다.
-- 512 KiB를 넘거나 파싱되지 않는 스크립트는 분석하지 않습니다. 리포트에는 `skipped`로, 페이지의 일부라면 `incomplete`로 표시됩니다.
+- 4 MiB를 넘거나 파싱되지 않는 스크립트는 분석하지 않습니다. 리포트에는 `skipped`로, 페이지의 일부라면 `incomplete`로 표시됩니다. 따라가야 할 단계가 너무 많은 스크립트는 일부만 분석하고 `incomplete`로 표시합니다.
 
 종료 코드는 `scan`과 같습니다. 직접 지정한 파일을 끝까지 분석하지 못했는데 다른 결과도 없으면 `2`로 끝납니다. 디렉터리에서 찾은 파일이면 리포트에만 남고 종료 코드는 바뀌지 않습니다. 단, 분석한 파일이 하나도 없으면 `2`입니다.
 

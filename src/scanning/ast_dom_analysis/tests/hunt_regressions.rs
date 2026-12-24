@@ -183,6 +183,8 @@ fn bare_identifier_named_like_a_sink_property_is_not_a_sink() {
 fn sloppy_mode_scripts_are_still_analyzed() {
     for js in [
         "<!-- hide\ndocument.getElementById('a').innerHTML = location.hash.slice(1);\n//-->",
+        "var a = 1; <!-- don't show\ndocument.getElementById('a').innerHTML = location.hash.slice(1);",
+        "document.getElementById('a').innerHTML = location.hash.slice(1);\n--> it's over",
         "var await = location.hash.slice(1); document.getElementById('a').innerHTML = await;",
     ] {
         assert!(!found(js).is_empty(), "{js}");

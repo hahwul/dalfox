@@ -903,7 +903,8 @@ fn test_results_to_markdown_with_meta_shows_ast_skipped() {
 #[test]
 fn markdown_partial_dom_coverage_stays_with_the_affected_target() {
     let skips = serde_json::json!({
-        "scripts": 6, "reasons": {"size": 2, "nesting": 1, "limit": 3}
+        "scripts": 10, "reasons": {"size": 2, "nesting": 1, "syntax": 1, "memory": 1,
+            "work": 1, "download": 1, "limit": 3}
     });
     let meta = ScanMetadata {
         ast_skipped: Some(skips.clone()),
@@ -916,7 +917,7 @@ fn markdown_partial_dom_coverage_stays_with_the_affected_target() {
         ..Default::default()
     };
     let md = Result::results_to_markdown_with_meta(&[], false, false, Some(&meta));
-    assert!(md.contains("| GET https://example.com | clean | 0 | none | Partial DOM XSS coverage (6 skipped, size 2, nesting 1, external script limit 3) |"), "{md}");
+    assert!(md.contains("| GET https://example.com | clean | 0 | none | Partial DOM XSS coverage (10 skipped, size 2, nesting 1, syntax 1, memory 1, analysis limit 1, download 1, external script limit 3) |"), "{md}");
     assert!(
         md.contains("| POST https://example.com | clean | 0 | none | - |"),
         "{md}"

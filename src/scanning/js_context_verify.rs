@@ -12,7 +12,7 @@
 //! Strict overlap on the call's `Span` keeps this from firing on script blocks
 //! whose original (un-injected) source already calls `alert(...)`.
 
-use crate::scanning::ast_dom_analysis::guarded_parse;
+use crate::scanning::ast_dom_analysis::{guarded_parse, may_parse_within};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_parser::Parser;
@@ -370,9 +370,12 @@ fn hash_block(script_src: &str) -> u64 {
 /// [`guarded_parse`] skipped it as too large or too deeply nested to parse
 /// safely.
 fn collect_parsed_spans(script_src: &str, source_type: SourceType) -> ParsedSpans {
-    guarded_parse(script_src, || {
-        collect_spans_on_stack(script_src, source_type)
+    guarded_parse(script_src, |types| {
+        types
+            .contains(&source_type)
+            .then(|| collect_spans_on_stack(script_src, source_type))
     })
+    .flatten()
     .flatten()
 }
 
@@ -628,13 +631,16 @@ fn collect_addition_leaves<'a>(expr: &'a Expression<'a>, leaves: &mut Vec<&'a Ex
 /// Parses a string literal's contents found during a walk. Not routed through
 /// [`guarded_parse`]: it only runs inside a walk that is already guarded, and
 /// `inner_src` is a substring of that walked source, so it inherits its length
-/// and nesting bounds and its stack.
+/// bound and its stack. What it costs the parser [`may_parse_within`] checks.
 fn try_parse_exec_sink_code(
     inner_src: &str,
     code_offset: u32,
     out: &mut Vec<(u32, u32)>,
     strings: &mut Vec<(u32, u32)>,
 ) -> bool {
+    if !may_parse_within(inner_src) {
+        return false;
+    }
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, inner_src, SourceType::script()).parse();
     if !ret.errors.is_empty() {
@@ -1453,21 +1459,18 @@ pub(crate) fn has_js_context_evidence(payload: &str, html: &str) -> bool {
 }
 
 fn is_marker_in_exec_sink(script_src: &str, marker: &str) -> bool {
-    guarded_parse(script_src, || {
-        marker_in_exec_sink_on_stack(script_src, marker)
+    guarded_parse(script_src, |types| {
+        types
+            .iter()
+            .any(|source_type| marker_in_exec_sink_on_stack(script_src, *source_type, marker))
     })
     .unwrap_or(false)
 }
 
-fn marker_in_exec_sink_on_stack(script_src: &str, marker: &str) -> bool {
+fn marker_in_exec_sink_on_stack(script_src: &str, source_type: SourceType, marker: &str) -> bool {
     let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, script_src, SourceType::default()).parse();
-    if ret.errors.is_empty() && check_marker_in_statements(&ret.program.body, script_src, marker) {
-        return true;
-    }
-    let ret_script = Parser::new(&allocator, script_src, SourceType::script()).parse();
-    ret_script.errors.is_empty()
-        && check_marker_in_statements(&ret_script.program.body, script_src, marker)
+    let ret = Parser::new(&allocator, script_src, source_type).parse();
+    ret.errors.is_empty() && check_marker_in_statements(&ret.program.body, script_src, marker)
 }
 
 fn check_marker_in_statements(stmts: &[Statement<'_>], script_src: &str, marker: &str) -> bool {

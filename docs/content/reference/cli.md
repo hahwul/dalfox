@@ -202,7 +202,7 @@ Monitoring turns itself on whenever credentials are present (`--cookies`,
 | `--sxss-retries` | `3` | Retries on the retrieval URL when fetching stored output (max `20`; each retry waits 500 ms × attempt, capped at 5 s) |
 | `--max-payloads-per-param` | `0` | Cap base payloads tested per parameter (`0` applies a built-in safety cap of 3000 per set unless `--deep-scan` is set). WAF-bypass variants and a few shared payloads are added after the cap, so the real per-parameter count can be higher |
 | `--skip-ast-analysis` | false | Skip AST DOM-XSS analysis, the source→sink pass that emits `[A]` findings. `--skip-mining-dom` does not do this |
-| `--analyze-external-js` | false | Fetch same-origin `<script src>` bundles and `<link rel="modulepreload">` chunks and run AST DOM-XSS analysis on them (preflight, once per target; up to 16 files, `<script src>` first and each URL once, 512 KiB each; respects `--include-url`/`--exclude-url`). Per parameter, it also fetches up to 4 scripts whose `src` URL carries the parameter and reads `document.currentScript.src` in them as a source. The query keys the bundles reference also go to DOM mining (at most 64 names, no second fetch) |
+| `--analyze-external-js` | false | Fetch same-origin `<script src>` bundles and `<link rel="modulepreload">` chunks and run AST DOM-XSS analysis on them (preflight, once per target; up to 16 files, `<script src>` first and each URL once, 4 MiB each; respects `--include-url`/`--exclude-url`). Per parameter, it also fetches up to 4 scripts of at most 512 KiB whose `src` URL carries the parameter and reads `document.currentScript.src` in them as a source. The query keys the bundles reference also go to DOM mining (at most 64 names, no second fetch) |
 | `--hpp` | false | HTTP Parameter Pollution |
 | `--detect-outdated-libs` | false | Also report outdated / known-vulnerable JS libraries (informational, CWE-1104; 0 extra requests) |
 
@@ -281,7 +281,7 @@ These options also come from the `[scan]` section of the config file. Its other 
 - Every finding is type `A`, with `path:line:column` at the start of `evidence`. Lines and columns are those of the file, also for a script inside a page.
 - A page's `<meta>` CSP lowers the confidence of its findings, as in a scan. A CSP sent as a response header is not in the file, so it is not considered.
 - Scripts that a page only links to are not fetched. Pass those files too. Each file is analyzed on its own, so a flow that crosses files is not found.
-- A script over 512 KiB, or one that does not parse, is not analyzed. The report lists it as `skipped`, or as `incomplete` when it is part of a page.
+- A script over 4 MiB, or one that does not parse, is not analyzed. The report lists it as `skipped`, or as `incomplete` when it is part of a page. A script that takes too many steps to follow is analyzed in part and listed as `incomplete`.
 
 Exit codes are those of `scan`. A file you named that could not be fully analyzed exits `2` when nothing else was found. One found in a directory is reported and does not change the exit code, unless no file could be analyzed.
 

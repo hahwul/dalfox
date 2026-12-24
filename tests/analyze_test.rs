@@ -91,10 +91,83 @@ fn a_saved_site_is_reported_file_by_file() {
     );
 }
 
+/// A production bundle: more than the 512 KiB a script of one response may
+/// have, and a flow at its very end.
+#[test]
+fn a_bundle_is_read_to_its_end() {
+    let filler = "function a(b, c) { return b + c }\n".repeat(110_000);
+    let bundle = format!("{filler}{FLOW}");
+    assert!(bundle.len() > 3 << 20 && bundle.len() < 4 << 20);
+    let site = Site::new(&[
+        ("app.js", &bundle),
+        ("page.html", &format!("<script>{bundle}</script>")),
+    ]);
+    for file in ["app.js", "page.html"] {
+        let (code, report) = site.json(&[file]);
+        assert_eq!(code, Some(1), "{file}: {}", report["meta"]);
+        assert_eq!(report["findings"].as_array().map(Vec::len), Some(1));
+        let evidence = report["findings"][0]["evidence"].as_str().unwrap();
+        assert!(
+            evidence.starts_with(&format!("{file}:110002:")),
+            "{evidence}"
+        );
+    }
+}
+
+/// The scanned page writes the script: neither the number of its flows nor a
+/// kilobyte of casts may keep the scan busy.
+#[test]
+fn a_script_written_to_be_slow_is_bounded() {
+    let flows = "x.innerHTML=location.hash;".repeat(160_000);
+    let casts = format!(
+        "x={}a{}",
+        "a satisfies (b|typeof import(({[".repeat(40),
+        "]}))".repeat(40)
+    );
+    let twice = format!("x={}a{}", "(a=".repeat(300), ")".repeat(300));
+    let read_again = format!("{twice};").repeat(120);
+    let parameters: Vec<String> = (0..500).map(|i| format!("p{i}")).collect();
+    let walked_again = format!(
+        "function f({}){{{}}}\n{FLOW}",
+        parameters.join(","),
+        "g(a,b);".repeat(3000)
+    );
+    let page = format!("<script>{walked_again}</script>");
+    let site = Site::new(&[
+        ("walked_again.js", &walked_again),
+        ("walked_again.html", &page),
+        ("flows.js", &flows),
+        ("casts.js", &casts),
+        ("read_again.js", &read_again),
+    ]);
+    let started = std::time::Instant::now();
+    let (code, report) = site.json(&["flows.js"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(report["findings"].as_array().map(Vec::len), Some(1000));
+    // The other 159,000 are left out, and the report says so.
+    assert_eq!(report["meta"]["ast_skipped"]["reasons"]["work"], 1);
+    for file in ["casts.js", "read_again.js"] {
+        let (code, report) = site.json(&[file]);
+        assert_eq!(code, Some(2), "{report}");
+        let row = &report["meta"]["target_summary"][0];
+        assert_eq!(row["error_code"], "PARSE_ERROR", "{row}");
+    }
+    // Walked once per parameter: the flow after it is not reached.
+    for file in ["walked_again.js", "walked_again.html"] {
+        let (code, report) = site.json(&[file]);
+        assert_eq!(code, Some(2), "{report}");
+        let row = &report["meta"]["target_summary"][0];
+        assert_eq!(row["status"], "incomplete", "{row}");
+        assert_eq!(row["ast_skipped"]["reasons"]["work"], 1, "{row}");
+    }
+    let taken = started.elapsed();
+    assert!(taken.as_secs() < 60, "{taken:?}");
+}
+
 /// "Nothing found" has to mean the file was read.
 #[test]
 fn a_file_that_was_not_read_is_not_clean() {
-    let large = format!("{}\n{FLOW}", "var x = 1;\n".repeat(60_000));
+    let large = format!("{}\n{FLOW}", "var x = 1;\n".repeat(400_000));
     let site = Site::new(&[
         ("clean.js", "let a = 1;"),
         ("broken.js", "if (("),

@@ -1013,14 +1013,16 @@ pub(crate) async fn render_results(
         }
 
         if ast_skipped_total.total() > 0 {
+            let reasons: Vec<String> = ast_skipped_total
+                .reasons()
+                .map(|(count, _, why)| format!("{count} {why}"))
+                .collect();
             log_warn(
                 args,
                 &format!(
-                    "AST: \x1b[33m{}\x1b[0m script(s) were not analyzed ({} over the size cap, {} nested too deeply, {} past the external-script cap) — DOM-XSS coverage of those pages is partial",
+                    "AST: \x1b[33m{}\x1b[0m script(s) were not fully analyzed ({}) — DOM-XSS coverage of those pages is partial",
                     ast_skipped_total.total(),
-                    ast_skipped_total.size,
-                    ast_skipped_total.nesting,
-                    ast_skipped_total.limit
+                    reasons.join(", ")
                 ),
             );
         }

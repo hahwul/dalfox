@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::selectors;
-use crate::scanning::ast_dom_analysis::{RequestedUrl, UrlNeed, UrlReach};
+use crate::scanning::ast_dom_analysis::{
+    ParseSkipReason, RequestedUrl, Unparsed, UrlNeed, UrlReach,
+};
 
 #[derive(Default)]
 pub(crate) struct ModuleImportMap {
@@ -1838,18 +1840,18 @@ pub(crate) fn analyze_javascript_for_dom_xss_with_html_context(
     String,
     String,
 )> {
+    let analyzer = crate::scanning::ast_dom_analysis::AstDomAnalyzer::new()
+        .with_script_element_ids(Arc::clone(script_element_ids))
+        .with_reflected_markup(Arc::clone(reflected_markup))
+        .with_trusted_types_enforced(trusted_types_enforced);
     // A script that does not parse (too complex, malformed) has no findings.
-    script_findings(
-        js_code,
-        script_element_ids,
-        reflected_markup,
-        trusted_types_enforced,
-        globals,
-    )
-    .unwrap_or_default()
-    .into_iter()
-    .map(|found| (found.vuln, found.payload, found.description))
-    .collect()
+    analyzer
+        .analyze_after(js_code, globals)
+        .flows
+        .into_iter()
+        .map(ScriptFinding::new)
+        .map(|found| (found.vuln, found.payload, found.description))
+        .collect()
 }
 
 /// One DOM-XSS flow of a script, with the payload and text a report shows.
@@ -1859,34 +1861,38 @@ pub(crate) struct ScriptFinding {
     pub description: String,
 }
 
-/// [`analyze_javascript_for_dom_xss_with_html_context`], with the parse error
-/// of a script that could not be read.
+impl ScriptFinding {
+    fn new(vuln: crate::scanning::ast_dom_analysis::DomXssVulnerability) -> Self {
+        let (payload, description) = match &vuln.request {
+            Some(request) => generate_request_poc(&vuln.source, &vuln.sink, request),
+            None => generate_dom_xss_poc(&vuln.source, &vuln.sink),
+        };
+        Self {
+            payload: payload_past_fragment_test(payload, &vuln),
+            vuln,
+            description,
+        }
+    }
+}
+
+/// [`analyze_javascript_for_dom_xss_with_html_context`] for a script that is
+/// analyzed once per target: it may be a large bundle, and the caller learns
+/// why one was not analyzed, or not to its end.
 pub(crate) fn script_findings(
     js_code: &str,
     script_element_ids: &Arc<HashSet<String>>,
     reflected_markup: &Arc<crate::scanning::ast_dom_analysis::PageMarkup>,
     trusted_types_enforced: bool,
     globals: &mut crate::scanning::ast_dom_analysis::CarriedGlobals,
-) -> Result<Vec<ScriptFinding>, String> {
-    let vulnerabilities = crate::scanning::ast_dom_analysis::AstDomAnalyzer::new()
+) -> (Vec<ScriptFinding>, Option<Unparsed>) {
+    let analysis = crate::scanning::ast_dom_analysis::AstDomAnalyzer::new()
         .with_script_element_ids(Arc::clone(script_element_ids))
         .with_reflected_markup(Arc::clone(reflected_markup))
         .with_trusted_types_enforced(trusted_types_enforced)
-        .analyze_after(js_code, globals)?;
-    Ok(vulnerabilities
-        .into_iter()
-        .map(|vuln| {
-            let (payload, description) = match &vuln.request {
-                Some(request) => generate_request_poc(&vuln.source, &vuln.sink, request),
-                None => generate_dom_xss_poc(&vuln.source, &vuln.sink),
-            };
-            ScriptFinding {
-                payload: payload_past_fragment_test(payload, &vuln),
-                vuln,
-                description,
-            }
-        })
-        .collect())
+        .with_bundles()
+        .analyze_after(js_code, globals);
+    let findings = analysis.flows.into_iter().map(ScriptFinding::new);
+    (findings.collect(), analysis.unread)
 }
 
 /// Build a DOM-XSS `Result` from a single AST finding, applying the
@@ -1987,7 +1993,7 @@ pub(crate) fn run_initial_ast_dom_analysis_for_response(
     .0
 }
 
-/// Scripts the AST pass did not read, by reason. A page whose only real code
+/// Scripts the AST pass did not read to their end, by reason. A page whose only real code
 /// was skipped otherwise reads exactly like a clean one.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AstSkips {
@@ -1995,41 +2001,62 @@ pub(crate) struct AstSkips {
     pub size: usize,
     /// Nested deeper than the parser is allowed to recurse.
     pub nesting: usize,
+    /// In syntax the check before the parse cannot follow.
+    pub syntax: usize,
+    /// No memory for the parse.
+    pub memory: usize,
+    /// Read, but the analysis stopped before their end.
+    pub work: usize,
+    /// External scripts that did not arrive in full.
+    pub download: usize,
     /// In-scope external scripts past the per-page fetch cap, never fetched.
     pub limit: usize,
 }
 
 impl AstSkips {
-    /// Count `js` when the analyzer will refuse it.
-    pub(crate) fn record(&mut self, js: &str) {
-        use crate::scanning::ast_dom_analysis::ParseSkipReason;
-        match crate::scanning::ast_dom_analysis::parse_skip_reason(js) {
-            Some(ParseSkipReason::Size) => self.size += 1,
-            Some(ParseSkipReason::Nesting) => self.nesting += 1,
-            None => {}
-        }
+    pub(crate) fn count(&mut self, reason: ParseSkipReason) {
+        *match reason {
+            ParseSkipReason::Size => &mut self.size,
+            ParseSkipReason::Nesting => &mut self.nesting,
+            ParseSkipReason::Syntax => &mut self.syntax,
+            ParseSkipReason::Memory => &mut self.memory,
+            ParseSkipReason::Work => &mut self.work,
+        } += 1;
     }
     pub(crate) fn add(&mut self, other: AstSkips) {
         self.size += other.size;
         self.nesting += other.nesting;
+        self.syntax += other.syntax;
+        self.memory += other.memory;
+        self.work += other.work;
+        self.download += other.download;
         self.limit += other.limit;
     }
+    /// How many scripts each reason kept from being read, and the reason as
+    /// `meta.ast_skipped` and as the log of a scan name it.
+    pub(crate) fn reasons(self) -> impl Iterator<Item = (usize, &'static str, &'static str)> {
+        [
+            (self.size, "size", "over the size cap"),
+            (self.nesting, "nesting", "nested too deeply"),
+            (self.syntax, "syntax", "in syntax not supported"),
+            (self.memory, "memory", "short of memory"),
+            (self.work, "work", "cut off at the analysis limit"),
+            (self.download, "download", "not downloaded in full"),
+            (self.limit, "limit", "past the external-script cap"),
+        ]
+        .into_iter()
+        .filter(|(count, ..)| *count > 0)
+    }
     pub(crate) fn total(&self) -> usize {
-        self.size + self.nesting + self.limit
+        self.reasons().map(|(count, ..)| count).sum()
     }
     /// `{"scripts": n, "reasons": {"size": a, "nesting": b, "limit": c}}`,
     /// zero reasons left out.
     pub(crate) fn to_json(self) -> serde_json::Value {
-        let mut reasons = serde_json::Map::new();
-        for (name, n) in [
-            ("size", self.size),
-            ("nesting", self.nesting),
-            ("limit", self.limit),
-        ] {
-            if n > 0 {
-                reasons.insert(name.to_string(), n.into());
-            }
-        }
+        let reasons: serde_json::Map<_, _> = self
+            .reasons()
+            .map(|(count, name, _)| (name.to_string(), count.into()))
+            .collect();
         serde_json::json!({ "scripts": self.total(), "reasons": reasons })
     }
 }
@@ -2092,8 +2119,9 @@ pub(crate) struct ScriptText<'a> {
     /// Its position among the document's scripts.
     pub index: usize,
     pub code: &'a str,
-    /// Normalized once per script, not once per finding.
-    normalized: std::cell::OnceCell<String>,
+    /// Normalized once per script, not once per finding. `None` for a script
+    /// that cannot start its own flow.
+    bootstrap: std::cell::OnceCell<Option<String>>,
 }
 
 impl<'a> ScriptText<'a> {
@@ -2101,16 +2129,19 @@ impl<'a> ScriptText<'a> {
         Self {
             index,
             code,
-            normalized: std::cell::OnceCell::new(),
+            bootstrap: std::cell::OnceCell::new(),
         }
     }
 
     /// See [`has_self_bootstrap_verification_normalized`].
     pub(crate) fn self_bootstraps(&self, source: &str) -> bool {
-        let normalized = self
-            .normalized
-            .get_or_init(|| normalize_js_for_pattern_matching(self.code));
-        has_self_bootstrap_verification_normalized(normalized, source)
+        let bootstrap = self.bootstrap.get_or_init(|| {
+            Some(normalize_js_for_pattern_matching(self.code))
+                .filter(|normalized| has_seed_query_bootstrap(normalized))
+        });
+        bootstrap.as_deref().is_some_and(|normalized| {
+            has_self_bootstrap_verification_normalized(normalized, source)
+        })
     }
 }
 
@@ -2160,7 +2191,7 @@ pub(crate) fn walk_document_scripts(
         let Some(globals) = block.globals(&mut page_globals, &mut own_globals) else {
             continue;
         };
-        let findings = script_findings(
+        let (findings, unread) = script_findings(
             &block.code,
             &script_element_ids,
             &page_markup,
@@ -2170,11 +2201,12 @@ pub(crate) fn walk_document_scripts(
         if block.is_repeat() {
             continue;
         }
-        read.skips.record(&block.code);
         let script = ScriptText::new(index, &block.code);
-        match findings {
-            Ok(findings) => findings.into_iter().for_each(|one| found(&script, one)),
-            Err(_) => read.unparsed += 1,
+        findings.into_iter().for_each(|one| found(&script, one));
+        match unread {
+            Some(Unparsed::Skipped(reason)) => read.skips.count(reason),
+            Some(Unparsed::Invalid(_)) => read.unparsed += 1,
+            None => {}
         }
     }
     read

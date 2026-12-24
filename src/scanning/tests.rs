@@ -2642,19 +2642,36 @@ async fn test_run_scanning_empty_params() {
 
 /// Minimal axum server for external-JS unit tests. Serves:
 ///   GET /app.js  → `js_body`
-///   GET /big.js  → body just over MAX_EXTERNAL_JS_BYTES (512 KiB)
+///   GET /bundle.js → a flow past what one response's script may hold
+///   GET /big.js  → body just over MAX_EXTERNAL_JS_BYTES
+///   GET /cut.js  → a body that breaks off after a while, or at once (?now)
 async fn start_ext_js_server(js_body: &'static str) -> std::net::SocketAddr {
     use axum::{Router, http::header, routing::get};
 
     let app_js =
         move || async move { ([(header::CONTENT_TYPE, "application/javascript")], js_body) };
     let big_js = || async {
-        // "// x\n" × 110_000 ≈ 550 KiB > 512 KiB cap
-        let body = "// x\n".repeat(110_000);
+        let body = "// x\n".repeat(crate::scanning::ast_dom_phase::MAX_EXTERNAL_JS_BYTES / 5 + 1);
         ([(header::CONTENT_TYPE, "application/javascript")], body)
+    };
+    let bundle_js = || async {
+        let filler =
+            "var a=0;".repeat(crate::scanning::ast_dom_analysis::MAX_ANALYZE_SOURCE_BYTES / 8);
+        let body = format!("{filler}document.body.innerHTML = location.hash;");
+        ([(header::CONTENT_TYPE, "application/javascript")], body)
+    };
+    let cut_js = |uri: axum::http::Uri| async move {
+        let sent = if uri.query().is_none() { 50_000 } else { 0 };
+        let chunks = (0..=sent).map(move |i| match i == sent {
+            false => Ok("document.body.innerHTML = location.hash;"),
+            true => Err(std::io::Error::other("cut")),
+        });
+        axum::body::Body::from_stream(futures::stream::iter(chunks))
     };
     let app = Router::new()
         .route("/app.js", get(app_js))
+        .route("/bundle.js", get(bundle_js))
+        .route("/cut.js", get(cut_js))
         .route("/big.js", get(big_js));
 
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -2815,6 +2832,38 @@ async fn test_fetch_ext_js_detects_dom_xss_in_script() {
         cites_script,
         "evidence must cite the script URL; got {findings:#?}"
     );
+}
+
+/// A bundle is read whole, not only up to the cap of a response's script.
+#[tokio::test]
+async fn test_fetch_ext_js_reads_a_bundle() {
+    let addr = start_ext_js_server("").await;
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let client = target.build_client_or_default();
+    let (findings, _, skips) = fetch_and_analyze_external_js(
+        &client,
+        &target,
+        r#"<html><body><script src="/bundle.js"></script></body></html>"#,
+        &ext_js_scan_args(true),
+    )
+    .await;
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(skips.total(), 0);
+}
+
+/// Half a bundle is not analyzed, and not taken for a clean one.
+#[tokio::test]
+async fn test_fetch_ext_js_counts_a_body_that_broke_off() {
+    let addr = start_ext_js_server("").await;
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let client = target.build_client_or_default();
+    // One is missing altogether, which a browser does not run either.
+    let html = r#"<html><body><script src="/cut.js"></script>
+        <script src="/cut.js?now"></script><script src="/404.js"></script></body></html>"#;
+    let (findings, _, skips) =
+        fetch_and_analyze_external_js(&client, &target, html, &ext_js_scan_args(true)).await;
+    assert!(findings.is_empty(), "{findings:#?}");
+    assert_eq!((skips.download, skips.total()), (2, 2));
 }
 
 /// Body larger than MAX_EXTERNAL_JS_BYTES → skipped gracefully, no panic.

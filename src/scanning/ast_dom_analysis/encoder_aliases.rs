@@ -21,7 +21,7 @@ pub(super) struct EncoderAlias {
 /// AST nodes the collector descends through. oxc builds `a+a+a…` without
 /// recursing, so a hostile page could otherwise overflow the stack here. A
 /// node costs a few frames, and the walk runs on `ANALYZE_STACK_BYTES`.
-const MAX_COLLECT_DEPTH: usize = 4096;
+pub(super) const MAX_COLLECT_DEPTH: usize = 4096;
 
 #[derive(Default)]
 struct Collector<'a> {

@@ -131,7 +131,7 @@ same-origin `<script src>` bundles and `<link rel="modulepreload">` chunks
 at preflight time and run AST DOM-XSS analysis on them. Useful for SPAs
 where all sink logic lives in external bundles and the page has no
 server-side reflection. Caps: 16 files (`<script src>` first, each URL once),
-512 KiB per file. (The `--include-url` / `--exclude-url` scope filters are
+4 MiB per file. (The `--include-url` / `--exclude-url` scope filters are
 CLI-only; there is no MCP argument for them, and sending one is an error.)
 
 `detect_outdated_libs` is opt-in (default `false`): set it `true` to also emit

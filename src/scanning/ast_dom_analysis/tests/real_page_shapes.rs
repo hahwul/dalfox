@@ -889,7 +889,7 @@ fn a_trust_bypass_call_keeps_the_flows_around_it() {
 fn page_flows_after(globals: &mut CarriedGlobals, js: &str) -> Vec<String> {
     AstDomAnalyzer::new()
         .analyze_after(js, globals)
-        .unwrap_or_default()
+        .flows
         .iter()
         .map(|v| format!("{} -> {}", v.source, v.sink))
         .collect()
@@ -901,11 +901,7 @@ fn page_flows(blocks: &[&str]) -> Vec<String> {
     let mut globals = CarriedGlobals::new();
     blocks
         .iter()
-        .flat_map(|js| {
-            AstDomAnalyzer::new()
-                .analyze_after(js, &mut globals)
-                .unwrap_or_default()
-        })
+        .flat_map(|js| AstDomAnalyzer::new().analyze_after(js, &mut globals).flows)
         .map(|v| format!("{} -> {}", v.source, v.sink))
         .collect()
 }
@@ -1120,15 +1116,11 @@ fn carried_globals_are_bounded() {
         .map(|i| format!("var v{i}=location.hash;"))
         .collect();
     let mut globals = CarriedGlobals::new();
-    AstDomAnalyzer::new()
-        .analyze_after(&js, &mut globals)
-        .unwrap();
+    AstDomAnalyzer::new().analyze_after(&js, &mut globals);
     assert_eq!(globals.len(), MAX_CARRIED_GLOBALS);
 
     // Its own writes are kept ahead of what it received.
-    AstDomAnalyzer::new()
-        .analyze_after("var own=location.hash;", &mut globals)
-        .unwrap();
+    AstDomAnalyzer::new().analyze_after("var own=location.hash;", &mut globals);
     assert_eq!(globals.len(), MAX_CARRIED_GLOBALS);
     assert_eq!(
         page_flows_after(&mut globals, "document.write(own)"),
@@ -1138,33 +1130,25 @@ fn carried_globals_are_bounded() {
     // A name too long to be worth copying into every block is not carried.
     let long = "q".repeat(MAX_CARRIED_TEXT_BYTES + 1);
     let mut globals = CarriedGlobals::new();
-    AstDomAnalyzer::new()
-        .analyze_after(
-            &format!("var {long}=location.hash, q=location.hash;"),
-            &mut globals,
-        )
-        .unwrap();
+    AstDomAnalyzer::new().analyze_after(
+        &format!("var {long}=location.hash, q=location.hash;"),
+        &mut globals,
+    );
     assert_eq!(globals.len(), 1);
     // Nor one that drags a long fact about its value along.
     let key = "k".repeat(MAX_CARRIED_TEXT_BYTES + 1);
     let mut globals = CarriedGlobals::new();
-    AstDomAnalyzer::new()
-        .analyze_after(
-            &format!("var u=new URL(localStorage.getItem('{key}')); u=location.hash;"),
-            &mut globals,
-        )
-        .unwrap();
+    AstDomAnalyzer::new().analyze_after(
+        &format!("var u=new URL(localStorage.getItem('{key}')); u=location.hash;"),
+        &mut globals,
+    );
     assert_eq!(globals.len(), 0);
 
     // Past the page's seeding budget nothing is carried any further.
     let mut globals = CarriedGlobals::new();
-    AstDomAnalyzer::new()
-        .analyze_after(&js, &mut globals)
-        .unwrap();
+    AstDomAnalyzer::new().analyze_after(&js, &mut globals);
     for _ in 0..=MAX_CARRY_WORK / MAX_CARRIED_GLOBALS {
-        AstDomAnalyzer::new()
-            .analyze_after("f(1)", &mut globals)
-            .unwrap();
+        AstDomAnalyzer::new().analyze_after("f(1)", &mut globals);
     }
     assert_eq!(globals.len(), 0);
 }
@@ -1673,7 +1657,7 @@ fn webpack_binding_probe_restores_css_property_sources() {
 #[test]
 fn webpack_binding_probe_restores_idb_markers() {
     let js = "var mods={2:(e,t,n)=>{n.d(t,{Z:()=>o});var cfg={reset(){var savedRequest=0,savedStore=0;var localStore=tx.objectStore('notes');var localRequest=localStore.get('key')}};function o(x){return x}}};";
-    guarded_parse(js, || {
+    guarded_parse(js, |_| {
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, js, SourceType::default()).parse();
         assert!(parsed.errors.is_empty());
@@ -1870,7 +1854,7 @@ fn a_declaration_summary_cache_is_bounded() {
     let js = (0..limit + 2)
         .map(|i| format!("function f{i}(){{function x(a){{return a}}x('fixed')}}"))
         .collect::<String>();
-    let count = guarded_parse(&js, || {
+    let count = guarded_parse(&js, |_| {
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, &js, SourceType::default()).parse();
         assert!(parsed.errors.is_empty());
@@ -1920,7 +1904,7 @@ fn colliding_declarations_bound_inference_without_skipping_direct_sources() {
 fn unsupported_colliding_declarations_have_no_suppression_facts() {
     let js =
         "function show(x){return '/'+x} function main(){function show(x){return transform(x)}}";
-    guarded_parse(js, || {
+    guarded_parse(js, |_| {
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, js, SourceType::default()).parse();
         assert!(parsed.errors.is_empty());
