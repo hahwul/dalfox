@@ -700,6 +700,45 @@ async fn an_answer_that_repeats_the_value_does_not_hide_a_late_page() {
     }
 }
 
+/// The list has every value escaped. The page of the form has the last one as it was
+/// written: it had the harmless value before the probe too, or takes long ones only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_shows_the_value_beside_an_escaped_one_is_still_read() {
+    for (shortest, args) in [
+        (0, &["--sxss-url", "{base}/board"][..]),
+        (0, &["--sxss-method", "POST"][..]),
+        (45, &["--sxss-url", "{base}/board"][..]),
+    ] {
+        let posts = Posts::default();
+        let run = scan(
+            move |ask| {
+                let mut posts = posts.lock().unwrap();
+                match ask.path {
+                    "/write" => {
+                        let long = |post: &&Fields| text(post, "title").len() >= shortest;
+                        let last = posts.iter().rfind(long);
+                        let last = last.map_or("", |post| text(post, "title"));
+                        page(format!("{FORM}<p>Your last title: {last}</p>"))
+                    }
+                    "/save" if ask.post => {
+                        posts.push(ask.fields.clone());
+                        page("Thank you.")
+                    }
+                    "/board" => {
+                        let titles = posts.iter().map(|post| escaped(text(post, "title")));
+                        page(titles.collect::<Vec<_>>().join("<br>"))
+                    }
+                    _ => page("Nothing here."),
+                }
+            },
+            &[&["-p", "title:body"], args].concat(),
+        )
+        .await;
+        assert_eq!(run.verified(), ["title"].into(), "{shortest} {args:?}");
+        assert_eq!(run.stored_on("title"), "/write");
+    }
+}
+
 /// Where the value is shown escaped: on the page the operator named, or only in the
 /// answer to the submission.
 #[tokio::test(flavor = "multi_thread")]

@@ -23,7 +23,7 @@
 //! likely WAF tripwire on the dense payload that per-char probes can sidestep.
 //! All work runs under `target.workers` semaphore gating.
 
-mod copies;
+pub(crate) mod copies;
 pub mod discovery;
 pub(crate) mod form_context;
 mod kept_value;
@@ -556,16 +556,6 @@ impl ReflectionAnalysis {
             crate::scanning::markers::open_marker()
         };
         Self::of_with_marker(body, marker)
-    }
-
-    /// Whether the marker stands in the text of the page or in an attribute that is
-    /// no URL and runs nothing. An escaped payload does nothing there.
-    pub(crate) fn is_plain_text(&self) -> bool {
-        !self.in_js_exec_sink
-            && matches!(
-                self.injection_context,
-                InjectionContext::Html(None) | InjectionContext::Attribute(_)
-            )
     }
 
     /// Analyze a response body relative to a specific marker occurrence.
@@ -1210,8 +1200,7 @@ async fn active_probe_param_shared(
         .text
         .as_deref()
         .filter(|_| batched.markup_document)
-        .and_then(copies::without_shut_copies)
-        .and_then(|text| detect_inert_closer(&text, crate::scanning::markers::open_marker()));
+        .and_then(copies::inert_closer);
     let xml_text_context = !matches!(
         param.injection_context.as_ref(),
         Some(InjectionContext::Javascript(_) | InjectionContext::Css(_))
@@ -1680,8 +1669,11 @@ pub async fn analyze_parameters(
         for p in probed.iter_mut() {
             p.filter = None;
         }
-    } else if !args.only_custom_payload {
-        observed::pair_script_strings(target, &mut probed).await;
+    } else {
+        discovery::fold_alike(&mut probed, &target.url);
+        if !args.only_custom_payload {
+            observed::pair_script_strings(target, &mut probed).await;
+        }
     }
     target.reflection_params = probed;
 

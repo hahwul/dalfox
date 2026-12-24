@@ -82,9 +82,16 @@ pub(super) fn best_copy<'a>(body: &'a str, current: &InjectionContext) -> Option
     best.map(|(_, copy)| copy)
 }
 
+/// [`mining::detect_inert_closer`] for the copies that something gets out of.
+pub(super) fn inert_closer(body: &str) -> Option<String> {
+    let open = without_shut_copies(body);
+    let open = open.as_deref().unwrap_or(body);
+    mining::detect_inert_closer(open, crate::scanning::markers::open_marker())
+}
+
 /// `body` without the markers of the copies that nothing gets out of, an escaped
 /// one beside a raw one say. `None` if there are more copies than are looked at.
-pub(super) fn without_shut_copies(body: &str) -> Option<String> {
+fn without_shut_copies(body: &str) -> Option<String> {
     let (open, close) = (
         crate::scanning::markers::open_marker(),
         crate::scanning::markers::close_marker(),
@@ -110,6 +117,40 @@ pub(super) fn without_shut_copies(body: &str) -> Option<String> {
     }
     out.push_str(&body[done..]);
     Some(out)
+}
+
+/// Whether an escaped payload does nothing wherever `body` has `marker`: it is all
+/// text, comments and attributes that are no URL and run nothing.
+pub(crate) fn are_plain_text(body: &str, marker: &str) -> bool {
+    let runs = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        let is_directive = name.starts_with([':', '@', '[', '(', '*'])
+            || ["v-", "x-", "ng-"]
+                .iter()
+                .any(|start| name.starts_with(start));
+        is_directive
+            || mining::is_event_handler_attribute(&name)
+            || mining::is_url_like_attribute(&name)
+            || matches!(&*name, "srcdoc" | "style" | "innerhtml" | "data-bind")
+    };
+    let mut plain = 0;
+    for html in segments(body) {
+        let copies = body[html.start..html.end].matches(marker).count();
+        let is_plain = match &html.kind {
+            SegmentKind::Text | SegmentKind::Comment => true,
+            SegmentKind::RawText { element, .. } => !["script", "style"]
+                .iter()
+                .any(|e| element.eq_ignore_ascii_case(e)),
+            SegmentKind::AttrValue { name, .. } => !runs(name),
+            SegmentKind::Unparsed => false,
+        };
+        if copies > 0 && !is_plain {
+            return false;
+        }
+        plain += copies;
+    }
+    // Any other one is in a tag, as the name of an attribute say.
+    plain > 0 && plain == body.matches(marker).count()
 }
 
 /// The context of the copy at `at`, if the characters that lead out of it came

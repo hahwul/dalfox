@@ -69,9 +69,9 @@ pub(crate) async fn check_form_discovery_with(
     /// Most distinct forms probed per page, and most distinct inline-JSON /
     /// `JSON.stringify` key sets. Each costs a probe per field, and nothing
     /// else bounded how many a page could declare: a page of 400 000 tiny
-    /// forms was 800 000 discovery requests. Identical forms (same action,
-    /// method, encoding and field names — a product grid's add-to-cart forms)
-    /// are folded first, so the cap only bites on genuinely distinct ones.
+    /// forms was 800 000 discovery requests. Forms alike (a product grid's
+    /// add-to-cart forms, see [`SeenForms`]) are folded first, so the cap only
+    /// bites on genuinely distinct ones.
     const MAX_DISTINCT_FORMS: usize = 100;
 
     // Fully-owned form descriptor extracted from the HTML. Keeping these as
@@ -117,8 +117,8 @@ pub(crate) async fn check_form_discovery_with(
                 continue;
             };
 
-            let mut controls = controls_of(form);
-            if leave_out_logout(&form_url, &mut controls) || controls.is_empty() {
+            let controls = controls_of(form);
+            if controls.is_empty() || logs_out(&form_url, form) {
                 continue;
             }
             // Cap the field list. Probing a form is O(fields²) in work *and* in
@@ -235,8 +235,9 @@ pub(crate) async fn check_form_discovery_with(
                 if !only_in_fields || has_password || keep_unreflected || same {
                     break;
                 }
-                // The first field once more, with the value it has among all.
-                let (Some(first), Some(&(_, value))) = (sent().next(), all.first()) else {
+                // One field once more, with the value it has among all. Not the
+                // token, which would go out as the page had it.
+                let Some((first, &(_, value))) = sent().zip(&all).find(|(c, _)| !c.token) else {
                     break;
                 };
                 let all_fields = shared_fields(encode_pairs(all.iter().copied()));
@@ -546,31 +547,67 @@ pub(super) fn is_purpose(value: &str) -> bool {
             .all(|c| c.is_ascii_alphabetic() || "_-.:".contains(c))
 }
 
-/// Whether submitting a form to `action` ends the session, and with it all that a
-/// scan behind a login can reach. `hidden` has the values of its hidden fields.
-pub(crate) fn logs_out<'a>(action: &url::Url, mut hidden: impl Iterator<Item = &'a str>) -> bool {
-    use crate::scanning::stored_pages::names_logout;
-    let file = action.path().trim_end_matches('/').rsplit('/').next();
-    file.is_some_and(names_logout)
+/// Whether `form`, which goes to `action`, is there to end the session, and with it
+/// all that a scan behind a login can reach.
+pub(crate) fn logs_out(action: &url::Url, form: scraper::ElementRef) -> bool {
+    use crate::scanning::stored_pages::{is_logout, names_logout};
+    let path = action.path().trim_end_matches('/');
+    let mut buttons = form
+        .select(selectors::form_button())
+        .filter(submits)
+        .peekable();
+    path.rsplit('/').next().is_some_and(names_logout)
+        || path.split('/').any(is_logout)
         // Not the page to go to afterwards.
         || action.query_pairs().any(|(name, value)| {
             names_logout(&value) && !value.contains('/') || name.eq_ignore_ascii_case("logout")
         })
-        || hidden.any(|value| is_purpose(value) && names_logout(value))
+        || form.select(selectors::input_textarea_select()).any(|field| {
+            let attr = |name| field.value().attr(name).unwrap_or_default();
+            let value = attr("value");
+            attr("type").eq_ignore_ascii_case("hidden")
+                && (is_purpose(value) && names_logout(value)
+                    || is_logout(attr("name")) && !matches!(value, "" | "0" | "false"))
+        })
+        || buttons.peek().is_some() && buttons.all(|button| is_logout_button(&button))
 }
 
-/// Take a button that logs out from the `controls` of a form. Returns whether the
-/// whole form is there for that.
-fn leave_out_logout(action: &url::Url, controls: &mut Vec<Control>) -> bool {
+/// Whether `node` is a button that logs out, by its name or by what it says.
+pub(crate) fn is_logout_button(node: &scraper::ElementRef) -> bool {
     use crate::scanning::stored_pages::names_logout;
-    let hidden = controls.iter().filter(|c| c.hidden);
-    if logs_out(action, hidden.map(|c| &*c.value)) {
-        return true;
+    is_button(node)
+        && (["name", "value", "alt", "title"].iter())
+            .filter_map(|attr| node.value().attr(attr))
+            .chain(node.text())
+            .any(names_logout)
+}
+
+fn is_button(node: &scraper::ElementRef) -> bool {
+    submits(node)
+        || node.value().name() == "button"
+        || (node.value().attr("type"))
+            .is_some_and(|t| t.eq_ignore_ascii_case("button") || t.eq_ignore_ascii_case("reset"))
+}
+
+/// Whether `node` is a button that submits its form.
+fn submits(node: &scraper::ElementRef) -> bool {
+    let input_type = node.value().attr("type").unwrap_or_default();
+    match node.value().name() {
+        "button" => {
+            !input_type.eq_ignore_ascii_case("button") && !input_type.eq_ignore_ascii_case("reset")
+        }
+        "input" => {
+            input_type.eq_ignore_ascii_case("submit") || input_type.eq_ignore_ascii_case("image")
+        }
+        _ => false,
     }
-    let is_button = |c: &Control| matches!(c.kind, ControlKind::Submit | ControlKind::Unsent);
-    let before = controls.len();
-    controls.retain(|c| !(is_button(c) && (names_logout(&c.name) || names_logout(&c.value))));
-    controls.len() < before && !controls.iter().any(is_button)
+}
+
+/// Whether a browser that submits the form with its first button leaves out `node`,
+/// or it logs out. `has_submit` remembers that this button was seen.
+pub(crate) fn is_left_out(node: &scraper::ElementRef, has_submit: &mut bool) -> bool {
+    is_logout_button(node)
+        || is_button(node) && (!submits(node) || std::mem::replace(has_submit, true))
 }
 
 /// How often `html` has the marker as the value of a form field, of the one called
@@ -594,7 +631,7 @@ fn has_markers_in_fields_only(html: &str) -> bool {
 }
 
 /// The named controls of `form`, each name once: of the radio buttons the
-/// checked one, else the first.
+/// checked one, else the first. Without the buttons that log out.
 fn controls_of(form: scraper::ElementRef) -> Vec<Control> {
     let mut out: Vec<Control> = Vec::new();
     let mut index_of: HashMap<String, usize> = HashMap::new();
@@ -602,7 +639,7 @@ fn controls_of(form: scraper::ElementRef) -> Vec<Control> {
     for node in form.select(selectors::input_textarea_select()) {
         let element = node.value();
         let name = element.attr("name").unwrap_or("");
-        if name.is_empty() {
+        if name.is_empty() || is_logout_button(&node) {
             continue;
         }
         let input_type = match element.name() {

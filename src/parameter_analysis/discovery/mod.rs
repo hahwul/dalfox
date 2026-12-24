@@ -117,8 +117,8 @@ pub async fn check_discovery(
 /// injection point from another at scan time — same name in a query vs body
 /// slot, in a header vs cookie, or at two different form-action paths, is two
 /// different sinks, but two pushes of `?query=` from the URL and from a
-/// `<form>` echo posting back to the same path are not. That one is sent as the page
-/// was asked for, with the fields the form adds.
+/// `<form>` that sends the same request are not. Where a form sends another one,
+/// [`fold_alike`] decides once both are probed.
 pub(crate) fn dedupe_reflection_params(params: &mut Vec<Param>, target_url: &url::Url) {
     use std::collections::HashMap;
 
@@ -134,10 +134,7 @@ pub(crate) fn dedupe_reflection_params(params: &mut Vec<Param>, target_url: &url
         .map(|p| (format!("{:?}", p.location), p.effective_wire_name().into()))
         .collect();
 
-    // What the first form with such a slot adds to the page's query. One slot takes
-    // the fields of one form.
-    let mut added: HashMap<String, std::collections::BTreeMap<String, String>> = HashMap::new();
-    let mut key_of = |p: &Param| -> String {
+    let key_of = |p: &Param| -> String {
         let pipe = p
             .pre_encoding_pipeline
             .as_ref()
@@ -162,19 +159,19 @@ pub(crate) fn dedupe_reflection_params(params: &mut Vec<Param>, target_url: &url
         } else {
             Vec::new()
         };
-        if endpoint.path() == target_url.path()
+        let is_query = p.location == Location::Query;
+        let is_own = endpoint.path() == target_url.path()
             && own.contains(&(format!("{:?}", p.location), p.effective_wire_name().into()))
-            && (p.location != Location::Query
-                || added_fields(&fields, p, target_url).is_some_and(|new| {
-                    let name = p.effective_wire_name().to_string();
-                    new.is_empty() || *added.entry(name).or_insert_with(|| new.clone()) == new
-                }))
-        {
+            && (!is_query || query_beside(&endpoint, p) == query_beside(target_url, p));
+        if is_own {
             fields.clear();
+            if is_query {
+                route.clear();
+            }
         }
         route.sort();
         format!(
-            "{}|{:?}|{}|{}|{:?}|{}|{:?}|{fields:?}",
+            "{}|{:?}|{}|{}|{:?}|{}|{:?}|{fields:?}|{is_own}",
             p.name,
             p.location,
             p.effective_wire_name(),
@@ -255,51 +252,85 @@ pub(crate) fn dedupe_reflection_params(params: &mut Vec<Param>, target_url: &url
             base.invalid_specials =
                 intersect_char_sets(base.invalid_specials.take(), other.invalid_specials.clone());
         }
-        let same = || std::iter::once(&canonical_idx).chain(&merge_into[slot]);
-        if base.location == Location::Query && same().any(|&i| params[i].form_action_url.is_none())
-        {
-            // A browser drops the page's query for the form's, but `view=list` may be
-            // what makes the page show the value.
-            let added = same().find_map(|&i| query_to_add(&params[i], target_url));
-            base.form_action_url = added.as_ref().map(|_| target_url.to_string());
-            base.form_fields = added;
-        }
         merged.push(base);
     }
     *params = merged;
 }
 
-/// Those of the `fields` of a form that the page's own query has not. `None` if the
-/// form asks the page for something else than that query does.
-fn added_fields(
-    fields: &std::collections::BTreeMap<String, String>,
-    param: &Param,
-    target_url: &url::Url,
-) -> Option<std::collections::BTreeMap<String, String>> {
-    let own: std::collections::HashMap<_, _> = target_url.query_pairs().collect();
-    let mut added = fields.clone();
-    added.remove(param.effective_wire_name());
-    for (name, value) in own {
-        let same = |new: String| !is_purpose(&new) || new == value;
-        if !added.remove(&*name).is_none_or(same) {
-            return None;
-        }
-    }
-    Some(added)
+/// What `url` asks for besides `param`.
+fn query_beside(url: &url::Url, param: &Param) -> std::collections::BTreeSet<(String, String)> {
+    url.query_pairs()
+        .filter(|(name, _)| *name != param.effective_wire_name())
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect()
 }
 
-/// What the form of `param` adds to the page's own query, encoded.
-fn query_to_add(param: &Param, target_url: &url::Url) -> Option<Arc<str>> {
-    let own: std::collections::HashSet<_> = target_url.query_pairs().map(|(n, _)| n).collect();
-    let fields: Vec<(String, String)> =
-        url::form_urlencoded::parse(param.form_fields.as_deref()?.as_bytes())
-            .filter(|(name, _)| *name != param.effective_wire_name() && !own.contains(name))
-            .map(|(name, value)| (name.into_owned(), value.into_owned()))
-            .collect();
-    let pairs = fields.iter().map(|(n, v)| (n.as_str(), v.as_str()));
-    Some(encode_pairs(pairs))
-        .filter(|query| !query.is_empty())
-        .map(Arc::from)
+/// Drop the query parameters that a form on the page sends to the page itself, where
+/// the probe shows no difference to the page's own parameter or to an earlier form.
+///
+/// A browser replaces the page's query with the form's: `?q=1&page=2` and the form's
+/// `?q=1` may show the value in different places, so each is probed. There can be a
+/// form per filter of a shop, so those alike must not each get a scan.
+pub(crate) fn fold_alike(params: &mut Vec<Param>, target_url: &url::Url) {
+    use crate::scanning::url_inject::effective_query_base;
+    use std::collections::{HashMap, HashSet};
+
+    // It may have been found through a form that sends the same.
+    let of_page = |p: &Param| {
+        let url = effective_query_base(target_url, p);
+        p.location == Location::Query
+            && url.path() == target_url.path()
+            && query_beside(&url, p) == query_beside(target_url, p)
+    };
+    // `page=search` is another page than `page=news`, however alike they are.
+    let purposes = |url: &url::Url, p: &Param| -> HashMap<String, String> {
+        (query_beside(url, p).into_iter())
+            .filter(|(_, value)| is_purpose(value))
+            .collect()
+    };
+    let mut own: HashSet<String> = HashSet::new();
+    let mut seen: HashMap<String, Vec<HashMap<String, String>>> = HashMap::new();
+    for p in params.iter().filter(|p| of_page(p)) {
+        own.insert(p.effective_wire_name().to_string());
+        let alike = seen.entry(probed_as(p)).or_default();
+        alike.push(purposes(target_url, p));
+    }
+    params.retain(|p| {
+        let candidate = p.location == Location::Query && p.marker_echoed && !of_page(p);
+        if !candidate || !own.contains(p.effective_wire_name()) {
+            return true;
+        }
+        let url = effective_query_base(target_url, p);
+        if url.path() != target_url.path() {
+            return true;
+        }
+        let asked = purposes(&url, p);
+        let alike = seen.entry(probed_as(p)).or_default();
+        let is_new = !alike.iter().any(|other| {
+            let same = |(name, value)| other.get(name).is_none_or(|v| v == value);
+            asked.iter().all(same)
+        });
+        if is_new {
+            alike.push(asked);
+        }
+        is_new
+    });
+}
+
+/// All that the probes found out about `param` and that decides what is sent for it.
+fn probed_as(param: &Param) -> String {
+    let probed = Param {
+        value: String::new(),
+        form_action_url: None,
+        form_origin_url: None,
+        form: None,
+        form_fields: None,
+        cookies: None,
+        reflected_markup: None,
+        free_text: false,
+        ..param.clone()
+    };
+    format!("{probed:?}")
 }
 
 /// The names in [`Param::form_fields`], with the value where it can say what the
@@ -360,7 +391,7 @@ mod query;
 
 use cookie::*;
 use form::*;
-pub(crate) use form::{SeenForms, control_value, encode_pairs, logs_out};
+pub(crate) use form::{SeenForms, control_value, encode_pairs, is_left_out, logs_out};
 use fragment::*;
 use header::*;
 use path::*;

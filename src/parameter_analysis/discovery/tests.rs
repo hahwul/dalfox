@@ -898,6 +898,7 @@ fn test_dedupe_collapses_same_name_location_pair() {
             valid_specials: Some(vec!['<', '/']),
             invalid_specials: Some(vec!['"']),
             form_action_url: Some("https://x/y".to_string()),
+            form_fields: Some(Arc::from("q=1&query=")),
             ..Param::new("query".to_string(), String::new(), Location::Query)
         },
     ];
@@ -905,8 +906,8 @@ fn test_dedupe_collapses_same_name_location_pair() {
     assert_eq!(params.len(), 1, "duplicates must collapse");
     // injection_context filled in from the second entry
     assert!(params[0].injection_context.is_some());
-    // The form adds nothing to the page's own request.
-    assert_eq!(params[0].form_action_url, None);
+    // The form sends what the page's own parameter does.
+    assert_eq!(params[0].form_action_url.as_deref(), Some("https://x/y"));
     // valid_specials union: {<, >, /}
     let v = params[0].valid_specials.as_ref().unwrap();
     assert!(v.contains(&'<'));
@@ -984,45 +985,33 @@ fn test_dedupe_keeps_same_name_at_different_form_actions_distinct() {
     dedupe_reflection_params(&mut params, &page_url());
     assert_eq!(params.len(), 2, "{params:?}");
 
-    // Extra fields do not turn the page's own parameter into a second slot.
-    let mut params = vec![
-        Param::new("q".to_string(), "1".to_string(), Location::Query),
-        Param {
-            form_fields: Some(Arc::from("q=&go=Go")),
-            ..form("https://x/y", Location::Query)
-        },
-    ];
-    // It is sent with them, and with what the page's address has.
+    // A form that sends what the page was asked for is the page's own parameter.
+    // One that asks for more, or less, may be answered in another way.
     let other = |fields: &str| Param {
         form_fields: Some(Arc::from(fields)),
         ..form("https://x/y", Location::Query)
     };
-    for _ in 0..2 {
-        dedupe_reflection_params(&mut params, &page_url());
-        assert_eq!(params.len(), 1);
-        assert_eq!(params[0].form_fields.as_deref(), Some("go=Go"));
-        let sent = crate::scanning::url_inject::effective_query_base(&page_url(), &params[0]);
-        assert_eq!(sent.as_str(), "https://x/y?q=1&go=Go");
+    for (page, own) in [
+        ("https://x/y?q=1", "q="),
+        ("https://x/y?q=1&page=news", "page=news&q="),
+    ] {
+        let page = url::Url::parse(page).unwrap();
+        let mut params = vec![
+            Param::new("q".to_string(), "1".to_string(), Location::Query),
+            other(own),
+            other("q=&go=Go"),
+            other("q=&page=search"),
+        ];
+        if page.query_pairs().count() > 1 {
+            // Too long a form to send more than the parameter.
+            params.push(form("https://x/y", Location::Query));
+        }
+        let expected = page.query_pairs().count() + 2;
+        for _ in 0..2 {
+            dedupe_reflection_params(&mut params, &page);
+            assert_eq!(params.len(), expected, "{params:?}");
+        }
     }
-    // The next form may be handled in another way.
-    params.push(other("q=&track=1"));
-    params.insert(
-        0,
-        Param::new("q".to_string(), "1".to_string(), Location::Query),
-    );
-    dedupe_reflection_params(&mut params, &page_url());
-    let fields: Vec<_> = params.iter().map(|p| p.form_fields.as_deref()).collect();
-    assert_eq!(fields, [Some("go=Go"), Some("q=&track=1")]);
-
-    // A form that asks this address for something else is not the page's own.
-    let page = url::Url::parse("https://x/y?q=1&page=news").unwrap();
-    let mut params = vec![
-        Param::new("q".to_string(), "1".to_string(), Location::Query),
-        other("q=&page=search"),
-        other("q=&page=news"),
-    ];
-    dedupe_reflection_params(&mut params, &page);
-    assert_eq!(params.len(), 2, "{params:?}");
 
     // An empty field may be why the server showed the form again.
     let mut params = vec![other("q=&mail="), other("q=&mail=a%40example.com")];
@@ -1036,6 +1025,58 @@ fn test_dedupe_keeps_same_name_at_different_form_actions_distinct() {
     ];
     dedupe_reflection_params(&mut params, &page_url());
     assert_eq!(params.len(), 1);
+}
+
+/// A form asks the page for something else than the address the user gave. Each is
+/// probed, and only one whose value comes back in another way is worth a scan.
+#[test]
+fn forms_probed_as_the_page_itself_are_folded_into_it() {
+    let page = url::Url::parse("https://x/y?q=1&page=news").unwrap();
+    let probed = |fields: Option<&str>, valid: &str| Param {
+        form_action_url: fields.map(|_| "https://x/y".to_string()),
+        form_fields: fields.map(Arc::from),
+        valid_specials: Some(valid.chars().collect()),
+        marker_echoed: true,
+        ..Param::new("q".to_string(), String::new(), Location::Query)
+    };
+    let left = |mut params: Vec<Param>| -> Vec<String> {
+        fold_alike(&mut params, &page);
+        let fields = params.iter().map(|p| p.form_fields.as_deref());
+        fields.map(|f| f.unwrap_or("-").to_string()).collect()
+    };
+    // The page's own may be found last, by mining, or through a form.
+    for own in [None, Some("q=1&page=news")] {
+        let mut params = vec![
+            probed(Some("q=&color=1"), "("),
+            probed(Some("q=&size=1"), "("),
+            probed(Some("q=&raw=1"), "(<"),
+            probed(Some("q=&raw=2"), "(<"),
+            probed(Some("q=&page=search"), "("),
+            probed(own, "("),
+        ];
+        let own = own.unwrap_or("-");
+        assert_eq!(left(params.clone()), ["q=&raw=1", "q=&page=search", own]);
+        // Without a parameter of the page there is nothing to fold them into.
+        params.pop();
+        assert_eq!(left(params).len(), 5);
+    }
+
+    // Not another address, and not one that the probe says nothing about.
+    let own = || probed(None, "(");
+    let elsewhere = Param {
+        form_action_url: Some("https://x/search".to_string()),
+        ..probed(Some("q="), "(")
+    };
+    assert_eq!(left(vec![own(), elsewhere]), ["-", "q="]);
+    let mute = Param {
+        marker_echoed: false,
+        ..probed(Some("q="), "(")
+    };
+    let own_mute = Param {
+        marker_echoed: false,
+        ..own()
+    };
+    assert_eq!(left(vec![own_mute, mute]), ["-", "q="]);
 }
 
 #[test]

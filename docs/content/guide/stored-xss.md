@@ -61,7 +61,7 @@ Links added by JavaScript are not seen. If no page showed a stored value, Dalfox
 | `PATCH /profile` | `GET /u/myself` |
 | `POST /support/ticket` | `GET /admin/tickets` (if you have admin access) |
 
-With `--sxss-url`, Dalfox reads these pages in this order: each `--sxss-url`, the page the form was found on, the form's `action` endpoint (only when it is on the target's origin, or the same host upgraded to HTTPS), and the injection target itself. Duplicates are fetched once. The last three are also what it reads when the search found nothing; those that do not show the marker of the store probe are left out from then on. `--sxss-url` does nothing without `--sxss`; Dalfox warns when you pass it alone.
+With `--sxss-url`, Dalfox reads these pages in this order: each `--sxss-url`, the page the form was found on, the form's `action` endpoint (only when it is on the target's origin, or the same host upgraded to HTTPS), and the injection target itself. Duplicates are fetched once. The last three are also what it reads when the search found nothing; one that shows neither the marker of the store probe nor any of the first fifty payloads or so is left out from then on. `--sxss-url` does nothing without `--sxss`; Dalfox warns when you pass it alone.
 
 Repeat `--sxss-url` when the value shows up in more than one place, such as a list view and a detail view:
 

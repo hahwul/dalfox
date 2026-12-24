@@ -2533,7 +2533,7 @@ fn ascii_ci_contains(haystack: &str, needle: &str) -> bool {
 /// 4. target.url -> fallback
 ///
 /// Deduplicates URLs to avoid redundant checks. The last three are guesses, and
-/// left out once the store probe has read them and not seen its value there.
+/// left out after a while without a sign of the value ([`stored_pages::is_silent`]).
 pub(crate) fn resolve_sxss_check_urls(
     target: &Target,
     param: &Param,
@@ -3130,10 +3130,11 @@ fn store_probe_attempts(args: &crate::engine_options::EngineOptions, url_count: 
 /// Stage 0 only on the numeric marker) is not wrongly judged non-storing.
 ///
 /// Every page is read, also after one showed the marker, so that the payload phases
-/// know which ones matter ([`stored_pages::Probed`]). An answer to the submission
-/// that shows it settles the matter only if there is no page to wait for: a form
-/// that says "thanks for …" is no reason to miss the list that has it raw a second
-/// later.
+/// know which ones matter ([`stored_pages::Probed`]). A page that shows the last
+/// value alone has the first marker from Stage 0 already, and the second one tells
+/// whether it is this field's. An answer to the submission that shows it settles the
+/// matter only if there is no page to wait for: a form that says "thanks for …" is no
+/// reason to miss the list that has it raw a second later.
 ///
 /// Must be called inside the `SXSS_BASELINE` scope (it consults the credit
 /// gate) and *outside* the `SXSS_SKIP_PAYLOAD_RETRIES` scope (it needs the full
@@ -3152,16 +3153,9 @@ pub(crate) async fn sxss_store_probe(
     ];
     let expects_page = stored_pages::expects_page(param, args);
     let mut probed = stored_pages::Probed::new();
-    let done = |probed: stored_pages::Probed, synchronous| {
-        let stored = probed.in_answer || probed.on_a_page();
-        if stored {
-            stored_pages::note_probed(param, probed);
-        }
-        StoreProbeOutcome {
-            stored,
-            synchronous: stored && synchronous,
-        }
-    };
+    // The attempts it took until a page had it, and those made for the last marker.
+    let mut seen_after = None;
+    let mut waited = 0;
     for marker in markers {
         // Write the marker through the same per-location injection builder the
         // payload phases use (so a body / header / cookie field is written the
@@ -3201,11 +3195,14 @@ pub(crate) async fn sxss_store_probe(
             }
         }
         let check_urls = with_extra_urls(check_urls.clone(), new_pages.clone());
-        let attempts = if probed.in_answer && !expects_page {
-            1
-        } else {
-            attempts
+        let attempts = match seen_after {
+            Some(attempt) => attempt + 1,
+            None if probed.in_answer && !expects_page => 1,
+            // No need to sit it out twice for a page that may show nothing.
+            None if probed.in_answer && waited > 1 => 2,
+            None => attempts,
         };
+        waited = attempts;
 
         for attempt in 0u64..attempts {
             if check_urls.is_empty() {
@@ -3218,6 +3215,8 @@ pub(crate) async fn sxss_store_probe(
                 .await;
             }
             probed.silent.clear();
+            probed.unsure.clear();
+            let mut is_shown = false;
             for url in &check_urls {
                 let method = args.sxss_method.parse().unwrap_or(reqwest::Method::GET);
                 let request =
@@ -3228,29 +3227,43 @@ pub(crate) async fn sxss_store_probe(
                     && !crate::utils::http::is_attachment(resp.headers())
                     && let Ok(text) = crate::utils::http::read_body_counted(resp).await
                 {
-                    if classify_reflection(&text, marker).is_none()
-                        || !sxss_injection_credited(&text, marker)
-                    {
+                    if classify_reflection(&text, marker).is_none() {
                         probed.silent.push(url.clone());
                         continue;
                     }
                     probed.saw(&text, marker);
+                    if !sxss_injection_credited(&text, marker) {
+                        probed.unsure.push(url.clone());
+                        continue;
+                    }
+                    is_shown = true;
                     if new_pages.contains(url) {
                         probed.on_new_page = true;
-                    } else {
+                    } else if !probed.pages.contains(url) {
                         probed.pages.push(url.clone());
                     }
                 }
             }
-            if probed.on_a_page() {
-                return done(probed, attempt == 0);
+            if is_shown {
+                seen_after.get_or_insert(attempt);
+                break;
             }
         }
-        if probed.in_answer && !expects_page {
+        let is_settled = probed.on_a_page() || (probed.in_answer && !expects_page);
+        if is_settled && probed.unsure.is_empty() {
             break;
         }
     }
-    done(probed, true)
+    probed.unsure.retain(|url| !probed.pages.contains(url));
+    probed.silent.retain(|url| !probed.pages.contains(url));
+    let stored = probed.in_answer || probed.on_a_page();
+    if stored {
+        stored_pages::note_probed(param, probed);
+    }
+    StoreProbeOutcome {
+        stored,
+        synchronous: stored && seen_after.is_none_or(|attempt| attempt == 0),
+    }
 }
 
 async fn fetch_injection_response(

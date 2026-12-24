@@ -254,6 +254,53 @@ fn a_value_is_escaped_everywhere_only_if_every_known_page_escapes_it() {
     assert!(!on(StoredPages::default(), &[&board], true));
 }
 
+/// A page without the harmless value is read for the first payloads. If one of them
+/// is on it, it stays.
+#[test]
+fn a_silent_page_is_given_up_after_a_while() {
+    let (board, me) = (url("/board"), url("/me"));
+    for wakes in [false, true] {
+        let param = param_shown_on(StoredPages::default());
+        note_probed(
+            &param,
+            Probed {
+                in_answer: true,
+                silent: vec![me.clone()],
+                ..Probed::new()
+            },
+        );
+        note_shown(&param, None);
+        assert!(!is_silent(&param, &me) && !is_only_in_answer(&param));
+        if wakes {
+            note_shown(&param, Some(&me));
+        }
+        for _ in 0..crate::scanning::ESCAPED_PAYLOAD_BUDGET {
+            note_shown(&param, None);
+        }
+        assert_eq!(is_silent(&param, &me), !wakes);
+        assert_eq!(is_only_in_answer(&param), !wakes);
+        assert!(!is_silent(&param, &board));
+    }
+}
+
+/// One that had the value before the probe as well may be this parameter's.
+#[test]
+fn an_unsure_page_has_to_escape_the_value_too() {
+    let (board, me) = (url("/board"), url("/me"));
+    let param = param_shown_on(StoredPages::default());
+    note_probed(
+        &param,
+        Probed {
+            pages: vec![board.clone()],
+            unsure: vec![me.clone()],
+            ..Probed::new()
+        },
+    );
+    let only_board = std::slice::from_ref(&board);
+    assert!(!is_escaped_everywhere(&param, only_board, &[], || false));
+    assert!(is_escaped_everywhere(&param, &[board, me], &[], || false));
+}
+
 #[test]
 fn a_reported_page_has_no_password_in_it() {
     let param = param_shown_on(StoredPages::default());

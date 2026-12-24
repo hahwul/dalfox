@@ -159,10 +159,6 @@ fn many_copies_stay_cheap() {
 fn a_shut_copy_does_not_count_as_one_in_the_open() {
     let raw = probe(SENT);
     let escaped = html_escaped();
-    let closer = |body: &str| {
-        let body = without_shut_copies(body)?;
-        mining::detect_inert_closer(&body, crate::scanning::markers::open_marker())
-    };
     let title = format!("<title>{raw}</title>");
     for (body, expected) in [
         (
@@ -176,8 +172,32 @@ fn a_shut_copy_does_not_count_as_one_in_the_open() {
         ),
         (format!("{title}<p>{raw}</p>"), None),
         (format!("<title>{escaped}</title>"), None),
-        (title.repeat(MAX_COPIES + 1), None),
+        // Too many to look at each.
+        (title.repeat(MAX_COPIES + 1), Some("</title>")),
+        (title.repeat(MAX_COPIES) + &format!("<p>{raw}</p>"), None),
     ] {
-        assert_eq!(closer(&body).as_deref(), expected, "{body}");
+        assert_eq!(inert_closer(&body).as_deref(), expected, "{body}");
+    }
+}
+
+/// An escaped payload runs wherever the browser or a script decodes the value.
+#[test]
+fn a_page_shows_plain_text_only_if_every_copy_is() {
+    for (body, expected) in [
+        ("<p>M</p>", true),
+        (
+            "<title>M</title><!-- M --><input value=\"M\"><p>M</p>",
+            true,
+        ),
+        ("<input value=M><div v-html=\"M\">", false),
+        ("<input value=M><div :title=\"M\">", false),
+        ("<input value=M><a href=\"M\">", false),
+        ("<input value=M><b onclick=\"f('M')\">", false),
+        ("<input value=M><iframe srcdoc=\"M\">", false),
+        ("<p>M</p><script>x='M'</script>", false),
+        ("<p>M</p><div M>", false),
+        ("<p>nothing</p>", false),
+    ] {
+        assert_eq!(are_plain_text(body, "M"), expected, "{body}");
     }
 }

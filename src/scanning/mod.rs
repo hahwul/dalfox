@@ -406,7 +406,7 @@ const REFLECTION_INERT_ECHO_BUDGET: u32 = 256;
 /// [`INERT_ECHO_BUDGET`] / [`REFLECTION_INERT_ECHO_BUDGET`]. Counting raw
 /// payloads only keeps the sampled shapes the same whatever encoder variants
 /// (`--encoders`, parameter location) sit between them.
-const ESCAPED_PAYLOAD_BUDGET: u32 = 48;
+pub(crate) const ESCAPED_PAYLOAD_BUDGET: u32 = 48;
 
 /// Decides, for one phase, that a parameter escapes whatever it is sent, so the
 /// rest of the catalog cannot fire.

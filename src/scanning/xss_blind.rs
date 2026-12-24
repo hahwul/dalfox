@@ -376,7 +376,7 @@ pub async fn blind_scan_forms_with(
     source: CallbackSource<'_>,
     args: &crate::engine_options::EngineOptions,
 ) {
-    use crate::parameter_analysis::discovery::{SeenForms, logs_out};
+    use crate::parameter_analysis::discovery::{SeenForms, is_left_out, logs_out};
     use crate::parameter_analysis::form_context::{FormContext, is_token_field};
     use crate::parameter_analysis::{Location, Param};
     use tokio::time::{Duration, sleep};
@@ -463,10 +463,14 @@ pub async fn blind_scan_forms_with(
                 continue;
             };
 
+            if logs_out(&action_url, form) {
+                continue;
+            }
             let mut fields: Vec<FormField> = Vec::new();
+            let mut has_submit = false;
             for input in form.select(input_sel) {
                 let name = input.value().attr("name").unwrap_or("").to_string();
-                if name.is_empty() {
+                if name.is_empty() || is_left_out(&input, &mut has_submit) {
                     continue;
                 }
                 let value = crate::parameter_analysis::discovery::control_value(&input);
@@ -488,10 +492,8 @@ pub async fn blind_scan_forms_with(
             }
             let names: Vec<&str> = fields.iter().map(|f| &*f.name).collect();
             let shape = format!("{action_url} {names:?}");
-            let hidden = || fields.iter().filter(|f| f.hidden && !f.token);
-            if logs_out(&action_url, hidden().map(|f| &*f.value))
-                || !seen_forms.is_new(shape, hidden().map(|f| (&*f.name, &*f.value)))
-            {
+            let hidden = fields.iter().filter(|f| f.hidden && !f.token);
+            if !seen_forms.is_new(shape, hidden.map(|f| (&*f.name, &*f.value))) {
                 continue;
             }
 

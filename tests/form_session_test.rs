@@ -1149,6 +1149,12 @@ async fn a_form_that_logs_out_is_left_alone() {
         "<form method=post action=/profile><input type=hidden name=do value=logout>\
          <input name=all></form>",
         "<form method=post action=/profile><button name=logout value=1>Bye</button></form>",
+        "<form method=post action=/session><input type=hidden name=next value=/>\
+         <button>Log out</button></form>",
+        "<form method=post action=/session><input name=next><input type=submit value='Sign out'>\
+         </form>",
+        "<form method=post action=/session><input type=hidden name=logout value=1></form>",
+        "<form method=post action=/logout/confirm><input name=next></form>",
     ] {
         let alive = Mutex::new(true);
         let site = answering(move |ask| {
@@ -1171,6 +1177,36 @@ async fn a_form_that_logs_out_is_left_alone() {
         let args = ["--cookies", "sid=me", "--skip-mining"];
         let (_, report) = scan_router(site, "/", &args).await;
         assert_eq!(params(&report), ["nick"].into(), "{logout}: {report}");
+    }
+}
+
+/// Next to the button that saves, or that asks for more, there is one that logs out.
+/// The form is submitted with the other one, by a blind scan as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_button_that_logs_out_is_not_pressed() {
+    for blind in [&[][..], &["-b", "http://127.0.0.1:9/x"][..]] {
+        let alive = Mutex::new(true);
+        let site = answering(move |ask| {
+            let mut alive = alive.lock().unwrap();
+            if !*alive || ask.cookie != "sid=me" {
+                return (200, vec![], "Please log in".into());
+            }
+            let sent = fields(&ask.body);
+            if sent.contains_key("op") {
+                *alive = false;
+            }
+            let nick = sent.get("nick").filter(|_| sent.contains_key("save"));
+            let nick = nick.cloned().unwrap_or_default();
+            let page = format!(
+                "<!doctype html><p>{nick}</p><form method=post action=/profile><input name=nick>\
+                 <button name=op value=1>Log out</button><button name=save value=1>Save</button>\
+                 </form>"
+            );
+            (200, vec![], page)
+        });
+        let args = ["--cookies", "sid=me", "--skip-mining"];
+        let (_, report) = scan_router(site, "/", &[&args, blind].concat()).await;
+        assert_eq!(params(&report), ["nick"].into(), "{blind:?}: {report}");
     }
 }
 
@@ -1204,10 +1240,28 @@ async fn forms_told_apart_by_a_hidden_value_are_all_tested() {
 /// complete one gets to the page that shows a value as it is.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_form_that_is_shown_again_is_also_sent_complete() {
-    let site = answering(|ask| {
+    // The latest token of each session, which is the first field of the form.
+    let tokens = Mutex::new(Vec::<usize>::new());
+    let site = answering(move |ask| {
+        let mut tokens = tokens.lock().unwrap();
+        let known = ask
+            .cookie
+            .strip_prefix("sid=")
+            .map(|sid| sid.parse().unwrap());
+        let sid: usize = known.unwrap_or(tokens.len());
+        if known.is_none() {
+            tokens.push(0);
+        }
+        let expected = format!("tok{:09}", tokens[sid]);
+        tokens[sid] += 1;
+        let token = tokens[sid];
+        let cookie = vec![("set-cookie", format!("sid={sid}; Path=/"))];
         let sent = fields(&ask.body);
         let of = |name: &str| sent.get(name).map_or("", String::as_str);
         let names = ["name", "subject", "message"];
+        if ask.post && of("csrf_token") != expected {
+            return (200, vec![], "the form expired".into());
+        }
         if ask.post && names.iter().all(|name| !of(name).is_empty()) {
             return (
                 200,
@@ -1222,22 +1276,25 @@ async fn a_form_that_is_shown_again_is_also_sent_complete() {
                 format!("<input name={name} value=\"{value}\">")
             })
             .collect();
-        let page = format!("<!doctype html><form method=post action=/>{inputs}</form>");
-        (200, vec![], page)
+        let page = format!(
+            "<!doctype html><form method=post action=/><input type=hidden name=csrf_token \
+             value=tok{token:09}>{inputs}</form>"
+        );
+        (200, cookie, page)
     });
     let (_, report) = scan_router(site, "/", &["--skip-mining"]).await;
     assert_eq!(params(&report), ["name"].into(), "{report}");
 }
 
-/// A search form on the page has the parameter that is in its address as well. The
-/// request stays that of the page: only the list shows the term as it is.
+/// A search form on the page has the parameter that is in its address as well, and
+/// drops the rest of the address. One of the two shows the term as it is.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_pages_own_query_is_not_lost_to_its_search_form() {
-    let site = || {
-        Router::new().fallback(|uri: Uri| {
+async fn the_pages_own_query_and_its_search_form_are_both_tested() {
+    let site = |raw_in_list: bool| {
+        Router::new().fallback(move |uri: Uri| {
             let sent = fields(uri.query().unwrap_or(""));
             let q = sent.get("q").cloned().unwrap_or_default();
-            let q = match sent.get("view").is_some_and(|view| view == "list") {
+            let q = match sent.contains_key("view") == raw_in_list {
                 true => q,
                 false => q.replace('<', "&lt;").replace('"', "&quot;"),
             };
@@ -1246,14 +1303,17 @@ async fn the_pages_own_query_is_not_lost_to_its_search_form() {
             )))
         })
     };
-    let (_, report) = scan_router(site(), "/?q=x&view=list", &["--skip-mining"]).await;
-    assert_eq!(params(&report), ["q"].into(), "{report}");
-    // Not in the address, but found in the form and tried on the page as well.
-    let (_, report) = scan_router(site(), "/?view=list", &[]).await;
-    assert_eq!(params(&report), ["q"].into(), "{report}");
+    for raw_in_list in [true, false] {
+        let site = || site(raw_in_list);
+        let (_, report) = scan_router(site(), "/?q=x&view=list", &["--skip-mining"]).await;
+        assert_eq!(params(&report), ["q"].into(), "{report}");
+        // Not in the address, but found in the form and tried on the page as well.
+        let (_, report) = scan_router(site(), "/?view=list", &[]).await;
+        assert_eq!(params(&report), ["q"].into(), "{report}");
+    }
 }
 
-/// The page's own parameter takes over the fields of one form, not of all.
+/// The first form is answered like the page itself, the second one is not.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_form_with_the_pages_parameter_is_tested_too() {
     let site = Router::new().fallback(|uri: Uri| {
