@@ -162,6 +162,9 @@ Without `--only-poc v`, a lone `R` or `I` also exits `1`. Drop `--limit` when ga
 When a baseline was requested, require `meta.baseline.enabled == true` before
 reporting that there were no new findings.
 
+After a fix, `dalfox scan --retest last.json -f json` tests only what that report
+found. Read `meta.retest`: `not_found` is fixed, `not_tested` is not an answer.
+
 ### I. Local JavaScript/HTML (no requests)
 
 ```bash

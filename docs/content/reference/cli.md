@@ -68,6 +68,7 @@ dalfox scan [TARGETS]... [FLAGS]
 | `--base-url` |  | For `openapi` / `postman`: supplies scheme, host and port for every request and is a path prefix; the spec server's path (`/api/v3`, from a relative or absolute server) or each Postman request's path is appended. Must be an absolute `http(s)` URL |
 | `--dedup-urls` | `exact` | Target deduplication: `exact` (drop identical URL+method+request content), `signature` (also collapse URLs differing only in parameter *values*), `off` (scan every input line) |
 | `--state-file` |  | Record completed targets to a file and skip them when the scan is re-run; raw HTTP/HAR request data is fingerprinted so changed captures are scanned again; run-wide credential values from `-H` / `--cookies` / `--cookie-from-raw` are excluded so a refreshed session resumes, while credentials inside a capture still count |
+| `--retest` |  | Scan again only what a Dalfox JSON/JSONL report found, and say which findings are still there. Takes no other target, and not `-i`, `-p`, `-X`, `--baseline` or `--inject-marker`. See [Retesting a saved report](../../guide/scanning-modes/#retesting-a-saved-report) |
 
 See [Resuming an interrupted scan](../../guide/scanning-modes/#resuming-an-interrupted-scan) for what is skipped and what is retried.
 

@@ -38,6 +38,7 @@ mod output;
 mod poc;
 mod postprocess;
 mod preflight;
+mod retest;
 mod scan_loop;
 pub(crate) mod session;
 mod startup;
@@ -180,6 +181,8 @@ pub(crate) struct ScanState {
     /// external JS, `--detect-outdated-libs`, OOB callbacks — have no stream
     /// sender, and used to be printed by neither path.
     pub(crate) streamed_findings: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// `--retest`: what to scan, and what became of each saved finding.
+    pub(crate) retest: Option<Arc<retest::Retest>>,
 }
 
 impl ScanState {
@@ -210,6 +213,7 @@ impl ScanState {
             state_file: None,
             resumed_skipped: 0,
             streamed_findings: Default::default(),
+            retest: None,
         }
     }
 }
@@ -389,17 +393,25 @@ pub async fn run_scan_with_config_path(
     }
 
     let baseline = baseline::load_from_args(args);
+    let retest = match retest::Retest::load(args) {
+        Ok(retest) => retest.map(Arc::new),
+        Err(outcome) => return outcome,
+    };
 
     startup::init_remote_providers(args).await;
     // Resolve targets: input-type detection, file/stdin/raw-HTTP parsing,
     // dedup, scope + out-of-scope filtering, and --cookie-from-raw. Emits the
     // structured error itself on failure and returns Err for us to propagate.
+    let resolved = match &retest {
+        Some(retest) => input::retest_targets(args, retest),
+        None => input::resolve_targets(args).await,
+    };
     let input::ResolvedTargets {
         targets: mut parsed_targets,
         target_files,
         dedup,
         unparsable_lines,
-    } = match input::resolve_targets(args).await {
+    } = match resolved {
         Ok(resolved) => resolved,
         Err(outcome) => return outcome,
     };
@@ -633,6 +645,7 @@ pub async fn run_scan_with_config_path(
         state_file,
         resumed_skipped,
         streamed_findings: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        retest,
     };
 
     // Targets entering preflight, so the ones it drops can be told apart from

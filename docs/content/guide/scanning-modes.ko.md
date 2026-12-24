@@ -289,6 +289,33 @@ Dalfox는 **프리플라이트** 단계의 두 경우도 표시합니다. 응답
 
 `dalfox server`와 MCP 잡도 같은 감지 규칙을 쓰며, 잡의 기준 응답과 스캔이 끝난 뒤 한 번 확인합니다. 세션이 끊어졌다면 잡은 `SESSION_LOST:` 메시지와 함께 `error`로 끝납니다. 잡에는 `--session-check`에 해당하는 옵션이 없으므로 휴리스틱만 사용합니다.
 
+## 저장한 리포트 재검사
+
+취약점을 고친 뒤 `--retest`를 쓰면 리포트에 있던 항목만 다시 스캔하고, 항목마다 아직 남아 있는지 알려줍니다.
+
+```bash
+dalfox scan https://target.app --include-request -f json -o report.json
+# ... 수정 배포 ...
+dalfox scan --retest report.json
+
+# [RETEST] report.json: 1 found, 1 not found, 1 not tested
+#   ├── found      [V] GET https://target.app/search q (Query)
+#   ├── not found  [V] POST https://target.app/contact message (Body)
+#   └── not tested [V] GET https://target.app/account name (Query): the page answered 302
+```
+
+대상과 파라미터는 리포트에서 가져오므로 대상이나 `-p`를 함께 줄 수 없습니다. 저장된 페이로드 하나가 아니라 전체 페이로드로 검사합니다. 문자열 하나만 막은 필터는 수정이 아니기 때문입니다. Dalfox v3가 만든 JSON, JSONL 리포트면 모두 쓸 수 있습니다.
+
+`not found`는 요청을 끝까지 검사했는데 다시 나오지 않았다는 뜻입니다. 그렇지 못한 경우는 모두 `not tested`이고 이유가 함께 나옵니다.
+
+- 페이지가 로그인을 요구하거나, 다른 곳으로 리다이렉트하거나, 오류로 응답했습니다. 리포트에는 어떤 로그인으로 스캔했는지가 없으므로 `--cookies`나 `-H`를 다시 주세요.
+- 스캔할 때 보낸 요청 본문이 리포트에 없습니다. `-d`를 추가하거나, 리포트를 `--include-request`로 저장하세요.
+- 폼이 페이지에서 사라졌습니다.
+- 저장형 XSS인데 `--sxss`를 주지 않았거나, 블라인드 XSS 콜백으로 찾은 결과입니다.
+- 대상에 접속하지 못했거나 스캔이 중간에 끝났습니다.
+
+종료 코드는 하나라도 남아 있으면 `1`, 모두 검사했고 다시 나온 것이 없으면 `0`, 검사하지 못한 항목이 있으면 `2`입니다. JSON, JSONL, SARIF, TOML에는 항목별 결과가 `meta.retest`에 들어갑니다. CLI 전용이며 `dalfox server`와 MCP에는 없습니다.
+
 ## 오프라인 파일
 
 `dalfox analyze`는 빌드 디렉터리나 저장해 둔 응답처럼 이미 가지고 있는 JavaScript와 HTML에서 DOM XSS를 찾습니다. 요청은 보내지 않습니다:
@@ -343,6 +370,7 @@ dalfox payload uri-scheme        # javascript:/data: 페이로드 출력
 | 다른 페이지에 기록하는 폼 테스트 | SXSS |
 | 나중에 보이지 않는 곳에서 실행되는 페이로드 잡기 | Blind (`-b` / `--blind-oob`) |
 | 요청 없이 JavaScript나 HTML 파일 확인 | `dalfox analyze` |
+| 리포트의 탐지 결과가 고쳐졌는지 확인 | `--retest` |
 | 대시보드나 CI에서 여러 스캔 실행 | Server |
 | AI 에이전트가 스캔을 구동하게 하기 | MCP |
 | 공격 없이 Dalfox가 보낼 것만 확인 | Payload 유틸리티(페이로드 목록)나 `--dry-run`(대상별 계획과 요청 수 추정) |

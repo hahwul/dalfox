@@ -72,11 +72,11 @@ impl Baseline {
 /// `&str` parameters, so any two could be swapped and still
 /// compile. That is not a cosmetic risk here. The key is derived on two
 /// independent paths — from a live [`Result`] and from a loaded
-/// [`BaselineFinding`], whose field declaration orders differ — and both must
+/// [`SavedFinding`], whose field declaration orders differ — and both must
 /// produce byte-identical keys. Transpose one and every finding either reads
 /// as new (noise) or, under `filter` mode, collides with an unrelated one and
 /// is suppressed: the silent false-clean this module exists to avoid.
-struct FindingIdentity<'a> {
+pub(super) struct FindingIdentity<'a> {
     data: &'a str,
     method: &'a str,
     param: &'a str,
@@ -110,13 +110,9 @@ struct FindingIdentity<'a> {
 ///     evidence string is *not* used — it carries line/column numbers and
 ///     payload text that shift for unrelated reasons.
 fn finding_key(id: FindingIdentity<'_>) -> String {
-    use std::fmt::Write as _;
-
     let path = identity_path(&id);
     let family = evidence_family(id.evidence, id.detection_method);
-    let mut key = String::new();
-    // A field can contain a delimiter, so encode its byte length before its value.
-    for field in [
+    join_fields(&[
         path.as_ref(),
         id.method,
         id.param,
@@ -125,14 +121,50 @@ fn finding_key(id: FindingIdentity<'_>) -> String {
         id.cwe,
         id.tier,
         &family,
-    ] {
+    ])
+}
+
+fn join_fields(fields: &[&str]) -> String {
+    use std::fmt::Write as _;
+
+    let mut key = String::new();
+    // A field can contain a delimiter, so encode its byte length before its value.
+    for field in fields {
         let _ = write!(key, "{}:{field}", field.len());
     }
     key
 }
 
+/// Where a finding is: its endpoint and parameter, its source and sink, or its
+/// library. Unlike [`finding_key`], the same after the finding comes back with
+/// another payload, context or tier.
+pub(super) fn place_key(id: &FindingIdentity<'_>) -> String {
+    let path = identity_path(id);
+    if id.detection_method == "library" {
+        // `jQuery 1.12.4 is known-vulnerable (…)`
+        let library = id.evidence.split(" is known-vulnerable").next();
+        let name = library
+            .and_then(|l| l.rsplit_once(' '))
+            .map(|(name, _)| name);
+        return join_fields(&[path.as_ref(), "library", name.unwrap_or_default()]);
+    }
+    let family = evidence_family(id.evidence, id.detection_method);
+    if family.starts_with("src=") {
+        return join_fields(&[path.as_ref(), "ast", &family]);
+    }
+    join_fields(&[path.as_ref(), id.method, id.param, id.location])
+}
+
+pub(super) fn place_key_for_result(r: &Result) -> String {
+    place_key(&identity_of(r))
+}
+
 pub(crate) fn key_for_result(r: &Result) -> String {
-    finding_key(FindingIdentity {
+    finding_key(identity_of(r))
+}
+
+fn identity_of(r: &Result) -> FindingIdentity<'_> {
+    FindingIdentity {
         data: &r.data,
         method: &r.method,
         param: &r.param,
@@ -143,7 +175,7 @@ pub(crate) fn key_for_result(r: &Result) -> String {
         evidence: &r.evidence,
         detection_method: r.detection_method.as_str(),
         payload: &r.payload,
-    })
+    }
 }
 
 /// Keep the route and mask only the path segment that carried the captured value.
@@ -227,27 +259,48 @@ fn evidence_family(evidence: &str, detection_method: &str) -> String {
 /// Every field defaults so an older report missing `location` or
 /// `detection_method` still yields a usable key instead of being rejected.
 #[derive(Deserialize)]
-struct BaselineFinding {
+pub(super) struct SavedFinding {
     #[serde(rename = "type", default)]
-    tier: String,
+    pub(super) tier: String,
     #[serde(default)]
     inject_type: String,
     #[serde(default)]
-    data: String,
+    pub(super) data: String,
     #[serde(default)]
-    method: String,
+    pub(super) method: String,
     #[serde(default)]
-    param: String,
+    pub(super) param: String,
     #[serde(default)]
-    evidence: String,
+    pub(super) evidence: String,
     #[serde(default)]
     cwe: String,
     #[serde(default)]
-    location: String,
+    pub(super) location: String,
     #[serde(default)]
-    detection_method: String,
+    pub(super) detection_method: String,
     #[serde(default)]
-    payload: String,
+    pub(super) payload: String,
+    #[serde(default)]
+    pub(super) request: Option<String>,
+    #[serde(default)]
+    pub(super) stored_on: Option<String>,
+}
+
+impl SavedFinding {
+    pub(super) fn identity(&self) -> FindingIdentity<'_> {
+        FindingIdentity {
+            data: &self.data,
+            method: &self.method,
+            param: &self.param,
+            location: &self.location,
+            inject_type: &self.inject_type,
+            cwe: &self.cwe,
+            tier: &self.tier,
+            evidence: &self.evidence,
+            detection_method: &self.detection_method,
+            payload: &self.payload,
+        }
+    }
 }
 
 /// Load `path`, returning a [`Baseline`] that is either active or carries the
@@ -261,36 +314,49 @@ pub(crate) fn load(path: &str, mode: &str) -> Baseline {
         warning: Some(warning),
     };
 
-    let raw = match crate::utils::fs::read_bounded(
+    let report = match read_report("--baseline", path) {
+        Ok(report) => report,
+        Err(warning) => return disabled(warning),
+    };
+    let keys = report
+        .findings
+        .iter()
+        .map(|f| finding_key(f.identity()))
+        .collect();
+
+    Baseline {
+        path: path.to_string(),
+        mode: mode.to_string(),
+        keys,
+        entries: report.findings.len(),
+        warning: None,
+    }
+}
+
+/// A saved report, checked to be whole and of this version's schema.
+pub(super) struct Report {
+    pub(super) meta: Option<serde_json::Value>,
+    pub(super) findings: Vec<SavedFinding>,
+}
+
+/// Read the report `flag` names. The error is a message that starts with the
+/// flag and the path.
+pub(super) fn read_report(flag: &str, path: &str) -> std::result::Result<Report, String> {
+    let raw = crate::utils::fs::read_bounded(
         std::path::Path::new(path),
         MAX_BASELINE_BYTES,
-        "baseline report",
-    ) {
-        Ok(s) => s,
-        Err(e) => return disabled(format!("--baseline '{}' could not be read: {}", path, e)),
-    };
-
-    let (meta, findings) = match parse_report(&raw) {
-        Ok(v) => v,
-        Err(e) => {
-            return disabled(format!(
-                "--baseline '{}' is not a dalfox JSON/JSONL report: {}",
-                path, e
-            ));
-        }
-    };
+        "saved report",
+    )
+    .map_err(|e| format!("{flag} '{path}' could not be read: {e}"))?;
+    let (meta, findings) = parse_report(&raw)
+        .map_err(|e| format!("{flag} '{path}' is not a dalfox JSON/JSONL report: {e}"))?;
 
     if meta.as_ref().is_some_and(|m| !m.is_object()) {
-        return disabled(format!(
-            "--baseline '{}' metadata must be a JSON object",
-            path
-        ));
+        return Err(format!("{flag} '{path}' metadata must be a JSON object"));
     }
-
     if meta.as_ref().and_then(|m| m["mode"].as_str()) == Some("only_discovery") {
-        return disabled(format!(
-            "--baseline '{}' is an only-discovery report, which contains parameter data instead of scan findings",
-            path
+        return Err(format!(
+            "{flag} '{path}' is an only-discovery report, which contains parameter data instead of scan findings"
         ));
     }
 
@@ -304,9 +370,8 @@ pub(crate) fn load(path: &str, mode: &str) -> Baseline {
     {
         let current = env!("CARGO_PKG_VERSION");
         if major_of(v) != major_of(current) {
-            return disabled(format!(
-                "--baseline '{}' was written by dalfox {} but this is {} (incompatible report schema)",
-                path, v, current
+            return Err(format!(
+                "{flag} '{path}' was written by dalfox {v} but this is {current} (incompatible report schema)"
             ));
         }
     }
@@ -316,54 +381,35 @@ pub(crate) fn load(path: &str, mode: &str) -> Baseline {
     // Check the report's declared count when present, including meta-only files.
     if let Some(count) = meta.as_ref().and_then(|m| m.get("findings_count")) {
         let Some(declared) = count.as_u64().and_then(|n| usize::try_from(n).ok()) else {
-            return disabled(format!(
-                "--baseline '{}' has an invalid meta.findings_count (expected a nonnegative integer)",
-                path
+            return Err(format!(
+                "{flag} '{path}' has an invalid meta.findings_count (expected a nonnegative integer)"
             ));
         };
         if declared != total {
-            return disabled(format!(
-                "--baseline '{}' declares meta.findings_count={} but contains {} finding entries",
-                path, declared, total
+            return Err(format!(
+                "{flag} '{path}' declares meta.findings_count={declared} but contains {total} finding entries"
             ));
         }
     }
 
-    let mut keys = HashSet::with_capacity(total);
-    for (index, value) in findings.into_iter().enumerate() {
-        let finding = if value.is_object() {
-            serde_json::from_value::<BaselineFinding>(value).ok()
-        } else {
-            None
-        };
-        let Some(f) = finding.filter(|f| !f.data.is_empty() || !f.param.is_empty()) else {
-            return disabled(format!(
-                "--baseline '{}' has an unrecognizable finding entry {}",
-                path,
-                index + 1
-            ));
-        };
-        keys.insert(finding_key(FindingIdentity {
-            data: &f.data,
-            method: &f.method,
-            param: &f.param,
-            location: &f.location,
-            inject_type: &f.inject_type,
-            cwe: &f.cwe,
-            tier: &f.tier,
-            evidence: &f.evidence,
-            detection_method: &f.detection_method,
-            payload: &f.payload,
-        }));
-    }
-
-    Baseline {
-        path: path.to_string(),
-        mode: mode.to_string(),
-        keys,
-        entries: total,
-        warning: None,
-    }
+    let findings = findings
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| {
+            value
+                .is_object()
+                .then(|| serde_json::from_value::<SavedFinding>(value).ok())
+                .flatten()
+                .filter(|f| !f.data.is_empty() || !f.param.is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "{flag} '{path}' has an unrecognizable finding entry {}",
+                        index + 1
+                    )
+                })
+        })
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(Report { meta, findings })
 }
 
 /// Major-version component of a semver-ish string (`"3.1.0"` → `"3"`).

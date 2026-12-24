@@ -150,6 +150,7 @@ JSON, JSONL, SARIF, TOML, Markdown 출력은 모두 같은 스캔 수준 메타�
 - `dedup_mode` / `targets_deduplicated`: 적용된 [`--dedup-urls`](../scanning-modes/#거의-같은-url-묶기) 모드와 그 모드가 병합한 대상 수. 입력 목록이 줄어든 사실이 리포트에 드러납니다. Markdown은 실제로 병합이 있었을 때만 이 행을 표시합니다.
 - `targets_unparsable`: 대상 목록의 줄을 파싱하지 못했거나 OpenAPI / Postman 오퍼레이션을 만들지 못해 건너뛴 경우에만 포함됩니다. [File 모드](../scanning-modes/#file-모드), [OpenAPI / Postman 모드](../scanning-modes/#openapi-postman-모드) 참고.
 - `baseline`: `--baseline`을 쓴 경우에만 포함됩니다. [베이스라인](#베이스라인-새로-생긴-것만-보고하기) 참고.
+- `retest`: `--retest`를 쓴 경우에만 포함됩니다. `path`, `found` / `not_found` / `not_tested` 개수, 그리고 저장된 탐지 결과마다 `status`, `type`, `type_now`와 검사하지 못했을 때의 `reason`을 담은 `findings[]`가 있습니다. [저장한 리포트 재검사](../scanning-modes/#저장한-리포트-재검사) 참고.
 - `resumed`: `--state-file`을 쓴 경우에만 포함됩니다. `state_file`(경로)과 `targets_skipped_completed`(이전 실행에서 끝나 건너뛴 대상 수)를 담습니다.
 - `min_confidence`: `--min-confidence`를 준 경우에만 포함됩니다. [필터링](#필터링) 참고.
 - `fail_on`: `--fail-on`을 준 경우에만 포함됩니다. `{"level", "matched"}`이며, `matched`는 종료 코드를 결정한 결과 개수입니다(`--limit` 표시 제한 전 기준이라 `findings_count`보다 클 수 있음). [종료 코드](#종료-코드) 참고.
@@ -447,7 +448,7 @@ dalfox scan scope.txt --only-poc v -f json -o .dalfox/baseline.json
 |------|---------|
 | `0` | 정상 완료, 탐지 결과 없음 |
 | `1` | 정상 완료, 티어와 무관하게 탐지 결과 하나 이상 |
-| `2` | 입력/설정/런타임 오류, 또는 `-o` 파일을 쓰지 못한 경우. 탐지 결과가 없을 때는 다음도 해당: 모든 대상을 건너뜀(접속 불가, 맞지 않는 콘텐츠 타입 등. `--dry-run`과 `--only-discovery`도 마찬가지이며, 이때 JSON/JSONL에 건너뛴 대상과 `error_code`가 들어갑니다), 대상의 스캔 워커가 중단됨(`INTERNAL_ERROR`), 요청의 10% 이상(최소 3건)이 응답을 받지 못함, 기본값 `--on-session-loss abort`에서 스캔 도중 세션이 끊어짐, 대상이 파라미터 상한 512개에 걸림(`TRUNCATED_PARAM_CAP`), 폼이나 요청 본문의 제출이 모두 거부됨(`SUBMISSION_REJECTED`). 이런 경우에도 탐지 결과가 있었다면 `1`로 끝납니다. `--fail-on high`에서는 이 행의 "탐지 결과"가 `high` 등급 결과를 뜻하며, 다른 결과만 있는 실행이 Ctrl-C, `--limit`, `--scan-timeout`으로 중간에 끝나도 `2`입니다 |
+| `2` | 입력/설정/런타임 오류, 또는 `-o` 파일을 쓰지 못한 경우. 탐지 결과가 없을 때는 다음도 해당: 모든 대상을 건너뜀(접속 불가, 맞지 않는 콘텐츠 타입 등. `--dry-run`과 `--only-discovery`도 마찬가지이며, 이때 JSON/JSONL에 건너뛴 대상과 `error_code`가 들어갑니다), 대상의 스캔 워커가 중단됨(`INTERNAL_ERROR`), 요청의 10% 이상(최소 3건)이 응답을 받지 못함, 기본값 `--on-session-loss abort`에서 스캔 도중 세션이 끊어짐, 대상이 파라미터 상한 512개에 걸림(`TRUNCATED_PARAM_CAP`), 폼이나 요청 본문의 제출이 모두 거부됨(`SUBMISSION_REJECTED`), `--retest`가 저장된 탐지 결과 중 하나라도 검사하지 못함. 이런 경우에도 탐지 결과가 있었다면 `1`로 끝납니다. `--fail-on high`에서는 이 행의 "탐지 결과"가 `high` 등급 결과를 뜻하며, 다른 결과만 있는 실행이 Ctrl-C, `--limit`, `--scan-timeout`으로 중간에 끝나도 `2`입니다 |
 
 `--dry-run`이나 `--only-discovery` 도중 Ctrl-C로 일부 대상의 분석을 시작하지 못하면, Dalfox는 완료한 결과를 출력하고 종료 코드 `2`를 반환합니다. JSON과 JSONL에서는 `meta.incomplete`가 `true`이고, 분석을 시작하지 못한 대상 수는 `meta.targets_interrupted`에 표시됩니다. `meta.targets_skipped`에는 연결 실패나 호스트별 상한 등으로 건너뛴 대상 수가 표시됩니다. 분석 워커가 실패했을 때도 두 모드 모두 부분 완료를 표시하고 종료 코드 `2`를 반환합니다. 실패한 대상은 `meta.skipped`에 `error_code: INTERNAL_ERROR`와 함께 기록됩니다.
 

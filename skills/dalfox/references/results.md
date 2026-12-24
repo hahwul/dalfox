@@ -308,6 +308,23 @@ separate baseline writer — an ordinary `-f json -o` report is the baseline.
 - **CLI only.** The server and MCP surfaces do not apply `--baseline`, and a
   shared config file's `scan.baseline` is ignored there.
 
+## Retest (`--retest`)
+
+`dalfox scan --retest report.json -f json` scans again only what the report
+found, with the full payload set. `meta.retest` has the counts `found`,
+`not_found`, `not_tested` and one `findings[]` entry per place: `status`, `type`
+(saved), `type_now` (when found), `method`, `data`, `param`, `location`, and
+`reason` (when not tested).
+
+- Only `not_found` supports "fixed": the request was tested to the end and the
+  finding did not come back. Never report `not_tested` as fixed; act on its
+  `reason` (log in again, add `-d`, add `--sxss`) and rerun.
+- Exit code: `1` still found, `0` all tested and none found, `2` something was
+  not tested.
+- Save reports with `--include-request` when the scan uses `-d`: without the
+  recorded body a POST finding can only be tested with `-d` again.
+- **CLI only.**
+
 ## Error Codes (appear in JSON `meta`, MCP, server)
 
 See `src/cmd/mod.rs` for the canonical list. Common ones:

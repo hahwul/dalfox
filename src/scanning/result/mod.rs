@@ -669,6 +669,10 @@ pub(crate) struct ScanMetadata {
     /// omitted from every rendered envelope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<serde_json::Value>,
+    /// `--retest`: how many saved findings are found, not found and not tested,
+    /// and each one with its status. Present only when the flag was used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retest: Option<serde_json::Value>,
     /// `--state-file` resume summary (path, and how many targets this run
     /// skipped because a previous run completed them). Present only when
     /// `--state-file` was used. A consumer that sees `targets` describing a
@@ -776,6 +780,11 @@ impl Result {
             && let serde_json::Value::Object(ref mut map) = value
         {
             map.insert("baseline".to_string(), baseline.clone());
+        }
+        if let Some(retest) = &meta.retest
+            && let serde_json::Value::Object(ref mut map) = value
+        {
+            map.insert("retest".to_string(), retest.clone());
         }
         if let Some(resumed) = &meta.resumed
             && let serde_json::Value::Object(ref mut map) = value

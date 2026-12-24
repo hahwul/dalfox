@@ -73,7 +73,7 @@ Because headless verification is gone, a finding's evidence class matters more t
 - **HTTP parameter pollution (`--hpp`)**: duplicates query parameters to slip past string-matching WAF layers.
 - **Managed OAST (`--blind-oob`)**: registers an interactsh session and correlates callbacks to the payload that caused them, alongside the plain `-b` callback URL.
 - **Pacing and retries (`--rate-limit`, `--retries`)**: a global requests-per-second cap shared by every worker, and backoff retries on 5xx and transient errors.
-- **Resumable and incremental runs (`--state-file`, `--baseline`)**: skip targets a previous run completed, or report only findings new since an earlier JSON report.
+- **Resumable and incremental runs (`--state-file`, `--baseline`, `--retest`)**: skip targets a previous run completed, report only findings new since an earlier JSON report, or check whether the findings of a report are fixed.
 - **Session monitoring**: on automatically whenever the scan carries credentials (`--session-check` pins it to a marker you choose); an authenticated scan whose session drops is reported as incomplete instead of clean. See [Session monitoring](../../guide/scanning-modes/#session-monitoring).
 - **Shell completions (`dalfox completion <shell>`)**: bash, zsh, fish, PowerShell, and Elvish.
 

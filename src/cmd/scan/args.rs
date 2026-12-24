@@ -465,6 +465,16 @@ pub struct ScanArgs {
     #[arg(long, value_name = "PATH")]
     pub state_file: Option<String>,
 
+    #[clap(help_heading = "INPUT")]
+    /// Scan again only what a dalfox JSON/JSONL report found, and say which
+    /// findings are still there
+    ///
+    /// Takes no other target. Reports hold no login: pass --cookies or -H again,
+    /// and -d for a request body unless the report was written with
+    /// --include-request.
+    #[arg(long, value_name = "REPORT", conflicts_with_all = ["targets", "input_type", "param", "method", "baseline", "inject_marker"])]
+    pub retest: Option<String>,
+
     #[clap(help_heading = "OUTPUT")]
     /// Report only findings that are not in a previous dalfox JSON/JSONL report
     #[arg(long)]
@@ -971,6 +981,7 @@ impl Default for ScanArgs {
             limit_result_type: "all".to_string(),
             only_poc: vec![],
             state_file: None,
+            retest: None,
             baseline: None,
             baseline_mode_arg: None,
             min_confidence: None,

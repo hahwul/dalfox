@@ -2709,8 +2709,9 @@ fn a_request_the_input_picks_is_named() {
             whole,
         ),
         (
-            format!("const api = {{ get: u => fetch(u).then(r => r.json()) }}; \
-                     api.get('/i/' + id).then(d => {{ o.innerHTML = d.x }})"),
+            "const api = { get: u => fetch(u).then(r => r.json()) }; \
+             api.get('/i/' + id).then(d => { o.innerHTML = d.x })"
+                .to_string(),
             path,
         ),
         (
