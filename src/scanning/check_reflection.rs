@@ -670,6 +670,15 @@ fn dangerous_scheme_reflection_is_inert(echo: &Echo) -> bool {
     found
 }
 
+/// Whether what follows `lead` in a URL starts a line of script: a
+/// `javascript:` URL whose first line is a comment (see `kept_value`).
+fn starts_script_line(lead: &[u8]) -> bool {
+    const SCRIPT: &[u8] = b"javascript://";
+    lead.len() >= SCRIPT.len()
+        && lead[..SCRIPT.len()].eq_ignore_ascii_case(SCRIPT)
+        && lead.ends_with("\u{2028}".as_bytes())
+}
+
 /// True when byte offset `at` sits inside the value of a *quoted* URL-valued
 /// attribute (anywhere in the value — scheme, path, query, or fragment).
 /// Walks back to the value's opening quote without crossing a tag boundary,
@@ -699,7 +708,8 @@ fn occurrence_inside_url_attr_value(bytes: &[u8], at: usize) -> bool {
                 if k == 0 || bytes[k - 1] != b'=' {
                     return false;
                 }
-                return url_valued_attr_name_before_eq(bytes, k - 1);
+                return url_valued_attr_name_before_eq(bytes, k - 1)
+                    && !starts_script_line(&bytes[i + 1..at]);
             }
             // Crossing a tag boundary means we're not inside an attribute value.
             b'<' | b'>' => return false,

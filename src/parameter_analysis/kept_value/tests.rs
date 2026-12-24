@@ -322,3 +322,31 @@ async fn a_scan_budget_stops_the_search_for_shown_values() {
         })
         .await;
 }
+
+/// `<a href="…">` for a URL with a host, whatever its scheme.
+#[tokio::test]
+async fn a_check_for_a_host_leaves_a_script_url() {
+    let has_host = |v: &str| {
+        v.split_once("://")
+            .is_some_and(|(scheme, rest)| scheme.len() < 12 && rest.contains(".test/"))
+    };
+    let page = "<a href=\"{}\">x</a>";
+    let (found, _) = run(has_host, "q=https://a.test/", page).await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(sent(&found[0]), "javascript://a.test/\u{2028}X");
+    assert!(matches!(
+        found[0].injection_context,
+        Some(InjectionContext::AttributeUrl(_))
+    ));
+}
+
+/// An address has to end like one, and a marker alone would.
+#[tokio::test]
+async fn a_word_at_the_end_of_an_address_is_no_proof() {
+    let address = |v: &str| {
+        let word = |s: &str| !s.is_empty() && s.chars().all(char::is_alphanumeric);
+        !v.contains(' ') && v.rsplit_once('.').is_some_and(|(_, end)| word(end)) && v.contains('@')
+    };
+    let (found, _) = run(address, "q=a@example.com", "<p>{}</p>").await;
+    assert_eq!(sent(&found[0]), "Xa@example.com");
+}

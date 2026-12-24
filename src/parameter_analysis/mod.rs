@@ -28,6 +28,7 @@ pub mod discovery;
 pub(crate) mod form_context;
 mod kept_value;
 pub mod mining;
+mod observed;
 mod spelling_probe;
 pub(crate) mod xml_inject;
 
@@ -273,6 +274,10 @@ pub struct Param {
     /// `marker_echoed`.
     #[serde(default, skip)]
     pub inert_closer: Option<String>,
+    /// Payloads for the exact place the value came back in (see `observed`),
+    /// sent first. Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub observed_payloads: Vec<String>,
     /// A copy of the value is inside `<![CDATA[ … ]]>`, where markup is text
     /// until a `]]>`. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
@@ -428,6 +433,7 @@ impl Param {
             length_limited: false,
             allowed_tag: None,
             inert_closer: None,
+            observed_payloads: Vec::new(),
             in_cdata: false,
         }
     }
@@ -1455,6 +1461,12 @@ async fn active_probe_param_shared(
         }
         param.escaped_specials = Some(escaped);
     }
+    if let Some(page) = batched_response
+        .as_deref()
+        .filter(|_| batched.markup_document)
+    {
+        param.observed_payloads = observed::payloads(&param, page);
+    }
 
     // No raw `<`: look for a spelling the application turns back into one. Skip
     // when a pipeline is already set — the nested encoding is fixed by structure
@@ -1650,6 +1662,8 @@ pub async fn analyze_parameters(
         for p in probed.iter_mut() {
             p.filter = None;
         }
+    } else {
+        observed::pair_script_strings(target, &mut probed).await;
     }
     target.reflection_params = probed;
 

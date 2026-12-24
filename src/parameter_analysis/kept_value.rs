@@ -288,13 +288,36 @@ pub(super) async fn find_wrapping(
         return Some(param.with_reflection_analysis(&text));
     };
     // A `javascript:` URL has to come first in the attribute.
-    let ends = match detect_injection_context(&text) {
-        InjectionContext::AttributeUrl(_) => [("", value), (value, "")],
+    let context = detect_injection_context(&text);
+    let ends = match context {
+        InjectionContext::AttributeUrl(_) => {
+            // The check may read the scheme or want a host. `//host/` is a
+            // comment for the script, and U+2028 ends it: a URL drops a line
+            // feed, and `%0a` is one by the time the server reads it.
+            let script = format!("javascript:{marker}//");
+            let host = url::Url::parse(value)
+                .ok()
+                .and_then(|url| Some(format!("javascript://{}/\u{2028}", url.host_str()?)));
+            for prefix in std::iter::once(String::new()).chain(host) {
+                let suffix = if prefix.is_empty() { value } else { "" };
+                let url = wrapped(&param, &prefix, suffix);
+                if let Some(text) = echo(&url, &script).await {
+                    // The probe made it script; it is the whole URL.
+                    return Some(Param {
+                        injection_context: Some(context),
+                        ..url.with_reflection_analysis(&text)
+                    });
+                }
+            }
+            [("", value), (value, "")]
+        }
         _ => [(value, ""), ("", value)],
     };
+    // No payload is a word, which alone would pass for the end of a host name.
+    let marker = format!("{marker})");
     for (prefix, suffix) in ends {
         let one = wrapped(&param, prefix, suffix);
-        if let Some(text) = echo(&one, marker).await {
+        if let Some(text) = echo(&one, &marker).await {
             return Some(one.with_reflection_analysis(&text));
         }
     }

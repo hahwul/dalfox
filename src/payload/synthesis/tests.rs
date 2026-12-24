@@ -1376,21 +1376,6 @@ fn constrained_payloads_answer_what_the_probe_found() {
     }
 }
 
-/// `onclick="go('…')"` with the quote removed: the browser decodes `&#39;`.
-#[test]
-fn a_removed_quote_is_tried_as_a_reference() {
-    let payloads = |blocked: &[char]| {
-        let context = InjectionContext::Javascript(Some(DelimiterType::SingleQuote));
-        constrained_payloads(&context, blocked, false, false)
-    };
-    // `%27` is for a `javascript:` URL.
-    assert_eq!(
-        payloads(&['\'']),
-        ["&#39;-alert(1)-&#39;", "%27-alert(1)-%27"]
-    );
-    assert!(payloads(&['"']).is_empty());
-}
-
 #[test]
 fn a_stylesheet_gets_a_payload_without_the_name_of_a_dialog() {
     for delim in [

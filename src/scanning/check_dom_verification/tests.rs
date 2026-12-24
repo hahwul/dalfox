@@ -2698,3 +2698,17 @@ fn a_payload_in_a_template_is_evidence_only_if_it_leaves_it() {
     assert_eq!(classify_dom_evidence(code, &inert), None);
     assert!(classify_dom_evidence(code, &format!("{inert}{script}")).is_some());
 }
+
+/// The host is a comment, and the payload's own scheme is a label.
+#[test]
+fn a_payload_after_the_host_of_a_javascript_url_is_evidence() {
+    let payload = "javascript:alert(1)";
+    let page = |lead: &str| format!("<a href=\"{lead}{payload}\">x</a>");
+    let evidence = |lead: &str| classify_dom_evidence(payload, &page(lead));
+    let url = Some(DomEvidenceKind::ExecutableUrl);
+    assert_eq!(evidence("javascript://example.com/%0a"), url);
+    assert_eq!(evidence("javascript://example.com/\u{2028}"), url);
+    // A URL drops it.
+    assert_eq!(evidence("javascript://example.com/\n"), None);
+    assert_eq!(evidence("javascript://example.com/"), None);
+}
