@@ -1281,8 +1281,8 @@ async fn two_strings_of_a_script_are_paired_with_a_form_on_the_page() {
         let of = |name: &str| sent.get(name).cloned().unwrap_or_default();
         let of = |name: &str| of(name).replace(['\'', '"', '<', '>'], "");
         std::future::ready(axum::response::Html(format!(
-            "<!doctype html><form action=/><input name=first><input name=last></form>\
-             <script>var a='{}', b='{}';</script>",
+            "<!doctype html><form action=/><input name=first><input name=last>\
+             <input type=hidden name=go value=1></form><script>var a='{}', b='{}';</script>",
             of("first"),
             of("last")
         )))

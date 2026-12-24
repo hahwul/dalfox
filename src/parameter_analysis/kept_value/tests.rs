@@ -375,6 +375,7 @@ async fn a_field_of_a_form_to_another_page_is_not_the_pages_own() {
     let mut other = Param::new("q".to_string(), String::new(), Location::Query);
     other.form_action_url = Some(target.url.join("/form").unwrap().to_string());
     other.injection_context = Some(crate::parameter_analysis::InjectionContext::Html(None));
+    other.valid_specials = Some(vec!['<']);
     let (params, _) = run_on(&mut target, &hits, vec![other]).await;
     assert_eq!(params.len(), 2, "{params:?}");
 }
