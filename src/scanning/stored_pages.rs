@@ -348,11 +348,32 @@ const ACTS_WHEN_LOADED: &str = "\
 /// follow links on their own, so sites have such links.
 pub(crate) fn acts_when_loaded(url: &Url) -> bool {
     let address = [url.path(), url.query().unwrap_or("")].join("?");
-    names_an_action(&urlencoding::decode(&address).unwrap_or_default())
+    // Any encoding: `/logout?msg=%B7%CE` is not UTF-8.
+    let address = urlencoding::decode_binary(address.as_bytes());
+    names_an_action(&String::from_utf8_lossy(&address))
 }
 
 /// Whether one of the words in `text` is what such a link is called.
 pub(crate) fn names_an_action(text: &str) -> bool {
+    has_word(text, |word| {
+        ACTS_WHEN_LOADED.split(' ').any(|w| w == word)
+            || ACTS_ANYWHERE.iter().any(|w| word.contains(w))
+    })
+}
+
+/// Whether `text` is what a site calls the end of a session.
+pub(crate) fn names_logout(text: &str) -> bool {
+    has_word(text, |word| {
+        let names = ["logout", "logoff", "signout"];
+        names
+            .iter()
+            .any(|name| word.starts_with(name) || word.ends_with(name))
+    })
+}
+
+/// Whether `is_one` holds for a word in `text`, or for "log out" and the like
+/// written as one.
+fn has_word(text: &str, is_one: impl Fn(&str) -> bool) -> bool {
     let mut words: Vec<String> = Vec::new();
     let mut last = ' ';
     for c in text.chars() {
@@ -367,14 +388,10 @@ pub(crate) fn names_an_action(text: &str) -> bool {
         }
         last = c;
     }
-    let acts = |word: &str| {
-        ACTS_WHEN_LOADED.split(' ').any(|w| w == word)
-            || ACTS_ANYWHERE.iter().any(|w| word.contains(w))
-    };
-    words.iter().any(|word| acts(word))
+    words.iter().any(|word| is_one(word))
         || words
             .windows(2)
-            .any(|pair| matches!(&*pair[0], "log" | "sign") && acts(&pair.concat()))
+            .any(|pair| matches!(&*pair[0], "log" | "sign") && is_one(&pair.concat()))
 }
 
 /// Files that show nothing a visitor wrote.
@@ -780,7 +797,7 @@ impl Search<'_> {
         // Go on with the session of the submissions before.
         param.form = param.form.map(|form| form.in_new_session(target));
         match &param.form {
-            Some(form) if !self.visitor.is_empty() => form.join_session(&self.visitor),
+            Some(form) if !self.visitor.is_empty() => form.continue_as(&self.visitor),
             Some(_) => {}
             None => {
                 let jar = CookieJar::default();

@@ -1105,3 +1105,188 @@ async fn a_json_endpoint_behind_the_form_gets_the_token_too() {
     let (_, report) = scan_router(site, "/", &["--skip-mining"]).await;
     assert_eq!(params(&report), ["nick"].into(), "{report}");
 }
+
+/// A mail address that is refused is shown in its field again, next to a token that
+/// was not used. That says nothing about the token once a message was taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_field_does_not_make_the_token_of_the_others_reusable() {
+    let serial = Mutex::new(0);
+    let site = answering(move |ask| {
+        let mut serial = serial.lock().unwrap();
+        let form = |serial: u32, mail: &str| {
+            let mail = mail.replace('"', "&quot;").replace('<', "&lt;");
+            format!(
+                "<!doctype html><form method=post action=/save><input type=hidden \
+                 name=csrf_token value=tok{serial}><input name=contact value=\"{mail}\">\
+                 <input name=msg value=hi></form>"
+            )
+        };
+        if !ask.post {
+            return (200, vec![], form(*serial, "a@b.cd"));
+        }
+        let sent = fields(&ask.body);
+        let of = |name: &str| sent.get(name).map_or("", String::as_str);
+        if of("csrf_token") != format!("tok{serial}") {
+            return (200, vec![], "<p>the form expired</p>".into());
+        }
+        let plain = |c: char| c.is_ascii_alphanumeric() || "@.".contains(c);
+        if !of("contact").contains('@') || !of("contact").chars().all(plain) {
+            return (200, vec![], form(*serial, of("contact")));
+        }
+        *serial += 1;
+        let page = format!("<!doctype html><p>Sent: {}</p>", of("msg"));
+        (200, vec![], page)
+    });
+    let (_, report) = scan_router(site, "/", &["--skip-mining"]).await;
+    assert_eq!(params(&report), ["msg"].into(), "{report}");
+}
+
+/// The scan is over once it logs the operator out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_that_logs_out_is_left_alone() {
+    for logout in [
+        "<form method=post action=/users/sign_out><input name=next value=/></form>",
+        "<form method=post action=/profile><input type=hidden name=do value=logout>\
+         <input name=all></form>",
+        "<form method=post action=/profile><button name=logout value=1>Bye</button></form>",
+    ] {
+        let alive = Mutex::new(true);
+        let site = answering(move |ask| {
+            let mut alive = alive.lock().unwrap();
+            if !*alive || ask.cookie != "sid=me" {
+                return (200, vec![], "Please log in".into());
+            }
+            let sent = fields(&ask.body);
+            if ["next", "do", "logout"]
+                .iter()
+                .any(|name| sent.contains_key(*name))
+            {
+                *alive = false;
+            }
+            let nick = sent.get("nick").cloned().unwrap_or_default();
+            let form = "<form method=post action=/profile><input name=nick></form>";
+            let page = format!("<!doctype html>{logout}<p>{nick}</p>{form}");
+            (200, vec![], page)
+        });
+        let args = ["--cookies", "sid=me", "--skip-mining"];
+        let (_, report) = scan_router(site, "/", &args).await;
+        assert_eq!(params(&report), ["nick"].into(), "{logout}: {report}");
+    }
+}
+
+/// `admin-post.php` in WordPress: one address, the same fields, and what is done
+/// with them depends on a hidden one.
+#[tokio::test(flavor = "multi_thread")]
+async fn forms_told_apart_by_a_hidden_value_are_all_tested() {
+    for method in ["get", "post"] {
+        let form = |action: &str| {
+            format!(
+                "<form method={method} action=/do><input type=hidden name=action \
+                 value={action}><input name=text></form>"
+            )
+        };
+        let page = format!("<!doctype html>{}{}", form("set_name"), form("set_bio"));
+        let site = Router::new().fallback(move |uri: Uri, body: String| {
+            let sent = fields(&format!("{}&{body}", uri.query().unwrap_or("")));
+            let answer = match sent.get("action").map(String::as_str) {
+                Some("set_bio") => format!("<p>{}</p>", sent["text"]),
+                Some(_) => "<p>saved</p>".to_string(),
+                None => page.clone(),
+            };
+            std::future::ready(axum::response::Html(answer))
+        });
+        let (_, report) = scan_router(site, "/", &["--skip-mining"]).await;
+        assert_eq!(params(&report), ["text"].into(), "{method}: {report}");
+    }
+}
+
+/// An incomplete form is shown again with what was typed in, escaped. Only the
+/// complete one gets to the page that shows a value as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_that_is_shown_again_is_also_sent_complete() {
+    let site = answering(|ask| {
+        let sent = fields(&ask.body);
+        let of = |name: &str| sent.get(name).map_or("", String::as_str);
+        let names = ["name", "subject", "message"];
+        if ask.post && names.iter().all(|name| !of(name).is_empty()) {
+            return (
+                200,
+                vec![],
+                format!("<!doctype html><h1>{}</h1>", of("name")),
+            );
+        }
+        let inputs: String = names
+            .iter()
+            .map(|name| {
+                let value = of(name).replace('"', "&quot;").replace('<', "&lt;");
+                format!("<input name={name} value=\"{value}\">")
+            })
+            .collect();
+        let page = format!("<!doctype html><form method=post action=/>{inputs}</form>");
+        (200, vec![], page)
+    });
+    let (_, report) = scan_router(site, "/", &["--skip-mining"]).await;
+    assert_eq!(params(&report), ["name"].into(), "{report}");
+}
+
+/// A search form on the page has the parameter that is in its address as well. The
+/// request stays that of the page: only the list shows the term as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pages_own_query_is_not_lost_to_its_search_form() {
+    let site = || {
+        Router::new().fallback(|uri: Uri| {
+            let sent = fields(uri.query().unwrap_or(""));
+            let q = sent.get("q").cloned().unwrap_or_default();
+            let q = match sent.get("view").is_some_and(|view| view == "list") {
+                true => q,
+                false => q.replace('<', "&lt;").replace('"', "&quot;"),
+            };
+            std::future::ready(axum::response::Html(format!(
+                "<!doctype html><form action=/><input name=q></form><p>{q}</p>"
+            )))
+        })
+    };
+    let (_, report) = scan_router(site(), "/?q=x&view=list", &["--skip-mining"]).await;
+    assert_eq!(params(&report), ["q"].into(), "{report}");
+    // Not in the address, but found in the form and tried on the page as well.
+    let (_, report) = scan_router(site(), "/?view=list", &[]).await;
+    assert_eq!(params(&report), ["q"].into(), "{report}");
+}
+
+/// The page's own parameter takes over the fields of one form, not of all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_form_with_the_pages_parameter_is_tested_too() {
+    let site = Router::new().fallback(|uri: Uri| {
+        let sent = fields(uri.query().unwrap_or(""));
+        let q = sent.get("q").cloned().unwrap_or_default();
+        let q = match sent.contains_key("track") {
+            true => q,
+            false => q.replace('<', "&lt;").replace('"', "&quot;"),
+        };
+        std::future::ready(axum::response::Html(format!(
+            "<!doctype html><form action=/><input type=hidden name=find value=1><input name=q>\
+             </form><form action=/><input type=hidden name=track value=1><input name=q></form>\
+             <p>{q}</p>"
+        )))
+    });
+    let (_, report) = scan_router(site, "/?q=x", &["--skip-mining"]).await;
+    assert_eq!(params(&report), ["q"].into(), "{report}");
+}
+
+/// The two strings on one line are filled from the page's own form.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_strings_of_a_script_are_paired_with_a_form_on_the_page() {
+    let site = Router::new().fallback(|uri: Uri| {
+        let sent = fields(uri.query().unwrap_or(""));
+        let of = |name: &str| sent.get(name).cloned().unwrap_or_default();
+        let of = |name: &str| of(name).replace(['\'', '"', '<', '>'], "");
+        std::future::ready(axum::response::Html(format!(
+            "<!doctype html><form action=/><input name=first><input name=last></form>\
+             <script>var a='{}', b='{}';</script>",
+            of("first"),
+            of("last")
+        )))
+    });
+    let (_, report) = scan_router(site, "/?first=x&last=y", &["--skip-mining"]).await;
+    assert_eq!(params(&report), ["last"].into(), "{report}");
+}

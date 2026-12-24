@@ -146,10 +146,15 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   target. With a shared one, a payload stored in the session through one
   parameter was reported as verified on parameters that reflect nothing.
 - A token is reused only when the page shows the same one after a submission the
-  server took (`FormContext::see_if_token_lasts`): one whose marker came back, or
-  the operator's own body. Every parameter of the form inherits that. Do not
-  infer it from a payload, which may fail validation and leave a single-use
-  token unspent, nor from two answers looking alike.
+  server took (`FormContext::token_lasts`): one whose marker came back, or
+  the operator's own body. Every parameter of the form inherits that, unless the
+  marker came back in the field it was sent in: that may be a refusal, and counts
+  for that parameter alone. Do not infer it from a payload, which may fail
+  validation and leave a single-use token unspent, nor from two answers looking
+  alike.
+- A form that logs out is never submitted (`discovery::logs_out`). A new place that
+  submits forms has to ask, and take `SeenForms` to fold repeated ones: forms with
+  the same fields may do different things by a hidden value.
 - The operator's cookies make everything sent to a host one visitor, and loading
   a page may void the token a form is about to submit. So every request that is
   not a form submission goes through `session::send_aside`, or holds

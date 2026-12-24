@@ -93,7 +93,8 @@ pub(super) async fn probe_checked_params(
             params.retain(|p| {
                 !((only_digits_came_back(p) || never_came_back(p))
                     && p.name == found.name
-                    && p.location == found.location)
+                    && p.location == found.location
+                    && asks_the_page(&shared, p))
             });
             params.push(found);
         }
@@ -129,6 +130,13 @@ fn never_came_back(p: &Param) -> bool {
         && p.pre_encoding_pipeline.is_none()
 }
 
+/// A field of the same name may be in a form that leads to another page.
+fn asks_the_page(target: &Target, p: &Param) -> bool {
+    p.location != Location::Query
+        || crate::scanning::url_inject::effective_query_base(&target.url, p).path()
+            == target.url.path()
+}
+
 fn candidates(target: &Target, args: &EngineOptions, found: &[Param]) -> Vec<Candidate> {
     let query = target
         .url
@@ -152,7 +160,10 @@ fn candidates(target: &Target, args: &EngineOptions, found: &[Param]) -> Vec<Can
     let (wanted, ignored) = (names(&args.param), names(&args.ignore_param));
     // Whether every parameter found in a slot had only its digits come back.
     let mut known: HashMap<(&str, &Location), bool> = HashMap::new();
-    for p in found.iter().filter(|p| !never_came_back(p)) {
+    for p in found
+        .iter()
+        .filter(|p| !never_came_back(p) && asks_the_page(target, p))
+    {
         *known
             .entry((p.effective_wire_name(), &p.location))
             .or_insert(true) &= only_digits_came_back(p);

@@ -82,6 +82,36 @@ pub(super) fn best_copy<'a>(body: &'a str, current: &InjectionContext) -> Option
     best.map(|(_, copy)| copy)
 }
 
+/// `body` without the markers of the copies that nothing gets out of, an escaped
+/// one beside a raw one say. `None` if there are more copies than are looked at.
+pub(super) fn without_shut_copies(body: &str) -> Option<String> {
+    let (open, close) = (
+        crate::scanning::markers::open_marker(),
+        crate::scanning::markers::close_marker(),
+    );
+    let mut out = String::with_capacity(body.len());
+    let (mut done, mut copies) = (0, 0);
+    for html in segments(body) {
+        for (at, _) in body[html.start..html.end].match_indices(open) {
+            copies += 1;
+            if copies > MAX_COPIES {
+                return None;
+            }
+            let (at, from) = (html.start + at, html.start + at + open.len());
+            let is_shut = html.kind != SegmentKind::Unparsed
+                && body[from..].split_once(close).is_some_and(|(segment, _)| {
+                    !segment.contains(open) && open_context(body, &html, at, segment).is_none()
+                });
+            if is_shut {
+                out.push_str(&body[done..at]);
+                done = from;
+            }
+        }
+    }
+    out.push_str(&body[done..]);
+    Some(out)
+}
+
 /// The context of the copy at `at`, if the characters that lead out of it came
 /// back unchanged in `segment`, with a rank (lower is more direct).
 fn open_context(

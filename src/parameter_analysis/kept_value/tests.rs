@@ -367,3 +367,14 @@ async fn a_word_at_the_end_of_an_address_is_no_proof() {
     let (found, _) = run(address, "q=a@example.com", "<p>{}</p>").await;
     assert_eq!(sent(&found[0]), "Xa@example.com");
 }
+
+/// `/form` shows a `q` of its own, which is not the one of this page.
+#[tokio::test]
+async fn a_field_of_a_form_to_another_page_is_not_the_pages_own() {
+    let (mut target, hits) = start(starts_with_number, "<p>{}</p>", "?q=12").await;
+    let mut other = Param::new("q".to_string(), String::new(), Location::Query);
+    other.form_action_url = Some(target.url.join("/form").unwrap().to_string());
+    other.injection_context = Some(crate::parameter_analysis::InjectionContext::Html(None));
+    let (params, _) = run_on(&mut target, &hits, vec![other]).await;
+    assert_eq!(params.len(), 2, "{params:?}");
+}

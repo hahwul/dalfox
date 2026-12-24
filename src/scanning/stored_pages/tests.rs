@@ -44,6 +44,8 @@ fn an_address_that_does_something_is_told_by_its_words() {
         "/userdelete.php",
         "/comment.php?c=3&action=trashcomment",
         "/member/logoutProc.do",
+        // EUC-KR.
+        "/logout?msg=%B7%CE",
     ] {
         assert!(acts_when_loaded(&url(path)), "{path}");
     }
@@ -59,6 +61,30 @@ fn an_address_that_does_something_is_told_by_its_words() {
         "/post/3?page=2",
     ] {
         assert!(!acts_when_loaded(&url(path)), "{path}");
+    }
+}
+
+#[test]
+fn the_end_of_a_session_goes_by_a_few_names() {
+    for text in [
+        "logout",
+        "sign_out",
+        "LogOff",
+        "userLogout",
+        "logout.php",
+        "Log out",
+    ] {
+        assert!(names_logout(text), "{text}");
+    }
+    for text in [
+        "blog-outline",
+        "login",
+        "delete",
+        "checkout",
+        "signup",
+        "outlook",
+    ] {
+        assert!(!names_logout(text), "{text}");
     }
 }
 

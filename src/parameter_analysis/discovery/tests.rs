@@ -905,8 +905,8 @@ fn test_dedupe_collapses_same_name_location_pair() {
     assert_eq!(params.len(), 1, "duplicates must collapse");
     // injection_context filled in from the second entry
     assert!(params[0].injection_context.is_some());
-    // form_action_url filled in from the second entry
-    assert_eq!(params[0].form_action_url.as_deref(), Some("https://x/y"));
+    // The form adds nothing to the page's own request.
+    assert_eq!(params[0].form_action_url, None);
     // valid_specials union: {<, >, /}
     let v = params[0].valid_specials.as_ref().unwrap();
     assert!(v.contains(&'<'));
@@ -992,9 +992,42 @@ fn test_dedupe_keeps_same_name_at_different_form_actions_distinct() {
             ..form("https://x/y", Location::Query)
         },
     ];
+    // It is sent with them, and with what the page's address has.
+    let other = |fields: &str| Param {
+        form_fields: Some(Arc::from(fields)),
+        ..form("https://x/y", Location::Query)
+    };
+    for _ in 0..2 {
+        dedupe_reflection_params(&mut params, &page_url());
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].form_fields.as_deref(), Some("go=Go"));
+        let sent = crate::scanning::url_inject::effective_query_base(&page_url(), &params[0]);
+        assert_eq!(sent.as_str(), "https://x/y?q=1&go=Go");
+    }
+    // The next form may be handled in another way.
+    params.push(other("q=&track=1"));
+    params.insert(
+        0,
+        Param::new("q".to_string(), "1".to_string(), Location::Query),
+    );
     dedupe_reflection_params(&mut params, &page_url());
-    assert_eq!(params.len(), 1);
-    assert_eq!(params[0].form_fields.as_deref(), Some("q=&go=Go"));
+    let fields: Vec<_> = params.iter().map(|p| p.form_fields.as_deref()).collect();
+    assert_eq!(fields, [Some("go=Go"), Some("q=&track=1")]);
+
+    // A form that asks this address for something else is not the page's own.
+    let page = url::Url::parse("https://x/y?q=1&page=news").unwrap();
+    let mut params = vec![
+        Param::new("q".to_string(), "1".to_string(), Location::Query),
+        other("q=&page=search"),
+        other("q=&page=news"),
+    ];
+    dedupe_reflection_params(&mut params, &page);
+    assert_eq!(params.len(), 2, "{params:?}");
+
+    // An empty field may be why the server showed the form again.
+    let mut params = vec![other("q=&mail="), other("q=&mail=a%40example.com")];
+    dedupe_reflection_params(&mut params, &page_url());
+    assert_eq!(params.len(), 2);
 
     // Same route on both forms: one slot.
     let mut params = vec![
@@ -1794,7 +1827,7 @@ async fn test_check_form_discovery_keeps_unreflected_fields_only_when_asked() {
 
 /// `--exclude-url` / `--include-url` say which URLs may be scanned. A form's
 /// action is a URL the scan would POST probes (and later payloads) to, so an
-/// excluded one — the classic being a navbar logout form — must not be touched.
+/// excluded one must not be touched.
 #[tokio::test]
 async fn test_check_form_discovery_respects_url_scope() {
     use axum::{Router, response::Html, routing::get};
@@ -1805,11 +1838,11 @@ async fn test_check_form_discovery_respects_url_scope() {
         .route(
             "/",
             get(|| async {
-                Html(r#"<form action="/logout" method="post"><input name="c"></form>"#)
+                Html(r#"<form action="/account" method="post"><input name="c"></form>"#)
             }),
         )
         .route(
-            "/logout",
+            "/account",
             axum::routing::post(move || {
                 let counter = counter.clone();
                 async move {
@@ -1829,7 +1862,7 @@ async fn test_check_form_discovery_respects_url_scope() {
 
     for args in [
         EngineOptions {
-            exclude_url: vec!["/logout".to_string()],
+            exclude_url: vec!["/account".to_string()],
             ..Default::default()
         },
         EngineOptions {
@@ -1912,6 +1945,19 @@ async fn test_check_form_discovery_folds_repeated_forms_and_caps_distinct_ones()
         .collect();
     let probed = probe_count_for_page(format!("<html><body>{distinct}</body></html>")).await;
     assert_eq!(probed, 200, "100 distinct forms x (field + JSON probe)");
+
+    // A hidden field can say that they differ, but one per product is enough.
+    for (field, probes) in [("value=item", 2 * 4), ("value=1", 2)] {
+        let products: String = (b'a'..=b'z')
+            .map(|c| {
+                let hidden = format!("<input type=hidden name=p {field}{}>", c as char);
+                format!("<form action=\"/s\">{hidden}<input name=\"a\"></form>")
+            })
+            .collect();
+        let probed = probe_count_for_page(format!("<html><body>{products}</body></html>")).await;
+        // Two fields and the JSON body.
+        assert_eq!(probed, probes / 2 * 3, "{field}");
+    }
 
     let json = format!(
         "<html><body>{}<script>{}</script></body></html>",

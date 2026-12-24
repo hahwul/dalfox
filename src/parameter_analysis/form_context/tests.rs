@@ -273,7 +273,7 @@ async fn targets_behind_one_login_wait_for_each_other() {
 
     let requests = async {
         tokio::join!(
-            form.see_if_token_lasts(&client, &b),
+            form.token_lasts(&client, &b),
             crate::job::send_reachability_probe(&b),
             crate::utils::http::fetch_landing_page(&client, &b, 8192, 1),
         )

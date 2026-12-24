@@ -1200,7 +1200,8 @@ async fn active_probe_param_shared(
         .text
         .as_deref()
         .filter(|_| batched.markup_document)
-        .and_then(|text| detect_inert_closer(text, crate::scanning::markers::open_marker()));
+        .and_then(copies::without_shut_copies)
+        .and_then(|text| detect_inert_closer(&text, crate::scanning::markers::open_marker()));
     let xml_text_context = !matches!(
         param.injection_context.as_ref(),
         Some(InjectionContext::Javascript(_) | InjectionContext::Css(_))

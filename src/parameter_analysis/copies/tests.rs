@@ -152,3 +152,32 @@ fn many_copies_stay_cheap() {
     assert_eq!(best(&body, InjectionContext::Html(None)), None);
     assert!(start.elapsed().as_secs() < 2);
 }
+
+/// `<title>` shows the term raw and the input escaped: the page as a whole is no
+/// reason to try without `</title>`.
+#[test]
+fn a_shut_copy_does_not_count_as_one_in_the_open() {
+    let raw = probe(SENT);
+    let escaped = html_escaped();
+    let closer = |body: &str| {
+        let body = without_shut_copies(body)?;
+        mining::detect_inert_closer(&body, crate::scanning::markers::open_marker())
+    };
+    let title = format!("<title>{raw}</title>");
+    for (body, expected) in [
+        (
+            format!("{title}<input value=\"{escaped}\">"),
+            Some("</title>"),
+        ),
+        (format!("{title}<p>{escaped}</p>"), Some("</title>")),
+        (
+            format!("<title>{escaped}</title><textarea>{raw}</textarea>"),
+            Some("</textarea>"),
+        ),
+        (format!("{title}<p>{raw}</p>"), None),
+        (format!("<title>{escaped}</title>"), None),
+        (title.repeat(MAX_COPIES + 1), None),
+    ] {
+        assert_eq!(closer(&body).as_deref(), expected, "{body}");
+    }
+}

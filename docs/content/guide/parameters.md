@@ -257,7 +257,9 @@ In each case discovery records the parameter and the scan goes on. A single-toke
 
 A handler often looks at the other fields first: its submit button, a hidden `action` field, a required e-mail address. Dalfox sends each field of a form together with the rest of the form, as a browser would, during discovery and with every payload: hidden values, the selected option, ticked checkboxes, the text of a `<textarea>`, and the first submit button only. An empty field that is marked `required` gets a sample value, and a `required` checkbox is ticked. If nothing comes back and other fields are still empty or unticked, Dalfox tries once more with all of them filled in. It does neither in a form with a password field, which could open an account. Under `--sxss` it always fills everything in.
 
-This submits the forms it finds. Use `--skip-discovery` or `--exclude-url` where that must not happen.
+A page often has the same form many times, one per product or comment. Dalfox tests one of them, unless a hidden field says that they do different things (`action=set_name`, `action=set_bio`); then it tests up to four.
+
+This submits the forms it finds. Use `--skip-discovery` or `--exclude-url` where that must not happen. A form that logs out is never submitted: Dalfox goes by `logout`, `logoff`, `signout` and the like in its address, in a hidden value or on its button.
 
 ### Values the server checks
 

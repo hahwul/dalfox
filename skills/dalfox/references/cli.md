@@ -106,7 +106,7 @@ Mining packs candidate names into bounded canary buckets (~64 names per request)
 
 A single target scans at most 512 discovered parameters. If Dalfox drops excess parameters, it emits `TRUNCATED_PARAM_CAP` and marks CLI output incomplete; the CLI exit code is `2` when no findings were found.
 
-A `POST` form is submitted whole. Its anti-CSRF token is renewed before each submission (one extra `GET` each) unless the page shows it stays valid, and cookies the target sets are sent back with it. For a body given with `-d` or a raw request, Dalfox reads the token from the page named by the `Referer` header, else from the target URL, so pass `-H 'Referer: <form page>'` when they differ. A form or body that answers every harmless submission with 401/403/419 is reported as `SUBMISSION_REJECTED` (incomplete; exit code `2` with no findings).
+A `POST` form is submitted whole. Its anti-CSRF token is renewed before each submission (one extra `GET` each) unless the page shows it stays valid, and cookies the target sets are sent back with it. For a body given with `-d` or a raw request, Dalfox reads the token from the page named by the `Referer` header, else from the target URL, so pass `-H 'Referer: <form page>'` when they differ. A form or body that answers every harmless submission with 401/403/419 is reported as `SUBMISSION_REJECTED` (incomplete; exit code `2` with no findings). Forms that log out (by address, hidden value or button) are not submitted.
 
 Payload batches start small and grow toward `--workers`, so an early hit avoids a full batch of speculative requests. A target that needs the whole catalog takes a few more round trips, so a tight `--scan-timeout` can cut a deep payload.
 

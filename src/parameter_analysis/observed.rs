@@ -164,6 +164,7 @@ pub(crate) fn with_query(param: &Param, target: &Target, query: &str) -> Param {
 /// its quote, and the second is code ([`Param::paired_payload`]). One request for
 /// the whole target, if two parameters qualify.
 pub(super) async fn pair_script_strings(target: &Target, params: &mut [Param]) {
+    use crate::scanning::url_inject::effective_query_base;
     // A form's token would have to be renewed for it.
     if target.data.is_some() {
         return;
@@ -172,7 +173,7 @@ pub(super) async fn pair_script_strings(target: &Target, params: &mut [Param]) {
         .filter(|&i| {
             let p = &params[i];
             p.location == Location::Query
-                && p.form_action_url.is_none()
+                && effective_query_base(&target.url, p).path() == target.url.path()
                 && p.wire_name.is_none()
                 && p.pre_encoding.is_none()
                 && p.pre_encoding_pipeline.is_none()
@@ -189,8 +190,10 @@ pub(super) async fn pair_script_strings(target: &Target, params: &mut [Param]) {
         return;
     }
     let open = markers::open_marker();
+    // With what the form on the page adds, if they came from there.
+    let page = effective_query_base(&target.url, &params[asked[0]]);
     let with = |values: &dyn Fn(&str) -> Option<String>| {
-        let mut url = target.url.clone();
+        let mut url = page.clone();
         let mut pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
         for (name, value) in &mut pairs {
             if let Some(new) = values(name) {

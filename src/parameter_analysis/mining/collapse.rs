@@ -118,7 +118,8 @@ pub(super) async fn snapshot_param_slots(
 /// Filter before EWMA sampling and task creation: repeated dictionary entries
 /// must not inflate reflection statistics, and already-discovered query slots
 /// need no new probes. Same-named body/header slots stay eligible, and so does
-/// a GET-form field whose action is another endpoint: mining probes the page.
+/// a GET-form field that is sent to another endpoint, or without what the page's
+/// own query has: mining probes the page.
 ///
 /// Callers must measure sentinel-pre-probe eligibility *before* calling this —
 /// a list that shrinks past that threshold here still needs the arbitrary-name
@@ -128,15 +129,17 @@ pub(super) async fn unique_query_candidates(
     reflection_params: &Arc<Mutex<Vec<Param>>>,
     target_url: &url::Url,
 ) -> Vec<String> {
+    let asks_the_page = |p: &Param| {
+        let url = crate::scanning::url_inject::effective_query_base(target_url, p);
+        let sent: std::collections::HashSet<_> = url.query_pairs().map(|(name, _)| name).collect();
+        let mut own = target_url.query_pairs();
+        url.path() == target_url.path() && own.all(|(name, _)| sent.contains(&name))
+    };
     let mut seen: std::collections::HashSet<String> = reflection_params
         .lock()
         .await
         .iter()
-        .filter(|p| {
-            p.location == Location::Query
-                && crate::scanning::url_inject::effective_query_base(target_url, p).path()
-                    == target_url.path()
-        })
+        .filter(|p| p.location == Location::Query && asks_the_page(p))
         .map(|p| p.name.clone())
         .collect();
     names
