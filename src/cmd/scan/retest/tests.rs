@@ -269,3 +269,219 @@ fn a_field_is_found_by_its_whole_name() {
         assert!(!shows(form), "{form}");
     }
 }
+
+#[test]
+fn a_flag_that_turns_the_test_off_is_named() {
+    let ast = serde_json::json!({
+        "data": "https://a.test/#x", "param": "location.hash", "location": "",
+        "detection_method": "ast",
+    });
+    let path = serde_json::json!({
+        "data": "https://a.test/u/x", "param": "path_segment_1", "location": "Path",
+    });
+    let query = serde_json::json!({"data": "https://a.test/?q=x"});
+    type Set = fn(&mut ScanArgs);
+    let cases: [(&serde_json::Value, Set, &str); 4] = [
+        (&ast, |a| a.skip_ast_analysis = true, "--skip-ast-analysis"),
+        (&path, |a| a.skip_discovery = true, "path discovery"),
+        (&path, |a| a.skip_reflection_path = true, "path discovery"),
+        (
+            &query,
+            |a| a.skip_xss_scanning = true,
+            "--skip-xss-scanning",
+        ),
+    ];
+    for (entry, set, reason) in cases {
+        let finding = finding(entry.clone());
+        let mut args = ScanArgs::default();
+        assert_eq!(finding.out_of_reach(&args), None);
+        set(&mut args);
+        assert!(finding.out_of_reach(&args).unwrap().contains(reason));
+    }
+}
+
+#[test]
+fn a_parameter_is_tested_where_it_was_found() {
+    for (location, specs) in [
+        ("Query", &["q:query"][..]),
+        ("Body", &["q:body"]),
+        ("JsonBody", &["q:json"]),
+        ("MultipartBody", &["q:multipart"]),
+        ("GraphqlBody", &["q:graphql"]),
+        ("XmlBody", &["q:xml"]),
+        ("Path", &["q:path"]),
+        ("Fragment", &["q:fragment"]),
+        ("Header", &["q:header", "q:cookie"]),
+        // An old report without the location.
+        ("", &["q"]),
+    ] {
+        let finding = finding(serde_json::json!({"data": "https://a.test/", "location": location}));
+        assert_eq!(finding.specs(), specs, "{location}");
+    }
+    let flow = finding(serde_json::json!({
+        "data": "https://a.test/", "location": "", "detection_method": "ast",
+    }));
+    assert_eq!(flow.specs(), [""; 0]);
+}
+
+/// Load a report with `findings`, as `--retest` does.
+fn load(findings: serde_json::Value) -> std::result::Result<Retest, ScanOutcome> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), findings.to_string()).unwrap();
+    let args = ScanArgs {
+        retest: Some(file.path().to_string_lossy().into_owned()),
+        silence: true,
+        ..Default::default()
+    };
+    Retest::load(&args).map(|retest| retest.expect("--retest is set"))
+}
+
+fn saved(entry: serde_json::Value) -> serde_json::Value {
+    let mut full = serde_json::json!({
+        "type": "V", "method": "GET", "param": "q", "payload": PAYLOAD, "location": "Query",
+        "inject_type": "inHTML", "cwe": "CWE-79", "severity": "High", "evidence": "",
+        "detection_method": "reflection", "data": "https://a.test/?q=x",
+    });
+    full.as_object_mut()
+        .unwrap()
+        .extend(entry.as_object().unwrap().clone());
+    full
+}
+
+#[test]
+fn a_place_found_twice_is_one_finding_of_the_better_tier() {
+    let retest = load(serde_json::json!([
+        saved(serde_json::json!({"type": "R"})),
+        saved(serde_json::json!({"type": "V", "payload": "'-alert(1)-'"})),
+        saved(serde_json::json!({"type": "I"})),
+    ]))
+    .unwrap();
+    assert_eq!(retest.places.len(), 1);
+    assert_eq!(retest.places[0].finding.tier, "V");
+}
+
+#[test]
+fn a_report_that_is_not_there_ends_the_run() {
+    let args = ScanArgs {
+        retest: Some("/nonexistent/report.json".into()),
+        silence: true,
+        ..Default::default()
+    };
+    assert!(matches!(Retest::load(&args), Err(ScanOutcome::Error)));
+    assert!(matches!(Retest::load(&ScanArgs::default()), Ok(None)));
+}
+
+/// Every way for a scan to end early keeps a missing finding from reading as
+/// fixed.
+#[tokio::test]
+async fn a_scan_that_stopped_early_is_not_an_answer() {
+    use crate::cmd::error_codes;
+
+    type Stop = fn(&ScanState, String);
+    let cases: [(Stop, &str); 5] = [
+        (
+            |s, key| {
+                let mut skipped = s.skipped_targets.try_lock().unwrap();
+                skipped.insert(key, error_codes::CONNECTION_FAILED);
+            },
+            "skipped: CONNECTION_FAILED",
+        ),
+        (
+            |s, key| {
+                let mut lost = s.session_lost.try_lock().unwrap();
+                lost.insert(key, "redirected to /login".into());
+            },
+            "SESSION_LOST",
+        ),
+        (
+            |s, key| {
+                let mut stopped = s.interrupted_targets.try_lock().unwrap();
+                stopped.insert(key, Some(error_codes::SCAN_TIMEOUT));
+            },
+            "SCAN_TIMEOUT",
+        ),
+        (
+            |s, key| {
+                let mut stopped = s.interrupted_targets.try_lock().unwrap();
+                stopped.insert(key, None);
+            },
+            "the scan stopped early",
+        ),
+        (
+            |s, key| {
+                let mut skips = s.ast_skipped.try_lock().unwrap();
+                skips.entry(key).or_default().size = 1;
+            },
+            "a script of the page was not analyzed",
+        ),
+    ];
+    let flow = || {
+        load(serde_json::json!([saved(serde_json::json!({
+            "type": "A", "param": "location.hash", "location": "", "detection_method": "ast",
+            "data": "https://a.test/#x",
+        }))]))
+        .unwrap()
+    };
+    let quiet = RequestTally { sent: 9, failed: 0 };
+    for (stop, reason) in cases {
+        let retest = flow();
+        let targets: Vec<TargetRef> = retest.targets.iter().map(TargetRef::from).collect();
+        let state = ScanState::with_results(Vec::new());
+        stop(&state, targets[0].key.clone());
+        let verdict = retest.judge(&[], &state, &targets, quiet).await;
+        assert_eq!(verdict.rows[0].found, None);
+        assert_eq!(verdict.rows[0].reason, reason);
+        assert!(retest.is_incomplete());
+    }
+
+    let state = ScanState::with_results(Vec::new());
+    let retest = flow();
+    let verdict = retest.judge(&[], &state, &[], quiet).await;
+    assert_eq!(verdict.rows[0].reason, "left out of this run");
+
+    let retest = flow();
+    let targets: Vec<TargetRef> = retest.targets.iter().map(TargetRef::from).collect();
+    let lossy = RequestTally { sent: 9, failed: 9 };
+    let verdict = retest.judge(&[], &state, &targets, lossy).await;
+    assert_eq!(verdict.rows[0].reason, "too many requests failed");
+}
+
+#[test]
+fn the_plain_table_has_a_line_for_each_finding() {
+    let row = |found, was: &str, param: &str, location: &str, reason: &str| Row {
+        found,
+        was: was.into(),
+        now: None,
+        reason: reason.into(),
+        method: "GET".into(),
+        url: "https://a.test/s?q=%3Cimg%3E#x".into(),
+        param: param.into(),
+        location: location.into(),
+    };
+    let mut better = row(Some(true), "R", "q", "Query", "");
+    better.now = Some(Finding::builder(crate::scanning::result::FindingType::Verified).build());
+    let verdict = Verdict {
+        path: "old.json".into(),
+        rows: vec![
+            better,
+            row(Some(false), "V", "p", "", ""),
+            // A report is a file from elsewhere: no terminal codes from it.
+            row(None, "A", "", "", "the page answered\x1b[2J 500"),
+        ],
+    };
+    let plain = verdict.to_plain();
+    let lines: Vec<&str> = plain.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            "[RETEST] old.json: 1 found, 1 not found, 1 not tested",
+            "  ├── \x1b[31mfound     \x1b[0m [R -> V] GET https://a.test/s q (Query)",
+            "  ├── \x1b[32mnot found \x1b[0m [V] GET https://a.test/s p",
+        ]
+    );
+    assert!(
+        lines[3].starts_with("  └── \x1b[33mnot tested\x1b[0m [A] GET https://a.test/s: the page"),
+        "{plain}"
+    );
+    assert!(!plain.contains("\x1b[2J"), "{plain}");
+}

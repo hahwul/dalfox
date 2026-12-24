@@ -600,10 +600,20 @@ mod tests {
             ("if (location.search.indexOf('?a') > -1) SINK", &["a=*"]),
             ("if (/[?&]a=1(&|$)/.test(location.search)) SINK", &["a=1"]),
             ("if (location.hash === '#a') SINK", &["#a"]),
+            ("if (location.hash === `#a`) SINK", &["#a"]),
+            ("if (Boolean(p.get('a'))) SINK", &["a=*"]),
+            ("if (+p.get('a') >= 2) SINK", &["a=3"]),
+            ("if ((p.get('a') || '') === '1') SINK", &["a=1"]),
+            ("if (p.get('a')?.trim() === 'v') SINK", &["a=v"]),
+            ("if (location.hash.indexOf('#a') === 0) SINK", &["#a"]),
             ("if (location.hash) SINK", &["#*"]),
             ("if (p.get('a') !== '1') throw 0; SINK", &["a=1"]),
             (
                 "(function () { if (!p.has('a')) return; SINK })()",
+                &["a=*"],
+            ),
+            (
+                "(function () { if (p.has('a')) { x = 1 } else { return } SINK })()",
                 &["a=*"],
             ),
             ("p.has('a') && document.write(p.get('q'))", &["a=*"]),
@@ -666,6 +676,9 @@ mod tests {
             "if (p.get('a') === null) SINK",
             "if (location.search.indexOf('a=1') === -1) SINK",
             "if (window.ready) SINK",
+            "if (location.search === '?a=1') SINK",
+            "if (location.search.indexOf('a=1') === 5) SINK",
+            "if (location.search.includes('')) SINK",
             // The payload is the parameter's value.
             "if (p.get('q')) SINK",
             // Over by the time the sink runs.

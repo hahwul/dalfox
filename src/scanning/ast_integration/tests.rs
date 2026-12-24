@@ -2734,6 +2734,14 @@ fn a_request_the_input_picks_is_named() {
                 .into(),
             path,
         ),
+        (format!("fetch((id)).{text}"), whole),
+        (format!("fetch(ready ? id : '/x').{text}"), whole),
+        (format!("fetch(decodeURIComponent(id)).{text}"), whole),
+        (format!("fetch(id.trim()).{text}"), whole),
+        (format!("fetch(id.split('|')[0]).{text}"), whole),
+        (format!("fetch(new Request(`${{id}}/x`)).{text}"), whole),
+        ("axios({ method: 'get', url: id }).then(r => { o.innerHTML = r.data })".into(), whole),
+        ("axios.request({ url: '/i/' + id }).then(r => { o.innerHTML = r.data })".into(), path),
         // A `data:` URL cannot go after `/js/`.
         ("import('/js/' + id + '.js')".into(), path),
         (
@@ -2782,6 +2790,41 @@ fn a_request_the_page_picks_names_no_input() {
             "{script}"
         );
     }
+}
+
+/// The link of a flow that a URL test guards passes that test, whatever the
+/// page's own link has.
+#[test]
+fn a_link_meets_the_tests_of_the_page() {
+    let link = |page: &str, script: &str| {
+        let found = crate::scanning::ast_dom_analysis::AstDomAnalyzer::new()
+            .analyze(script)
+            .unwrap();
+        assert_eq!(found.len(), 1, "{script}");
+        build_flow_poc_url(page, &found[0], "PAY")
+    };
+    let guarded = "const p = new URLSearchParams(location.search); \
+                   if (p.get('view') === 'full' && p.has('id')) document.write(p.get('q'))";
+    for (page, want) in [
+        ("https://a.test/", "https://a.test/?q=PAY&view=full&id=1"),
+        (
+            "https://a.test/?view=list&id=7",
+            "https://a.test/?view=full&id=7&q=PAY",
+        ),
+        (
+            "https://a.test/?id=&view=full",
+            "https://a.test/?id=1&view=full&q=PAY",
+        ),
+    ] {
+        assert_eq!(link(page, guarded), want);
+    }
+    let by_hash = "const p = new URLSearchParams(location.search); \
+                   if (location.hash) document.write(p.get('q'))";
+    assert_eq!(link("https://a.test/", by_hash), "https://a.test/?q=PAY#1");
+    assert_eq!(
+        link("https://a.test/#top", by_hash),
+        "https://a.test/?q=PAY#top"
+    );
 }
 
 /// `connect-src` decides whether the page can load the attacker's URL.

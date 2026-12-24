@@ -195,3 +195,40 @@ fn an_empty_stdin_is_not_a_clean_result() {
     assert_eq!(code, Some(2), "{report}");
     assert_eq!(report["meta"]["target_summary"][0]["status"], "skipped");
 }
+
+#[test]
+fn a_page_whose_scripts_are_elsewhere_says_so() {
+    let site = Site::new(&[
+        (
+            "page.html",
+            "<script src=a.js></script><script src=b.js></script>",
+        ),
+        ("a.js", "let a = 1;"),
+    ]);
+    let log = |args: &[&str]| {
+        let output = site.run(args);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        [output.stdout, output.stderr]
+            .map(|text| String::from_utf8(text).unwrap())
+            .concat()
+    };
+    let alone = log(&["page.html"]);
+    assert!(alone.contains("loads 2 script(s)"), "{alone}");
+    let with_scripts = log(&["page.html", "a.js"]);
+    assert!(!with_scripts.contains("script(s)"), "{with_scripts}");
+}
+
+/// Refused before the parser, which has no limit of its own.
+#[test]
+fn a_script_nested_too_deeply_is_not_clean() {
+    let nested = format!("x = {}1{};", "(".repeat(20_000), ")".repeat(20_000));
+    let page = format!("<script>{nested}</script>");
+    let site = Site::new(&[("deep.js", &nested), ("deep.html", &page)]);
+    for file in ["deep.js", "deep.html"] {
+        let (code, report) = site.json(&[file]);
+        assert_eq!(code, Some(2), "{report}");
+        let row = &report["meta"]["target_summary"][0];
+        assert_ne!(row["status"], "clean", "{row}");
+        assert_eq!(row["ast_skipped"]["reasons"]["nesting"], 1, "{row}");
+    }
+}

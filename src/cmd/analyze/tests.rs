@@ -89,6 +89,14 @@ fn the_kind_comes_from_the_extension_then_from_the_text() {
         ("a.js", b"<!-- old\ndocument.write(location.hash)"),
         ("noext", b"<!-- old\ndocument.write(location.hash)"),
         (
+            "a.xhtml",
+            b"<html xmlns='http://www.w3.org/1999/xhtml'><script>document.write(location.hash)</script></html>",
+        ),
+        (
+            "noext",
+            b"<?xml version='1.0'?><html xmlns='http://www.w3.org/1999/xhtml'><script>document.write(location.hash)</script></html>",
+        ),
+        (
             "a.svg",
             b"<svg xmlns='http://www.w3.org/2000/svg'><script>document.write(location.hash)</script></svg>",
         ),

@@ -866,6 +866,22 @@ fn test_results_to_markdown_with_meta_shows_fail_on() {
     );
 }
 
+/// A finding that is only missing from the list may be fixed or not tested.
+#[test]
+fn test_results_to_markdown_with_meta_shows_retest() {
+    let mut meta = mk_meta();
+    let md = Result::results_to_markdown_with_meta(&[], false, false, Some(&meta));
+    assert!(!md.contains("Retest"), "absent when the flag is unset");
+    meta.retest = Some(serde_json::json!({
+        "path": "old|report.json", "found": 2, "not_found": 1, "not_tested": 3, "findings": [],
+    }));
+    let md = Result::results_to_markdown_with_meta(&[], false, false, Some(&meta));
+    assert!(
+        md.contains("| **Retest** | old\\|report.json: 2 found, 1 not found, 3 not tested |"),
+        "{md}"
+    );
+}
+
 /// The `ast_skipped` meta gets its own row, like the other "this report is
 /// not the whole picture" fields.
 #[test]

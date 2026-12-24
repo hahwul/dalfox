@@ -350,6 +350,36 @@ mod tests {
         );
     }
 
+    /// The payload is in the URL, but the server wants the body as well.
+    #[test]
+    fn a_post_with_the_payload_in_the_url_keeps_its_body() {
+        let request = |kind: &str, body: &str| {
+            format!("POST /?q=x HTTP/1.1\r\nContent-Type: {kind}\r\n\r\n{body}")
+        };
+        let form = request("application/x-www-form-urlencoded", "id=7&go=a+b");
+        let page = html(&finding(
+            "POST",
+            "Query",
+            "https://a.test/?q=x",
+            Some(&form),
+        ));
+        assert!(
+            page.contains(
+                "action=\"https://a.test/?q=x\">\
+                 <input type=\"hidden\" name=\"id\" value=\"7\">\
+                 <input type=\"hidden\" name=\"go\" value=\"a b\"></form>"
+            ),
+            "{page}"
+        );
+        let json = request("application/json", "{\"id\":7}");
+        let result = finding("POST", "Query", "https://a.test/?q=x", Some(&json));
+        let page = generate_poc(&result, "html");
+        assert!(
+            page.starts_with("<!-- a form cannot send this body"),
+            "{page}"
+        );
+    }
+
     #[test]
     fn what_no_page_can_send_falls_back_to_curl() {
         let mut cookie = finding("GET", "Header", "https://a.test/", None);
