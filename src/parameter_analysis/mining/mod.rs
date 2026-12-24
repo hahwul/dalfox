@@ -21,6 +21,8 @@
 //! as loaded. EWMA collapse is evaluated after bucket processing; folding the
 //! mined params into the synthetic `any` additionally requires the sentinels to
 //! confirm that this target really does echo parameter names it does not have.
+//! On such a target the names are sent once more, next to made-up ones: a name
+//! whose value is shown in more places, or in a field of its own, is kept.
 //! Filters out 5xx responses to avoid false positives from debug/error pages.
 //!
 //! **Skippable via:** `--skip-mining`, `--skip-mining-dict`, `--skip-mining-dom`.

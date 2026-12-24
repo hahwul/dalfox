@@ -8,6 +8,7 @@ use tokio::time::{Duration, sleep};
 mod bucket_attribution;
 mod collapse_recall;
 mod js_candidates;
+mod own_place;
 mod request_efficiency;
 
 #[test]
@@ -2447,7 +2448,8 @@ fn the_closer_leads_out_of_elements_whose_content_does_not_run() {
 }
 
 /// Names that a script gives a string say little. On a page that shows every
-/// parameter they are left out, and do not take the page's own input with them.
+/// parameter alike they are left out, and do not take the page's own input with
+/// them.
 #[tokio::test]
 async fn guessed_names_do_not_fold_the_stated_ones() {
     let addr = start_reflect_everything_server().await;

@@ -19,7 +19,7 @@ use crate::target_parser::Target;
 use crate::utils::http::{build_request, read_body_counted};
 use crate::utils::shimmer::ShimmerSpinner;
 use reqwest::Client;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{Mutex, Semaphore};
@@ -42,6 +42,17 @@ const REFUSED_RECHECK_MS: [u64; 3] = [50, 100, 200];
 /// Limits waited out in one run before names are taken as they come.
 const MAX_RECOVERIES: u32 = 3;
 const CANARY_ID_LEN: usize = 17; // `m` + 16 lower-case hex characters
+/// Made-up names at both ends of a bucket on a page that shows any name.
+const CONTROLS: usize = 2;
+/// Long enough for [`control_name`] to start with a word no page has.
+const CONTROL_NAME_LEN: usize = 28;
+/// Names of one bucket that may stand out by the place of their value alone.
+/// With more, the page writes every name a little differently.
+const MAX_BY_PLACE: usize = 8;
+/// Buckets that may come back without the made-up names before the rest is left.
+const MAX_CONTROLS_MISSING: usize = 32;
+/// How far back the text before a value is read.
+const PLACE_WINDOW: usize = 256;
 
 static NEXT_MINING_CANARY: AtomicU64 = AtomicU64::new(1);
 
@@ -81,6 +92,22 @@ impl QueryBaseline {
     }
 }
 
+/// What a name has to show to count as a parameter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Evidence {
+    /// Its value, or a change of the page.
+    Reflection,
+    /// The page shows the value of any name, in the body or only in a redirect:
+    /// a parameter it knows has its value somewhere a made-up name has not.
+    OwnPlace { in_body: bool },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Judge {
+    baseline: Option<QueryBaseline>,
+    evidence: Evidence,
+}
+
 #[derive(Debug)]
 struct QueryResponse {
     fingerprint: QueryFingerprint,
@@ -109,6 +136,8 @@ struct BucketProbe {
     /// The request was refused or failed, and the names given up for it.
     refused: bool,
     dropped: Vec<String>,
+    /// The made-up names were sent along and did not come back.
+    controls_missing: bool,
 }
 
 impl BucketProbe {
@@ -122,6 +151,7 @@ impl BucketProbe {
             children: Vec::new(),
             refused: true,
             dropped: names,
+            controls_missing: true,
         }
     }
 
@@ -141,6 +171,7 @@ impl BucketProbe {
             children: split_bucket(names, MINING_BISECT_WAYS),
             refused: true,
             dropped: Vec::new(),
+            controls_missing: true,
         }
     }
 }
@@ -158,7 +189,7 @@ pub(super) struct QueryMiningContext<'a> {
 pub(super) struct QueryCandidates {
     pub(super) names: Vec<String>,
     /// Names with little to say for them. On a page that shows every parameter
-    /// each would pass for one, so there they are left out.
+    /// each would pass for one, so there they need a place of their own.
     pub(super) guessed: Vec<String>,
 }
 
@@ -210,43 +241,135 @@ pub(super) async fn probe_query_candidates(
     let sentinel_eligible = raw_candidates.len() > SENTINEL_PROBE_COUNT * 5 || query_any_present;
     let client_for_sentinel = ctx.client.clone();
     let mut arbitrary_names_disproved = false;
+    let mut judged_apart = Vec::new();
     if sentinel_eligible || !guessed.is_empty() {
-        let shows_any = pre_collapse_query_probe(&client_for_sentinel, ctx.target).await;
-        arbitrary_names_disproved = shows_any.is_none();
-        if arbitrary_names_disproved {
-            raw_candidates.extend(guessed);
-        } else if raw_candidates.is_empty() {
-            return;
-        }
-        if let Some(text) = shows_any.filter(|_| sentinel_eligible) {
-            if !silence {
-                crate::ceprintln!(
-                    "[mining-collapse] sentinel pre-probe collapsed {stage_label} mining: \
-                     every random param name reflected; adding single 'any' param"
-                );
+        let shown = pre_collapse_query_probe(&client_for_sentinel, ctx.target).await;
+        arbitrary_names_disproved = shown.is_none();
+        match shown {
+            None => raw_candidates.extend(guessed),
+            Some(text) if sentinel_eligible => {
+                if !silence {
+                    crate::ceprintln!(
+                        "[mining-collapse] sentinel pre-probe collapsed {stage_label} mining: \
+                         every random param name reflected; adding single 'any' param"
+                    );
+                }
+                raw_candidates.extend(guessed);
+                fold_mined(
+                    ctx,
+                    &preexisting,
+                    stage_label,
+                    raw_candidates,
+                    &text,
+                    baseline_seed,
+                )
+                .await;
+                return;
             }
-            collapse_mined_params(
-                &ctx.reflection_params,
-                &preexisting,
-                Location::Query,
-                Some(&text),
-            )
-            .await;
-            if let Some(ref pb) = ctx.pb {
-                pb.finish_and_clear();
+            Some(text) => {
+                let evidence = Evidence::own_place(&text);
+                judged_apart = guessed.clone();
+                run_buckets(ctx, stage_label, guessed, evidence, baseline_seed).await;
             }
-            return;
         }
     }
 
-    let candidates =
-        unique_query_candidates(raw_candidates, &ctx.reflection_params, &ctx.target.url).await;
-    // The spinner is shared by every analysis stage after this one, so it is
-    // only cleared on the collapse early-return above (as before bucketing).
-    // Clearing it here and at the end hid the progress of DOM mining and
-    // Stage 3 for the rest of the analysis.
-    if candidates.is_empty() {
+    let (stats, baseline) = run_buckets(
+        ctx,
+        stage_label,
+        raw_candidates.clone(),
+        Evidence::Reflection,
+        baseline_seed,
+    )
+    .await;
+
+    if !stats.should_collapse() {
         return;
+    }
+    if !silence {
+        crate::ceprintln!(
+            "[mining-collapse] high reflection EWMA {:.2} after {} attempts ({} reflections)",
+            stats.ewma_ratio,
+            stats.attempts,
+            stats.reflections
+        );
+    }
+    // The EWMA identifies pages that reflect most candidates. It is not
+    // enough evidence to replace selective reflected names with `any`;
+    // only the sentinel path can prove arbitrary-name reflection.
+    let confirmed = if arbitrary_names_disproved {
+        None
+    } else {
+        pre_collapse_query_probe(&ctx.client, ctx.target).await
+    };
+    if let Some(text) = confirmed {
+        // The fold takes those that were kept of these names as well.
+        raw_candidates.extend(judged_apart);
+        fold_mined(
+            ctx,
+            &preexisting,
+            stage_label,
+            raw_candidates,
+            &text,
+            baseline,
+        )
+        .await;
+    } else if !silence {
+        crate::ceprintln!(
+            "[mining-collapse] high reflection EWMA, but the sentinels did not \
+             reflect: keeping the mined params instead of folding them into 'any'"
+        );
+    }
+}
+
+/// Put `any` in place of the names this stage found, and look among them for the
+/// ones the page knows. A canonical link with the whole query in it shows every
+/// name, and says nothing about the `<input name=kw>` whose value is also shown
+/// unescaped: folding that one too lost the finding.
+async fn fold_mined(
+    ctx: &QueryMiningContext<'_>,
+    preexisting: &HashSet<String>,
+    stage_label: &'static str,
+    names: Vec<String>,
+    shown: &str,
+    seed: Option<QueryBaseline>,
+) {
+    collapse_mined_params(
+        &ctx.reflection_params,
+        preexisting,
+        Location::Query,
+        Some(shown),
+    )
+    .await;
+    run_buckets(ctx, stage_label, names, Evidence::own_place(shown), seed).await;
+}
+
+impl Evidence {
+    /// For a page that answered a made-up name with `shown`.
+    fn own_place(shown: &str) -> Self {
+        Self::OwnPlace {
+            in_body: shown.contains(crate::scanning::markers::bracketed_marker()),
+        }
+    }
+}
+
+/// Send `names` in buckets and record the ones that give `evidence`. Returns the
+/// clean page too, for whoever goes on.
+async fn run_buckets(
+    ctx: &QueryMiningContext<'_>,
+    stage_label: &'static str,
+    names: Vec<String>,
+    evidence: Evidence,
+    baseline_seed: Option<QueryBaseline>,
+) -> (MiningSampleStats, Option<QueryBaseline>) {
+    let silence = ctx.args.silence;
+    let mut stats = MiningSampleStats::new();
+    let candidates = unique_query_candidates(names, &ctx.reflection_params, &ctx.target.url).await;
+    // The spinner is shared by every analysis stage after this one, so it is
+    // not cleared here: that hid the progress of DOM mining and Stage 3 for the
+    // rest of the analysis.
+    if candidates.is_empty() {
+        return (stats, baseline_seed);
     }
 
     if let Some(ref pb) = ctx.pb {
@@ -264,12 +387,18 @@ pub(super) async fn probe_query_candidates(
         method.clone(),
         delay,
         baseline_seed,
+        evidence,
     )
     .await;
+    let judge = Judge { baseline, evidence };
 
     let bucket_size = initial_bucket_size(&target, &candidates);
-    let mut pending: VecDeque<Vec<String>> = initial_buckets(&target, candidates, bucket_size);
-    let mut stats = MiningSampleStats::new();
+    let reserved = match evidence {
+        Evidence::Reflection => 0,
+        Evidence::OwnPlace { .. } => CONTROLS * (CONTROL_NAME_LEN + marker_pair_bytes()),
+    };
+    let mut pending: VecDeque<Vec<String>> =
+        initial_buckets(&target, candidates, bucket_size, reserved);
     let parallel = ctx.args.workers.clamp(1, 64);
     let mut active = JoinSet::new();
     // Buckets refused or failed since the last one that was answered, and the
@@ -279,6 +408,7 @@ pub(super) async fn probe_query_candidates(
     let mut recoveries = 0;
     // Set once the target refuses harmless requests as well: names not tested.
     let mut untested: Option<usize> = None;
+    let mut controls_missing = 0;
 
     // A single queue is shared by initial buckets and bisection children. This
     // keeps independent buckets from waiting for a whole level to finish and
@@ -291,7 +421,6 @@ pub(super) async fn probe_query_candidates(
             let target_clone = target.clone();
             let client_clone = ctx.client.clone();
             let semaphore_clone = ctx.semaphore.clone();
-            let baseline_clone = baseline;
             let method_clone = method.clone();
             active.spawn(crate::with_job_scopes(
                 crate::JobScopes::capture(),
@@ -303,7 +432,7 @@ pub(super) async fn probe_query_candidates(
                         method_clone,
                         delay,
                         names,
-                        baseline_clone,
+                        judge,
                     )
                     .await
                 },
@@ -341,6 +470,13 @@ pub(super) async fn probe_query_candidates(
             continue;
         }
         pending.extend(result.children);
+
+        controls_missing += usize::from(result.controls_missing);
+        if evidence != Evidence::Reflection && controls_missing >= MAX_CONTROLS_MISSING {
+            // `any` stands for these names; no more requests for them.
+            pending.clear();
+            continue;
+        }
 
         if !result.refused {
             refused_streak = 0;
@@ -388,45 +524,14 @@ pub(super) async fn probe_query_candidates(
         );
     }
 
-    let collapsed = stats.should_collapse();
-    if collapsed && !silence {
-        crate::ceprintln!(
-            "[mining-collapse] high reflection EWMA {:.2} after {} attempts ({} reflections)",
-            stats.ewma_ratio,
-            stats.attempts,
-            stats.reflections
-        );
-    }
-    if collapsed {
-        // The EWMA identifies pages that reflect most candidates. It is not
-        // enough evidence to replace selective reflected names with `any`;
-        // only the sentinel path can prove arbitrary-name reflection.
-        let confirmed = if arbitrary_names_disproved {
-            None
-        } else {
-            pre_collapse_query_probe(&ctx.client, &target).await
-        };
-        if let Some(text) = confirmed {
-            collapse_mined_params(
-                &ctx.reflection_params,
-                &preexisting,
-                Location::Query,
-                Some(&text),
-            )
-            .await;
-        } else if !silence {
-            crate::ceprintln!(
-                "[mining-collapse] high reflection EWMA, but the sentinels did not \
-                 reflect: keeping the mined params instead of folding them into 'any'"
-            );
-        }
-    }
+    (stats, baseline)
 }
 
 /// Fingerprint the untouched request, twice. The first sample is the
 /// baseline (or `seed`, a response the caller already fetched); the second
 /// decides [`QueryBaseline::stable`]. A failed first sample means clean
 /// requests are failing too, so nothing can be attributed to candidates.
+/// A page that shows any name is not judged by its fingerprint: one is enough.
 async fn calibrate_baseline(
     target: &Arc<Target>,
     client: &Client,
@@ -434,6 +539,7 @@ async fn calibrate_baseline(
     method: reqwest::Method,
     delay: u64,
     seed: Option<QueryBaseline>,
+    evidence: Evidence,
 ) -> Option<QueryBaseline> {
     let first = match seed {
         Some(seed) => seed.fingerprint,
@@ -450,6 +556,12 @@ async fn calibrate_baseline(
             .fingerprint
         }
     };
+    if evidence != Evidence::Reflection {
+        return Some(QueryBaseline {
+            fingerprint: first,
+            stable: false,
+        });
+    }
     // Only a *successful* second sample that differs proves the page is
     // unstable. A failed second sample (transient timeout / 5xx) is not
     // evidence of instability, so it must not flip `stable` off — doing so
@@ -482,19 +594,24 @@ async fn probe_bucket(
     method: reqwest::Method,
     delay: u64,
     names: Vec<String>,
-    baseline: Option<QueryBaseline>,
+    judge: Judge,
 ) -> BucketProbe {
+    let Judge { baseline, evidence } = judge;
     if names.is_empty() {
         return BucketProbe::failed(names);
     }
 
     let canaries: Vec<MiningCanary> = names.iter().map(|_| fresh_canary()).collect();
     let name_lengths: Vec<usize> = names.iter().map(String::len).collect();
-    let pairs: Vec<(String, String)> = names
+    let mut pairs: Vec<(String, String)> = names
         .iter()
         .zip(canaries.iter())
         .map(|(name, canary)| (name.clone(), canary.marker.clone()))
         .collect();
+    let controls = match evidence {
+        Evidence::Reflection => Vec::new(),
+        Evidence::OwnPlace { .. } => control_pairs_around(&mut pairs),
+    };
     let url = append_query_pairs(target, &pairs);
     let Some(response) = send_query_request(
         target,
@@ -513,13 +630,25 @@ async fn probe_bucket(
         };
     };
 
-    let expected_ids: HashSet<String> = canaries.iter().map(|canary| canary.id.clone()).collect();
-    let body_ids = reflected_ids(&response.body, &expected_ids);
-    let location_ids = response
-        .location
-        .as_deref()
-        .map(|location| reflected_ids(location, &expected_ids))
-        .unwrap_or_default();
+    let named: Vec<(&str, &str)> = names
+        .iter()
+        .map(String::as_str)
+        .zip(canaries.iter().map(|canary| canary.id.as_str()))
+        .collect();
+    let location = response.location.as_deref().unwrap_or_default();
+    let (body_ids, location_ids, controls_missing) = match evidence {
+        Evidence::Reflection => (
+            reflected_ids(&response.body, &named),
+            reflected_ids(location, &named),
+            false,
+        ),
+        Evidence::OwnPlace { in_body } => {
+            let (body_ids, in_page) = ids_with_own_place(&response.body, &named, &controls);
+            let (location_ids, in_redirect) = ids_with_own_place(location, &named, &controls);
+            let shown = if in_body { in_page } else { in_redirect };
+            (body_ids, location_ids, !shown)
+        }
+    };
     // A redirect echoes one parameter's value. Several of this bucket's
     // canaries in one `Location` mean the redirect carried the query along
     // (`lang` redirecting to the same URL minus `lang`, a login wall with
@@ -569,8 +698,19 @@ async fn probe_bucket(
         children.extend(split_bucket(ambiguous, MINING_BISECT_WAYS));
     }
 
+    let status = response.fingerprint.status;
+    // A WAF or rate limiter answered instead of the page: a refusal is no
+    // evidence of what a name does there. Counting it kept every name a
+    // rule matches (`script`, or `config` for its `on…=`) as a parameter,
+    // each then scanned with payloads that were all blocked too.
+    let blocked =
+        is_block_status(status) && baseline.is_none_or(|b| b.fingerprint.status != status);
+    let own_place = evidence != Evidence::Reflection;
     if remaining.is_empty() {
         // Nothing left to decide.
+    } else if own_place && !controls_missing {
+        // Shown like the made-up names, or not at all.
+        non_reflected_names = remaining.len();
     } else if reflected_count > 0 || !children.is_empty() {
         // Something in this bucket echoed a canary, so the response differs
         // from any control for that reason alone and the comparison says
@@ -578,6 +718,18 @@ async fn probe_bucket(
         // echoing names. Accepting them here instead reported a name that did
         // nothing whenever it shared a bucket with one that reflected.
         children.push(remaining);
+    } else if own_place {
+        // Another page answered (a redirect one of the names asks for, a query
+        // that is too long): find the names that do that, and hear the others.
+        refused = blocked;
+        if remaining.len() > 1 {
+            children.extend(split_bucket(remaining, MINING_BISECT_WAYS));
+        } else {
+            non_reflected_names = 1;
+            if blocked {
+                dropped = remaining;
+            }
+        }
     } else {
         // No canary reflected in this bucket; decide the rest by response
         // shape. `stable` gates whether a body-length change is trusted — on
@@ -591,13 +743,6 @@ async fn probe_bucket(
         let same = |a: QueryFingerprint, b: QueryFingerprint| {
             if stable { a == b } else { a.status == b.status }
         };
-        // A WAF or rate limiter answered instead of the page: a refusal is no
-        // evidence of what a name does there. Counting it kept every name a
-        // rule matches (`script`, or `config` for its `on…=`) as a parameter,
-        // each then scanned with payloads that were all blocked too.
-        let status = response.fingerprint.status;
-        let blocked =
-            is_block_status(status) && baseline.is_none_or(|b| b.fingerprint.status != status);
         if baseline.is_some_and(|base| same(base.fingerprint, response.fingerprint)) {
             // The candidate response matches the clean page: nothing moved it.
             non_reflected_names = remaining.len();
@@ -680,6 +825,7 @@ async fn probe_bucket(
         children,
         refused,
         dropped,
+        controls_missing,
     }
 }
 
@@ -729,22 +875,168 @@ fn is_block_status(status: u16) -> bool {
     matches!(status, 403 | 406 | 429)
 }
 
-/// Find known canary cores in one linear scan of a response rather than
-/// running `body.contains()` once for every candidate in the bucket.
-fn reflected_ids(text: &str, expected: &HashSet<String>) -> HashSet<String> {
-    let mut found = HashSet::new();
+/// Where each known canary core is in a response, in one linear scan rather
+/// than one `body.find()` for every candidate in the bucket.
+fn canary_positions<'a>(
+    text: &str,
+    ids: impl Iterator<Item = &'a str>,
+) -> HashMap<&'a str, Vec<usize>> {
+    let mut found: HashMap<&str, Vec<usize>> = ids.map(|id| (id, Vec::new())).collect();
     for (offset, _) in text.match_indices('m') {
-        let Some(end) = offset.checked_add(CANARY_ID_LEN) else {
-            continue;
-        };
-        let Some(core) = text.get(offset..end) else {
-            continue;
-        };
-        if expected.contains(core) {
-            found.insert(core.to_string());
+        if let Some(core) = text.get(offset..offset + CANARY_ID_LEN)
+            && let Some(positions) = found.get_mut(core)
+        {
+            positions.push(offset);
         }
     }
     found
+}
+
+/// The canaries of `named` (name, canary) that are in `text`.
+fn reflected_ids(text: &str, named: &[(&str, &str)]) -> HashSet<String> {
+    canary_positions(text, named.iter().map(|(_, id)| *id))
+        .into_iter()
+        .filter(|(_, positions)| !positions.is_empty())
+        .map(|(id, _)| id.to_string())
+        .collect()
+}
+
+/// Send a made-up name before and one after the names of a bucket. Two, because
+/// a page may show only the first or the last part of a query.
+fn control_pairs_around(pairs: &mut Vec<(String, String)>) -> Vec<(String, String)> {
+    let occupied: HashSet<String> = pairs.iter().map(|(name, _)| name.clone()).collect();
+    let controls: Vec<(String, String)> = (0..CONTROLS)
+        .map(|index| {
+            let canary = fresh_canary();
+            let name = control_name(CONTROL_NAME_LEN, index, &occupied);
+            pairs.insert(
+                if index == 0 { 0 } else { pairs.len() },
+                (name.clone(), canary.marker),
+            );
+            (name, canary.id)
+        })
+        .collect();
+    controls
+}
+
+/// The canaries whose value `text` shows in more places than that of a made-up
+/// name, or in a field of its own; and whether it shows the made-up names at all.
+/// A place without the name in it says nothing: the first value of a list has
+/// other text before it than the rest.
+fn ids_with_own_place(
+    text: &str,
+    named: &[(&str, &str)],
+    controls: &[(String, String)],
+) -> (HashSet<String>, bool) {
+    let ids = named.iter().map(|(_, id)| *id);
+    let positions = canary_positions(text, ids.chain(controls.iter().map(|(_, id)| id.as_str())));
+    let usual = controls
+        .iter()
+        .map(|(_, id)| positions[id.as_str()].len())
+        .max()
+        .unwrap_or(0);
+    let usual_places: HashSet<String> = controls
+        .iter()
+        .flat_map(|(name, id)| {
+            let name = plain(name);
+            positions[id.as_str()]
+                .iter()
+                .filter_map(|&at| place_before(text, at))
+                .map(move |place| place.replace(&name, NAME_SLOT))
+        })
+        .collect();
+
+    let mut own = HashSet::new();
+    let mut by_place = Vec::new();
+    for (name, id) in named {
+        let at = &positions[id];
+        if at.len() > usual {
+            own.insert((*id).to_string());
+        } else if !at.is_empty() && is_plain_name(name) {
+            let name = plain(name);
+            let expected: HashSet<String> = usual_places
+                .iter()
+                .map(|place| place.replace(NAME_SLOT, &name))
+                .collect();
+            if at
+                .iter()
+                .filter_map(|&at| place_before(text, at))
+                .any(|place| has_word(&place, &name) && !expected.contains(&place))
+            {
+                by_place.push((*id).to_string());
+            }
+        }
+    }
+    if by_place.len() <= MAX_BY_PLACE {
+        own.extend(by_place);
+    }
+    (own, usual > 0)
+}
+
+/// Stands for the name in the text before a value.
+const NAME_SLOT: &str = "\0";
+
+/// Whether `word` is in `text` and not a part of a longer word.
+fn has_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        [before, after]
+            .into_iter()
+            .flatten()
+            .all(|c| !c.is_alphanumeric())
+    })
+}
+
+/// A name that a page writes as it is.
+fn is_plain_name(name: &str) -> bool {
+    !plain(name).is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// Text without what differs from one name to the next for no reason: case,
+/// numbers (`id="f12"`) and the separators of `snake_case` and `kebab-case`.
+fn plain(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_ascii_digit() && !matches!(c, '_' | '-'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// The text that leads to the value at `at`: `input type="hidden" name="q" value="`
+/// or `q=`. It starts after whatever separates one value from the one before, so
+/// the first value of a query is no different from the others. `None` when that
+/// is too far back.
+fn place_before(text: &str, at: usize) -> Option<String> {
+    let before = &text[..at];
+    let before = before
+        .strip_suffix(crate::scanning::markers::open_marker())
+        .unwrap_or(before);
+    let mut from = before.len().saturating_sub(PLACE_WINDOW);
+    while !before.is_char_boundary(from) {
+        from += 1;
+    }
+    let near = &before[from..];
+    let separator = near
+        .rfind(|c: char| c.is_control() || "<>&?;,{[|%\\".contains(c))
+        .and_then(|i| {
+            let c = near[i..].chars().next()?;
+            // `%26`, `\x26` and `\u0026` are an `&` too.
+            let rest = &near[i + c.len_utf8()..];
+            let digits = match (c, rest.as_bytes().first()) {
+                ('%', _) => 2,
+                ('\\', Some(b'x')) => 3,
+                ('\\', Some(b'u')) => 5,
+                _ => 0,
+            };
+            Some(i + c.len_utf8() + rest.get(..digits).map_or(0, str::len))
+        });
+    let close = crate::scanning::markers::close_marker();
+    let value = near.rfind(close).map(|i| i + close.len());
+    let start = separator.max(value).or((from == 0).then_some(0))?;
+    Some(plain(near[start..].trim()))
 }
 
 fn fingerprint(status: u16, body: &str, location: Option<&str>) -> QueryFingerprint {
@@ -847,18 +1139,25 @@ fn initial_bucket_size(target: &Target, candidates: &[String]) -> usize {
     }
 }
 
+/// What a name costs in the URL on top of its own length.
+fn marker_pair_bytes() -> usize {
+    crate::scanning::markers::open_marker().len()
+        + crate::scanning::markers::close_marker().len()
+        + CANARY_ID_LEN
+        + 2 // `=` + `&`
+}
+
 fn initial_buckets(
     target: &Target,
     candidates: Vec<String>,
     bucket_size: usize,
+    reserved: usize,
 ) -> VecDeque<Vec<String>> {
     let mut buckets = VecDeque::new();
     let mut current = Vec::with_capacity(bucket_size);
-    let mut estimated = target.url.as_str().len();
-    let marker_bytes = crate::scanning::markers::open_marker().len()
-        + crate::scanning::markers::close_marker().len()
-        + CANARY_ID_LEN
-        + 2; // `=` + `&`
+    let fixed = target.url.as_str().len() + reserved;
+    let mut estimated = fixed;
+    let marker_bytes = marker_pair_bytes();
 
     for name in candidates {
         let pair_bytes = encoded_query_len(&name) + marker_bytes;
@@ -867,7 +1166,7 @@ fn initial_buckets(
                 || estimated.saturating_add(pair_bytes) > MAX_QUERY_PROBE_URL_BYTES);
         if would_overflow {
             buckets.push_back(std::mem::take(&mut current));
-            estimated = target.url.as_str().len();
+            estimated = fixed;
         }
         estimated = estimated.saturating_add(pair_bytes);
         current.push(name);

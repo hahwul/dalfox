@@ -40,8 +40,10 @@ Dictionary and DOM query mining pack candidates into bounded canary buckets
 (normally 64 names, ~8 KiB URL budget) rather than one request per name, and
 drop duplicates and already-known query slots first. A page that reflects
 *every* name is folded into one `any` parameter only after an arbitrary-name
-sentinel confirms it; otherwise the individually confirmed names are kept, so a
-large wordlist is not cut off because its first bucket reflects. A name a WAF or
+sentinel confirms it. Even then a name whose value is shown in more places than
+that of a made-up name, or in a field of its own, stays next to `any`. Without
+that confirmation the individually confirmed names are kept, so a large wordlist
+is not cut off because its first bucket reflects. A name a WAF or
 rate limiter refuses (403/406/429 where the plain page is not) without echoing
 its canary is not reported as a parameter.
 
