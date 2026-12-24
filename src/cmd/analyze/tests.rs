@@ -191,3 +191,44 @@ fn a_config_file_only_sets_options_the_command_has() {
     let report = args.report_args(explicit, false, false, Some(&config));
     assert_eq!(report.format, "plain", "a typed option wins");
 }
+
+/// What Windows PowerShell writes with `>`. Read as UTF-8 it has no script.
+#[test]
+fn utf_16_text_is_read() {
+    let page = "<script>document.body.innerHTML = location.hash</script>";
+    let units = || page.encode_utf16();
+    let little: Vec<u8> = units().flat_map(u16::to_le_bytes).collect();
+    let big: Vec<u8> = units().flat_map(u16::to_be_bytes).collect();
+    for bytes in [
+        [&[0xff, 0xfe], little.as_slice()].concat(),
+        [&[0xfe, 0xff], big.as_slice()].concat(),
+        little,
+        big,
+    ] {
+        assert_eq!(flows("a.html", &bytes).len(), 1, "{:?}", &bytes[..4]);
+        assert!(decode(bytes).ends_with(page));
+    }
+    assert_eq!(decode(b"a\xe9b".to_vec()), "a\u{fffd}b");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_that_cannot_be_listed_is_reported_and_passed_over() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("b.js"), "").unwrap();
+    let closed = dir.path().join("a");
+    let mode = |mode| std::fs::set_permissions(&closed, PermissionsExt::from_mode(mode)).unwrap();
+    std::fs::create_dir(&closed).unwrap();
+    mode(0o000);
+    // Root lists it anyway.
+    let as_root = std::fs::read_dir(&closed).is_ok();
+    let inputs = collect_inputs(&[dir.path().to_string_lossy().into_owned()]);
+    let error = read_input(&Source::File(closed.clone())).unwrap_err();
+    mode(0o700);
+    if !as_root {
+        assert_eq!(inputs.unwrap().len(), 2);
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+}

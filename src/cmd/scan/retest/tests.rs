@@ -245,3 +245,27 @@ fn a_place_outlives_its_payload() {
     };
     assert_eq!(library("1.12.4"), library("3.4.0"));
 }
+
+#[test]
+fn a_field_is_found_by_its_whole_name() {
+    let shows = |text: &str| {
+        Page {
+            posted: false,
+            login: false,
+            text: text.to_string(),
+        }
+        .has_field("q")
+    };
+    for form in [
+        "<input name=\"q\">",
+        "<input name='q' value=1>",
+        "<input name=q>",
+        "<input name=q value=1>",
+        "<input name=query><input name=q/>",
+    ] {
+        assert!(shows(form), "{form}");
+    }
+    for form in ["<input name=\"query\">", "<input name=query>", "<p>q</p>"] {
+        assert!(!shows(form), "{form}");
+    }
+}

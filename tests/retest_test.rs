@@ -1,5 +1,5 @@
 //! `--retest` against a server that is vulnerable, then fixed, then asks for a
-//! login. The verdict that matters most is the last one: a page that was not
+//! login. The verdicts that matter most are the last ones: a page that was not
 //! reached must never read as fixed.
 
 use axum::Router;
@@ -14,7 +14,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const VULNERABLE: usize = 0;
 const FIXED: usize = 1;
+/// Redirects to the login page.
 const LOGIN: usize = 2;
+/// Shows a login form in place of the page.
+const LOGIN_FORM: usize = 3;
 
 type Mode = Arc<AtomicUsize>;
 type Fields = HashMap<String, String>;
@@ -29,7 +32,11 @@ fn echo(mode: &Mode, value: &str) -> Response {
             .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('"', "&quot;"),
-        _ => return (StatusCode::FOUND, [(header::LOCATION, "/login")], "").into_response(),
+        LOGIN => return (StatusCode::FOUND, [(header::LOCATION, "/login")], "").into_response(),
+        _ => {
+            return Html("<form method=post action=/login><input type=password name=pw></form>")
+                .into_response();
+        }
     };
     Html(format!("<html><body><p>{value}</p></body></html>")).into_response()
 }
@@ -56,6 +63,15 @@ async fn spawn_app() -> (String, Mode) {
             }),
         )
         .route(
+            "/beta",
+            get(
+                |State(mode): State<Mode>, headers: HeaderMap, Query(q): Query<Fields>| async move {
+                    let shown = headers.contains_key("x-beta");
+                    echo(&mode, if shown { field(&q, "q") } else { "" })
+                },
+            ),
+        )
+        .route(
             "/user/{name}/posts",
             get(|State(mode): State<Mode>, Path(name): Path<String>| async move {
                 echo(&mode, &name)
@@ -75,7 +91,7 @@ async fn spawn_app() -> (String, Mode) {
             "/contact",
             get(|State(mode): State<Mode>| async move {
                 match mode.load(Ordering::SeqCst) {
-                    LOGIN => echo(&mode, ""),
+                    LOGIN | LOGIN_FORM => echo(&mode, ""),
                     _ => Html(
                         "<form method=post action=/send><input name=message>\
                          <input type=hidden name=topic value=7></form>",
@@ -231,11 +247,44 @@ async fn a_report_is_tested_again_finding_by_finding() {
     assert_eq!(outcome, ScanOutcome::Clean);
 
     // Nothing is found on a login page either, which says nothing about a fix.
-    mode.store(LOGIN, Ordering::SeqCst);
-    let (outcome, login) = scan(retest(&report)).await;
-    assert_eq!(statuses(&login), all("not_tested"), "{login}");
+    for login in [LOGIN, LOGIN_FORM] {
+        mode.store(login, Ordering::SeqCst);
+        let (outcome, login) = scan(retest(&report)).await;
+        assert_eq!(statuses(&login), all("not_tested"), "{login}");
+        assert_eq!(outcome, ScanOutcome::Error);
+        assert_eq!(login["meta"]["retest"]["not_tested"], params.len());
+    }
+}
+
+/// A page can look the same to a visitor, minus the part that needs a login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scan_with_a_login_is_not_tested_again_without_one() {
+    let _guard = RUN_SCAN_LOCK.lock().await;
+    let (base, _) = spawn_app().await;
+    let login = || vec!["session=abc".to_string()];
+    let (_, saved) = scan(ScanArgs {
+        targets: vec![format!("{base}/user/bob/posts")],
+        cookies: login(),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(saved["meta"]["credentials"], true);
+    let report = save(&saved);
+
+    let (outcome, without) = scan(retest(&report)).await;
+    let row = &without["meta"]["retest"]["findings"][0];
+    assert_eq!(row["status"], "not_tested", "{without}");
+    assert!(row["reason"].as_str().unwrap().contains("--cookies"));
+    assert_eq!(without["meta"]["total_requests"], 0);
     assert_eq!(outcome, ScanOutcome::Error);
-    assert_eq!(login["meta"]["retest"]["not_tested"], params.len());
+
+    let (outcome, with) = scan(ScanArgs {
+        cookies: login(),
+        ..retest(&report)
+    })
+    .await;
+    assert_eq!(with["meta"]["retest"]["found"], 1, "{with}");
+    assert_eq!(outcome, ScanOutcome::Findings);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -296,4 +345,54 @@ async fn a_request_the_report_does_not_hold_is_not_tested() {
     assert_eq!(statuses(&scoped), one("message", "not_tested"), "{scoped}");
     assert_eq!(outcome, ScanOutcome::Error);
     let _ = mode;
+}
+
+/// The page shows the value only to a request with the header the scan had.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_custom_header_of_the_scan_is_asked_for_again() {
+    let _guard = RUN_SCAN_LOCK.lock().await;
+    let (base, _) = spawn_app().await;
+    let headers = || vec!["X-Beta: 1".to_string(), "Accept: text/html".to_string()];
+    let (_, saved) = scan(ScanArgs {
+        targets: vec![format!("{base}/beta?q=a")],
+        headers: headers(),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(
+        saved["meta"]["custom_headers"],
+        serde_json::json!(["X-Beta"])
+    );
+    let report = save(&saved);
+
+    let (outcome, without) = scan(retest(&report)).await;
+    let row = &without["meta"]["retest"]["findings"][0];
+    assert_eq!(row["status"], "not_tested", "{without}");
+    assert!(row["reason"].as_str().unwrap().ends_with("X-Beta"), "{row}");
+    assert_eq!(outcome, ScanOutcome::Error);
+
+    let (outcome, with) = scan(ScanArgs {
+        headers: vec!["x-beta: 1".into()],
+        ..retest(&report)
+    })
+    .await;
+    assert_eq!(with["meta"]["retest"]["found"], 1, "{with}");
+    assert_eq!(outcome, ScanOutcome::Findings);
+}
+
+/// The new report holds only what is still found, so writing it over the saved
+/// one would lose every finding that was not tested.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_saved_report_is_not_overwritten() {
+    let _guard = RUN_SCAN_LOCK.lock().await;
+    let report = save(&serde_json::json!({"meta": {"findings_count": 0}, "findings": []}));
+    let before = std::fs::read(report.path()).unwrap();
+    let outcome = run_scan(&ScanArgs {
+        output: retest(&report).retest,
+        silence: true,
+        ..retest(&report)
+    })
+    .await;
+    assert_eq!(outcome, ScanOutcome::Error);
+    assert_eq!(std::fs::read(report.path()).unwrap(), before);
 }

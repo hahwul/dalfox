@@ -304,11 +304,12 @@ dalfox scan --retest report.json
 #   └── not tested [V] GET https://target.app/account name (Query): the page answered 302
 ```
 
-The targets and parameters come from the report, so the command takes no target and no `-p`. Each parameter gets the full payload set, not only the saved payload: a filter that blocks one string is not a fix. Any JSON or JSONL report from Dalfox v3 works.
+The targets and parameters come from the report, so the command takes no target and no `-p`. Each parameter gets the full payload set, not only the saved payload: a filter that blocks one string is not a fix. Any JSON or JSONL report from Dalfox v3 works. Repeat the other options the scan needed to find it, such as `--custom-payload` or `--user-agent`: the report does not hold them. `-o` cannot name the report itself.
 
 `not found` means the request was tested from start to end and the finding did not come back. Everything short of that is `not tested`, with the reason:
 
-- The page wants a login, redirects elsewhere, or answers with an error. A report does not say which login the scan used, so pass `--cookies` or `-H` again.
+- The page wants a login, redirects elsewhere, or answers with an error. A report notes that the scan had a login, but not which one, so pass `--cookies` or `-H` again.
+- The scan added another header, such as `X-Tenant`. The report has its name: pass it with `-H` again.
 - The scan sent a request body that the report does not hold. Add `-d`, or save reports with `--include-request`.
 - The form is no longer on the page.
 - The finding is stored XSS and `--sxss` is missing, or it came from a blind XSS callback.

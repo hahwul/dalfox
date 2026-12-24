@@ -121,6 +121,8 @@ goes next.
     }
   ],
   "meta": {
+    "credentials": false,
+    "custom_headers": [],
     "dalfox_version": "3.3.0",
     "dedup_mode": "exact",
     "failed_requests": 0,
@@ -149,6 +151,8 @@ JSON, JSONL, SARIF, TOML, and Markdown outputs all carry the same scan-level met
 - `total_requests`
 - `failed_requests`: requests that never got a response after their retries (reset, refused, timed out, or a body cut off mid-read), plus discovery and mining probes refused with HTTP 429. A payload that never reached the target was never tested.
 - `findings_count`
+- `credentials`: `true` when a target was sent with cookies or a credential header (`Authorization`, `X-API-Key`, …). The values are not recorded.
+- `custom_headers`: the names of the other headers added to requests, such as `X-Tenant`. Headers every browser sends are left out. `--retest` asks for both again.
 - `target_summary[]`: one entry per target. A target is URL + method + request body, so `GET` and `POST` on one URL get separate entries. Each entry has `target`, `method`, `status` (`findings`, `clean`, `skipped`, or `incomplete`), and `findings_count`. It adds `error_code` when the target was skipped, its session was lost, `--scan-timeout` cut it short (`SCAN_TIMEOUT`), it hit the 512-parameter cap (`TRUNCATED_PARAM_CAP`), or a form or request body refused every submission (`SUBMISSION_REJECTED`), and `error_message` naming the signal when a session was lost. A target that Ctrl-C, `--limit`, or `--scan-timeout` cut short, that hit the parameter cap, or whose submissions were all refused, is `incomplete`; only the last three have an `error_code`. When a WAF was detected, the entry also has a `waf` object: `detected[]` with `type` / `confidence` / `evidence`, plus a `bypass` block with the extra encoders, mutation counts, and requests sent / blocked while bypass was active, and `requests_skipped`, the payload requests left out because the WAF was known to refuse them or the server not to decode them. If the WAF never blocked anything, bypass stayed off: the block still names the strategy, with an empty `mutations_applied` and all request counts at 0. When the landing page's AST pass could not read a script, the entry has `ast_skipped` (see below); the `status` is unchanged.
 - `dedup_mode` / `targets_deduplicated`: the [`--dedup-urls`](../scanning-modes/#collapsing-near-duplicate-urls) mode in effect and how many targets it collapsed, so a reduced input list is visible in the report. Markdown shows the row only when something was collapsed.
 - `targets_unparsable`: only present when a target-list line could not be parsed, or an OpenAPI / Postman operation could not be built, and was skipped. See [File mode](../scanning-modes/#file-mode) and [OpenAPI / Postman mode](../scanning-modes/#openapi-postman-mode).
@@ -231,7 +235,7 @@ The default is `plain`. These are handy for filing tickets. `--poc-type` changes
 `html` prints a one-line page. Save the line as `poc.html` and open it in a browser:
 
 - A GET finding becomes a redirect, and a POST finding a form that submits itself with every field of the request, uploaded files included.
-- `window.name`, `postMessage` and `document.referrer` findings become the page that sets that source. The first two need a click, because the page opens a window.
+- `window.name`, `postMessage` and `document.referrer` findings become the page that sets that source. The first two need a click, because the page opens a window. Serve the `document.referrer` page over HTTP (`python3 -m http.server`): a page opened from a file sends no referrer.
 - A page cannot send a chosen header, a cookie or a JSON body to another site. Those findings print the `curl` command with a comment that says why.
 
 A form that needs an anti-CSRF token carries the one from Dalfox's own session, with a comment next to it. Replace it with a token of the session you test, or the server rejects the form.
@@ -347,6 +351,8 @@ The same data as JSON, written as TOML. The envelope is the top-level `[meta]` t
 
 ```toml
 [meta]
+credentials = false
+custom_headers = []
 dalfox_version = "3.3.0"
 dedup_mode = "exact"
 failed_requests = 0

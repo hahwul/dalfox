@@ -134,7 +134,8 @@ fn dom_source_page(result: &Finding, attack_url: &str) -> Option<String> {
         ))),
         "document.referrer" => page(&format!(
             "<meta name=\"referrer\" content=\"unsafe-url\">\
-             <script>history.replaceState(null,\"\",\"?\"+{payload});location={url}</script>"
+             <script>history.replaceState(null,\"\",\"?\"+{payload});location={url}</script>\
+             <!-- serve this page over HTTP: a page opened from a file sends no referrer -->"
         )),
         // A URL source whose payload the link holds in another form.
         _ if ["location", "document.URL", "documentURI", "baseURI"]
@@ -391,6 +392,7 @@ mod tests {
         );
         let page = html(&dom_finding("document.referrer"));
         assert!(page.contains("content=\"unsafe-url\""), "{page}");
+        assert!(page.contains("<!-- serve this page over HTTP"), "{page}");
 
         let mut storage = dom_finding("localStorage.getItem(x)");
         storage.message_str = "DOM-based XSS [manual POC: localStorage.setItem(…)]".into();

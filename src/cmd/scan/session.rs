@@ -803,7 +803,7 @@ fn is_login_url(raw: &str) -> bool {
 /// still lands on `/login`, `/signin`, `/users/sign_in`, `/auth/login` or
 /// `/sso/login`, all of which keep matching; what stops matching is the app
 /// whose authenticated home merely *lives* under an auth-shaped prefix.
-fn is_login_endpoint_url(raw: &str) -> bool {
+pub(super) fn is_login_endpoint_url(raw: &str) -> bool {
     const LOGIN_ENDPOINT_TOKENS: &[&str] = &["login", "signin", "logon"];
     path_has_token(raw, LOGIN_ENDPOINT_TOKENS)
 }
@@ -837,7 +837,7 @@ fn path_has_token(raw: &str, tokens: &[&str]) -> bool {
 /// (`type = "password"`), but that spelling is vanishingly rare in real output
 /// and a full parse on every probe is not worth it. The cost of missing one is
 /// a missed signal, not a false alarm.
-fn has_login_form(body: &str) -> bool {
+pub(super) fn has_login_form(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
     lower.contains("type=\"password\"")
         || lower.contains("type='password'")

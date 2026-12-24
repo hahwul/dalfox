@@ -187,3 +187,11 @@ fn bad_input_is_refused_before_anything_is_written() {
     let kept = std::fs::read_to_string(site.path().join("app.js")).unwrap();
     assert_eq!(kept, FLOW);
 }
+
+/// `curl … | dalfox analyze` with a download that failed.
+#[test]
+fn an_empty_stdin_is_not_a_clean_result() {
+    let (code, report) = Site::new(&[]).json(&["-"]);
+    assert_eq!(code, Some(2), "{report}");
+    assert_eq!(report["meta"]["target_summary"][0]["status"], "skipped");
+}

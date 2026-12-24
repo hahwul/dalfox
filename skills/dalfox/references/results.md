@@ -198,7 +198,8 @@ Every format except `plain` (so `markdown` too) suppresses the banner, so stdout
 {
   "meta": {
     "dalfox_version": "3.x", "targets": ["…"], "scan_duration_ms": 0,
-    "total_requests": 0, "failed_requests": 0, "findings_count": 0,
+    "total_requests": 0, "failed_requests": 0, "findings_count": 0, "credentials": false,
+    "custom_headers": [],
     "incomplete": false,
     "target_summary": [
       {"target": "https://…", "method": "GET", "status": "clean", "findings_count": 0}
@@ -222,7 +223,8 @@ Every format except `plain` (so `markdown` too) suppresses the banner, so stdout
 - `httpie` — `http GET '...'` style
 - `html` — a one-line page to save and open in a browser: a redirect, a
   self-submitting form, or the page that sets `window.name` / `postMessage` /
-  `document.referrer`. Header, cookie and JSON findings print `curl` instead,
+  `document.referrer` (serve that last one over HTTP, a file sends no
+  referrer). Header, cookie and JSON findings print `curl` instead,
   since no other page can send those. A token field holds the scan's own token:
   replace it before testing
 - `http-request` — raw HTTP request text
@@ -318,7 +320,9 @@ found, with the full payload set. `meta.retest` has the counts `found`,
 
 - Only `not_found` supports "fixed": the request was tested to the end and the
   finding did not come back. Never report `not_tested` as fixed; act on its
-  `reason` (log in again, add `-d`, add `--sxss`) and rerun.
+  `reason` (log in again, add the named `-H`, add `-d`, add `--sxss`) and rerun.
+- The report does not hold `--custom-payload`, `--user-agent` or similar: repeat
+  them, or a finding only they reach reads as `not_found`.
 - Exit code: `1` still found, `0` all tested and none found, `2` something was
   not tested.
 - Save reports with `--include-request` when the scan uses `-d`: without the

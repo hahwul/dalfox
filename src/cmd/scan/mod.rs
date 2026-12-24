@@ -106,6 +106,35 @@ pub(crate) struct TargetRef {
     pub(crate) key: String,
     pub(crate) url: String,
     pub(crate) method: String,
+    /// It is sent with cookies or a credential header.
+    pub(crate) credentials: bool,
+    /// The names of its other headers that a browser would not send.
+    pub(crate) custom_headers: Vec<String>,
+}
+
+/// Whether a request header changes nothing a browser's own request does not
+/// already say. An imported capture is full of them.
+fn is_browser_header(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "accept",
+        "accept-encoding",
+        "accept-language",
+        "cache-control",
+        "connection",
+        "content-length",
+        "content-type",
+        "dnt",
+        "host",
+        "origin",
+        "pragma",
+        "priority",
+        "referer",
+        "te",
+        "upgrade-insecure-requests",
+        "user-agent",
+    ];
+    let name = name.trim().to_ascii_lowercase();
+    NAMES.contains(&name.as_str()) || name.starts_with("sec-")
 }
 
 impl From<&Target> for TargetRef {
@@ -114,6 +143,17 @@ impl From<&Target> for TargetRef {
             key: t.state_key(),
             url: t.url.to_string(),
             method: t.method.clone(),
+            credentials: !t.cookies.is_empty()
+                || t.headers
+                    .iter()
+                    .any(|(name, _)| state_file::is_credential_header(name)),
+            custom_headers: t
+                .headers
+                .iter()
+                .map(|(name, _)| name)
+                .filter(|name| !is_browser_header(name) && !state_file::is_credential_header(name))
+                .cloned()
+                .collect(),
         }
     }
 }

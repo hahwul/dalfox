@@ -757,7 +757,10 @@ pub(crate) async fn render_results(
         }
         let attribution =
             crate::utils::FindingAttributionIndex::new(unstamped.iter().map(|r| r.data.as_str()));
-        for TargetRef { key, url, method } in all_targets {
+        for TargetRef {
+            key, url, method, ..
+        } in all_targets
+        {
             let finding_count =
                 by_origin.get(key.as_str()).copied().unwrap_or(0) + attribution.count_for(url);
             // Session loss outranks `findings` and `clean`: a target whose
@@ -890,6 +893,11 @@ pub(crate) async fn render_results(
         total_requests: requests.sent,
         failed_requests: requests.failed,
         findings_count: display_results.len(),
+        credentials: all_targets.iter().any(|t| t.credentials),
+        custom_headers: all_targets
+            .iter()
+            .flat_map(|t| t.custom_headers.iter().cloned())
+            .collect(),
         // Moved, not cloned: on a mass-URL run this vector holds one JSON
         // object per target, and nothing below needs a second copy.
         target_summary,

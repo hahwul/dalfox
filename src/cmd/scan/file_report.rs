@@ -55,6 +55,8 @@ pub(crate) async fn report_files(
             key: file.label.clone(),
             url: file.label.clone(),
             method: "GET".to_string(),
+            credentials: false,
+            custom_headers: Vec::new(),
         })
         .collect();
     let state = ScanState::with_results(Vec::new());

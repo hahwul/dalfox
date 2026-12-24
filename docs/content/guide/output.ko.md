@@ -118,6 +118,8 @@ dalfox scan https://target.app --include-response
     }
   ],
   "meta": {
+    "credentials": false,
+    "custom_headers": [],
     "dalfox_version": "3.3.0",
     "dedup_mode": "exact",
     "failed_requests": 0,
@@ -146,6 +148,8 @@ JSON, JSONL, SARIF, TOML, Markdown 출력은 모두 같은 스캔 수준 메타�
 - `total_requests`
 - `failed_requests`: 재시도를 다 쓰고도 응답을 받지 못한 요청 수(리셋, 거부, 타임아웃, 본문이 도중에 끊긴 경우)와 HTTP 429로 거절된 탐색·마이닝 프로브 수. 대상에 닿지 못한 페이로드는 테스트되지 않은 것입니다.
 - `findings_count`
+- `credentials`: 쿠키나 인증 헤더(`Authorization`, `X-API-Key` 등)를 붙여 보낸 대상이 있으면 `true`. 값은 기록하지 않습니다.
+- `custom_headers`: 요청에 추가한 그 밖의 헤더 이름(`X-Tenant` 등). 브라우저가 늘 보내는 헤더는 뺍니다. `--retest`는 둘 다 다시 지정하도록 요구합니다.
 - `target_summary[]`: 대상마다 항목 하나. 대상은 URL + 메서드 + 요청 본문으로 구분하므로 같은 URL의 `GET`과 `POST`는 항목이 따로 생깁니다. 각 항목에는 `target`, `method`, `status`(`findings`, `clean`, `skipped`, `incomplete`), `findings_count`가 있습니다. 건너뛰었거나 세션이 끊겼거나 `--scan-timeout`으로 끊겼거나(`SCAN_TIMEOUT`) 파라미터 상한 512개에 걸렸거나(`TRUNCATED_PARAM_CAP`) 폼이나 요청 본문의 제출이 모두 거부된(`SUBMISSION_REJECTED`) 대상에는 `error_code`가, 세션이 끊긴 경우에는 감지된 신호를 담은 `error_message`가 더 붙습니다. Ctrl-C, `--limit`, `--scan-timeout`으로 도중에 끊겼거나 파라미터 상한에 걸렸거나 제출이 모두 거부된 대상은 `incomplete`이고, `--scan-timeout`, 파라미터 상한, 제출 거부의 경우에만 `error_code`가 붙습니다. WAF가 탐지되면 `waf` 객체도 붙습니다. `type` / `confidence` / `evidence`를 담은 `detected[]`와, 추가 인코더·변형 수·우회 중 보낸/차단된 요청 수를 담은 `bypass` 블록으로 구성됩니다. 블록의 `requests_skipped`는 WAF가 차단하거나 서버가 디코딩하지 않는 것으로 확인되어 보내지 않은 페이로드 요청 수입니다. WAF가 아무것도 차단하지 않았다면 우회는 켜지지 않습니다. 이때도 블록에는 선택된 전략이 나오고, `mutations_applied`는 비어 있으며 요청 수는 모두 0입니다. 첫 페이지의 AST 분석이 읽지 못한 스크립트가 있으면 `ast_skipped`가 붙고(아래 참고), `status`는 바뀌지 않습니다.
 - `dedup_mode` / `targets_deduplicated`: 적용된 [`--dedup-urls`](../scanning-modes/#거의-같은-url-묶기) 모드와 그 모드가 병합한 대상 수. 입력 목록이 줄어든 사실이 리포트에 드러납니다. Markdown은 실제로 병합이 있었을 때만 이 행을 표시합니다.
 - `targets_unparsable`: 대상 목록의 줄을 파싱하지 못했거나 OpenAPI / Postman 오퍼레이션을 만들지 못해 건너뛴 경우에만 포함됩니다. [File 모드](../scanning-modes/#file-모드), [OpenAPI / Postman 모드](../scanning-modes/#openapi-postman-모드) 참고.
@@ -227,7 +231,7 @@ dalfox scan https://target.app --poc-type http-request  # 원시 HTTP
 `html`은 한 줄짜리 페이지를 출력합니다. 그 줄을 `poc.html`로 저장해 브라우저로 여세요.
 
 - GET 탐지 결과는 리다이렉트로, POST 탐지 결과는 스스로 제출되는 폼으로 바뀝니다. 폼에는 업로드 파일을 포함해 요청의 모든 필드가 들어갑니다.
-- `window.name`, `postMessage`, `document.referrer` 탐지 결과는 그 소스를 설정하는 페이지로 바뀝니다. 앞의 두 가지는 새 창을 열기 때문에 버튼을 눌러야 합니다.
+- `window.name`, `postMessage`, `document.referrer` 탐지 결과는 그 소스를 설정하는 페이지로 바뀝니다. 앞의 두 가지는 새 창을 열기 때문에 버튼을 눌러야 합니다. `document.referrer` 페이지는 HTTP로 열어야 합니다(`python3 -m http.server`). 파일로 연 페이지는 리퍼러를 보내지 않습니다.
 - 페이지는 다른 사이트로 임의의 헤더, 쿠키, JSON 본문을 보낼 수 없습니다. 이런 탐지 결과는 이유를 적은 주석과 함께 `curl` 명령을 출력합니다.
 
 CSRF 방지 토큰이 필요한 폼에는 Dalfox가 스캔할 때 받은 토큰이 들어가고, 옆에 주석이 붙습니다. 시험할 세션의 토큰으로 바꾸지 않으면 서버가 폼을 거부합니다.
@@ -342,6 +346,8 @@ JSON과 같은 데이터를 TOML로 씁니다. 엔벨로프는 최상위 `[meta]
 
 ```toml
 [meta]
+credentials = false
+custom_headers = []
 dalfox_version = "3.3.0"
 dedup_mode = "exact"
 failed_requests = 0

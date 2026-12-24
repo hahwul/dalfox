@@ -304,7 +304,8 @@ fn collect_inputs(paths: &[String]) -> Result<Vec<Input>, InputError> {
 
 /// The analyzable files under `dir`, by name so a report does not depend on
 /// the order the file system lists them in. Directories are not entered
-/// through a symlink, which could lead back up.
+/// through a symlink, which could lead back up. One that cannot be listed is
+/// in there itself, for [`read_input`] to say why.
 fn files_under(dir: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     let mut entries = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(std::fs::DirEntry::file_name);
@@ -313,8 +314,9 @@ fn files_under(dir: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
         let name = entry.file_name();
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            if name != "node_modules" && !name.to_string_lossy().starts_with('.') {
-                files_under(&path, found)?;
+            let left_out = name == "node_modules" || name.to_string_lossy().starts_with('.');
+            if !left_out && files_under(&path, found).is_err() {
+                found.push(path);
             }
         } else if Kind::of_extension(&path).is_some() && path.is_file() {
             found.push(path);
@@ -325,19 +327,34 @@ fn files_under(dir: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
 
 fn read_input(source: &Source) -> std::io::Result<String> {
     let cap = MAX_RESPONSE_BODY_BYTES as u64;
-    let text = match source {
+    let bytes = match source {
         Source::File(path) => {
-            let bytes = crate::utils::fs::read_bounded_bytes(path, cap, "file")?;
-            // A page saved in a legacy encoding: its scripts are ASCII but for
-            // the text in their strings.
-            String::from_utf8(bytes)
-                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+            if path.is_dir() {
+                std::fs::read_dir(path)?;
+            }
+            crate::utils::fs::read_bounded_bytes(path, cap, "file")?
         }
-        Source::Stdin => crate::utils::fs::read_stdin_bounded(cap, "stdin")?,
+        Source::Stdin => crate::utils::fs::read_stdin_bytes(cap, "stdin")?,
     };
+    let text = decode(bytes);
     // As the HTML parser reads it, so a script's text is found in the file's.
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     Ok(text.replace("\r\n", "\n"))
+}
+
+/// Text in UTF-16 (what `>` writes in Windows PowerShell), UTF-8, or a legacy
+/// encoding, whose scripts are ASCII but for the text in their strings.
+fn decode(bytes: Vec<u8>) -> String {
+    let unit: fn([u8; 2]) -> u16 = match bytes.as_slice() {
+        [0xff, 0xfe, ..] | [1..=255, 0, 1..=255, 0, ..] => u16::from_le_bytes,
+        [0xfe, 0xff, ..] | [0, 1..=255, 0, 1..=255, ..] => u16::from_be_bytes,
+        _ => {
+            return String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        }
+    };
+    let units: Vec<u16> = bytes.as_chunks().0.iter().map(|pair| unit(*pair)).collect();
+    String::from_utf16_lossy(&units)
 }
 
 fn analyze_input(input: &Input, page: Option<&str>) -> FileReport {
@@ -358,6 +375,11 @@ fn analyze_input(input: &Input, page: Option<&str>) -> FileReport {
             return report;
         }
     };
+    // `curl … | dalfox analyze` with a download that failed.
+    if input.source == Source::Stdin && text.trim().is_empty() {
+        report.status = FileStatus::Unread(error_codes::NO_FILE, "it is empty".to_string());
+        return report;
+    }
     let kind = match &input.source {
         Source::File(path) => Kind::of_extension(path),
         Source::Stdin => None,

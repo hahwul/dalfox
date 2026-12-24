@@ -6,7 +6,6 @@
 
 use super::*;
 
-/// A reported sink, as `(line, column, sink)`.
 const MAX_URL_LEAD_PARAMS: usize = 32;
 pub(super) const MAX_DECLARATION_SUMMARIES: usize = 4096;
 

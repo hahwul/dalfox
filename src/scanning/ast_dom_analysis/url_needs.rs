@@ -52,8 +52,27 @@ enum Subject {
     Query,
 }
 
-/// Needs kept per finding. A page tests a handful.
+/// Needs kept per finding and per condition. A page tests a handful.
 const MAX_NEEDS: usize = 8;
+
+/// Needs of the tests around one statement. A script can pile up early returns
+/// without end, and every value picked after them takes a copy.
+const MAX_OPEN_NEEDS: usize = 32;
+
+/// Longest name or value of a need, for the same reason.
+const MAX_NEED_LEN: usize = 256;
+
+/// Add `need` to the needs of a condition. Without the limit,
+/// `const b = a && a` doubles them each time it is repeated.
+fn add_need(out: &mut Vec<UrlNeed>, need: UrlNeed) {
+    let len = match &need {
+        UrlNeed::Query(key, value) => key.len() + value.as_ref().map_or(0, String::len),
+        UrlNeed::Fragment(text) => text.as_ref().map_or(0, String::len),
+    };
+    if out.len() < MAX_NEEDS && len <= MAX_NEED_LEN && !out.contains(&need) {
+        out.push(need);
+    }
+}
 
 impl<'a> DomXssVisitor<'a> {
     pub(super) fn condition(&self, test: &Expression<'a>) -> Condition {
@@ -78,11 +97,13 @@ impl<'a> DomXssVisitor<'a> {
 
     /// `condition` came out as `outcome` until the function body ends.
     pub(super) fn assume(&mut self, condition: &Condition, outcome: bool) {
-        self.url_needs.extend_from_slice(if outcome {
+        let needs = if outcome {
             &condition.when_true
         } else {
             &condition.when_false
-        });
+        };
+        let room = MAX_OPEN_NEEDS.saturating_sub(self.url_needs.len());
+        self.url_needs.extend(needs.iter().take(room).cloned());
     }
 
     /// The needs of a finding whose data comes from `source`: those of the
@@ -188,13 +209,11 @@ impl<'a> DomXssVisitor<'a> {
         subject: &Expression<'a>,
         case: &Expression<'a>,
     ) -> Condition {
-        Condition {
-            when_true: self
-                .equality_need(subject, case, true)
-                .into_iter()
-                .collect(),
-            when_false: Vec::new(),
+        let mut condition = Condition::default();
+        if let Some(need) = self.equality_need(subject, case, true) {
+            add_need(&mut condition.when_true, need);
         }
+        condition
     }
 
     /// Collect what the URL needs for `test` to evaluate to `outcome`.
@@ -207,23 +226,26 @@ impl<'a> DomXssVisitor<'a> {
                 self.collect_needs(&unary.argument, !outcome, out);
             }
             Expression::LogicalExpression(logical) => {
-                let before = out.len();
-                self.collect_needs(&logical.left, outcome, out);
+                let mut left = Vec::new();
+                self.collect_needs(&logical.left, outcome, &mut left);
                 // Either side is enough for `a || b` to hold, and for `a && b`
                 // not to.
                 let both = (logical.operator == LogicalOperator::And) == outcome;
-                if both || out.len() == before {
+                let right = both || left.is_empty();
+                left.into_iter().for_each(|need| add_need(out, need));
+                if right {
                     self.collect_needs(&logical.right, outcome, out);
                 }
             }
             Expression::BinaryExpression(binary) => self.comparison_needs(binary, outcome, out),
             Expression::Identifier(id) if self.url_flags.contains_key(id.name.as_str()) => {
                 if let Some(flag) = self.url_flags.get(id.name.as_str()) {
-                    out.extend_from_slice(if outcome {
+                    let needs = if outcome {
                         &flag.when_true
                     } else {
                         &flag.when_false
-                    });
+                    };
+                    needs.iter().for_each(|need| add_need(out, need.clone()));
                 }
             }
             Expression::CallExpression(call) if self.is_boolean_cast(call) => {
@@ -239,7 +261,7 @@ impl<'a> DomXssVisitor<'a> {
                     && let Some(source) = self.url_search_params_get_source(call, params)
                     && let Some(Subject::Param(key)) = subject_of_source(&source)
                 {
-                    out.push(UrlNeed::Query(key, None));
+                    add_need(out, UrlNeed::Query(key, None));
                 }
             }
             Expression::CallExpression(call)
@@ -247,14 +269,14 @@ impl<'a> DomXssVisitor<'a> {
                     .get_callee_property_name(&call.callee)
                     .is_some_and(|m| matches!(m.as_str(), "includes" | "startsWith" | "test")) =>
             {
-                if outcome {
-                    out.extend(self.containment_need(call));
+                if outcome && let Some(need) = self.containment_need(call) {
+                    add_need(out, need);
                 }
             }
             // The value itself: anything but an empty one.
             value if outcome => match self.url_subject(value) {
-                Some(Subject::Param(key)) => out.push(UrlNeed::Query(key, None)),
-                Some(Subject::Fragment) => out.push(UrlNeed::Fragment(None)),
+                Some(Subject::Param(key)) => add_need(out, UrlNeed::Query(key, None)),
+                Some(Subject::Fragment) => add_need(out, UrlNeed::Fragment(None)),
                 _ => {}
             },
             _ => {}
@@ -278,7 +300,9 @@ impl<'a> DomXssVisitor<'a> {
             Op::StrictInequality | Op::Inequality => !outcome,
             Op::GreaterThan | Op::GreaterEqualThan => {
                 if outcome {
-                    out.extend(self.found_need(left, binary.operator, right));
+                    if let Some(need) = self.found_need(left, binary.operator, right) {
+                        add_need(out, need);
+                    }
                     self.number_above(left, right, out);
                 }
                 return;
@@ -302,12 +326,14 @@ impl<'a> DomXssVisitor<'a> {
             .equality_need(left, right, holds)
             .or_else(|| self.equality_need(right, left, holds))
         {
-            out.push(need);
+            add_need(out, need);
             return;
         }
         // `hash.indexOf('#msg=') === 0`, `search.indexOf('debug=1') !== -1`
         let operator = if holds { Op::Equality } else { Op::Inequality };
-        out.extend(self.found_need(left, operator, right));
+        if let Some(need) = self.found_need(left, operator, right) {
+            add_need(out, need);
+        }
     }
 
     /// `subject === literal` holding, or not.
@@ -382,7 +408,7 @@ impl<'a> DomXssVisitor<'a> {
             && let Some(Subject::Param(key)) = self.url_subject(subject)
         {
             let above = (bound.value.floor() + 1.0).to_string();
-            out.push(UrlNeed::Query(key, Some(above)));
+            add_need(out, UrlNeed::Query(key, Some(above)));
         }
     }
 
@@ -559,6 +585,10 @@ mod tests {
             ),
             ("if (window.x || p.has('b')) SINK", &["b=*"]),
             ("if (p.has('a') || p.has('b')) SINK", &["a=*"]),
+            (
+                "if (p.has('a') && (p.has('a') || p.has('b'))) SINK",
+                &["a=*"],
+            ),
             ("if (!(p.has('a') && p.has('b'))) SINK", &[]),
             ("if (Number(p.get('a')) > 2) SINK", &["a=3"]),
             (
@@ -603,6 +633,28 @@ mod tests {
             let code = code.replace("SINK", "document.write(p.get('q'));");
             assert_eq!(needs(&code), want, "{code}");
         }
+    }
+
+    /// Each of these made the needs grow without limit: doubled by every flag,
+    /// or copied for every value picked after a pile of early returns.
+    #[test]
+    fn needs_stay_few_and_short() {
+        let mut flags = "const a0 = p.has('a');".to_string();
+        for i in 1..64 {
+            flags.push_str(&format!("const a{i} = a{0} && a{0};", i - 1));
+        }
+        let sink = "document.write(p.get('q'));";
+        assert_eq!(needs(&format!("{flags} if (a63) {sink}")), ["a=*"]);
+
+        let returns: String = (0..500)
+            .map(|i| format!("if (!p.has('k{i}')) return;"))
+            .collect();
+        let found = needs(&format!("(function () {{ {returns} {sink} }})()"));
+        assert_eq!(found.len(), super::MAX_NEEDS);
+        assert_eq!(found[0], "k0=*");
+
+        let long = "k".repeat(super::MAX_NEED_LEN + 1);
+        assert_eq!(needs(&format!("if (p.has('{long}')) {sink}")), [""; 0]);
     }
 
     #[test]

@@ -52,6 +52,9 @@ pub(crate) struct Retest {
     places: Vec<Place>,
     plans: HashMap<String, Plan>,
     targets: Vec<Target>,
+    /// This run has no login, and the report does not say whether its scan had
+    /// one.
+    login_unknown: bool,
     verdict: OnceLock<Verdict>,
 }
 
@@ -71,7 +74,23 @@ struct Row {
 struct Page {
     /// The request carried the body that has the field.
     posted: bool,
+    /// It has a login form, on a URL that is not a login page's.
+    login: bool,
     text: String,
+}
+
+impl Page {
+    fn has_field(&self, name: &str) -> bool {
+        let quoted = ["\"", "'"]
+            .iter()
+            .any(|quote| self.text.contains(&format!("name={quote}{name}{quote}")));
+        let bare = format!("name={name}");
+        quoted
+            || self.text.match_indices(&bare).any(|(at, _)| {
+                let next = self.text[at + bare.len()..].chars().next();
+                next.is_none_or(|c| c.is_whitespace() || matches!(c, '>' | '/'))
+            })
+    }
 }
 
 /// The answer for every place in the report.
@@ -422,7 +441,32 @@ impl Retest {
             ScanOutcome::Error
         })?;
         let scanned = scanned(report.meta.as_ref());
+        let given: Vec<&str> = args
+            .headers
+            .iter()
+            .map(|header| header.split(':').next().unwrap_or_default().trim())
+            .collect();
+        let has_login = !args.cookies.is_empty()
+            || args.cookie_from_raw.is_some()
+            || given
+                .iter()
+                .any(|name| super::state_file::is_credential_header(name));
+        let missing_headers = report
+            .meta
+            .as_ref()
+            .and_then(|m| m["custom_headers"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str())
+            .filter(|name| !given.iter().any(|g| g.eq_ignore_ascii_case(name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let had_login = report
+            .meta
+            .as_ref()
+            .and_then(|m| m["credentials"].as_bool());
         let mut retest = Self {
+            login_unknown: had_login.is_none() && !has_login,
             path: path.clone(),
             places: Vec::new(),
             plans: HashMap::new(),
@@ -440,8 +484,16 @@ impl Retest {
                 continue;
             }
             known.insert(key.clone(), retest.places.len());
-            let requests = requests_for(&finding, &scanned, args)
-                .map(|targets| retest.plan(&finding, targets));
+            let requests = match requests_for(&finding, &scanned, args) {
+                Ok(_) if had_login == Some(true) && !has_login => Err(
+                    "the scan sent cookies or a login header: add --cookies or -H again"
+                        .to_string(),
+                ),
+                Ok(_) if !missing_headers.is_empty() => Err(format!(
+                    "the scan sent other headers: add -H again for {missing_headers}"
+                )),
+                requests => requests.map(|targets| retest.plan(&finding, targets)),
+            };
             retest.places.push(Place {
                 key,
                 finding,
@@ -585,13 +637,24 @@ impl Retest {
     ) -> Option<String> {
         // A form is on one of the pages searched for it.
         let mut has_field = false;
+        let field = if finding.location == "MultipartBody" {
+            crate::scanning::url_inject::multipart_slot_base(&finding.param)
+        } else {
+            &finding.param
+        };
         for key in keys {
             if !answers.contains_key(key) {
                 answers.insert(key, self.page(key).await);
             }
             match &answers[key] {
                 Err(why) => return Some(why.clone()),
-                Ok(page) => has_field |= page.posted || page.text.contains(&finding.param),
+                Ok(page) => {
+                    let shown = finding.in_body() && page.has_field(field);
+                    if page.login && self.login_unknown && !shown {
+                        return Some("the page has a login form: add --cookies or -H".to_string());
+                    }
+                    has_field |= page.posted || shown;
+                }
             }
         }
         (finding.in_body() && !has_field).then(|| "the form is not on the page".to_string())
@@ -644,11 +707,14 @@ impl Retest {
         if !status.is_success() && !matches!(status.as_u16(), 404 | 410) {
             return Err(format!("the page answered {}", status.as_u16()));
         }
+        let text = crate::utils::http::read_body_counted(answer)
+            .await
+            .map_err(|_| gone)?;
         Ok(Page {
             posted: target.data.is_some(),
-            text: crate::utils::http::read_body_counted(answer)
-                .await
-                .map_err(|_| gone)?,
+            login: super::session::has_login_form(&text)
+                && !super::session::is_login_endpoint_url(target.url.as_str()),
+            text,
         })
     }
 

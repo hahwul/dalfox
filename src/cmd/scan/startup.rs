@@ -168,6 +168,8 @@ pub(super) fn auxiliary_input_alias(
             args.custom_blind_xss_payload.as_deref(),
         ),
         ("--mining-dict-word", args.mining_dict_word.as_deref()),
+        // The new report leaves out what was not tested.
+        ("--retest", args.retest.as_deref()),
     ]
     .into_iter()
     .find_map(|(flag, input)| {

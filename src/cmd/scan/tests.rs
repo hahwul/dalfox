@@ -999,6 +999,8 @@ fn refs(urls: &[String]) -> Vec<super::TargetRef> {
             key: u.clone(),
             url: u.clone(),
             method: "GET".to_string(),
+            credentials: false,
+            custom_headers: Vec::new(),
         })
         .collect()
 }

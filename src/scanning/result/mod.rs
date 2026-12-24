@@ -650,6 +650,14 @@ pub(crate) struct ScanMetadata {
     #[serde(default)]
     pub failed_requests: u64,
     pub findings_count: usize,
+    /// Whether a target was sent with cookies or a credential header. A later
+    /// `--retest` without them would be judging another page.
+    #[serde(default)]
+    pub credentials: bool,
+    /// The names of the other headers added to a request (`X-Tenant`), for the
+    /// same reason.
+    #[serde(default)]
+    pub custom_headers: std::collections::BTreeSet<String>,
     pub target_summary: Vec<serde_json::Value>,
     /// Target-dedup mode in effect (`exact`, `signature`, or `off`).
     #[serde(default)]
@@ -763,6 +771,8 @@ impl Result {
             "total_requests": meta.total_requests,
             "failed_requests": meta.failed_requests,
             "findings_count": meta.findings_count,
+            "credentials": meta.credentials,
+            "custom_headers": &meta.custom_headers,
             "incomplete": meta.incomplete,
             "target_summary": &meta.target_summary,
             "dedup_mode": &meta.dedup_mode,
