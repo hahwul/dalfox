@@ -153,6 +153,46 @@ fn many_copies_stay_cheap() {
     assert!(start.elapsed().as_secs() < 2);
 }
 
+#[test]
+fn sealed_needs_every_copy_to_be_dead() {
+    let (raw, esc, json) = (probe(SENT), html_escaped(), json());
+    let no_angles = probe(&SENT.replace(['<', '>'], ""));
+    for page in [
+        format!("<h1>{esc}</h1>"),
+        format!("<h1>{no_angles}</h1>"),
+        format!("<input value=\"{esc}\"><h1>{esc}</h1>"),
+        format!("<script>q = \"{json}\";</script>"),
+        format!("<script type=application/json>{{\"q\":\"{json}\"}}</script>"),
+        format!("<a href=\"/?q={esc}\">next</a>"),
+        // A quote that is not the one around the value.
+        format!("<input value='{}'>", probe(&SENT.replace('\'', "&#39;"))),
+    ] {
+        assert!(sealed_copies(&page).copies > 0, "{page}");
+    }
+    for page in [
+        "<h1>nothing</h1>".to_string(),
+        format!("<h1>{raw}</h1>"),
+        format!("<h1>{esc}</h1><p>{raw}</p>"),
+        format!("<h1>{esc}</h1><input value=\"{raw}\">"),
+        // No quote to get out of.
+        format!("<input value={esc}>"),
+        format!("<script>q = {json};</script>"),
+        format!("<script>q = \"{esc}</script>"),
+        // `${` runs without a quote.
+        format!("<script>q = `{}`;</script>", json.replace('`', "\\`")),
+        // The whole URL is the value.
+        format!("<a href=\"{esc}\">next</a>"),
+        // Cut off.
+        format!("<h1>{}</h1>", &esc[..esc.len() - 3]),
+        // Where an attribute has its name.
+        format!("<h1>{esc}</h1><input {esc}>"),
+    ] {
+        assert_eq!(sealed_copies(&page).copies, 0, "{page}");
+    }
+    let page = format!("<h1>{esc}</h1><p>{esc}</p><title>{esc}</title>");
+    assert_eq!(sealed_copies(&page).copies, 3);
+}
+
 /// `<title>` shows the term raw and the input escaped: the page as a whole is no
 /// reason to try without `</title>`.
 #[test]
@@ -171,7 +211,9 @@ fn a_shut_copy_does_not_count_as_one_in_the_open() {
             Some("</textarea>"),
         ),
         (format!("{title}<p>{raw}</p>"), None),
-        (format!("<title>{escaped}</title>"), None),
+        // It may be decoded once more.
+        (format!("<title>{escaped}</title>"), Some("</title>")),
+        (format!("<title>{escaped}</title><p>{escaped}</p>"), None),
         // Too many to look at each.
         (title.repeat(MAX_COPIES + 1), Some("</title>")),
         (title.repeat(MAX_COPIES) + &format!("<p>{raw}</p>"), None),

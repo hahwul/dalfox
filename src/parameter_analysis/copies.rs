@@ -84,11 +84,65 @@ pub(super) fn best_copy<'a>(body: &'a str, current: &InjectionContext) -> Option
     best.map(|(_, copy)| copy)
 }
 
-/// [`mining::detect_inert_closer`] for the copies that something gets out of.
+/// The number of copies of the probe in `body` if none of them lets a payload out:
+/// all are whole, and none passes [`open_context`]. Else none.
+pub(super) fn sealed_copies(body: &str) -> Sealed {
+    let none = Sealed::default();
+    let open = crate::scanning::markers::open_marker();
+    let close = crate::scanning::markers::close_marker();
+    let find = |from: usize, to: usize, marker: &str| {
+        find_ascii_ci(&body[from..to], marker).map(|at| from + at)
+    };
+    let mut on_page = 0;
+    let mut from = 0;
+    while let Some(at) = find(from, body.len(), open) {
+        on_page += 1;
+        from = at + open.len();
+        if on_page > MAX_COPIES {
+            return none;
+        }
+    }
+    let mut sealed = none;
+    for html in segments(body) {
+        let mut from = html.start;
+        while let Some(at) = find(from, html.end, open) {
+            sealed.copies += 1;
+            from = at + open.len();
+            if html.kind == SegmentKind::Unparsed {
+                return none;
+            }
+            let Some(end) = find(from, body.len(), close) else {
+                return none;
+            };
+            let segment = &body[from..end];
+            sealed.with_raw_lt += usize::from(segment.contains('<'));
+            // `${` runs code in a template literal without ending it.
+            let interpolates = segment.contains('$') && segment.contains('{') && {
+                let before = &body[html.start..at];
+                before.contains('`')
+            };
+            if find(from, end, open).is_some()
+                || interpolates
+                || open_context(body, &html, at, segment).is_some()
+            {
+                return none;
+            }
+        }
+    }
+    // One outside every segment is in a tag, but not in a value.
+    if sealed.copies == on_page {
+        sealed
+    } else {
+        none
+    }
+}
+
+/// [`mining::detect_inert_closer`] for the copies that something gets out of. If
+/// there are none, for all: a payload that the server decodes may still get out.
 pub(super) fn inert_closer(body: &str) -> Option<String> {
-    let open = without_shut_copies(body);
-    let open = open.as_deref().unwrap_or(body);
-    mining::detect_inert_closer(open, crate::scanning::markers::open_marker())
+    let marker = crate::scanning::markers::open_marker();
+    let open = without_shut_copies(body).filter(|open| open.contains(marker));
+    mining::detect_inert_closer(open.as_deref().unwrap_or(body), marker)
 }
 
 /// `body` without the markers of the copies that nothing gets out of, an escaped

@@ -3,8 +3,8 @@ use crate::parameter_analysis::{InjectionContext, Location, Param};
 use crate::target_parser::parse_target;
 
 mod allowed_tags;
-mod escaper_proof;
 mod payload_lists;
+mod plain_value;
 mod request_efficiency;
 mod waf_learning;
 mod waf_switch;
@@ -1849,12 +1849,8 @@ async fn test_run_scanning_dom_phase_early_exits_on_inert_echo() {
         counter.fetch_add(1, Ordering::Relaxed);
         let q = params.get("query").cloned().unwrap_or_default();
         // Reflect inside an HTML comment with the comment terminator neutralised
-        // so no payload can break out. An HTML comment is *not* one of the
-        // reflection phase's safe-tag contexts (textarea/noscript/xmp/plaintext/
-        // title), so the reflection phase still classifies it as a real R and
-        // short-circuits after one request — leaving the DOM phase, where the
-        // raw payload reflects (classify_reflection = Some) but is permanently
-        // inert (comment content forms no element), to exercise the early exit.
+        // so no payload can break out: comment content forms no element, and
+        // nothing runs a URL in it.
         let sanitized = q.replace("-->", "__");
         Html(format!(
             "<html><body><!-- echo: {} --></body></html>",
@@ -1922,10 +1918,7 @@ async fn test_run_scanning_dom_phase_early_exits_on_inert_echo() {
         verified, 0,
         "a permanently inert HTML-comment echo must not yield a false Verified finding"
     );
-    assert!(
-        reflected >= 1,
-        "the payload is echoed, so the reflection phase must still record an R finding"
-    );
+    assert_eq!(reflected, 0, "nothing in a comment runs");
 }
 
 /// Issue #1156 — recall guard: the early exit must never suppress a real
@@ -7078,6 +7071,7 @@ async fn test_fetch_ext_js_caps_stored_bundle_names() {
 }
 
 mod confidence_model;
+mod shape_proof;
 
 /// A REST/MCP job copies the submitter's body into every finding, so the copy
 /// is capped there, around the payload as the body encodes it. The CLI keeps it

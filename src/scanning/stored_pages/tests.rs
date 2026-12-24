@@ -280,7 +280,7 @@ fn a_silent_page_is_given_up_after_a_while() {
         if wakes {
             note_shown(&param, Some(&me));
         }
-        for _ in 0..crate::scanning::ESCAPED_PAYLOAD_BUDGET {
+        for _ in 0..PAYLOADS_BEFORE_GIVING_UP {
             note_shown(&param, None);
         }
         assert_eq!(is_silent(&param, &me), !wakes);

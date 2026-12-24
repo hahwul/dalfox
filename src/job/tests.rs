@@ -1951,7 +1951,9 @@ async fn a_job_bypasses_a_waf_only_once_it_blocks() {
             } else {
                 StatusCode::OK
             };
-            q.retain(|c| c.is_alphanumeric());
+            // Not letters and digits only: a value like that gets a sample of the
+            // payloads, WAF or not.
+            q.retain(|c| c.is_alphanumeric() || c == '=');
             let server = if waf { "cloudflare" } else { "nginx" };
             let headers = [("server", server), ("content-type", "text/html")];
             let body = format!("<html><body><p>{q}</p></body></html>");

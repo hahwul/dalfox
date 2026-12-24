@@ -1,5 +1,5 @@
 use super::*;
-use crate::parameter_analysis::{Location, Param};
+use crate::parameter_analysis::{Location, Param, Sealed};
 use crate::target_parser::parse_target;
 use axum::Router;
 use axum::extract::Query;
@@ -1041,6 +1041,11 @@ fn forms_probed_alike_are_folded_into_one() {
         form_action_url: fields.map(|_| "https://x/y".to_string()),
         form_fields: fields.map(Arc::from),
         valid_specials: Some(valid.chars().collect()),
+        // More often in the results than on the page itself.
+        sealed: Sealed {
+            copies: fields.map_or(1, |_| 2),
+            ..Sealed::default()
+        },
         marker_echoed: true,
         ..Param::new("q".to_string(), String::new(), Location::Query)
     };

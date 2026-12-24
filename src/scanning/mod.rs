@@ -28,7 +28,7 @@
 //! + reflection phase: short-circuits on the first detected reflection, so ~1
 //!     request on a reflecting param; up to `min(reflection_set, cap)` on a
 //!     non-reflecting / safe-context one, less on one that escapes every
-//!     payload or redirects every value (`EscaperProof`,
+//!     payload or redirects every value (`ShapeProof`,
 //!     `REDIRECT_STREAK_LIMIT`)
 //! + DOM phase: 1 request per DOM payload until a payload verifies (`V`) OR the
 //!     recall-preserving early exit fires (see `INERT_ECHO_BUDGET` /
@@ -105,6 +105,7 @@ mod param_jobs;
 mod payload_families;
 mod progress;
 mod request_render;
+mod shape_proof;
 pub mod stored_pages;
 mod tag_probe;
 mod waf_strategy;
@@ -122,6 +123,7 @@ use crate::scanning::check_dom_verification::check_dom_verification_with_evidenc
 use crate::scanning::result::FindingType;
 use crate::target_parser::Target;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
+use shape_proof::{ShapeCache, ShapeProof};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -404,106 +406,8 @@ const INERT_ECHO_BUDGET: u32 = 256;
 /// payloads; nothing about reporting classification changes.
 const REFLECTION_INERT_ECHO_BUDGET: u32 = 256;
 
-/// How many payloads carrying a raw `<`, `>`, `"` or `'` must come back whole and
-/// escaped before [`EscaperProof`] ends a phase, instead of the 256 echoes of
-/// [`INERT_ECHO_BUDGET`] / [`REFLECTION_INERT_ECHO_BUDGET`]. Counting raw
-/// payloads only keeps the sampled shapes the same whatever encoder variants
-/// (`--encoders`, parameter location) sit between them.
-pub(crate) const ESCAPED_PAYLOAD_BUDGET: u32 = 48;
-
-/// Decides, for one phase, that a parameter escapes whatever it is sent, so the
-/// rest of the catalog cannot fire.
-///
-/// The bulk probe reading `<>"'` as encoded ([`Param::filter`]) only makes a
-/// parameter a candidate: a tag-aware sanitizer encodes a lone `<>` too and
-/// still passes an allowed tag. The proof therefore holds only while **every**
-/// payload that needs one of the four characters comes back whole and escaped.
-/// Once [`ESCAPED_PAYLOAD_BUDGET`] have, one payload per tag not tried yet is
-/// sent next, wherever it sat in the catalog; the phase ends if those come back
-/// escaped as well. One exception at any point (a block, a removed tag, a raw
-/// echo) and the phase is back on the normal budget with nothing skipped.
-struct EscaperProof {
-    holds: bool,
-    escaped: u32,
-    tags: HashSet<String>,
-    /// End of the per-tag samples, once they are queued.
-    samples_end: Option<usize>,
-}
-
-impl EscaperProof {
-    fn new(candidate: bool) -> Self {
-        Self {
-            holds: candidate,
-            escaped: 0,
-            tags: HashSet::new(),
-            samples_end: None,
-        }
-    }
-
-    /// Names of the tags `payload` opens or closes, `/` included.
-    fn tags_in(payload: &str) -> impl Iterator<Item = String> {
-        static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"<[/!?]?[A-Za-z][\w:-]*").expect("static regex")
-        });
-        TAG.find_iter(payload)
-            .map(|m| m.as_str().to_ascii_lowercase())
-    }
-
-    /// Whether `payload` needs one of the four characters.
-    fn counts(payload: &str) -> bool {
-        payload.contains(['<', '>', '"', '\''])
-    }
-
-    /// Fold in one response: `escaped` when `payload` came back whole and
-    /// escaped everywhere it landed, `raw` when it came back as it is.
-    fn observe(&mut self, payload: &str, escaped: bool, raw: bool) {
-        if !self.holds || !Self::counts(payload) {
-            return;
-        }
-        // A list of the latest entries drops one like it for each new one.
-        if !escaped && !raw && check_reflection::sxss_shown_before()(payload) {
-            return;
-        }
-        if escaped {
-            self.escaped += 1;
-            self.tags.extend(Self::tags_in(payload));
-        } else {
-            self.holds = false;
-        }
-    }
-
-    /// The samples are taken out of catalog order, so they do not count toward
-    /// the normal budget: if the proof fails, that budget still covers the same
-    /// payloads.
-    fn sampling(&self) -> bool {
-        self.holds && self.samples_end.is_some()
-    }
-
-    /// Where the next batch must stop at the latest.
-    fn batch_limit(&self, total: usize) -> usize {
-        self.samples_end.filter(|_| self.holds).unwrap_or(total)
-    }
-
-    /// Called between batches with `sent` payloads done. Queues the per-tag
-    /// samples when they are due, and returns `true` when the phase can end.
-    fn complete(&mut self, payloads: &mut Vec<Payload>, sent: usize) -> bool {
-        if !self.holds {
-            return false;
-        }
-        if self.samples_end.is_none() && self.escaped >= ESCAPED_PAYLOAD_BUDGET {
-            let (samples, rest): (Vec<Payload>, Vec<Payload>) =
-                payloads.drain(sent..).partition(|p| {
-                    let before = self.tags.len();
-                    self.tags.extend(Self::tags_in(p));
-                    self.tags.len() > before
-                });
-            self.samples_end = Some(sent + samples.len());
-            payloads.extend(samples);
-            payloads.extend(rest);
-        }
-        self.samples_end.is_some_and(|end| sent >= end)
-    }
-}
+/// How many payloads like a reflected sample the DOM phase starts with.
+const MAX_ALIKE_PAYLOADS: usize = 32;
 
 /// Issue #1156 — *consecutive* dead-server responses that end the DOM phase,
 /// when a harmless value gets one as well.
@@ -669,12 +573,20 @@ struct ParamScanState {
     ast_analysis_done: bool,
     /// See [`ScanWorkerCtx::harmless_status`].
     harmless_status: Option<u16>,
-    /// The reflection phase saw a payload this parameter does not escape.
-    escaping_disproved: bool,
+    /// How [`ShapeProof`] ended in the reflection phase: the shapes shown to be
+    /// harmless, or `None` when one was not or the proof was not tried.
+    proven_shapes: Option<Option<HashSet<u64>>>,
+    /// The reflection phase ended on its budget of escaped echoes.
+    only_escaped: bool,
+    /// The reflection phase ended on redirects, which a harmless value gets as well.
+    only_redirected: bool,
+    /// [`sample_is_enough`], and no payload of the sample came back.
+    nothing_passes: bool,
     /// This parameter's payload lists were rebuilt after [`WafSwitch`] engaged.
     bypass_applied: bool,
     /// Payloads for the elements a filter lets through (see [`tag_probe`]), which
-    /// the reflection phase put in front of the rest.
+    /// the reflection phase put in front of the rest, or those like a sample that
+    /// it let through ([`shape_proof::ShapeCache::alike`]).
     for_allowed_tags: Vec<Payload>,
     asked_for_tags: bool,
     /// DOM list rebuilt while the reflection phase was running.
@@ -745,6 +657,7 @@ struct ScanWorkerCtx {
     /// Tokens refused on some parameter of this target. Another parameter asks
     /// once more before it relies on one.
     refused_tokens: Arc<std::sync::Mutex<Vec<block_learner::RefusedToken>>>,
+    shapes: Arc<ShapeCache>,
 }
 
 impl ScanWorkerCtx {
@@ -955,13 +868,20 @@ impl ScanWorkerCtx {
     ) -> (
         crate::scanning::check_dom_verification::DomVerifyEvidenceOutcome,
         Option<check_reflection::ReflectionBody>,
+        bool,
     ) {
         if (want_body || self.waf_dormant()) && !body_dropped.load(Ordering::Relaxed) {
-            let (_, body, status, _, dom, ..) = self
+            let (kind, body, status, xml, dom, ..) = self
                 .fetch_reflection(param, payload, waf_streak, true)
                 .await;
             if let Some(dom) = dom {
-                return (dom, body.filter(|_| want_body));
+                let body = body.filter(|_| want_body);
+                let read_back = || {
+                    !xml && (body.as_ref())
+                        .is_some_and(|b| check_reflection::is_only_read_back(payload, b))
+                };
+                let reported = kind.is_some() && !read_back();
+                return (dom, body, reported);
             }
             if status == 0 {
                 return Default::default();
@@ -977,39 +897,90 @@ impl ScanWorkerCtx {
             &self.args,
         )
         .await;
-        (outcome, None)
+        (outcome, None, false)
     }
 
-    /// Whether [`EscaperProof`] may be tried on `param`. Only for plain HTML text
-    /// and attribute values: an escaped echo in a JS, URL, CSS, comment or
-    /// framework-HTML sink, or behind an extra decoding step, can still fire.
+    /// Whether [`ShapeProof`] may be tried on `param`: the bulk probe showed that
+    /// no character gets out of its place. Not where the escaped echo itself can
+    /// fire (a framework's HTML sink, a string that a script evaluates) or is
+    /// decoded once more.
     ///
     /// Under `--sxss` the pages that show the value decide, not the answer to the
     /// submission that `param` was analyzed with.
-    fn escaper_candidate(&self, param: &Param) -> bool {
+    fn shape_proof_applies(&self, param: &Param) -> bool {
         use crate::parameter_analysis::InjectionContext;
-        let escapes_as_text = || {
+        let escapes = || {
             matches!(
                 param.injection_context,
                 Some(InjectionContext::Html(None) | InjectionContext::Attribute(_))
-            ) && param.framework_sink.is_none()
-                && !param.in_js_exec_sink
-                && param
-                    .filter
-                    .as_ref()
-                    .is_some_and(|f| ['<', '>', '"', '\''].iter().all(|c| f.encoded.contains(c)))
+            ) && param
+                .filter
+                .as_ref()
+                .is_some_and(|f| ['<', '>', '"', '\''].iter().all(|c| f.encoded.contains(c)))
         };
-        !self.args.deep_scan
+        let is_candidate = match self.args.sxss {
+            true => stored_pages::is_shown_as_text(param),
+            false => {
+                (param.sealed.copies > 0 || escapes())
+                    && param.framework_sink.is_none()
+                    && !param.in_js_exec_sink
+            }
+        };
+        is_candidate
+            && !self.args.deep_scan
             && !self.args.only_custom_payload
             && !self.waf_active()
+            && !sample_is_enough(param, &self.args)
             && param.allowed_tag.is_none()
             && param.pre_encoding.is_none()
             && param.pre_encoding_pipeline.is_none()
             && param.xml_namespace_candidate.is_none()
-            && match self.args.sxss {
-                true => stored_pages::is_shown_as_text(param),
-                false => escapes_as_text(),
-            }
+    }
+
+    /// Whether `payload`, for which nothing was reported, is in the answer with
+    /// only its special characters changed, as often as the active probe was. An
+    /// error page counts if a harmless value gets the same status: it is no block
+    /// then.
+    async fn came_back_harmless(
+        &self,
+        param: &Param,
+        payload: &str,
+        (status, body): (u16, Option<&str>),
+        state: &mut ParamScanState,
+        waf_streak: &std::sync::atomic::AtomicU32,
+    ) -> bool {
+        body.is_some_and(|body| {
+            shape_proof::whole_copies(body, payload) >= param.sealed.copies.max(1)
+                && !shape_proof::got_further(body, payload, param.sealed)
+        }) && ((200..300).contains(&status)
+            || status == self.harmless_status(param, state, waf_streak).await)
+    }
+
+    /// Whether every page with a stored value escapes it, by what became of
+    /// `payload`: it came back `escaped`, or as it is (`raw`), or not at all. One
+    /// without a character to escape is no exception. `None` for one that a page had
+    /// before and has no more: a list of the latest entries drops one like it for
+    /// each new one.
+    fn stored_harmless(&self, payload: &str, escaped: bool, raw: bool) -> Option<bool> {
+        if !payload.contains(['<', '>', '"', '\'']) {
+            return Some(true);
+        }
+        let tells = escaped || raw || !check_reflection::sxss_shown_before()(payload);
+        tells.then_some(escaped && !raw)
+    }
+
+    fn plan_proof(
+        &self,
+        payloads: &mut Vec<Payload>,
+        seen: HashSet<u64>,
+        free: impl Fn(&Payload) -> bool,
+        disproved: bool,
+    ) -> ShapeProof {
+        let shown_before = check_reflection::sxss_shown_before();
+        // Looked for once: the pages may be large, and the payloads are many.
+        let any_shown = shape_proof::DIALOGS.iter().any(|name| shown_before(name));
+        let stale = |payload: &Payload| any_shown && shown_before(payload);
+        ShapeProof::plan(payloads, seen, &self.shapes, (free, stale), disproved)
     }
 
     /// The status `param` answers to a harmless value, asked at most once. `0`
@@ -1070,27 +1041,6 @@ impl ScanWorkerCtx {
         let mut batch = std::mem::take(local_results);
         crate::scanning::result::stamp_origin(&mut batch, &self.target.state_key());
         accumulate_findings(&self.results, &self.findings_count, batch, &self.args).await;
-    }
-
-    /// The payloads for a stored value are made for any context, since the search for
-    /// its pages does not say which one it is. If the probe saw text only, start with
-    /// what [`EscaperProof`] goes by: between two of these lie five others. One that
-    /// another parameter left on a page proves nothing.
-    fn in_sending_order(&self, param: &Param, payloads: PayloadList) -> Vec<Payload> {
-        let payloads = payloads.into_vec();
-        if !self.args.sxss || !self.escaper_candidate(param) {
-            return payloads;
-        }
-        let mut wanted = ESCAPED_PAYLOAD_BUDGET;
-        let (mut ordered, rest): (Vec<_>, Vec<_>) = payloads.into_iter().partition(|payload| {
-            let is_first = wanted > 0
-                && EscaperProof::counts(payload)
-                && !check_reflection::sxss_shown_before()(payload);
-            wanted -= u32::from(is_first);
-            is_first
-        });
-        ordered.extend(rest);
-        ordered
     }
 
     /// Scan a single parameter end-to-end: acquire a worker permit, probe
@@ -1233,7 +1183,7 @@ impl ScanWorkerCtx {
                 if let PhaseFlow::Abort = self
                     .run_reflection_phase(
                         &param,
-                        self.in_sending_order(&param, reflection_payloads),
+                        reflection_payloads.into_vec(),
                         &dom_payloads,
                         &mut state,
                         &waf_streak,
@@ -1243,25 +1193,29 @@ impl ScanWorkerCtx {
                     self.flush_results(&mut state.local_results).await;
                     return;
                 }
-                // Stage 5b (#1520): client-side template injection fallback —
-                // only when reflection found nothing and a server-template
-                // framework was fingerprinted. Cheap (at most one request) and
-                // never preempts a higher-signal reflection finding.
-                self.run_csti_phase(&param, &mut state, &waf_streak).await;
-                // DOM verification reads the pages that show a stored value, never
-                // the answer to the submission.
-                let dom_payloads = if stored_pages::is_only_in_answer(&param) {
+                if state.nothing_passes {
                     self.inc_progress(dom_payloads.len() as u64);
-                    Vec::new()
                 } else {
-                    self.in_sending_order(&param, dom_payloads)
-                };
-                if let PhaseFlow::Abort = self
-                    .run_dom_phase(&param, dom_payloads, &mut state, &waf_streak)
-                    .await
-                {
-                    self.flush_results(&mut state.local_results).await;
-                    return;
+                    // Stage 5b (#1520): client-side template injection fallback —
+                    // only when reflection found nothing and a server-template
+                    // framework was fingerprinted. Cheap (at most one request) and
+                    // never preempts a higher-signal reflection finding.
+                    self.run_csti_phase(&param, &mut state, &waf_streak).await;
+                    // DOM verification reads the pages that show a stored value,
+                    // never the answer to the submission.
+                    let dom_payloads = if stored_pages::is_only_in_answer(&param) {
+                        self.inc_progress(dom_payloads.len() as u64);
+                        Vec::new()
+                    } else {
+                        dom_payloads.into_vec()
+                    };
+                    if let PhaseFlow::Abort = self
+                        .run_dom_phase(&param, dom_payloads, &mut state, &waf_streak)
+                        .await
+                    {
+                        self.flush_results(&mut state.local_results).await;
+                        return;
+                    }
                 }
                 let late = std::mem::take(&mut state.late_reflection);
                 if !late.is_empty() && !state.reflection_found_locally && !state.dom_found_locally {
@@ -1438,6 +1392,10 @@ impl ScanWorkerCtx {
         // If probe found no reflection, try a numeric-only probe to detect
         // letter-stripping filters (e.g., /[a-zA-Z]/ removal). Skipped once the
         // scan is cancelled — it is a second HTTP request per parameter.
+        // Discovery got the digits back already if it says they are all it takes.
+        if !probe_reflected && sample_is_enough(param, &self.args) {
+            return true;
+        }
         if !probe_reflected && !self.cancelled() {
             let numeric_probe = crate::scanning::check_reflection::NUMERIC_PROBE_MARKER;
             let (kind, ..) = check_reflection::check_reflection_with_response(
@@ -1502,7 +1460,12 @@ impl ScanWorkerCtx {
         // Consecutive 3xx whose `Location:` did not echo the payload.
         let mut redirect_streak: u32 = 0;
         let mut check_redirects = !self.args.deep_scan && !self.args.sxss;
-        let mut proof = EscaperProof::new(self.escaper_candidate(param));
+        let mut proof = if self.shape_proof_applies(param) {
+            self.plan_proof(&mut reflection_payloads, HashSet::new(), |_| false, false)
+        } else {
+            ShapeProof::default()
+        };
+        let mut nothing_passes = sample_is_enough(param, &self.args);
         // No payload has come back in any form.
         let mut traceless = !state.asked_for_tags && self.may_filter_tags(param);
         let mut redirected = false;
@@ -1516,8 +1479,22 @@ impl ScanWorkerCtx {
         let mut learn_from = 0usize;
         // A payload that came back changed runs all the same.
         let mut verified = false;
+        // The first sample out of its order that is reported.
+        let mut got_through = None;
         let mut i = 0usize;
         loop {
+            // Before a block switches the WAF bypass on: what the application does
+            // not take, no spelling gets past it.
+            if nothing_passes && i >= PLAIN_VALUE_SAMPLE.min(total) {
+                crate::dbg_log!(
+                    "reflection phase early-exit (param={}): takes letters and digits only, and {} payloads left no trace — skipping remaining payloads",
+                    param.name,
+                    i,
+                );
+                self.inc_progress((total - i) as u64);
+                state.nothing_passes = true;
+                break;
+            }
             // Also reached after the last batch, whose own blocks count.
             if self.waf_engaged() && !state.bypass_applied {
                 let (mut reflection, dom) = self.bypass_payloads(param);
@@ -1533,7 +1510,7 @@ impl ScanWorkerCtx {
                 // must not end the phase before them.
                 inert_echo_count = 0;
                 redirect_streak = 0;
-                proof.holds = false;
+                proof.abandon(i);
             }
             if i >= total {
                 break;
@@ -1570,19 +1547,24 @@ impl ScanWorkerCtx {
                 let found = Box::pin(self.payloads_for_allowed_tags(param, waf_streak)).await;
                 self.resize_progress(0, found.len());
                 learn_from = i + found.len();
+                proof.make_room(i, found.len());
                 state.for_allowed_tags.clone_from(&found);
                 reflection_payloads.splice(i..i, found);
                 total = reflection_payloads.len();
-                proof.holds = false;
             }
-            if i >= learn_from && state.learner.due() {
+            if i >= learn_from && !nothing_passes && state.learner.due() {
                 let (sent, unsent) = reflection_payloads.split_at(i);
                 self.learn_refused_tokens(param, sent, unsent, state, waf_streak)
                     .await;
                 proof.holds = false;
             }
             let chunk = payload_chunk_size(i, concurrency);
-            let limit = proof.batch_limit(total);
+            let limit = match nothing_passes {
+                true => PLAIN_VALUE_SAMPLE.min(total),
+                // One answer past it may be enough not to ask.
+                false if traceless => tag_probe::PAYLOADS_BEFORE_ASKING.min(total),
+                false => proof.batch_limit(total),
+            };
             let batch = self.next_batch(
                 param,
                 &reflection_payloads,
@@ -1602,7 +1584,7 @@ impl ScanWorkerCtx {
             }))
             .await;
             for (
-                reflection_payload,
+                (&at, reflection_payload),
                 (
                     reflected_kind,
                     reflection_body,
@@ -1612,17 +1594,37 @@ impl ScanWorkerCtx {
                     inline_blocked,
                     inert_echo,
                 ),
-            ) in picked.zip(fetched)
+            ) in batch.picked.iter().zip(picked).zip(fetched)
             {
                 self.inc_progress(1);
                 self.watch_for_block(param, status, state, waf_streak).await;
+                let read_back = !self.args.deep_scan
+                    && reflected_kind.is_some()
+                    && !xml_content_type
+                    && reflection_body.as_ref().is_some_and(|body| {
+                        check_reflection::is_only_read_back(reflection_payload, body)
+                    });
+                let body = reflection_body.as_ref().map(|body| body.text.as_str());
+                let proven = proof.holds
+                    && !self.args.sxss
+                    && (reflected_kind.is_none() || read_back)
+                    && self
+                        .came_back_harmless(
+                            param,
+                            reflection_payload,
+                            (status, body),
+                            state,
+                            waf_streak,
+                        )
+                        .await;
                 self.observe_answer(
                     param,
                     reflection_payload,
                     status,
-                    reflection_body.as_ref().map(|body| body.text.as_str()),
+                    body,
                     reflected_kind.is_some()
-                        || inert_echo == Some(check_reflection::InertEcho::Escaped),
+                        || inert_echo == Some(check_reflection::InertEcho::Escaped)
+                        || proven,
                     state,
                 );
                 // Keep the verdict only for an application answer (2xx/3xx). A
@@ -1660,28 +1662,34 @@ impl ScanWorkerCtx {
                 // the others, so there `inert_echo` is set only when every page
                 // known to show the value has it escaped
                 // (`stored_pages::is_escaped_everywhere`).
-                let sampling = proof.sampling();
+                proof.observe(match self.args.sxss {
+                    true => {
+                        let escaped = inert_echo == Some(check_reflection::InertEcho::Escaped);
+                        self.stored_harmless(reflection_payload, escaped, reflected_kind.is_some())
+                    }
+                    false => Some(proven),
+                });
                 if !self.args.deep_scan
-                    && reflected_kind.is_none()
+                    && ((reflected_kind.is_none() && inert_echo.is_some()) || read_back)
                     && !(400..500).contains(&status)
-                    && inert_echo.is_some()
-                    && !sampling
+                    && !proof.is_extra(at)
                 {
                     inert_echo_count += 1;
                 }
-                proof.observe(
-                    reflection_payload,
-                    inert_echo == Some(check_reflection::InertEcho::Escaped),
-                    reflected_kind.is_some(),
-                );
-                proof.holds &= reflected_kind.is_none();
+                nothing_passes &=
+                    reflected_kind.is_none() && inert_echo.is_none() && !state.dom_found_locally;
+                // A sample out of its order may lack what the filter looks for.
+                let extra = proof.is_extra(at);
                 traceless &= reflected_kind.is_none()
                     && match inert_echo {
-                        None => true,
-                        Some(check_reflection::InertEcho::Escaped) => other_copy,
+                        None => extra || !proven,
+                        Some(check_reflection::InertEcho::Escaped) => extra || other_copy,
                         Some(check_reflection::InertEcho::Verbatim) => false,
                     };
                 redirected |= is_redirect_dom_status(status);
+                if extra && reflected_kind.is_some() && got_through.is_none() {
+                    got_through = Some(reflection_payload.clone());
+                }
                 redirect_streak = if reflected_kind.is_some() {
                     0
                 } else {
@@ -1707,11 +1715,11 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - i) as u64);
                 break;
             }
-            state.escaping_disproved = !proof.holds;
-            if proof.complete(&mut reflection_payloads, i) {
+            if proof.complete(i) {
                 crate::dbg_log!(
-                    "reflection phase early-exit (param={}): every payload came back escaped, one per tag included — skipping remaining payloads",
+                    "reflection phase early-exit (param={}): one payload of every shape came back harmless ({} sent) — skipping remaining payloads",
                     param.name,
+                    i,
                 );
                 self.inc_progress((total - i) as u64);
                 break;
@@ -1727,6 +1735,7 @@ impl ScanWorkerCtx {
                     param.name,
                     inert_echo_count,
                 );
+                state.only_escaped = !self.waf_active();
                 self.inc_progress((total - i) as u64);
                 break;
             }
@@ -1741,11 +1750,19 @@ impl ScanWorkerCtx {
                         redirect_streak,
                     );
                     self.inc_progress((total - i) as u64);
+                    state.only_redirected = true;
                     break;
                 }
                 check_redirects = false;
             }
         }
+        if let Some(payload) = got_through.filter(|_| !verified) {
+            // It may not run here, but one that the filter takes for the same may.
+            let unsent = &reflection_payloads[i..];
+            let alike = self.shapes.alike(&payload, unsent, MAX_ALIKE_PAYLOADS);
+            state.for_allowed_tags.extend(alike);
+        }
+        state.proven_shapes = Some(proof.holds.then(|| proof.into_seen(i)));
         self.end_learning_phase(param, true, &mut state.learner);
         if self.waf_switch.is_some() && !state.bypass_applied {
             reflection_payloads.truncate(i);
@@ -2232,30 +2249,45 @@ impl ScanWorkerCtx {
         let mut redirect_streak: u32 = 0;
         // A harmless value showed that a streak is a filter's doing.
         let mut is_filter = false;
-        let mut proof =
-            EscaperProof::new(!state.escaping_disproved && self.escaper_candidate(param));
         if let Some(rebuilt) = state.bypass_dom.take() {
             dom_payloads = rebuilt;
         }
         // One of these came back: the verdicts are known, and the rest of the list
         // is refused.
         let mut for_allowed_tags = std::mem::take(&mut state.for_allowed_tags);
+        let verified = |p: &Payload| {
+            let known = state.dom_reuse.get(p);
+            known.is_some_and(|dom| dom.outcome.verified)
+        };
         if !state.reflection_found_locally {
             // A verified one may have come back written another way.
-            for_allowed_tags.retain(|p| {
-                let verdict = state.dom_reuse.get(p);
-                verdict.is_some_and(|dom| dom.outcome.verified)
-            });
+            for_allowed_tags.retain(verified);
         }
-        self.resize_progress(0, for_allowed_tags.len());
+        let unsent = dom_payloads.len();
+        dom_payloads.retain(|p| !for_allowed_tags.contains(p));
+        self.resize_progress(unsent - dom_payloads.len(), for_allowed_tags.len());
         dom_payloads.splice(0..0, for_allowed_tags.iter().cloned());
         // Known to run, so it goes first and costs nothing.
-        let known = dom_payloads.iter().position(|p| {
-            let verdict = state.dom_reuse.get(p);
-            verdict.is_some_and(|dom| dom.outcome.verified)
-        });
+        let known = dom_payloads.iter().position(verified);
         if let Some(at) = known {
             dom_payloads[..=at].rotate_right(1);
+        }
+        let mut proof = ShapeProof::default();
+        if state.only_redirected {
+            // What the first phase saw will do.
+            dom_payloads.sort_by_key(|p| !state.dom_reuse.contains_key(p));
+        } else if known.is_none()
+            && !state.bypass_applied
+            && (state.only_escaped || self.shape_proof_applies(param))
+        {
+            let proven = state.proven_shapes.take();
+            // In the phase before, a payload got further than the probe, or the
+            // probe got further than every payload. Then the filter looks at more
+            // than characters, and the samples find what it lets through first.
+            let disproved = matches!(proven, Some(None));
+            let seen = proven.flatten().unwrap_or_default();
+            let free = |p: &Payload| state.dom_reuse.contains_key(p);
+            proof = self.plan_proof(&mut dom_payloads, seen, free, disproved);
         }
         let body_dropped = std::sync::atomic::AtomicBool::new(false);
         let mut total = dom_payloads.len();
@@ -2283,7 +2315,7 @@ impl ScanWorkerCtx {
                 inert_echo_count = 0;
                 blocked_streak = 0;
                 redirect_streak = 0;
-                proof.holds = false;
+                proof.abandon(i);
             }
             if i >= total {
                 break;
@@ -2333,7 +2365,8 @@ impl ScanWorkerCtx {
             done += batch.skipped;
             inert_echo_count += batch.inert;
             let picked = batch.picked.iter().map(|&at| &dom_payloads[at]);
-            let want_body = state.learner.engaged();
+            // Under `--sxss` the pages that show the value are judged, not a body.
+            let want_body = state.learner.engaged() || (proof.holds && !self.args.sxss);
             let fetched = futures::future::join_all(picked.clone().map(|p| {
                 // A verdict the reflection phase already computed for this
                 // exact request (#1661) replaces the fetch; it is folded into
@@ -2342,17 +2375,21 @@ impl ScanWorkerCtx {
                 let body_dropped = &body_dropped;
                 async move {
                     match reused {
-                        Some(outcome) => (outcome, None),
+                        Some(outcome) => (outcome, None, None),
                         None => {
-                            self.fetch_dom(param, p, waf_streak, body_dropped, want_body)
-                                .await
+                            let (outcome, body, reflected) = self
+                                .fetch_dom(param, p, waf_streak, body_dropped, want_body)
+                                .await;
+                            (outcome, body, Some(reflected))
                         }
                     }
                 }
             }))
             .await;
             let mut early_exit = None;
-            for (dom_payload, (outcome, body)) in picked.zip(fetched) {
+            for ((&at, dom_payload), (outcome, body, reported)) in
+                batch.picked.iter().zip(picked).zip(fetched)
+            {
                 done += 1;
                 self.inc_progress(1);
                 self.watch_for_block(param, outcome.outcome.status, state, waf_streak)
@@ -2493,12 +2530,32 @@ impl ScanWorkerCtx {
                 // Only non-verifying responses feed the signals: a `dom_verified`
                 // response that did not record above (another worker got there
                 // first, `should_add == false`) must not be miscounted.
-                let sampling = proof.sampling();
-                let is_raw = live_reflection || dom_verified;
-                proof.observe(dom_payload, reflected && !is_raw, is_raw);
+                if proof.holds {
+                    let body = body.as_ref().map(|body| body.text.as_str());
+                    let is_raw = live_reflection || dom_verified;
+                    let harmless = match reported {
+                        _ if self.args.sxss => self.stored_harmless(dom_payload, reflected, is_raw),
+                        _ if dom_verified => Some(false),
+                        // The reflection phase has judged what it hands over.
+                        None => Some(true),
+                        Some(true) => Some(false),
+                        Some(false) => {
+                            let answer = (status, body);
+                            let judged = self.came_back_harmless(
+                                param,
+                                dom_payload,
+                                answer,
+                                state,
+                                waf_streak,
+                            );
+                            Some(judged.await)
+                        }
+                    };
+                    proof.observe(harmless);
+                }
                 if !dom_verified {
                     inert_echo_count =
-                        next_inert_echo_count(inert_echo_count, reflected && !sampling);
+                        next_inert_echo_count(inert_echo_count, reflected && !proof.is_extra(at));
                     // The strict, byte-exact signal — not the widened
                     // `reflected` that also counts escaped echoes. See
                     // `DomVerifyOutcome::live_reflection`.
@@ -2555,9 +2612,9 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - done) as u64);
                 break;
             }
-            if proof.complete(&mut dom_payloads, i) {
+            if proof.complete(i) {
                 crate::dbg_log!(
-                    "dom phase early-exit (param={}): every payload came back escaped, one per tag included — skipping remaining payloads",
+                    "dom phase early-exit (param={}): one payload of every shape came back harmless — skipping remaining payloads",
                     param.name,
                 );
                 self.inc_progress((total - done) as u64);
@@ -2912,6 +2969,7 @@ pub async fn run_scanning(
         req_budget: req_budget.clone(),
         params_done: params_done.clone(),
         waf_switch,
+        shapes: Arc::default(),
         refused_tokens: Default::default(),
     };
 

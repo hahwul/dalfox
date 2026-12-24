@@ -51,7 +51,7 @@ fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Two targets, each modelled on a real application:
+/// Three targets, each modelled on a real application:
 ///
 /// `/boom` — a framework development error page. Kemal, Werkzeug, Rails and
 /// Symfony all build the page title from the exception message, applications
@@ -67,6 +67,9 @@ fn escape(s: &str) -> String {
 /// dump makes an arbitrary parameter name appear to reflect, which is what
 /// trips Stage 2's "this target echoes everything" collapse; `name` is the real
 /// vulnerability the collapse must not take with it.
+///
+/// `/no-ranges` — a gateway that refuses the preflight's `Range` header with a JSON
+/// problem report. Every other request gets the page, with `name` raw in it.
 async fn spawn_app() -> (String, tokio::task::JoinHandle<()>) {
     let app = Router::new()
         .route(
@@ -126,6 +129,25 @@ async fn spawn_app() -> (String, tokio::task::JoinHandle<()>) {
                     ),
                 )
             }),
+        )
+        .route(
+            "/no-ranges",
+            get(
+                |headers: HeaderMap, q: Query<HashMap<String, String>>| async move {
+                    if headers.contains_key("range") {
+                        let mut problem = HeaderMap::new();
+                        problem.insert(
+                            "content-type",
+                            HeaderValue::from_static("application/problem+json"),
+                        );
+                        let body = r#"{"title":"Range Not Satisfiable"}"#.to_string();
+                        return (StatusCode::RANGE_NOT_SATISFIABLE, problem, body);
+                    }
+                    let name = q.get("name").cloned().unwrap_or_default();
+                    let page = format!("<html><body><div>{name}</div></body></html>");
+                    (StatusCode::OK, html_headers(), page)
+                },
+            ),
         );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -230,6 +252,33 @@ async fn error_page_rawtext_sink_is_verified_not_merely_reflected() {
             .any(|f| f["type"] == "V" && f["param"] == "name"),
         "a 500 error page reflecting `name` into <title> must be VERIFIED, not just \
          reported reflected — got {:?}",
+        summarize(&findings)
+    );
+}
+
+/// The JSON of the refusal says nothing about the page, so it must not end the scan
+/// as a page that cannot run script.
+#[tokio::test]
+async fn a_server_that_refuses_the_preflight_is_scanned() {
+    let _serial = RUN_SCAN_LOCK.lock().await;
+    let (base, server) = spawn_app().await;
+    let out = unique_temp_path("no-ranges");
+    let mut args = base_args(&format!("{}/no-ranges?name=test", base), &out);
+    args.skip_mining = true;
+    args.skip_mining_dict = true;
+    args.skip_mining_dom = true;
+
+    let _ = run_scan(&args).await;
+    server.abort();
+
+    let findings = read_findings(&out);
+    let _ = std::fs::remove_file(&out);
+
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["type"] == "V" && f["param"] == "name"),
+        "got {:?}",
         summarize(&findings)
     );
 }

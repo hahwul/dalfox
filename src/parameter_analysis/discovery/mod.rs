@@ -310,7 +310,11 @@ pub(crate) fn fold_alike(params: &mut Vec<Param>, target_url: &url::Url) {
 
 /// All that the probes found out about `param` and that decides what is sent for it.
 fn probed_as(param: &Param) -> String {
+    let mut sealed = param.sealed;
+    // How often the page shows the value makes no difference.
+    sealed.copies = sealed.copies.min(1);
     let probed = Param {
+        sealed,
         value: String::new(),
         form_action_url: None,
         form_origin_url: None,

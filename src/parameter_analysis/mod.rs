@@ -29,6 +29,7 @@ pub(crate) mod form_context;
 mod kept_value;
 pub mod mining;
 pub(crate) mod observed;
+mod plain_value;
 mod spelling_probe;
 pub(crate) mod xml_inject;
 
@@ -104,6 +105,16 @@ pub enum InjectionContext {
     Attribute(Option<DelimiterType>),
     AttributeUrl(Option<DelimiterType>),
     Css(Option<DelimiterType>),
+}
+
+/// The copies of the active probe's value on the page, if none of them left a
+/// character that a payload could use to get out of its place (see
+/// `copies::sealed_copies`). Else all 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Sealed {
+    pub copies: usize,
+    /// How many of them have a `<` as it was sent.
+    pub with_raw_lt: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -291,6 +302,13 @@ pub struct Param {
     /// until a `]]>`. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
     pub in_cdata: bool,
+    /// The parameter is reflected, but takes letters and digits only: nothing a
+    /// payload is made of gets through, encoded or not (see `plain_value`).
+    /// Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub plain_only: bool,
+    #[serde(default, skip)]
+    pub sealed: Sealed,
 }
 
 /// How a parameter treated each probed special character, read from the
@@ -446,6 +464,8 @@ impl Param {
             observed_payloads: Vec::new(),
             paired_payload: None,
             in_cdata: false,
+            plain_only: false,
+            sealed: Sealed::default(),
         }
     }
 
@@ -780,6 +800,8 @@ pub(crate) struct ProbeResponse {
     markup_document: bool,
     /// 3xx: `text` starts with the `Location:` value.
     redirect: bool,
+    /// `0` when there was no answer to use.
+    status: u16,
 }
 
 /// Send one active-probe request (counted + rate-limited), then sleep
@@ -826,6 +848,7 @@ async fn send_probe_request_detailed(
         content_type: String::new(),
         markup_document: false,
         redirect: false,
+        status: 0,
     };
     let Ok(resp) = send_paced_probe(client, target, param, payload).await else {
         return unusable;
@@ -883,6 +906,7 @@ async fn send_probe_request_detailed(
         content_type,
         markup_document,
         redirect: (300..400).contains(&status_code),
+        status: status_code,
     }
 }
 
@@ -1170,6 +1194,16 @@ async fn active_probe_param_shared(
     }
     let client = target.build_client_or_default();
 
+    if kept_value::only_digits_came_back(&param)
+        && plain_value::takes_only_digits(&client, target, &param, &semaphore).await
+    {
+        crate::dbg_log!("param {}: takes digits only", param.name);
+        param.plain_only = true;
+        param.valid_specials = Some(Vec::new());
+        param.invalid_specials = Some(SPECIAL_PROBE_CHARS.to_vec());
+        return param;
+    }
+
     // Single batched probe — `OPEN + all special chars concatenated + CLOSE`.
     // `extract_reflected_segment` recovers the substring between markers, and
     // `classify_special_chars`-style per-char checks then split it into
@@ -1222,6 +1256,10 @@ async fn active_probe_param_shared(
         && batched.text.as_deref().is_some_and(body_has_probe_marker))
     .then_some(batched.content_type);
     let batched_response = batched.text;
+    param.sealed = match &batched_response {
+        Some(page) if batched.markup_document && !param.in_cdata => copies::sealed_copies(page),
+        _ => Sealed::default(),
+    };
     // The close marker: `str.capitalize()` touches only the first letter.
     param.case_folded = batched_response.as_deref().is_some_and(|text| {
         let close = crate::scanning::markers::close_marker();
@@ -1246,6 +1284,11 @@ async fn active_probe_param_shared(
     // The filter answered the bulk probe with a page of its own.
     let mut refused = false;
     let mut echoes = true;
+    // Every copy of the value came back without its special characters.
+    let mut plain = batched.status != 0
+        && batched_response.as_deref().is_some_and(|text| {
+            plain_value::only_plain_came_back(text, param.injection_context.as_ref())
+        });
 
     let copy = match (&batched_response, &param.injection_context) {
         (Some(body), Some(context)) => copies::best_copy(body, context),
@@ -1412,14 +1455,21 @@ async fn active_probe_param_shared(
                     let pp =
                         crate::encoding::pre_encoding::apply_param_encoding(&probe, &param_clone);
                     let _permit = sem.acquire().await.expect("acquire semaphore permit");
-                    let resp = send_probe_request_for_param(
+                    let resp = send_probe_request_detailed(
                         &client_clone,
                         &target_clone,
                         &param_clone,
                         &pp,
                     )
                     .await;
+                    let context = param_clone.injection_context.as_ref();
+                    let plain = plain_value::is_verdict(&resp)
+                        && resp
+                            .text
+                            .as_deref()
+                            .is_some_and(|text| plain_value::only_plain_came_back(text, context));
                     let ok = resp
+                        .text
                         .as_deref()
                         .and_then(extract_reflected_segment)
                         .map(|seg| char_reflected_in_segment(seg, c))
@@ -1429,11 +1479,14 @@ async fn active_probe_param_shared(
                     } else {
                         invalid_ref.lock().await.push(c);
                     }
+                    plain
                 },
             )));
         }
+        // The page it was refused with may hold no copy of the value at all.
+        plain = true;
         for h in handles {
-            let _ = h.await;
+            plain &= h.await.unwrap_or(false);
         }
         valid = valid_specials.lock().await.clone();
         invalid = invalid_specials.lock().await.clone();
@@ -1508,6 +1561,20 @@ async fn active_probe_param_shared(
         } else if !refused && batched.actionable {
             spelling_probe::detect_allowed_tag(&client, target, &mut param, &semaphore).await;
         }
+    }
+
+    // In a path a character may as well have missed the route.
+    if plain
+        && echoes
+        && plain_value::nothing_useful(&valid, &param)
+        && param.location != Location::Path
+        && param.pre_encoding.is_none()
+        && param.pre_encoding_pipeline.is_none()
+        && param.allowed_tag.is_none()
+        && plain_value::takes_no_encoding(&client, target, &param, &semaphore).await
+    {
+        crate::dbg_log!("param {}: takes letters and digits only", param.name);
+        param.plain_only = true;
     }
 
     param

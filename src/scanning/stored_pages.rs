@@ -222,12 +222,13 @@ pub(crate) fn is_only_in_answer(param: &Param) -> bool {
     probed(param).is_some_and(Probed::is_only_in_answer) && gave_up_on_silent(param)
 }
 
+/// How many payloads a page that never showed a value gets.
+const PAYLOADS_BEFORE_GIVING_UP: usize = 48;
+
 fn gave_up_on_silent(param: &Param) -> bool {
-    let enough = crate::scanning::ESCAPED_PAYLOAD_BUDGET as usize;
-    param
-        .stored
-        .as_ref()
-        .is_some_and(|stored| stored.tries.load(Relaxed) >= enough && !stored.woke.load(Relaxed))
+    param.stored.as_ref().is_some_and(|stored| {
+        stored.tries.load(Relaxed) >= PAYLOADS_BEFORE_GIVING_UP && !stored.woke.load(Relaxed)
+    })
 }
 
 /// Whether all that shows the value of `param` has it as text or in an attribute.

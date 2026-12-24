@@ -803,6 +803,28 @@ async fn an_element_that_the_list_allows_is_still_found() {
     assert_eq!(run.verified(), ["title"].into(), "{} posts", run.posts());
 }
 
+/// Only the answer shows the value, escaped, and Angular evaluates it there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_template_in_the_answer_is_still_reported() {
+    let app = |body: &str| Answer {
+        body: format!("<!doctype html><html ng-app=\"x\"><body>{body}</body></html>"),
+        ..Answer::default()
+    };
+    let run = scan(
+        move |ask| match ask.path {
+            "/save" if ask.post => app(&format!(
+                "<h1>Thanks for {}</h1>",
+                escaped(text(&ask.fields, "title"))
+            )),
+            "/write" => app(FORM),
+            _ => page("Nothing here."),
+        },
+        &["-p", "title:body"],
+    )
+    .await;
+    assert_eq!(run.findings.len(), 1, "{:?}", run.findings);
+}
+
 /// A list of the latest entries: what the first field left there goes as fast as the
 /// second one adds the same.
 #[tokio::test(flavor = "multi_thread")]

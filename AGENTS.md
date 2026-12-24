@@ -30,7 +30,7 @@ Primary modules:
 - `src/cmd/analyze.rs`: `dalfox analyze`, the DOM-XSS analyzer run on files on disk (no requests). It shares the per-script walk with the scan (`ast_integration::walk_document_scripts`) and renders through `src/cmd/scan/file_report.rs`
 - `src/engine_options.rs`: `EngineOptions`, the subset of `ScanArgs` the engine (`scanning`, `parameter_analysis`) reads. Built with `EngineOptions::from(&ScanArgs)` where a caller enters the engine (once per run in the scan loop and the job runner); the engine takes no other options type
 - `src/config.rs`: config schema + precedence (`apply_to_scan_args_if_default`)
-- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
+- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
 - `src/parameter_analysis/`: discovery + mining + parameter filtering. `discovery/` is one file per discovery surface (query/header/path/cookie/form/fragment); `mining/` is one file per probe strategy (`probe_*.rs`) plus `collapse.rs` and the cross-module `context_detect.rs` (`detect_injection_context` family)
 - `src/payload/`: canonical payloads, dynamic payload generation, remote providers
 - `src/encoding/`: payload encoding pipeline (`apply_encoders_to_payloads`) + pre-encoding detection
@@ -185,6 +185,38 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   shows the value escapes it (`stored_pages::is_escaped_everywhere`).
 - Futures on this path that rarely run are boxed. Inlining them overflowed the
   worker stack in debug builds.
+
+### Sending less, parsing less
+
+- A phase may stop early only on evidence that no other payload would do better.
+  `Param::plain_only` (`src/parameter_analysis/plain_value.rs`): every character a
+  payload needs was refused on its own. `Param::sealed` plus `ShapeProof`:
+  the active probe got out of no copy on the page, and one payload of every shape
+  came back whole and inert in each of them.
+- A filter may look for words, encodings or lengths, not characters. So
+  `shapes_of` names what a filter can tell apart; a new kind of payload in the
+  catalog needs a shape there, or it is never sent to an escaping parameter.
+- One harmless copy says nothing about the others: count them
+  (`whole_copies` against `Sealed::copies`).
+- The samples of a `ShapeProof` are sent before the rest of the catalog, so they
+  never count toward a budget or a streak (`ShapeProof::is_extra`), and a sample
+  that got further than the probe ends the proof (`got_further`).
+- Under `--sxss` the pages that show the value judge a sample, never the answer to
+  the submission (`stored_harmless`), and one that another parameter may have left
+  there is the last choice (`ShapeProof::plan`).
+- `is_escaped_echo` is a way in to the DOM evidence as well as to the budgets. If it
+  says no to a context that is live although it is escaped, as in a `srcdoc`,
+  `verify_dom_response` must look for that context itself.
+- `evidence_scan::can_hold_evidence` may say yes for nothing, but never no for a
+  body that `classify_dom_evidence` would find evidence in. Its matrix test
+  compares the two; extend it with any new kind of evidence.
+- A reflection is judged by where every copy of it stands
+  (`reflection_inert_at_every_occurrence`). A copy the gate cannot place keeps
+  the finding.
+- A string in a script is data unless a sink of the page gets its variable
+  (`PageSinks`) and can do something with the value (`Harm`): text without a tag
+  does nothing in `innerHTML`, a tag does although the server wrote `\u003c`
+  (`is_in_written_string`).
 
 ### AST summary safety
 
