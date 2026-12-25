@@ -1519,6 +1519,15 @@ async fn active_probe_param_shared(
                     refused = true;
                     param.length_limited = true;
                 }
+                // Two markers may be too long, and then every probe is.
+                None if genuine_block
+                    && let Some(limit) =
+                        length_limit::below_markers(&client, target, &param, &semaphore).await =>
+                {
+                    param.length_limited = true;
+                    param.length_limit = Some(limit);
+                    valid.clone_from(&probe_chars);
+                }
                 // Cut off behind the open marker, or never echoes at all,
                 // which keeps the legacy "all invalid" classification.
                 None => {
@@ -1597,7 +1606,10 @@ async fn active_probe_param_shared(
         invalid = invalid_specials.lock().await.clone();
     }
 
-    if param.length_limited && param.pre_encoding.is_none() && param.pre_encoding_pipeline.is_none()
+    if param.length_limited
+        && param.length_limit.is_none()
+        && param.pre_encoding.is_none()
+        && param.pre_encoding_pipeline.is_none()
     {
         param.length_limit = length_limit::measure(&client, target, &param, &semaphore).await;
         crate::dbg_log!("param {}: {:?}", param.name, param.length_limit);

@@ -14,6 +14,9 @@ use std::sync::LazyLock;
 /// characters were the reason, not its length.
 const RULER_LENGTH: usize = 63;
 
+/// Shorter than a marker.
+const SHORT_LENGTH: usize = 9;
+
 /// What a filter may take out of a payload before the rest is cut off.
 const REMOVED: usize = 8;
 
@@ -49,6 +52,28 @@ fn reading(body: &str, ruler: &str) -> Option<usize> {
         let is_there = |mark: &[u8]| std::str::from_utf8(mark).is_ok_and(|m| body.contains(m));
         (!marks.into_iter().any(is_there)).then_some(0)
     })
+}
+
+/// The limit of `param`, which echoes neither the bulk probe nor two markers, if it
+/// takes a value that is shorter than one. A parameter that never echoes costs one
+/// request.
+pub(super) async fn below_markers(
+    client: &reqwest::Client,
+    target: &Target,
+    param: &Param,
+    semaphore: &Arc<Semaphore>,
+) -> Option<LengthLimit> {
+    if param.pre_encoding.is_some() || param.pre_encoding_pipeline.is_some() {
+        return None;
+    }
+    let short = ruler(SHORT_LENGTH);
+    let permit = semaphore.acquire().await.ok()?;
+    let answer = send_probe_request_for_param(client, target, param, &short).await;
+    drop(permit);
+    if reading(&answer?, &short) != Some(SHORT_LENGTH) {
+        return None;
+    }
+    measure(client, target, param, semaphore).await
 }
 
 /// The limit of `param`, if one explains why it did not take the bulk probe. One
