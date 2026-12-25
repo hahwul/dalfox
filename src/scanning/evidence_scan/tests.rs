@@ -89,7 +89,7 @@ fn payloads() -> Vec<String> {
     .flat_map(|context| {
         let mut param = Param::new("q", "", Location::Query);
         param.injection_context = Some(context);
-        get_dom_payloads_for_context(&param, &args).unwrap()
+        get_dom_payloads_for_context(&param, &args, &crate::encoding::Selection::all()).unwrap()
     })
     .collect();
     all.sort();

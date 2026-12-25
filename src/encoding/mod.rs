@@ -43,11 +43,62 @@ pub fn encoder_expansion_factor(encoders: &[String]) -> usize {
 /// - Encoder application order is fixed to: url, html, htmlpad, 2url, 3url, 4url, base64, unicode, zwsp
 /// - Results are de-duplicated while preserving the first occurrence order.
 pub fn apply_encoders_to_payloads(base_payloads: &[String], encoders: &[String]) -> Vec<String> {
+    encode_selected(base_payloads, encoders, &Selection::all())
+}
+
+/// Which payloads of a catalog a parameter gets, and how many are enough. Encoding a
+/// payload that is dropped afterwards costs more than all else in a short scan.
+pub(crate) struct Selection<'a> {
+    keep: Option<&'a dyn Fn(&str) -> bool>,
+    /// `0` for no limit.
+    enough: usize,
+    /// How many payloads were not made because there were enough.
+    left: std::cell::Cell<usize>,
+}
+
+impl<'a> Selection<'a> {
+    pub(crate) fn all() -> Self {
+        Self::of(None, 0)
+    }
+
+    pub(crate) fn of(keep: Option<&'a dyn Fn(&str) -> bool>, enough: usize) -> Self {
+        Self {
+            keep,
+            enough,
+            left: Default::default(),
+        }
+    }
+
+    /// Whether `payload`, not encoded yet, is of use.
+    pub(crate) fn keeps(&self, payload: &str) -> bool {
+        self.keep.is_none_or(|keep| keep(payload))
+    }
+
+    /// Whether `requests` different ones are enough, with `unmade` payloads to go.
+    pub(crate) fn is_enough(&self, requests: usize, unmade: usize) -> bool {
+        let enough = self.enough > 0 && requests >= self.enough;
+        if enough {
+            self.left.set(self.left.get() + unmade);
+        }
+        enough
+    }
+
+    pub(crate) fn left(&self) -> usize {
+        self.left.get()
+    }
+}
+
+/// [`apply_encoders_to_payloads`] for the payloads of `selection`.
+pub(crate) fn encode_selected(
+    base_payloads: &[String],
+    encoders: &[String],
+    selection: &Selection,
+) -> Vec<String> {
     // Dedup base first while preserving order
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::with_capacity(base_payloads.len());
     let mut bases: Vec<&String> = Vec::with_capacity(base_payloads.len());
     for p in base_payloads {
-        if seen.insert(p) {
+        if selection.keeps(p) && seen.insert(p) {
             bases.push(p);
         }
     }
@@ -57,25 +108,29 @@ pub fn apply_encoders_to_payloads(base_payloads: &[String], encoders: &[String])
         return bases.into_iter().cloned().collect();
     }
 
-    // Use a HashSet for O(1) encoder lookup instead of O(n) linear scan
-    let encoder_set: std::collections::HashSet<&str> =
-        encoders.iter().map(String::as_str).collect();
-
-    // Pre-calculate active encoders using set lookup
     let active_encoders: Vec<&str> = EXPANSION_ORDER
         .iter()
-        .filter(|&&e| encoder_set.contains(e))
+        .filter(|order| encoders.iter().any(|e| e == *order))
         .copied()
         .collect();
 
-    let estimated_cap = bases.len() * (1 + active_encoders.len());
+    let mut estimated_cap = bases.len() * (1 + active_encoders.len());
+    if selection.enough > 0 {
+        estimated_cap = estimated_cap.min(selection.enough * 2);
+    }
     let mut out: Vec<String> = Vec::with_capacity(estimated_cap);
     let mut out_seen = std::collections::HashSet::with_capacity(estimated_cap);
+    // In a query, a payload and its `url` form are one request.
+    let mut requests = 0;
 
-    for p in bases {
+    for (at, p) in bases.iter().enumerate() {
+        if selection.is_enough(requests, (bases.len() - at) * (1 + active_encoders.len())) {
+            break;
+        }
         // Always include original first
-        if out_seen.insert(p.clone()) {
-            out.push(p.clone());
+        if out_seen.insert((*p).clone()) {
+            out.push((*p).clone());
+            requests += 1;
         }
         // Then encoder variants in fixed order gated by encoders set
         for &e in &active_encoders {
@@ -84,6 +139,7 @@ pub fn apply_encoders_to_payloads(base_payloads: &[String], encoders: &[String])
             };
             if out_seen.insert(v.clone()) {
                 out.push(v);
+                requests += usize::from(e != "url");
             }
         }
     }
@@ -136,7 +192,16 @@ pub fn html_entity_encode(payload: &str) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(payload.len() * 8);
     for c in payload.chars() {
-        let _ = write!(out, "&#x{:04x};", c as u32);
+        if c.is_ascii() {
+            // What `{:04x}` writes, for the many payloads that are all ASCII.
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            out.push_str("&#x00");
+            out.push(HEX[c as usize >> 4] as char);
+            out.push(HEX[c as usize & 15] as char);
+            out.push(';');
+        } else {
+            let _ = write!(out, "&#x{:04x};", c as u32);
+        }
     }
     out
 }

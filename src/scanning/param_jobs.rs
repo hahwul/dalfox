@@ -3,6 +3,7 @@
 //! Extracted from the scanning hub; see `mod.rs` for the pipeline overview.
 
 use super::*;
+use crate::encoding::Selection;
 use crate::parameter_analysis::InjectionContext;
 
 /// Requests one parameter will cost the scan, mirroring `run_scanning`'s own
@@ -32,7 +33,7 @@ pub(crate) fn estimate_param_requests(
         return PLAIN_VALUE_SAMPLE;
     }
     let refl_len = if let Some(ctx) = &p.injection_context {
-        crate::scanning::xss_common::get_dynamic_payloads(ctx, scan_args)
+        crate::scanning::xss_common::get_dynamic_payloads(ctx, scan_args, &Selection::all())
             .unwrap_or_else(|_| vec![])
             .len()
     } else {
@@ -43,7 +44,7 @@ pub(crate) fn estimate_param_requests(
     // The exact set `generate_param_jobs` builds (JS-context breakouts, adaptive
     // variants, the JSONP verifiers every context gets), so the estimate cannot
     // drift from it. Pure — safe to call from the estimator.
-    let dom_len = get_dom_payloads(p, scan_args).map_or(0, |v| v.len());
+    let dom_len = get_dom_payloads(p, scan_args, &Selection::all()).map_or(0, |v| v.len());
     apply_cap(refl_len).saturating_add(apply_cap(dom_len))
 }
 /// Payloads sent to a parameter that takes letters and digits only
@@ -59,6 +60,18 @@ pub(crate) fn sample_is_enough(param: &Param, args: &EngineOptions) -> bool {
         && !args.sxss
         && !args.only_custom_payload
         && args.custom_payload.is_none()
+}
+
+/// Whether payloads that the page of the probe has no use for are left out of the
+/// lists of `param`: not those the user asked for, not where the value is shown on
+/// other pages, and not where it runs without getting out of its place.
+fn useless_is_left_out(param: &Param, args: &EngineOptions) -> bool {
+    !args.deep_scan
+        && !args.sxss
+        && !args.only_custom_payload
+        && args.custom_payload.is_none()
+        && param.framework_sink.is_none()
+        && !param.in_js_exec_sink
 }
 
 /// Whether the HTTP scan phase will actually test `param`.
@@ -305,18 +318,26 @@ impl PayloadLists {
             .map(|content_type| get_xml_namespace_payloads(param, content_type));
         let xml_namespace_probe_only =
             xml_namespace_payloads.is_some() && !args.deep_scan && !args.only_custom_payload;
+        let cap = effective_payload_cap(args.max_payloads_per_param, args.deep_scan);
+        let is_judged = !xml_namespace_probe_only && useless_is_left_out(param, args);
+        let ways = param.ways_out.filter(|_| is_judged);
+        let limit = param.length_limit.filter(|_| is_judged);
+        let leads_out = |p: &str| ways.is_none_or(|ways| shape_proof::leads_out(p, ways));
+        // A length limit drops most of what is made.
+        let enough = if limit.is_some() { 0 } else { cap };
+        let [for_reflection, for_dom] = [0, 1].map(|_| Selection::of(Some(&leads_out), enough));
         let mut reflection_payloads = if xml_namespace_probe_only {
             xml_namespace_payloads.clone().unwrap_or_default()
         } else if let Some(context) = &param.injection_context {
-            crate::scanning::xss_common::get_dynamic_payloads(context, args)
+            crate::scanning::xss_common::get_dynamic_payloads(context, args, &for_reflection)
                 .unwrap_or_else(|_| vec![])
         } else {
-            get_fallback_reflection_payloads(args).unwrap_or_else(|_| vec![])
+            get_fallback_reflection_payloads(args, &for_reflection).unwrap_or_else(|_| vec![])
         };
         let mut dom_payloads = if xml_namespace_probe_only {
             Vec::new()
         } else {
-            get_dom_payloads(param, args).unwrap_or_else(|_| vec![])
+            get_dom_payloads(param, args, &for_dom).unwrap_or_else(|_| vec![])
         };
         if !xml_namespace_probe_only && let Some(xml_payloads) = &xml_namespace_payloads {
             reflection_payloads.splice(0..0, xml_payloads.clone());
@@ -350,13 +371,14 @@ impl PayloadLists {
             // #1073 follow-up: the breakout computed from this site's observed
             // inline-<script> prefix, emitted ahead of the fixed catalog.
             let observed_breakout = param.js_breakout.as_deref();
-            let synthesized = crate::payload::synthesis::synthesize_payloads(
+            let mut synthesized = crate::payload::synthesis::synthesize_payloads(
                 context,
                 invalid,
                 valid,
                 escaped,
                 observed_breakout,
             );
+            synthesized.retain(|p| leads_out(p));
             if !synthesized.is_empty() {
                 let mut seen: std::collections::HashSet<String> =
                     std::collections::HashSet::with_capacity(
@@ -376,12 +398,13 @@ impl PayloadLists {
             && !xml_namespace_probe_only
             && let Some(context) = &param.injection_context
         {
-            let constrained = crate::payload::synthesis::constrained_payloads(
+            let mut constrained = crate::payload::synthesis::constrained_payloads(
                 context,
                 param.invalid_specials.as_deref().unwrap_or_default(),
                 param.case_folded,
                 param.length_limited,
             );
+            constrained.retain(|p| leads_out(p));
             reflection_payloads.splice(0..0, constrained.iter().cloned());
             dom_payloads.splice(0..0, constrained);
         }
@@ -393,24 +416,10 @@ impl PayloadLists {
             }
         }
 
-        // What is of no use wherever the page has the value.
-        let is_judged = !args.deep_scan
-            && !args.sxss
-            && !args.only_custom_payload
-            && args.custom_payload.is_none()
-            && !xml_namespace_probe_only
-            && param.framework_sink.is_none()
-            && !param.in_js_exec_sink;
-        let drop_useless = |payloads: &mut Vec<String>| {
-            if let Some(ways) = param.ways_out.filter(|_| is_judged) {
-                payloads.retain(|p| shape_proof::leads_out(p, ways));
-            }
-            if let Some(limit) = param.length_limit.filter(|_| is_judged) {
-                limit.retain(payloads);
-            }
-        };
-        drop_useless(&mut reflection_payloads);
-        drop_useless(&mut dom_payloads);
+        if let Some(limit) = limit {
+            limit.retain(&mut reflection_payloads);
+            limit.retain(&mut dom_payloads);
+        }
 
         // Cap the *base* reflection and DOM catalogs independently (each to
         // `cap`) BEFORE WAF-bypass expansion and the shared-payload append below.
@@ -430,11 +439,12 @@ impl PayloadLists {
         // payload keep its full bypass expansion; with no WAF the set is unchanged
         // by expansion, so the self-link amplification is still bounded to `cap`.
         // Wire repeats are dropped before the cap so they cannot spend its slots.
-        let cap = effective_payload_cap(args.max_payloads_per_param, args.deep_scan);
-        let refl_dropped;
-        let dom_dropped;
+        let mut refl_dropped;
+        let mut dom_dropped;
         (reflection_payloads, refl_dropped) = dedup_wire_identical(reflection_payloads, param, cap);
         (dom_payloads, dom_dropped) = dedup_wire_identical(dom_payloads, param, cap);
+        refl_dropped += for_reflection.left();
+        dom_dropped += for_dom.left();
         // Surface the built-in cap (an explicit user cap is the operator's own
         // deliberate choice, not a silent one) so a trimmed run is never
         // silent — "No silent caps".
@@ -591,10 +601,15 @@ impl PayloadLists {
         if waf_strategy.is_some() || !shared_payloads.is_empty() {
             reflection_payloads = dedup_wire_identical(reflection_payloads, param, 0).0;
             dom_payloads = dedup_wire_identical(dom_payloads, param, 0).0;
+            if ways.is_some() {
+                reflection_payloads.retain(|p| leads_out(p));
+                dom_payloads.retain(|p| leads_out(p));
+            }
         }
-
-        drop_useless(&mut reflection_payloads);
-        drop_useless(&mut dom_payloads);
+        if let Some(limit) = limit {
+            limit.retain(&mut reflection_payloads);
+            limit.retain(&mut dom_payloads);
+        }
         if param.location == crate::parameter_analysis::Location::Header {
             // No request can carry these.
             let fits = |p: &String| reqwest::header::HeaderValue::from_str(p).is_ok();

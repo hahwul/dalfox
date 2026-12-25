@@ -1,5 +1,6 @@
 use crate::engine_options::EngineOptions;
 
+use crate::encoding::Selection;
 use crate::parameter_analysis::{DelimiterType, InjectionContext};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -332,6 +333,7 @@ pub(crate) fn generate_adaptive_payloads(
     invalid_specials: &[char],
     valid_specials: &[char],
     raw_only: bool,
+    selection: &Selection,
 ) -> Vec<String> {
     let base_payloads = generate_dynamic_payloads(context);
 
@@ -444,29 +446,25 @@ pub(crate) fn generate_adaptive_payloads(
     let any_blocked = invalid_specials
         .iter()
         .any(|c| matches!(c, '<' | '>' | '"' | '\'' | '(' | ')'));
-    let estimated_cap =
-        (positional.len() + doubled.len() + synthesized.len() + filtered_payloads.len()) * 3;
-    let mut out = Vec::with_capacity(estimated_cap);
-    let mut seen = std::collections::HashSet::with_capacity(estimated_cap);
-    for p in synthesized {
-        if seen.insert(p.clone()) {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for p in synthesized.into_iter().chain(positional).chain(doubled) {
+        if selection.keeps(&p) && seen.insert(p.clone()) {
             out.push(p);
         }
     }
-    for p in positional {
-        if seen.insert(p.clone()) {
-            out.push(p);
+    filtered_payloads.retain(|p| selection.keeps(p));
+    // In a query, a payload and its `url` form are one request.
+    let mut requests = out.len();
+    let mut each = 1;
+    for (at, p) in filtered_payloads.iter().enumerate() {
+        if selection.is_enough(requests, (filtered_payloads.len() - at) * each) {
+            break;
         }
-    }
-    for p in doubled {
-        if seen.insert(p.clone()) {
-            out.push(p);
-        }
-    }
-    for p in &filtered_payloads {
         // Original - insert reference to avoid clone when already seen
         if seen.insert(p.clone()) {
             out.push(p.clone());
+            requests += 1;
         }
         if raw_only {
             continue;
@@ -477,11 +475,16 @@ pub(crate) fn generate_adaptive_payloads(
         if any_blocked {
             variants.push(crate::encoding::html_entity_encode(p));
         }
-        variants.push(crate::encoding::url_encode(p));
+        let url_encoded = crate::encoding::url_encode(p);
+        each = 1 + variants.len();
         for v in variants {
             if seen.insert(v.clone()) {
+                requests += usize::from(v != url_encoded);
                 out.push(v);
             }
+        }
+        if seen.insert(url_encoded.clone()) {
+            out.push(url_encoded);
         }
     }
     out
@@ -542,6 +545,7 @@ pub(crate) fn load_custom_payloads(path: &str) -> Result<Vec<String>, Box<dyn st
 pub(crate) fn get_dynamic_payloads(
     context: &InjectionContext,
     args: &EngineOptions,
+    selection: &Selection,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut base_payloads = if args.only_custom_payload {
         vec![]
@@ -576,16 +580,14 @@ pub(crate) fn get_dynamic_payloads(
     let base_payloads = apply_custom_alert_substitution(base_payloads, args);
 
     // Expand with shared encoder policy helper; handles "none" and deduplication
-    let mut payloads = crate::encoding::apply_encoders_to_payloads(&base_payloads, &args.encoders);
+    let mut payloads = crate::encoding::encode_selected(&base_payloads, &args.encoders, selection);
 
     // Raw only: whole-tag filters are not decoders. Behind the first payload, so
     // an unfiltered parameter still reports the plain one.
     if !args.only_custom_payload {
         let at = payloads.len().min(1);
-        payloads.splice(
-            at..at,
-            crate::payload::synthesis::tag_filter_payloads(context),
-        );
+        let tags = crate::payload::synthesis::tag_filter_payloads(context);
+        payloads.splice(at..at, tags.into_iter().filter(|p| selection.keeps(p)));
     }
 
     Ok(payloads)
