@@ -146,10 +146,10 @@ category = "waf_bypass"
 [[case]]
 id = 5185
 name = "waf_encode_double_quotes_attr"
-description = "WAF encodes double quotes in attribute context; event handler injection via space"
+description = "WAF encodes double quotes in a double-quoted attribute: nothing else ends the value, so this is safe"
 handler_type = "realworld"
 reflection = "<input type=\"text\" value=\"{input}\">"
-expected_detection = true
+expected_detection = false
 filter = "encode_double_quotes"
 category = "waf_bypass"
 

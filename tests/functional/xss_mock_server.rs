@@ -2959,7 +2959,7 @@ const FILTERED_KNOWN_MISSES: &[(u32, &str)] = &[(
 ///
 /// `scripts/effectiveness_snapshot.cr` cannot serve these: the filter chain
 /// and the page templates exist only in this mock server. They are also the
-/// hardest part of the corpus, and where its safe cases are (22 of the 134,
+/// hardest part of the corpus, and where its safe cases are (24 of the 134,
 /// against 13 non-DOM safe cases among the 809 the harness scores).
 ///
 /// The comparison is exact in both directions. A new false positive or a new
