@@ -192,7 +192,7 @@ Dalfox는 모든 AST 탐지 결과에 완성된 POC URL을 출력합니다. 랜�
 ```
 INF found reflected 0 params
 WRN XSS found 0 XSS (+3 A)
-[POC][A][GET][DOM-XSS] https://target.app/?q=%3Cimg+src%3Dx+onerror%3D…
+[POC][A][GET][DOM-XSS] https://target.app/?q=%3Cimg%20src%3Dx%20onerror%3D…
   ├── Issue: DOM-based XSS via URLSearchParams.get(q) to innerHTML (needs runtime confirmation)
   ├── Payload: q=<img src=x onerror=alert(1) class=dlx1944740c>
   └── Confidence: high

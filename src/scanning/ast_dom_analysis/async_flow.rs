@@ -105,7 +105,7 @@ impl<'a> DomXssVisitor<'a> {
             return Some(label);
         }
         if let Some(source) = &summary.return_without_tainted_params {
-            return Some(source.clone());
+            return Some(self.named_by_key(call, summary, source.clone()));
         }
         summary
             .tainted_param_returns
@@ -115,7 +115,8 @@ impl<'a> DomXssVisitor<'a> {
                 if !tainted {
                     return None;
                 }
-                self.label_through_call(fallback, None, source)
+                let source = self.label_through_call(fallback, None, source)?;
+                Some(self.named_by_key(call, summary, source))
             })
     }
     /// Recognise a `Promise` *static* combinator whose settled value carries

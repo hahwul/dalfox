@@ -50,7 +50,7 @@ fn common_source_spellings_and_propagation_shapes_are_tracked() {
         ),
         (
             "const q = n => new URLSearchParams(location.search).get(n); el.innerHTML = q('x');",
-            "location.search",
+            "URLSearchParams.get(x)",
         ),
         (
             "class A { constructor(e) { this.e = e; } render(v) { this.e.innerHTML = v; } } new A(el).render(location.hash);",
@@ -156,11 +156,11 @@ fn common_source_spellings_and_propagation_shapes_are_tracked() {
         ),
         (
             "function getParam(name, url = window.location.href) { var m = new RegExp('[?&]' + name + '=([^&#]*)').exec(url); return m ? decodeURIComponent(m[1]) : ''; } el.innerHTML = getParam('q');",
-            "location.href",
+            "URLSearchParams.get(q)",
         ),
         (
             "const getParam = (name, url = location.href) => new URL(url).searchParams.get(name); el.innerHTML = getParam('q');",
-            "location.href",
+            "URLSearchParams.get(q)",
         ),
         (
             "(function (a, v = location.hash) { el.innerHTML = v; })('x');",

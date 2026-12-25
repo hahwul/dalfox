@@ -1419,7 +1419,10 @@ fn a_webpack_entry_module_calls_through_the_runtimes_require() {
         flows(&bundle(
             r#"var o=n(826),r=n(865);(0,o.X)(location.hash.slice(1)),document.getElementById("b").onclick=function(){(0,o.X)("<b>"+(0,r.u)("q")+"</b>")}"#
         )),
-        ["location.hash -> innerHTML", "location.search -> innerHTML"]
+        [
+            "location.hash -> innerHTML",
+            "URLSearchParams.get(q) -> innerHTML"
+        ]
     );
     // The same entry through the export that escapes, and through a `require`
     // the runtime never published the map on.
@@ -2154,14 +2157,27 @@ fn a_returned_url_with_an_open_host_reports_only_where_it_loads_script() {
 
 /// `escape` leaves letters, digits, `@*_+-./` and `%`: no markup.
 #[test]
-fn the_builtin_escape_helps_an_html_sink_only() {
+fn the_builtin_escape_encodes_markup_and_a_scheme() {
     assert_clean(&[
         "document.write(escape(location.hash));",
         "document.write('<a title=\"' + window.escape(document.referrer) + '\">x</a>');",
         "var n = escape(window.name); el.innerHTML = n;",
+        "location.href = escape(location.hash.slice(1));",
+        // Nothing takes the escaped text apart.
+        "var qs = location.search.substring(1), p = new URLSearchParams(qs); \
+         el.innerHTML = 'Results for ' + escape(p.get('q'));",
+        "var body = new URLSearchParams({ a: 1 }); send(body); el.innerHTML = escape(location.hash);",
+        // The page's own that does the same.
+        "function escape(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;') } \
+         el.innerHTML = escape(location.hash);",
+        "function escape(s) { const d = document.createElement('p'); d.textContent = s; \
+         return d.innerHTML } el.innerHTML = escape(location.hash);",
     ]);
     assert_reported(&[
-        "location.href = escape(location.hash.slice(1));",
+        // `//host` stays as it is.
+        "import(escape(location.hash.slice(1)));",
+        "$.getScript(escape(location.hash.slice(1)));",
+        "var s = document.createElement('script'); s.src = escape(location.hash.slice(1));",
         "eval(escape(location.hash));",
         "el.setAttribute('onclick', escape(location.hash));",
         // Decoded again.
@@ -2169,12 +2185,18 @@ fn the_builtin_escape_helps_an_html_sink_only() {
         "document.write(window.unescape('<b>' + escape(location.hash)));",
         "var e = escape(location.hash); el.innerHTML = unescape(e);",
         "el.innerHTML = decodeURIComponent(escape(atob(location.hash.slice(1))));",
+        "var s = 'a=' + escape(location.hash); el.innerHTML = new URLSearchParams(s).get('a');",
+        "el.innerHTML = new URLSearchParams('a=' + escape(location.hash)).get('a');",
         "var e = escape(location.hash); el.innerHTML = decodeURIComponent(e);",
         "el.innerHTML = [escape(location.hash)].map(unescape);",
         // By the browser, in a URL.
         "document.write('<a href=\"javascript:go(\\'' + escape(location.hash) + '\\')\">x</a>');",
         // Not the browser's.
         "function escape(s) { return s.trim() } el.innerHTML = escape(location.hash);",
+        "function escape(s) { return s.replace(/a/g, 'b') } function show(s) { el.textContent = s } \
+         el.innerHTML = escape(location.hash);",
+        // It writes `<` as an entity and leaves a scheme alone.
+        "function escape(s) { return s.replace(/</g, '&lt;') } location.href = escape(window.name);",
         "var escape = s => s + ''; el.innerHTML = escape(location.hash);",
         "window.escape = s => s + ''; el.innerHTML = window.escape(location.hash);",
         "const { escape } = lib; el.innerHTML = escape(location.hash);",
@@ -2184,4 +2206,121 @@ fn the_builtin_escape_helps_an_html_sink_only() {
         "{ const { escape } = lib; el.innerHTML = escape(location.hash) }",
         "el.innerHTML = lib.escape(location.hash);",
     ]);
+}
+
+/// The page's own `getParam('q')` names the parameter, also where it takes the
+/// query apart by hand.
+#[test]
+fn a_parameter_getter_names_what_it_is_asked_for() {
+    let get = "$('#x').html(f('q'));";
+    for body in [
+        "return new URLSearchParams(location.search).get(n)",
+        "const p = new URLSearchParams(location.search); return p.get(n) || ''",
+        "return new URL(location.href).searchParams.get(n)",
+        "n = n.replace(/[\\[\\]]/g, '\\\\$&'); \
+         var re = new RegExp('[?&]' + n + '(=([^&#]*)|&|#|$)'), m = re.exec(window.location.href); \
+         if (!m) return null; if (!m[2]) return ''; \
+         return decodeURIComponent(m[2].replace(/\\+/g, ' '))",
+        "var vars = window.location.search.substring(1).split('&'); \
+         for (var i = 0; i < vars.length; i++) { var pair = vars[i].split('='); \
+         if (pair[0] == n) return decodeURIComponent(pair[1]) } return false",
+    ] {
+        assert_eq!(
+            flows(&format!("function f(n) {{ {body} }} {get}")),
+            ["URLSearchParams.get(q) -> html"],
+            "{body}"
+        );
+    }
+    for (code, source) in [
+        (
+            "function f(n) { return new URLSearchParams(location.hash.slice(1)).get(n) }",
+            "URLSearchParams(location.hash).get(q)",
+        ),
+        // No lookup by name.
+        (
+            "function f(n) { return n + location.search }",
+            "location.search",
+        ),
+        (
+            "function f(n) { return location.hash.split('/')[n] }",
+            "location.hash",
+        ),
+        // A default, not a name.
+        (
+            "function f(d) { return location.search.split(/[?&]/)[1] || d }",
+            "location.search",
+        ),
+        (
+            "function f(d) { return location.hash.replace(new RegExp('^#'), '') || d }",
+            "location.hash",
+        ),
+        (
+            "function f(d) { if (d == null) d = ''; return new URLSearchParams(location.search) + d }",
+            "location.search",
+        ),
+        // Not from the query of that URL.
+        (
+            "function f(n) { var vars = location.href.split('#')[1].split('&'); \
+             for (var i = 0; i < vars.length; i++) { var pair = vars[i].split('='); \
+             if (pair[0] === n) return pair[1] } }",
+            "location.href",
+        ),
+        (
+            "function f() { return new URLSearchParams(location.search) }",
+            "location.search",
+        ),
+    ] {
+        assert_eq!(
+            flows(&format!("{code} {get}")),
+            [format!("{source} -> html")],
+            "{code}"
+        );
+    }
+}
+
+/// The page's scripts share one `escape`.
+#[test]
+fn an_escape_of_another_script_is_not_the_builtin() {
+    let flows_of = |first: &str, then: &str| {
+        let mut globals = CarriedGlobals::new();
+        let analyzer = AstDomAnalyzer::new();
+        analyzer.analyze_after(first, &mut globals);
+        analyzer.analyze_after(then, &mut globals).flows.len()
+    };
+    let flows_after = |first: &str| flows_of(first, "el.innerHTML = escape(location.hash);");
+    for own in [
+        "function escape(s) { return s.trim() }",
+        "var escape = s => s + '';",
+        "window.escape = s => s + '';",
+    ] {
+        assert_eq!(flows_after(own), 1, "{own}");
+    }
+    for other in [
+        "var x = window.escape(location.hash);",
+        "if (window.escape == null) boot();",
+        "// window.escape = is gone",
+        "function escape(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;') }",
+        "window.escape = s => s.replace(/</g, '&lt;').replace(/\"/g, '&quot;');",
+        "_.escape = s => s + '';",
+        "export function escape(s) { return s.trim() }",
+    ] {
+        assert_eq!(flows_after(other), 0, "{other}");
+    }
+    let go = "location.href = escape(window.name);";
+    assert_eq!(flows_of("boot()", go), 0);
+    assert_eq!(
+        flows_of("window.escape = s => s.replace(/</g, '&lt;');", go),
+        1
+    );
+}
+
+/// Every value a variable gets is looked at, also when all are on one line.
+#[test]
+fn many_values_on_one_line_cost_little() {
+    let values = "a=1,".repeat(10_000);
+    let code =
+        format!("escape(q); new URLSearchParams(a); {values}1; el.innerHTML = location.hash");
+    let start = std::time::Instant::now();
+    assert_eq!(AstDomAnalyzer::new().analyze(&code).unwrap().len(), 1);
+    assert!(start.elapsed().as_secs() < 4, "{:?}", start.elapsed());
 }

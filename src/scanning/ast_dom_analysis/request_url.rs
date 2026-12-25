@@ -163,7 +163,7 @@ impl<'a> DomXssVisitor<'a> {
     fn untested_url(&self, expr: &Expression<'a>) -> Option<RequestedUrl> {
         // Tainted here is what is tainted in a URL: an HTML escaper leaves
         // `../` alone, `encodeURIComponent` does not.
-        self.for_sink("href", |v| v.requested_url_in_context(expr))
+        self.for_sink("src", |v| v.requested_url_in_context(expr))
     }
 
     /// Whether a test around this statement holds only for URLs on a host the
@@ -201,7 +201,15 @@ impl<'a> DomXssVisitor<'a> {
         let _guard = self.enter_recursion()?;
         let expr = expr.without_parentheses();
         let inner = match expr {
-            Expression::NewExpression(new) if matches!(&new.callee, Expression::Identifier(id) if matches!(id.name.as_str(), "URL" | "Request")) => {
+            Expression::NewExpression(new) if matches!(&new.callee, Expression::Identifier(id) if matches!(id.name.as_str(), "URL" | "Request")) =>
+            {
+                // Another base than the page's URL picks the host of a path.
+                let base = new.arguments.get(1).and_then(Argument::as_expression);
+                if base.is_some_and(|base| {
+                    self.is_tainted(base) && self.url_lead(base) != UrlLead::PageUrl
+                }) {
+                    return None;
+                }
                 new.arguments.first()?.as_expression()?
             }
             Expression::CallExpression(call) => {
@@ -224,7 +232,8 @@ impl<'a> DomXssVisitor<'a> {
         self.bare_url(inner)
     }
 
-    /// What `url` was copied from if it is a variable, else its text.
+    /// What `url` was copied from if it is a variable, else its text and what the
+    /// names in it stand for.
     fn same_url(&self, url: &Expression<'a>) -> Option<String> {
         const MAX_LEN: usize = 256;
         let is_text = matches!(
@@ -237,17 +246,63 @@ impl<'a> DomXssVisitor<'a> {
         let text = self
             .source_code
             .get(span.start as usize..span.end as usize)?;
-        let same = self.same_urls.get(text).map_or(text, String::as_str);
-        (same.len() <= MAX_LEN).then(|| same.to_string())
+        if text.len() > MAX_LEN {
+            return None;
+        }
+        if matches!(url, Expression::Identifier(_)) {
+            return Some(self.url_held_by(text).into());
+        }
+        let mut same = text.to_string();
+        for path in paths_in(text) {
+            if let Some(known) = self.same_urls.get(path) {
+                same.extend([" ", known]);
+            }
+        }
+        (same.len() <= MAX_LEN).then_some(same)
     }
 
-    /// The variable `name` holds another URL from here on: that of `value`, if one
-    /// is given and is a copy.
-    fn note_new_url(&mut self, name: &str, value: Option<&Expression<'a>>) {
-        let same = value.and_then(|value| self.same_url(self.bare_url(value)?));
+    /// The identity of the URL in the variable `name`.
+    pub(super) fn url_held_by<'b>(&'b self, name: &'b str) -> &'b str {
+        self.same_urls.get(name).map_or(name, String::as_str)
+    }
+
+    /// What a variable that takes `value` holds a copy of, to be asked before it
+    /// does.
+    pub(super) fn copied_url(&self, value: &Expression<'a>) -> Option<String> {
+        self.same_url(self.bare_url(value)?)
+    }
+
+    /// The variable or path (see [`paths_in`]) `name` holds another URL from here on.
+    pub(super) fn note_new_url(&mut self, name: &str) {
         self.urls_seen += 1;
-        let same = same.unwrap_or_else(|| format!("{name}#{}", self.urls_seen));
-        self.same_urls.insert(name.to_string(), same);
+        let new = format!("{name}#{}", self.urls_seen);
+        self.same_urls.insert(name.to_string(), new);
+        self.rebound_urls.push(name.to_string());
+    }
+
+    /// `item.url = …` or `url.host = …`. Only a test before it makes a difference.
+    pub(super) fn note_member_write(&mut self, member: &StaticMemberExpression<'a>) {
+        if !(self.url_needs.iter()).any(|need| matches!(need, UrlNeed::OwnHost(_))) {
+            return;
+        }
+        let path_of = |v: &Self, member: &StaticMemberExpression<'a>| {
+            let span = member.span();
+            let text = v.source_code.get(span.start as usize..span.end as usize);
+            match text {
+                Some(text) if paths_in(text).last() == Some(&text) => text.to_string(),
+                _ => format!(".{}", member.property.name),
+            }
+        };
+        let written = path_of(self, member);
+        self.note_new_url(&written);
+        if matches!(member.property.name.as_str(), "host" | "hostname" | "href") {
+            let url = match member.object.without_parentheses() {
+                Expression::Identifier(url) => url.name.to_string(),
+                Expression::StaticMemberExpression(url) => path_of(self, url),
+                _ => return,
+            };
+            self.note_new_url(&url);
+        }
     }
 
     fn requested_url_in_context(&self, expr: &Expression<'a>) -> Option<RequestedUrl> {
@@ -357,12 +412,13 @@ impl<'a> DomXssVisitor<'a> {
 
     fn call_reach(&self, call: &CallExpression<'a>) -> UrlReach {
         if let Expression::Identifier(id) = &call.callee {
-            let decodes = matches!(
+            // `encodeURI` leaves `data:,` alone, and the browser decodes the rest.
+            let keeps_url = matches!(
                 id.name.as_str(),
-                "decodeURIComponent" | "decodeURI" | "unescape" | "atob" | "String"
+                "decodeURIComponent" | "decodeURI" | "encodeURI" | "unescape" | "atob" | "String"
             ) && self.summary(id.name.as_str()).is_none();
             return match call.arguments.first().and_then(Argument::as_expression) {
-                Some(arg) if decodes => self.value_reach(arg),
+                Some(arg) if keeps_url => self.value_reach(arg),
                 _ => UrlReach::Path,
             };
         }
@@ -399,19 +455,21 @@ impl<'a> DomXssVisitor<'a> {
     }
 
     /// Record how much of a URL `name` is after `name = value`, or with
-    /// `appended` after `name += value`. `declared`: it held nothing before.
+    /// `appended` after `name += value`. `copied`: the [`Self::copied_url`] that it
+    /// holds now for certain.
     pub(super) fn note_url_reach(
         &mut self,
         name: &str,
         value: &Expression<'a>,
         appended: bool,
-        declared: bool,
+        copied: Option<String>,
     ) {
         let tainted = self.tainted_vars.contains(name) || self.global_taints.contains(name);
         if tainted {
-            // After a branch, it may still hold what it did before.
-            let is_copy = declared || (!appended && self.branch_depth == self.branch_base);
-            self.note_new_url(name, is_copy.then_some(value));
+            self.note_new_url(name);
+            if let Some(copied) = copied {
+                self.same_urls.insert(name.to_string(), copied);
+            }
         }
         let reach = tainted
             .then(|| self.untested_url(value))
@@ -573,6 +631,41 @@ impl<'a> DomXssVisitor<'a> {
             }
         }
     }
+}
+
+/// The names in `code` and the paths they lead: `c`, `c.url` for `f(c.url, 'x')`,
+/// `f`, `.url` for `f().url`.
+fn paths_in(code: &str) -> Vec<&str> {
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let mut paths = Vec::new();
+    let mut start = None;
+    let mut quote = None;
+    let mut chars = code.char_indices().chain([(code.len(), ' ')]);
+    while let Some((at, c)) = chars.next() {
+        if let Some(open) = quote {
+            match c {
+                '\\' => drop(chars.next()),
+                _ if c == open => quote = None,
+                _ => {}
+            }
+            continue;
+        }
+        if is_word(c) {
+            start.get_or_insert(at);
+            continue;
+        }
+        if let Some(from) = start
+            && !code[from..at].ends_with('.')
+        {
+            paths.push(&code[from..at]);
+        }
+        match c {
+            '.' => drop(start.get_or_insert(at)),
+            _ => start = None,
+        }
+        quote = matches!(c, '"' | '\'').then_some(c);
+    }
+    paths
 }
 
 fn is_response(source: &str) -> bool {

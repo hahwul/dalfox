@@ -72,6 +72,8 @@ enum Subject {
     FragmentParam(String),
     /// The query string as a whole.
     Query,
+    /// In a function's summary: what its caller passes.
+    Argument,
 }
 
 /// A part of the URL, and the text that was cut off its start.
@@ -96,6 +98,9 @@ const MAX_OPEN_NEEDS: usize = 32;
 
 /// Longest name or value of a need, for the same reason.
 const MAX_NEED_LEN: usize = 256;
+
+/// Most needs known to be one of several. With more, no need rules another out.
+const MAX_CHOICES: usize = 64;
 
 /// Add `need` to the needs of a condition. Without the limit,
 /// `const b = a && a` doubles them each time it is repeated.
@@ -154,7 +159,10 @@ impl<'a> DomXssVisitor<'a> {
         let picked = picked.iter().filter(|need| !settled_here(need));
         // The payload is the parameter's value.
         let own_place = |need: &&UrlNeed| (payload_place.iter()).any(|own| own.same_place(need));
-        one_per_place((self.url_needs.iter().chain(picked)).filter(|need| !own_place(need)))
+        one_per_place(
+            (self.url_needs.iter().chain(picked)).filter(|need| !own_place(need)),
+            &self.need_choices.borrow(),
+        )
     }
 
     /// Report a sink a called function reaches with its parameter: `source`,
@@ -193,7 +201,7 @@ impl<'a> DomXssVisitor<'a> {
             // As if it had the text of the URL, unless it is known to differ.
             let is_tainted = self.is_tainted(value);
             same_text = match is_tainted {
-                true => !Self::changes_text(value),
+                true => !self.changes_text(value),
                 false => !self.var_aliases.contains_key(name),
             };
             condition.copy = (is_tainted && same_text)
@@ -232,11 +240,14 @@ impl<'a> DomXssVisitor<'a> {
             };
         for (value, outcome) in picks {
             // Kept for each source, so no more than a finding can have.
-            let needs = one_per_place(self.url_needs.iter().chain(if outcome {
-                &condition.when_true
-            } else {
-                &condition.when_false
-            }));
+            let asked = match outcome {
+                true => &condition.when_true,
+                false => &condition.when_false,
+            };
+            let needs = one_per_place(
+                self.url_needs.iter().chain(asked),
+                &self.need_choices.borrow(),
+            );
             if !needs.is_empty()
                 && self.is_tainted(value)
                 && let Some(source) = self.find_source_in_expr(value)
@@ -268,20 +279,30 @@ impl<'a> DomXssVisitor<'a> {
             Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::LogicalNot => {
                 self.collect_needs(&unary.argument, !outcome, out);
             }
-            Expression::LogicalExpression(logical) => {
-                let mut left = Vec::new();
-                self.collect_needs(&logical.left, outcome, &mut left);
-                // Either side is enough for `a || b` to hold, and for `a && b`
-                // not to.
-                let both = (logical.operator == LogicalOperator::And) == outcome;
-                // The host that passes one side may not be the page's.
-                let counts = |need: &UrlNeed| both || !matches!(need, UrlNeed::OwnHost(_));
-                left.retain(counts);
-                if both || left.is_empty() {
-                    self.collect_needs(&logical.right, outcome, &mut left);
+            // Either side is enough for `a || b` to hold, and for `a && b` not to.
+            Expression::LogicalExpression(logical)
+                if (logical.operator == LogicalOperator::And) != outcome =>
+            {
+                let mut has_other = true;
+                for side in [&logical.left, &logical.right] {
+                    let mut needs = Vec::new();
+                    self.collect_needs(side, outcome, &mut needs);
+                    // The host that passes one side may not be the page's.
+                    needs.retain(|need| !matches!(need, UrlNeed::OwnHost(_)));
+                    if needs.iter().any(|need| self.is_ruled_out(need, out)) {
+                        has_other = false;
+                    } else if !needs.is_empty() {
+                        if has_other {
+                            self.note_choices(&needs);
+                        }
+                        needs.into_iter().for_each(|need| add_need(out, need));
+                        break;
+                    }
                 }
-                left.retain(counts);
-                left.into_iter().for_each(|need| add_need(out, need));
+            }
+            Expression::LogicalExpression(logical) => {
+                self.collect_needs(&logical.left, outcome, out);
+                self.collect_needs(&logical.right, outcome, out);
             }
             Expression::BinaryExpression(binary) => self.comparison_needs(binary, outcome, out),
             Expression::Identifier(id)
@@ -334,6 +355,35 @@ impl<'a> DomXssVisitor<'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Whether the tests around this one, or `beside` it, hold only for another
+    /// text in the place of `need`.
+    fn is_ruled_out(&self, need: &UrlNeed, beside: &[UrlNeed]) -> bool {
+        let choices = self.need_choices.borrow();
+        if choices.len() >= MAX_CHOICES {
+            return false;
+        }
+        (self.url_needs.iter().chain(beside)).any(|known| {
+            let (Some(text), Some(other)) = (need.text(), known.text()) else {
+                return false;
+            };
+            need.same_place(known)
+                // It may be all of the text or its start.
+                && !text.starts_with(other)
+                && !other.starts_with(text)
+                && !choices.contains(known)
+        })
+    }
+
+    /// Another URL than one with these `needs` passes the same test.
+    fn note_choices(&self, needs: &[UrlNeed]) {
+        let mut choices = self.need_choices.borrow_mut();
+        for need in needs {
+            if choices.len() < MAX_CHOICES && !choices.contains(need) {
+                choices.push(need.clone());
+            }
         }
     }
 
@@ -477,7 +527,11 @@ impl<'a> DomXssVisitor<'a> {
         let (subject, wanted) = match receiver {
             Expression::ArrayExpression(list) => {
                 let first = list.elements.first()?.as_expression()?;
-                return self.equality_need(arg, first, true);
+                let need = self.equality_need(arg, first, true)?;
+                if list.elements.len() > 1 {
+                    self.note_choices(std::slice::from_ref(&need));
+                }
+                return Some(need);
             }
             Expression::RegExpLiteral(re) => {
                 let (pattern, _) = self.regex_literal_parts(re.span)?;
@@ -503,7 +557,9 @@ impl<'a> DomXssVisitor<'a> {
                 let fixed = !flags.contains('m') && regex_fixes_host(pattern);
                 (call.arguments.first()?.as_expression()?, fixed)
             }
-            url if self.get_callee_property_name(&call.callee)? == "startsWith" => {
+            url if self.get_callee_property_name(&call.callee)? == "startsWith"
+                && call.arguments.len() == 1 =>
+            {
                 let start = Self::extract_static_string_argument(call, 0)?;
                 (url, fixes_host(&start))
             }
@@ -517,8 +573,15 @@ impl<'a> DomXssVisitor<'a> {
         let Expression::StaticMemberExpression(member) = expr.without_parentheses() else {
             return None;
         };
+        // A `data:` URL has neither.
+        const NO_HOST: &[&str] = &["", "null"];
+        let is_none = matches!(
+            host.without_parentheses(),
+            Expression::StringLiteral(text) if NO_HOST.contains(&text.value.as_str())
+        );
         let part = member.property.name.as_str();
         let fixed = matches!(part, "origin" | "host" | "hostname")
+            && !is_none
             && !self.is_tainted(host)
             && self.url_object_source_for_expr(&member.object).is_some();
         fixed.then(|| self.url_identity(&member.object).map(UrlNeed::OwnHost))?
@@ -533,25 +596,34 @@ impl<'a> DomXssVisitor<'a> {
 
     /// Whether `expr`, which is no copy that [`Self::url_subject`] can follow,
     /// has another text than the URL for certain.
-    fn changes_text(expr: &Expression<'a>) -> bool {
+    fn changes_text(&self, expr: &Expression<'a>) -> bool {
+        let Some(_guard) = self.enter_recursion() else {
+            return true;
+        };
         let method_of = |call: &CallExpression<'a>| match &call.callee {
             Expression::StaticMemberExpression(member) => member.property.name.as_str(),
             _ => "",
         };
         match expr.without_parentheses() {
             Expression::BinaryExpression(_) | Expression::TemplateLiteral(_) => true,
-            Expression::CallExpression(call) => matches!(
-                method_of(call),
-                "slice" | "substring" | "substr" | "replace" | "replaceAll" | "concat"
-            ),
+            Expression::CallExpression(call) => match &call.callee {
+                Expression::Identifier(id) => {
+                    let name = id.name.as_str();
+                    is_base64(name) || self.summary(name).is_some()
+                }
+                _ => matches!(
+                    method_of(call),
+                    "slice" | "substring" | "substr" | "replace" | "replaceAll" | "concat"
+                ),
+            },
             Expression::ComputedMemberExpression(member) => {
                 matches!(&member.object, Expression::CallExpression(call) if method_of(call) == "split")
             }
             Expression::LogicalExpression(logical) => {
-                Self::changes_text(&logical.left) || Self::changes_text(&logical.right)
+                self.changes_text(&logical.left) || self.changes_text(&logical.right)
             }
             Expression::ConditionalExpression(cond) => {
-                Self::changes_text(&cond.consequent) || Self::changes_text(&cond.alternate)
+                self.changes_text(&cond.consequent) || self.changes_text(&cond.alternate)
             }
             _ => false,
         }
@@ -634,6 +706,51 @@ impl<'a> DomXssVisitor<'a> {
         }
     }
 
+    /// `getParam('v')` or `clean(p.get('v'))` of the page's own.
+    fn url_subject_through(
+        &self,
+        call: &CallExpression<'a>,
+        summary: &FunctionSummary,
+    ) -> Option<Copied> {
+        if let (Some(source), Some(cut)) =
+            (&summary.return_without_tainted_params, &summary.return_cut)
+        {
+            let source = self.named_by_key(call, summary, source.clone());
+            return Some((subject_of_source(&source)?, cut.clone()));
+        }
+        // Taken out of the query by hand.
+        if summary.lookup != Lookup::None
+            && Self::extract_static_string_argument(call, 0).is_some()
+            && let Some(source) = self.call_taint_and_source(call).1
+            && let Some(subject @ (Subject::Param(_) | Subject::FragmentParam(_))) =
+                subject_of_source(&source)
+        {
+            return Some((subject, String::new()));
+        }
+        summary.param_return_cuts.iter().find_map(|(idx, cut)| {
+            let argument = call.arguments.get(*idx)?.as_expression()?;
+            let (subject, mut before) = self.url_subject(argument)?;
+            // A fragment that is cut loses the `#` first.
+            match cut.chars().next() {
+                Some(first) if before.is_empty() && subject == Subject::Fragment => {
+                    before.push('#');
+                    before.push_str(&cut[first.len_utf8()..]);
+                }
+                _ => before.push_str(cut),
+            }
+            Some((subject, before))
+        })
+    }
+
+    /// The start of the URL's text that the tainted `value` leaves out; `None` if it
+    /// is known to be no copy of that text.
+    pub(super) fn copied_text_cut(&self, value: &Expression<'a>) -> Option<String> {
+        match self.url_subject(value) {
+            Some((_, cut)) => Some(cut),
+            None => (!self.changes_text(value)).then(String::new),
+        }
+    }
+
     fn subject_of_variable(&self, name: &str) -> Option<Subject> {
         subject_of_source(self.var_aliases.get(name)?)
     }
@@ -652,9 +769,16 @@ impl<'a> DomXssVisitor<'a> {
         ) {
             return self.url_subject(call.arguments.first()?.as_expression()?);
         }
-        if let Expression::Identifier(_) = &call.callee {
-            // `getParam('v')` of the page's own.
-            let (_, source) = self.call_taint_and_source(call);
+        if let Expression::Identifier(id) = &call.callee {
+            let name = id.name.as_str();
+            if let Some(summary) = self.summary(name) {
+                return self.url_subject_through(call, summary);
+            }
+            // Another file's `clean(p.get('v'))` most likely leaves it as it is.
+            let source = self
+                .call_taint_and_source(call)
+                .1
+                .filter(|_| !is_base64(name));
             return Some((subject_of_source(&source?)?, String::new()));
         }
         let receiver = self.get_callee_object_expr(&call.callee)?;
@@ -707,12 +831,19 @@ impl<'a> DomXssVisitor<'a> {
     }
 }
 
-/// One need per place in the URL, the last exact one.
-fn one_per_place<'n>(all: impl Iterator<Item = &'n UrlNeed>) -> Vec<UrlNeed> {
+/// One need per place in the URL, the last exact one. One that asks for a part of
+/// the text before it adds nothing, unless that is one of several `choices`.
+fn one_per_place<'n>(all: impl Iterator<Item = &'n UrlNeed>, choices: &[UrlNeed]) -> Vec<UrlNeed> {
+    let has_already = |known: &UrlNeed, need: &UrlNeed| {
+        (known.text().zip(need.text())).is_some_and(|(all, part)| all.contains(part))
+            && !choices.contains(known)
+    };
     let mut needs: Vec<UrlNeed> = Vec::new();
     for need in all.filter(|need| !matches!(need, UrlNeed::OwnHost(_))) {
         match needs.iter().position(|known| known.same_place(need)) {
-            Some(at) if need.is_exact() => needs[at] = need.clone(),
+            Some(at) if need.is_exact() && !has_already(&needs[at], need) => {
+                needs[at] = need.clone();
+            }
             None if needs.len() < MAX_NEEDS => needs.push(need.clone()),
             _ => {}
         }
@@ -787,6 +918,7 @@ fn need_of((subject, cut): Copied, text: Option<&str>) -> Option<UrlNeed> {
             let value = (!value.is_empty()).then(|| value.to_string());
             is_plain_key(key).then(|| UrlNeed::Query(key.to_string(), value))
         }
+        Subject::Argument => None,
     }
 }
 
@@ -809,6 +941,23 @@ fn subject_of_source(source: &str) -> Option<Subject> {
     match name {
         "location.hash" => Some(Subject::Fragment),
         "location.search" | "location.href" | "URL" => Some(Subject::Query),
+        name if name.starts_with("fn_param_") => Some(Subject::Argument),
+        _ => None,
+    }
+}
+
+fn is_base64(function: &str) -> bool {
+    matches!(function, "atob" | "btoa")
+}
+
+/// The part of the URL that `source` is all of, if `key` can be a parameter there.
+pub(super) fn base_of_param(source: &str, key: &str, lookup: Lookup) -> Option<&'static str> {
+    match subject_of_source(source).filter(|_| is_plain_key(key))? {
+        Subject::Query if lookup == Lookup::None => None,
+        // `location.href` has the fragment as well.
+        Subject::Query if lookup < Lookup::QueryOfUrl && !source.ends_with("search") => None,
+        Subject::Query => Some("location.search"),
+        Subject::Fragment if lookup != Lookup::None => Some("location.hash"),
         _ => None,
     }
 }
@@ -1042,6 +1191,142 @@ mod tests {
         }
     }
 
+    /// What the page's own function returns is a copy only if its body says so.
+    #[test]
+    fn a_function_of_the_page_may_change_the_text() {
+        for (body, call, want) in [
+            ("return s.get('v')", "f()", &["v=a"][..]),
+            ("return s.get(k)", "f('v')", &["v=a"]),
+            (
+                "return location.hash.slice(2).split('/')[0] || 'home'",
+                "f()",
+                &["#/a"],
+            ),
+            (
+                "if (x) return 'home'; return location.hash.slice(1)",
+                "f()",
+                &["#a"],
+            ),
+            ("return k.trim()", "f(p.get('v'))", &["v=a"]),
+            ("return k.slice(1)", "f(p.get('v'))", &["v=/a"]),
+            ("return k.slice(2)", "f(location.hash)", &["#/a"]),
+            ("return k.slice(1)", "f(location.hash.slice(1))", &["#/a"]),
+            ("return location.hash.split('/')[1]", "f()", &[]),
+            ("return 'tab-' + s.get('v')", "f()", &[]),
+            ("return x ? s.get('v') : s.get('v') + 1", "f()", &["v=a"]),
+            (
+                "if (x) return location.hash; return location.hash.slice(1)",
+                "f()",
+                &[],
+            ),
+            ("return k", "atob(p.get('v'))", &[]),
+            // Not known to change it.
+            ("return k", "clean(p.get('v'))", &["v=a"]),
+            ("return k", "clean(location.hash.slice(1))", &["#a"]),
+            (
+                "const m = /^(\\w+)$/.exec(k); return m ? m[1] : ''",
+                "f(p.get('v'))",
+                &["v=a"],
+            ),
+        ] {
+            for test in [
+                format!("if ({call} === 'a') SINK"),
+                format!("const t = {call}; if (t === 'a') SINK"),
+                format!("switch ({call}) {{ case 'a': SINK }}"),
+            ] {
+                let test = test.replace("SINK", "document.write(p.get('q'));");
+                let code = format!(
+                    "function f(k) {{ const s = new URLSearchParams(location.search); {body} }} {test}"
+                );
+                assert_eq!(needs(&code), want, "{code}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_variable_of_a_block_or_callback_is_not_the_outer_one() {
+        for inner in [
+            "{ const t = p.get('t').slice(1); w = t; }",
+            "if (p.has('t')) { let t = p.get('t').slice(1); w = t; }",
+            "for (const t of p.get('t').slice(1)) { w = t; }",
+            "[p.get('t').slice(1)].forEach(t => { w = t; });",
+            "[1].forEach(() => { const t = p.get('t').slice(1); w = t; });",
+        ] {
+            let code =
+                format!("const t = p.get('t'); {inner} if (t === 'a') document.write(p.get('q'));");
+            assert_eq!(needs(&code), ["t=a"], "{code}");
+        }
+        let code = "const t = p.get('t').slice(1); \
+            [p.get('t')].forEach(t => { if (t === 'a') document.write(p.get('q')); });";
+        assert_eq!(needs(code), ["t=a"]);
+    }
+
+    /// Of `a || b`, the side that the tests around it leave open.
+    #[test]
+    fn one_of_two_tests_must_not_contradict_the_others() {
+        for (code, want) in [
+            (
+                "(function () { if (v === 'a') { if (!x && v !== 'b') return; SINK } })()",
+                &["v=a"][..],
+            ),
+            (
+                "if (v === 'a') { if (v === 'b' || p.has('c')) SINK }",
+                &["v=a", "c=*"],
+            ),
+            (
+                "if (v === 'a' && (v === 'b' || p.has('c'))) SINK",
+                &["v=a", "c=*"],
+            ),
+            ("if (v === 'a' && (v === 'a' || p.has('c'))) SINK", &["v=a"]),
+            (
+                "if (v === 'a' && (v === 'b' && p.has('d') || p.has('c'))) SINK",
+                &["v=a", "c=*"],
+            ),
+            ("if (v === 'b' || p.has('c')) SINK", &["v=b"]),
+            // Of two texts, the one that has the other in it.
+            (
+                "if (v === 'abc') { if (v.startsWith('ab')) SINK }",
+                &["v=abc"],
+            ),
+            (
+                "if (v.startsWith('ab')) { if (v === 'abc') SINK }",
+                &["v=abc"],
+            ),
+            ("if (v === 'abc' && v.includes('b')) SINK", &["v=abc"]),
+            (
+                "if (['abc', 'b'].includes(v)) { if (v === 'b') SINK }",
+                &["v=b"],
+            ),
+            (
+                "if (location.hash.startsWith('#/a/b')) { \
+                 if (location.hash.startsWith('#/a') || p.has('c')) SINK }",
+                &["#/a/b"],
+            ),
+            // The tests around it leave more than one text.
+            (
+                "if (['a', 'b', 'c'].includes(v)) { if (v === 'b' || v === 'c') SINK }",
+                &["v=b"],
+            ),
+            (
+                "if (v === 'a' || v === 'b') { if (v === 'b' || window.x) SINK }",
+                &["v=b"],
+            ),
+            (
+                "(function () { if (v !== 'a' && v !== 'b') return; if (v === 'b' || v === 'c') SINK })()",
+                &["v=b"],
+            ),
+            (
+                "if (location.hash.startsWith('#/ad')) { \
+                 if (location.hash === '#/admin' || location.hash === '#/adm') SINK }",
+                &["#/admin"],
+            ),
+        ] {
+            let sink = "document.write(p.get('q'));";
+            let code = format!("const v = p.get('v'); {}", code.replace("SINK", sink));
+            assert_eq!(needs(&code), want, "{code}");
+        }
+    }
+
     /// Each of these made the needs grow without limit: doubled by every flag,
     /// or copied for every value picked after a pile of early returns.
     #[test]
@@ -1075,6 +1360,15 @@ mod tests {
         let cuts = "x = x.slice(16);".repeat(100);
         let code = format!("let x = location.hash; {cuts} if (x === 'a') {sink}");
         assert_eq!(needs(&code), [""; 0]);
+
+        // Each level of a nested call is read once.
+        let nested = format!("{}p.get('v'){}", "f(".repeat(200), ")".repeat(200));
+        let tests = format!("if ({nested} === 'a') go();").repeat(50);
+        let code =
+            format!("function f(a) {{ return a.trim() }} {tests} if ({nested} === 'a') {sink}");
+        let start = std::time::Instant::now();
+        assert_eq!(needs(&code), ["v=a"]);
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
 
         let long = "k".repeat(super::MAX_NEED_LEN + 1);
         assert_eq!(needs(&format!("if (p.has('{long}')) {sink}")), [""; 0]);

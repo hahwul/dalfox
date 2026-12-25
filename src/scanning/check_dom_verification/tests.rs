@@ -1698,12 +1698,12 @@ fn test_classify_dom_evidence_returns_js_context() {
 
 #[test]
 fn test_classify_dom_evidence_returns_inline_handler_breakout() {
-    // xss-game L4 shape: server emits `<img onload="startTimer('USER')">`,
+    // xss-game L4 shape: server emits `<img src="/loading.gif" onload="startTimer('USER')">`,
     // the browser decodes the `&#39;` HTML entity at attribute-parse
     // time, so the handler becomes `startTimer('';-alert(1)-'')` and
     // the alert fires.
     let payload = "'-alert(1)-'";
-    let body = "<img onload=\"startTimer('&#39;-alert(1)-&#39;');\">".to_string();
+    let body = "<img src=/loading.gif onload=\"startTimer('&#39;-alert(1)-&#39;');\">".to_string();
     assert_eq!(
         classify_dom_evidence(payload, &body),
         Some(DomEvidenceKind::InlineHandlerBreakout)
@@ -1754,7 +1754,7 @@ fn test_inline_handler_breakout_does_not_double_decode_entities() {
     // `&amp;#39;` reaches the JS engine as the literal text `&#39;`, so the
     // quote never closes the string.
     let payload = "'-alert(1)-'";
-    let body = "<img onload=\"startTimer('&amp;#39;-alert(1)-&amp;#39;')\">";
+    let body = "<img src=/loading.gif onload=\"startTimer('&amp;#39;-alert(1)-&amp;#39;')\">";
     assert_eq!(classify_dom_evidence(payload, body), None);
 }
 
@@ -2053,7 +2053,7 @@ fn test_inline_handler_breakout_evidence_matrix() {
     // xss-game L4 shape: the server's own template wraps the reflected payload
     // inside an existing `on*` handler's JS string argument.
     let payload = "'-alert(1)-'";
-    let handler_sink = r#"<img onload="startTimer('{PAYLOAD}')">"#;
+    let handler_sink = r#"<img src=/loading.gif onload="startTimer('{PAYLOAD}')">"#;
     // A non-handler reflection context (server emits no `on*` attribute).
     let text_sink = "<div>startTimer('{PAYLOAD}')</div>";
 

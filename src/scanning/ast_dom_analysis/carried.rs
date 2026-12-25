@@ -39,6 +39,9 @@ pub(super) const MAX_CARRY_WORK: usize = 200_000;
 pub(crate) struct CarriedGlobals {
     names: BTreeMap<String, Carried>,
     work_left: usize,
+    /// A script has replaced the browser's `escape`, with one that writes markup as
+    /// text or not.
+    own_escape: Option<bool>,
 }
 
 impl Default for CarriedGlobals {
@@ -46,6 +49,7 @@ impl Default for CarriedGlobals {
         Self {
             names: BTreeMap::new(),
             work_left: MAX_CARRY_WORK,
+            own_escape: None,
         }
     }
 }
@@ -317,7 +321,18 @@ impl<'a> DomXssVisitor<'a> {
             }
         }
 
+        let is_declared = self.shadowed_builtin_class_names.contains("escape");
+        match globals.own_escape.filter(|_| !is_declared) {
+            Some(true) => self.html_escape = true,
+            Some(false) => drop(self.page_defined_methods.insert("escape")),
+            None => {}
+        }
+        let escapes = self.html_escape && !self.page_defined_methods.contains("escape");
+
         self.walk_statements(body);
+        if (self.sets_escape || is_declared) && !written.is_module {
+            globals.own_escape = Some(escapes);
+        }
 
         // What this script hands on: the globals it wrote or received that
         // are still tainted whole when it ends. A name tainted only inside a

@@ -502,6 +502,37 @@ async fn a_form_that_refuses_everything_is_not_clean() {
     assert_eq!(run.exit, 2);
 }
 
+/// The same for a form that sends its fields in the query. One field that gets
+/// through is enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_form_that_refuses_everything_is_not_clean() {
+    let site = |method: &'static str, refuses: fn(&str) -> bool| {
+        Router::new().fallback(move |uri: Uri| {
+            let query = uri.query().unwrap_or("");
+            let status = match uri.path() == "/find" && refuses(query) {
+                true => StatusCode::FORBIDDEN,
+                false => StatusCode::OK,
+            };
+            let page = format!(
+                "<!doctype html><form action=/find {method}><input type=hidden name=t value=1>\
+                 <input name=q><input name=sort></form>"
+            );
+            std::future::ready((status, axum::response::Html(page)))
+        })
+    };
+    let run = |router| async {
+        let (exit, report) = scan_router(router, "/", &["--skip-mining"]).await;
+        let target = report["meta"]["target_summary"][0].clone();
+        (exit, target["error_code"].as_str().map(str::to_string))
+    };
+    let refused = (2, Some("SUBMISSION_REJECTED".to_string()));
+    assert_eq!(run(site("", |_| true)).await, refused);
+    assert_eq!(run(site("method=get", |_| true)).await, refused);
+    let some = |query: &str| !query.contains("sort=dlx");
+    assert_eq!(run(site("", some)).await, (0, None));
+    assert_eq!(run(site("", |_| false)).await, (0, None));
+}
+
 /// The body comes from the operator, with a token that is long spent.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_supplied_body_gets_a_working_token() {

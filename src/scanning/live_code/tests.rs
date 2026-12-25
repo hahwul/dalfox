@@ -151,7 +151,7 @@ fn events_reach_only_the_elements_that_get_them() {
         ("<div></div>", "onmouseover", true),
         ("<input type=text>", "onfocus", true),
         (r#"<input type=" HIDDEN ">"#, "onfocus", false),
-        (r#"<div type="hidden"></div>"#, "onfocus", true),
+        (r#"<div type="hidden"></div>"#, "onclick", true),
         // An access key clicks what is not shown.
         ("<input type=hidden accesskey=x>", "onclick", false),
         ("<link rel=canonical href=/ accesskey=x>", "onclick", true),
@@ -170,6 +170,106 @@ fn events_reach_only_the_elements_that_get_them() {
             "{name} on {html}"
         );
     }
+}
+
+/// Observed in Chrome 156.
+#[test]
+fn load_and_error_need_something_to_load() {
+    let both = ["onload", "onerror"];
+    for (tag, html, expected) in [
+        ("svg", "<svg>", [true, false]),
+        ("circle", "<svg><circle>", [false, false]),
+        ("a", "<svg><a href=x>", [false, false]),
+        ("style", "<svg><style>", [false, false]),
+        ("image", "<svg><image>", [false, false]),
+        ("image", "<svg><image href=x>", [true, true]),
+        ("use", "<svg><use xlink:href=x>", [true, true]),
+        ("script", "<svg><script href=x>", [true, true]),
+        ("style", "<style>", [true, true]),
+        ("body", "<body>", [true, true]),
+        ("iframe", "<iframe title=x></iframe>", [true, false]),
+        ("img", "<img alt=x>", [false, false]),
+        ("img", "<img src=''>", [true, true]),
+        ("img", "<img srcset=x>", [true, true]),
+        ("img", "<img data-src=x>", [true, true]),
+        ("img", "<picture><source srcset=x><img>", [true, true]),
+        ("source", "<picture><source srcset=x><img>", [false, false]),
+        ("source", "<video><source></video>", [false, true]),
+        ("video", "<video controls></video>", [false, false]),
+        ("video", "<video src=x></video>", [false, true]),
+        ("audio", "<audio><source src=x></audio>", [false, false]),
+        ("object", "<object title=x></object>", [false, false]),
+        ("object", "<object data=x></object>", [true, true]),
+        ("embed", "<embed type=text/html>", [true, true]),
+        ("script", "<script>1</script>", [false, false]),
+        ("script", "<script src=x></script>", [true, true]),
+        ("input", "<input type=image>", [false, false]),
+        ("track", "<video><track default></video>", [true, true]),
+    ] {
+        assert_eq!(both.map(|name| gets(html, tag, name)), expected, "{html}");
+    }
+}
+
+/// Observed in Chrome 156.
+#[test]
+fn focus_comes_to_what_can_have_it() {
+    for (tag, html, expected) in [
+        ("p", "<p>x</p>", false),
+        ("p", "<p tabindex=0>x</p>", true),
+        ("p", "<p tabindex=x>x</p>", false),
+        ("p", "<p contenteditable>x</p>", true),
+        ("a", "<a name=x>x</a>", false),
+        ("a", "<a href=x>x</a>", true),
+        ("video", "<video></video>", false),
+        ("video", "<video controls></video>", true),
+        ("input", "<input>", true),
+        ("input", "<input disabled tabindex=0>", false),
+        ("summary", "<details><summary>x</details>", true),
+        ("circle", "<svg><circle>", true),
+        ("body", "<body>", true),
+    ] {
+        for name in ["onfocus", "onblur", "onfocusin"] {
+            assert_eq!(gets(html, tag, name), expected, "{name} on {html}");
+        }
+    }
+    // This one bubbles.
+    assert!(gets("<p><input></p>", "p", "onfocusin"));
+    assert!(!gets("<p><input></p>", "p", "onfocus"));
+}
+
+/// Observed in Chrome 156, which draws a drop-down list outside of the page.
+#[test]
+fn an_entry_of_a_drop_down_list_gets_no_mouse() {
+    for (html, expected) in [
+        ("<select><option>x</select>", false),
+        ("<select><option accesskey=x>x</select>", false),
+        ("<select size=1><optgroup><option>x</select>", false),
+        ("<select size=4><option>x</select>", true),
+        ("<select multiple><option>x</select>", true),
+    ] {
+        for name in ["onmouseover", "onclick", "onwheel"] {
+            assert_eq!(gets(html, "option", name), expected, "{name} on {html}");
+        }
+    }
+    let shown = "oncontentvisibilityautostatechange";
+    assert!(gets(
+        "<select><option style=content-visibility:auto>x</select>",
+        "option",
+        shown
+    ));
+    assert!(!gets("<br>", "br", "onmouseover"));
+    assert!(gets("<input disabled>", "input", "onmouseover"));
+    assert!(!gets("<input disabled>", "input", "onclick"));
+}
+
+/// Whether the event `name` comes to the first `tag` in `html`.
+fn gets(html: &str, tag: &str, name: &str) -> bool {
+    let document = scraper::Html::parse_document(html);
+    let node = document
+        .select(&scraper::Selector::parse(tag).unwrap())
+        .next()
+        .unwrap();
+    Element::html(node).can_fire(name)
 }
 
 /// Observed in Chrome: loaded, then used with the mouse and the keyboard.

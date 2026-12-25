@@ -2592,7 +2592,7 @@ fn flow_poc(script: &str) -> (String, String) {
 #[test]
 fn poc_links_meet_the_tests_around_the_flow() {
     let encoded = "%3Cimg%20src=x%20onerror=alert(1)%20class=M%3E";
-    let query = "q=%3Cimg+src%3Dx+onerror%3Dalert%281%29+class%3DM%3E";
+    let query = "q=%3Cimg%20src%3Dx%20onerror%3Dalert%281%29%20class%3DM%3E";
     for (test, sink, link) in [
         (
             "p.get('a') === '1'",
@@ -2694,7 +2694,7 @@ fn a_fragment_parameter_gets_its_payload_in_the_fragment() {
         (
             "h.get('mode') === 'x'",
             "new URLSearchParams(location.search).get('x')",
-            "?x=%3Cimg+src%3Dx+onerror%3Dalert%281%29+class%3DM%3E#mode=x".into(),
+            "?x=%3Cimg%20src%3Dx%20onerror%3Dalert%281%29%20class%3DM%3E#mode=x".into(),
         ),
     ] {
         let script = format!(
@@ -2742,7 +2742,7 @@ fn request_flows(script: &str, posture: PageSecurityPosture) -> Vec<String> {
 #[test]
 fn a_request_the_input_picks_is_named() {
     let path = "id Low ?id=..%2F..%2F..%2F..%2FM%3F";
-    let whole = "id High ?id=data%3A%2C%3Cimg+src%3Dx+onerror%3Dalert%281%29+class%3DM%3E";
+    let whole = "id High ?id=data%3A%2C%3Cimg%20src%3Dx%20onerror%3Dalert%281%29%20class%3DM%3E";
     let text = "then(r => r.text()).then(t => { o.innerHTML = t })";
     let get = "r => r.json()).then(d => { o.innerHTML = d.html }";
     for (script, expected) in [
@@ -2875,6 +2875,11 @@ fn a_tested_url_can_only_pick_a_path() {
         "new URL(id, location.href).pathname.startsWith('/api/')",
         "id.replace(/^https?:\\/\\/[^\\/]+/, '').startsWith('/api/')",
         "id.startsWith('/api/') || p.get('x') === '1'",
+        // No test of the host.
+        "new URL(id, p.get('base')).origin === location.origin",
+        "new URL(id, location.href).host === ''",
+        "new URL(id, location.href).origin === 'null'",
+        "id.startsWith('/api/', 5)",
     ] {
         assert_eq!(grade(&format!("if ({test}) {load}")), "High", "{test}");
     }
@@ -2887,6 +2892,24 @@ fn a_tested_url_can_only_pick_a_path() {
         "let u = id, t; if (!u.startsWith('/api/')) t = u; else t = u.trim(); fetch(t)SHOW",
         "let u = id; const ok = u.startsWith('/api/'); u = u.slice(5); if (ok) fetch(u)SHOW",
         "let u = id; if (u.startsWith('/go/')) { u = u.replace('/go/', ''); fetch(u)SHOW }",
+        // The same name or text for another URL.
+        "let u = id; if (u.startsWith('/go/')) { [, u] = u.match(/^\\/go\\/(.*)$/); fetch(u)SHOW }",
+        "let u = id; if (u.startsWith('/go/')) { ({ u } = parse(u)); fetch(u)SHOW }",
+        "let u = id; if (u.startsWith('/go/')) { for (u of u.split(',')) fetch(u)SHOW }",
+        "let u = id; if (u.startsWith('/go/')) { [1].forEach(() => { u = u.slice(4) }); fetch(u)SHOW }",
+        "const u = id; if (u.startsWith('/go/')) u.slice(4).split(',').forEach(u => { fetch(u)SHOW })",
+        "function go(u) { if (u.startsWith('/go/')) u.slice(4).split(',').forEach(u => { fetch(u)SHOW }) } \
+         go(id)",
+        "let u = p.get('x'); if (id.startsWith('/go/')) { if (ready) u = id; fetch(u)SHOW }",
+        "let u = id; if (decodeURIComponent(u).startsWith('/go/')) { \
+         u = u.slice(4); fetch(decodeURIComponent(u))SHOW }",
+        "const c = {}; c.url = id; if (c.url.startsWith('/go/')) { c.url = c.url.slice(4); fetch(c.url)SHOW }",
+        "const c = {}; c.url = id; if (c.url.startsWith('/go/')) { \
+         [1].forEach(() => { c.url = p.get('x') }); fetch(c.url)SHOW }",
+        "const u = new URL(id, location); if (u.origin === location.origin) { \
+         u.hostname = p.get('h'); fetch(u)SHOW }",
+        "const c = {}; c.url = new URL(id, location); if (c.url.origin === location.origin) { \
+         c.url.host = p.get('h'); fetch(c.url)SHOW }",
     ] {
         let script = script.replace(
             "SHOW",
@@ -2899,8 +2922,18 @@ fn a_tested_url_can_only_pick_a_path() {
         "const u = new URL(id, location); if (u.origin === location.origin) fetch(u.href)SHOW",
         "const u = new URL(id, location); if (u.origin === location.origin) fetch(id + '&x=1')SHOW",
         "const u = id.trim(); if (id.startsWith('/api/')) fetch(new Request(u))SHOW",
+        // The name of a parameter is no variable, and `other.url` another URL.
+        "if (p.get('url').startsWith('/api/')) { const url = p.get('url'); fetch(url)SHOW }",
+        "const c = {}; c.url = id; if (c.url.startsWith('/api/')) { d.url = 'x'; fetch(c.url)SHOW }",
         "if (p.get('u').startsWith('/api/')) fetch(p.get('u'))SHOW",
         "if (id.startsWith('/api/')) { const u = new URL(id, location); fetch(u)SHOW }",
+        "let u = id; if (u.startsWith('/api/')) { u = u.trim(); fetch(u)SHOW }",
+        "let u = id; if (u.startsWith('/api/')) { { let u = p.get('x'); go(u) } fetch(u)SHOW }",
+        "let u = id; if (u.startsWith('/api/')) { [p.get('x')].map(u => go(u)); fetch(u)SHOW }",
+        "const c = { url: id }; if (c.url.startsWith('/api/')) { c.busy = true; fetch(c.url)SHOW }",
+        "const url = id, c = {}; if (url.startsWith('/api/')) { c.url = 'x'; fetch(url)SHOW }",
+        "const u = new URL(id, location); if (u.origin === location.origin) { \
+         u.search = p.get('h'); fetch(u)SHOW }",
     ] {
         let script = script.replace(
             "SHOW",
@@ -2914,6 +2947,74 @@ fn a_tested_url_can_only_pick_a_path() {
         if (url.origin !== location.origin) return; \
         fetch(u).then(r => r.text()).then(t => { o.innerHTML = t }) } show(id)";
     assert_eq!(grade(inside), "Low", "{inside}");
+}
+
+/// Text and parameters of one fragment, for a payload in the query and in it.
+#[test]
+fn a_link_has_the_text_and_the_parameters_of_a_fragment() {
+    for (test, value, expected) in [
+        (
+            "h.get('d') === '1' && location.hash.includes('new')",
+            "p.get('q')",
+            "?q=…#new&d=1",
+        ),
+        (
+            "h.get('d') === '1' && location.hash.startsWith('#d=')",
+            "p.get('q')",
+            "?q=…#d=1",
+        ),
+        (
+            "page() === '/list' && h.get('d') === '1'",
+            "p.get('q')",
+            "?q=…#/list?d=1",
+        ),
+        ("location.hash && h.get('d')", "p.get('q')", "?q=…#d=1"),
+        ("location.hash", "p.get('q')", "?q=…#1"),
+        (
+            "location.hash.startsWith('#view') && h.get('d')",
+            "decodeURIComponent(location.hash)",
+            "#view&d=1&…",
+        ),
+        (
+            "location.hash.startsWith('#view')",
+            "decodeURIComponent(location.hash)",
+            "#view…",
+        ),
+        (
+            "location.hash.startsWith('#tab') && h.get('m') === 'tab'",
+            "h.get('q')",
+            "#tab&m=tab&q=…",
+        ),
+        (
+            "location.hash.startsWith('#q=') && h.get('m')",
+            "h.get('q')",
+            "#q=…&m=1",
+        ),
+    ] {
+        let script = format!(
+            "const p = new URLSearchParams(location.search), \
+             h = new URLSearchParams(location.hash.slice(1)); \
+             function page() {{ return location.hash.slice(1).split('?')[0] }} \
+             if ({test}) document.write({value})"
+        );
+        let found = script_findings(
+            &script,
+            &Default::default(),
+            &Default::default(),
+            false,
+            &mut Default::default(),
+        )
+        .0;
+        assert_eq!(found.len(), 1, "{script}");
+        let link = build_flow_poc_url("https://t.test/", &found[0].vuln, &found[0].payload);
+        let payload = link.find("%3C").unwrap()..link.rfind("%3E").unwrap() + 3;
+        let link = format!("{}…{}", &link[..payload.start], &link[payload.end..]);
+        assert_eq!(
+            link.strip_prefix("https://t.test/").unwrap(),
+            expected,
+            "{script}"
+        );
+    }
 }
 
 /// Only the response is attacker-influenced here: the page chose the address.
