@@ -999,14 +999,21 @@ fn in_cdata(body: &str) -> bool {
 /// Split the probe characters of an echo that was cut off: the open marker came
 /// back, the close marker did not. The characters come back in the order they
 /// were sent, so one that is missing in front of another that arrived was
-/// filtered, and the missing rest of the list is behind the cut. Nothing is
-/// known about those, and a payload may well fit in front of the cut, so they
-/// count as valid. `None` when nothing arrived behind the marker.
+/// filtered, as is one that arrived percent-encoded. The missing rest of the list is
+/// behind the cut. Nothing is known about those, and a payload may well fit in front of
+/// the cut, so they count as valid. `None` when nothing arrived behind the marker.
 fn cut_off_specials(body: &str, probe_chars: &[char]) -> Option<(Vec<char>, Vec<char>)> {
     let open = crate::scanning::markers::open_marker();
     let mut rest = &body[find_ascii_ci(body, open)? + open.len()..];
     let (mut valid, mut invalid, mut missing) = (Vec::new(), Vec::new(), Vec::new());
     for &c in probe_chars {
+        let percent = format!("%{:02x}", u32::from(c));
+        if (rest.get(..percent.len())).is_some_and(|r| r.eq_ignore_ascii_case(&percent)) {
+            rest = &rest[percent.len()..];
+            invalid.append(&mut missing);
+            invalid.push(c);
+            continue;
+        }
         let raw = c.to_string();
         let arrived = std::iter::once(&*raw)
             .chain(encoded_variants(c).iter().copied())
@@ -1020,7 +1027,7 @@ fn cut_off_specials(body: &str, probe_chars: &[char]) -> Option<(Vec<char>, Vec<
             None => missing.push(c),
         }
     }
-    if valid.is_empty() {
+    if valid.is_empty() && invalid.is_empty() {
         return None;
     }
     valid.append(&mut missing);

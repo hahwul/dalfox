@@ -17,9 +17,6 @@ const RULER_LENGTH: usize = 63;
 /// Shorter than a marker.
 const SHORT_LENGTH: usize = 9;
 
-/// What a filter may take out of a payload before the rest is cut off.
-const REMOVED: usize = 8;
-
 /// The longest value a parameter takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LengthLimit {
@@ -123,18 +120,12 @@ impl LengthLimit {
     /// and its marker, or is the same as an earlier one after the cut.
     pub(crate) fn retain(self, payloads: &mut Vec<String>) {
         let mut seen = std::collections::HashSet::new();
-        payloads.retain(|payload| {
-            let end = match self.cuts {
-                true => self.chars + REMOVED,
-                false => self.chars,
-            };
-            match payload.char_indices().nth(end) {
-                None => true,
-                Some(_) if !self.cuts => false,
-                Some((end, _)) => {
-                    let kept = &payload[..end];
-                    has_evidence(kept) && seen.insert(kept.to_string())
-                }
+        payloads.retain(|payload| match payload.char_indices().nth(self.chars) {
+            None => true,
+            Some(_) if !self.cuts => false,
+            Some((end, _)) => {
+                let kept = &payload[..end];
+                has_evidence(kept) && seen.insert(kept.to_string())
             }
         });
     }
@@ -184,7 +175,8 @@ mod tests {
             LengthLimit { chars, cuts }.retain(&mut payloads);
             payloads
         };
-        assert_eq!(retain(21, true), all()[..2]);
+        assert_eq!(retain(21, true), all()[..1]);
+        assert_eq!(retain(20, true), [""; 0]);
         assert_eq!(retain(21, false), all()[..1]);
         assert_eq!(retain(39, false).len(), 3);
         assert_eq!(retain(100, true), all());

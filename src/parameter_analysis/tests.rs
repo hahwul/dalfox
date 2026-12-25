@@ -2752,6 +2752,12 @@ async fn active_probe_reads_a_cut_off_echo() {
     assert!(p.length_limited);
     assert_eq!(p.invalid_specials.as_deref(), Some(&['<'][..]));
 
+    // Cut off first, and encoded then.
+    let p = probe_edited(|v| urlencoding::encode(&v[..30.min(v.len())]).into_owned()).await;
+    assert_eq!(p.length_limit.map(|limit| limit.chars), Some(30));
+    let invalid = p.invalid_specials.unwrap_or_default();
+    assert!(['<', '>', '"', '\''].iter().all(|c| invalid.contains(c)));
+
     // Refused above 40 characters: the bare markers still pass.
     let p = probe_edited(|v| if v.len() > 40 { "no".into() } else { v.into() }).await;
     assert!(p.length_limited);

@@ -130,7 +130,13 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
                 let before = &body[html.start..at];
                 before.contains('`')
             };
-            let ways = ways_out(body, &html, at);
+            let ways = match html.kind {
+                // Out of the comment, it still takes a tag.
+                SegmentKind::Comment if !segment.is_empty() && !segment.contains('<') => {
+                    Some(WayOut::Tag.into())
+                }
+                _ => ways_out(body, &html, at),
+            };
             // The probe has no white space, so that one is left to the payloads.
             let is_unquoted = ways.is_some_and(|ways| ways.needs(WayOut::White));
             let is_open = match is_unquoted {

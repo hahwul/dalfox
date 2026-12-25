@@ -321,3 +321,17 @@ fn a_page_goes_by_its_places_and_scripts() {
     let cut = format!("<p>{}'", crate::scanning::markers::open_marker());
     assert_eq!(page_traits(&cut.repeat(3)).len(), 1);
 }
+
+#[test]
+fn the_end_of_a_comment_alone_is_harmless_without_a_tag() {
+    let page = |value: &str| format!("<p>a</p><!-- {value} --><p>b</p>");
+    let no_lt = probe(&SENT.replace('<', "&lt;"));
+    let outside = sealed_copies(&page(&no_lt)).outside.unwrap();
+    assert!(outside.is_all_of(&page("--> &lt;svg onload=alert(1)>")));
+    assert!(!outside.is_all_of(&page("--><svg onload=alert(1)>")));
+    // Where a `<` comes back it says nothing, but the end of the comment does.
+    let no_gt = probe(&SENT.replace('>', "&gt;"));
+    let outside = sealed_copies(&page(&no_gt)).outside.unwrap();
+    assert!(outside.is_all_of(&page("--&gt;<svg onload=alert(1)&gt;")));
+    assert!(!outside.is_all_of(&page("--><svg onload=alert(1)>")));
+}
