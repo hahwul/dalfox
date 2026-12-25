@@ -1100,35 +1100,53 @@ fn detect_js_exec_sink_descends_into_function_bodies() {
 fn echo_is_string_data_requires_every_occurrence_inside_a_string() {
     assert!(echo_is_string_data(
         r#"var a = "x alert(1) y";"#,
-        "alert(1)"
+        "alert(1)",
+        |_| false
     ));
     assert!(echo_is_string_data(
         r#"console.log("alert(1)"); var b = 'alert(1)';"#,
-        "alert(1)"
+        "alert(1)",
+        |_| false
     ));
     assert!(echo_is_string_data(
         "let a;\na = 'alert(1)';\nconst b\t=\n\"alert(1)\";",
-        "alert(1)"
+        "alert(1)",
+        |_| false
     ));
     // One occurrence outside a string literal is enough to refuse.
     assert!(!echo_is_string_data(
         "var a = \"alert(1)\"; // alert(1)\n",
-        "alert(1)"
+        "alert(1)",
+        |_| false
     ));
-    assert!(!echo_is_string_data("var a = alert(1);", "alert(1)"));
+    assert!(!echo_is_string_data(
+        "var a = alert(1);",
+        "alert(1)",
+        |_| false
+    ));
     // The payload consumed a quote: not strictly inside.
-    assert!(!echo_is_string_data(r#"var a = "x";"#, r#""x""#));
+    assert!(!echo_is_string_data(r#"var a = "x";"#, r#""x""#, |_| false));
 }
 
 #[test]
 fn echo_is_string_data_refuses_what_it_cannot_read_as_a_string() {
     // Does not parse.
-    assert!(!echo_is_string_data("var a = 'alert(1)", "alert(1)"));
+    assert!(!echo_is_string_data(
+        "var a = 'alert(1)",
+        "alert(1)",
+        |_| false
+    ));
     // Template literals are not recorded as strings.
-    assert!(!echo_is_string_data("var a = `alert(1)`;", "alert(1)"));
+    assert!(!echo_is_string_data(
+        "var a = `alert(1)`;",
+        "alert(1)",
+        |_| false
+    ));
     // Absent, or empty.
-    assert!(!echo_is_string_data(r#"var a = "x";"#, "alert(1)"));
-    assert!(!echo_is_string_data(r#"var a = "x";"#, ""));
+    assert!(!echo_is_string_data(r#"var a = "x";"#, "alert(1)", |_| {
+        false
+    }));
+    assert!(!echo_is_string_data(r#"var a = "x";"#, "", |_| false));
 }
 
 #[test]
@@ -1167,7 +1185,10 @@ fn echo_is_string_data_refuses_a_literal_something_consumes() {
         r#"a["b"] = "alert(1)";"#,
         r#"q += "alert(1)";"#,
     ] {
-        assert!(!echo_is_string_data(script, "alert(1)"), "{script}");
+        assert!(
+            !echo_is_string_data(script, "alert(1)", |_| false),
+            "{script}"
+        );
     }
 }
 
@@ -1292,6 +1313,137 @@ fn code_in_a_string_is_checked_before_it_is_parsed() {
     assert!(
         start.elapsed() < std::time::Duration::from_secs(10),
         "took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn a_string_that_a_sink_of_the_page_gets_is_no_data() {
+    let block = "var q = \"\\u003csvg onload=alert(1)>\";";
+    let payload = ["<svg onload=alert(1)>".to_string()];
+    let is_data = |other: &'static str| {
+        let sinks = PageSinks::of([block, other].into_iter());
+        echo_is_escaped_string_data(block, "onload", &payload, |name| {
+            sinks.have(name, Harm::of(&payload))
+        })
+    };
+    for harmless in [
+        "",
+        "track(q);",
+        "el.innerHTML = 'q';",
+        "el.innerHTML = page.q;",
+        "el.innerHTML = '<b>' + escapeHtml(q) + '</b>';",
+        "el.innerHTML = htmlencode(q) + encodeURIComponent(q) + HTMLEscape(q);",
+        "alert(q);",
+        "setTimeout(function () { track(q); }, 10);",
+    ] {
+        assert!(is_data(harmless), "{harmless}");
+    }
+    for live in [
+        "el.innerHTML = 'Results for ' + q;",
+        "el.innerHTML = window.q;",
+        "$('#r').html(q);",
+        "document.write(`<b>${q}</b>`);",
+        "document.getElementById('function-list').innerHTML = q;",
+        "el.innerHTML = unescape(q);",
+        "el.innerHTML = describe(q);",
+        "el.innerHTML = [1].map(x => '<b>' + q + '</b>').join('');",
+        "var m = '<b>' + q + '</b>'; el.innerHTML = m;",
+        "setTimeout(function () { el.innerHTML = q; }, 10);",
+        "$(q).appendTo('#r');",
+        "setTimeout(q, 10);",
+    ] {
+        assert!(!is_data(live), "{live}");
+    }
+}
+
+/// The literal is read once, not once for each copy of the payload in it.
+#[test]
+fn many_copies_in_one_string_take_linear_time() {
+    let block = format!(
+        "var q = \"{}\";",
+        "\\u003csvg onload=alert(1)> ".repeat(15_000)
+    );
+    let payload = ["<svg onload=alert(1)>".to_string()];
+    let start = std::time::Instant::now();
+    assert!(echo_is_escaped_string_data(
+        &block,
+        "onload",
+        &payload,
+        |_| false
+    ));
+    assert!(start.elapsed().as_secs() < 5);
+}
+
+/// Text without a tag does nothing where a sink parses it as HTML, and only a URL
+/// with a script scheme does something where one is loaded.
+#[test]
+fn a_sink_has_to_fit_the_value() {
+    let has = |script, value: &str| {
+        PageSinks::of([script].into_iter()).have("q", Harm::of(&[value.to_string()]))
+    };
+    let (text, tag, url) = (
+        "x/-alert(1)-/x",
+        "<svg onload=alert(1)>",
+        "javascript:alert(1)",
+    );
+    for script in [
+        "el.innerHTML = q;",
+        "document.write('<p>' + q);",
+        "$('#r').append(q);",
+    ] {
+        assert!(has(script, tag), "{script}");
+        assert!(!has(script, text) && !has(script, url), "{script}");
+    }
+    for script in [
+        "location.href = q;",
+        "window.location=q",
+        "location.replace(q);",
+        "f.src = q;",
+        "window.open(q)",
+    ] {
+        assert!(has(script, url), "{script}");
+        assert!(!has(script, text) && !has(script, tag), "{script}");
+    }
+    for script in [
+        "location.href = '/s?q=' + q;",
+        "if (location == q) {}",
+        "f.src = page.q;",
+    ] {
+        assert!(!has(script, url), "{script}");
+    }
+    for script in [
+        "eval(q);",
+        "setTimeout(q, 10);",
+        "new Function(q)();",
+        "document.write(eval(q));",
+    ] {
+        assert!(has(script, text), "{script}");
+    }
+}
+
+/// Sinks in sinks are read once, and a script once per scan.
+#[test]
+fn nested_sinks_take_linear_time() {
+    let nested = |depth: usize| {
+        let sink = "document.write(".repeat(depth) + "a" + &")".repeat(depth) + ";";
+        sink.repeat(400_000 / sink.len())
+    };
+    let chained = ".write(a)".repeat(400);
+    let start = std::time::Instant::now();
+    for script in [
+        nested(80),
+        nested(200),
+        format!("document{chained};").repeat(100),
+    ] {
+        for _ in 0..200 {
+            let sinks = PageSinks::of([script.as_str()].into_iter());
+            assert!(sinks.have("a", Harm::of(&["<b>".to_string()])));
+        }
+    }
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
         start.elapsed()
     );
 }

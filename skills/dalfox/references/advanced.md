@@ -37,7 +37,7 @@ Biggest lever for request count is usually `--skip-mining` (or the more granular
 Remote wordlists (`--remote-wordlists burp,assetnote`) are cached for the lifetime of the process by provider set and proxy, so one scan does not reuse a list supplied through another scan's proxy.
 
 Dictionary and DOM query mining pack candidates into bounded canary buckets
-(normally 64 names, ~8 KiB URL budget) rather than one request per name, and
+(normally 96 names, ~8 KiB URL budget) rather than one request per name, and
 drop duplicates and already-known query slots first. A page that reflects
 *every* name is folded into one `any` parameter only after an arbitrary-name
 sentinel confirms it. Even then a name whose value is shown in more places than

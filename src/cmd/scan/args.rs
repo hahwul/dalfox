@@ -148,10 +148,9 @@ pub const DEFAULT_DELAY_MS: u64 = 0;
 pub const DEFAULT_WORKERS: usize = 50;
 /// Number of query-parameter names carried by one dictionary/DOM mining
 /// request before the positive bucket is split. Bucketing is the main request
-/// reduction lever for large wordlists; 64 stays below common request-line
-/// limits for ordinary parameter names while still amortising one RTT across
-/// many candidates.
-pub const DEFAULT_MINING_BUCKET_SIZE: usize = 64;
+/// reduction lever for large wordlists; with 96 ordinary names a request line
+/// stays below 4 KiB.
+pub const DEFAULT_MINING_BUCKET_SIZE: usize = 96;
 /// Hard ceiling for adaptive query-mining buckets. The current engine starts
 /// at [`DEFAULT_MINING_BUCKET_SIZE`] and never exceeds this value when a
 /// future request-budget heuristic widens the bucket.

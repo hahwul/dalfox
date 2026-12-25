@@ -92,6 +92,7 @@ pub(super) async fn worker(
         ))),
         params_done: None,
         waf_switch: None,
+        shapes: Arc::default(),
         refused_tokens: Default::default(),
     };
     (ctx, param, requests, server)

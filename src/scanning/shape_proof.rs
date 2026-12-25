@@ -1,0 +1,402 @@
+//! Ends a phase early for a parameter whose characters all come back changed.
+//!
+//! A page that writes `<` as `&lt;`, `"` as `\"` or drops both cannot be
+//! attacked with any payload, however it is spelled, as long as it treats one
+//! character like the next. The bulk probe shows what happens to each character
+//! and the context of every copy, which makes the parameter a candidate. It does
+//! not show that the filter works character by character: an allow-list
+//! sanitizer encodes a lone `<>` too and still passes one tag. So one payload of
+//! every shape in the catalog is sent ([`shapes_of`]), and all of them have to
+//! come back with every letter in place, in every copy that the page has of the
+//! value, and nothing a payload could use. What is left then only combines the
+//! same parts in another way.
+//!
+//! One exception at any point (a block, a removed word, a raw echo) and the
+//! phase goes on with the rest of the catalog, in its order and on the normal
+//! budget.
+
+use super::check_dom_verification::payload_is_in_a_tag;
+use super::check_reflection::decode_html_entities;
+use super::param_jobs::Payload;
+use crate::parameter_analysis::Sealed;
+use regex::Regex;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{LazyLock, Mutex, PoisonError};
+
+/// Payloads sent in catalog order before the samples. A filter that lets the
+/// first requests pass, or the first match, shows it on more than one shape.
+const FIRST_PAYLOADS: usize = 8;
+
+/// Fewer letters and digits than this may be on the page by chance.
+const MIN_SAMPLE_LETTERS: usize = 10;
+
+/// How many of the shortest payloads that open a tag are samples whatever their
+/// shape. The page may have a limit that the probe was too long for, and then the
+/// first payloads are as well.
+const SHORT_PAYLOADS: usize = 4;
+
+/// The hashes of [`shapes_of`] for each payload. The parameters of a target share
+/// most of their payloads, and working the shapes out costs more than all else
+/// that a scan does for a parameter that a small page escapes.
+#[derive(Default)]
+pub(super) struct ShapeCache(Mutex<HashMap<Payload, Box<[u64]>>>);
+
+/// The state of the proof for one phase.
+#[derive(Default)]
+pub(super) struct ShapeProof {
+    pub(super) holds: bool,
+    /// Where the samples end in the payload list.
+    samples_end: usize,
+    /// Which payloads before `samples_end` are there only for their shape.
+    moved: Vec<bool>,
+    /// How many answers said something.
+    told: usize,
+    seen: HashSet<u64>,
+}
+
+impl ShapeProof {
+    /// Move one payload per shape that is not in `seen` to the front of
+    /// `payloads`, behind the first ones and those that are `free` to judge. It is
+    /// the shortest of its shape: the page may cut off a long one. One that is
+    /// `stale` tells nothing, so it is taken only if there is no other.
+    ///
+    /// If the proof has failed before (`disproved`), what is `free` stays in its
+    /// place. Judged first, it would use up the budget of the catalog.
+    pub(super) fn plan(
+        payloads: &mut Vec<Payload>,
+        mut seen: HashSet<u64>,
+        cache: &ShapeCache,
+        (free, stale): (impl Fn(&Payload) -> bool, impl Fn(&Payload) -> bool),
+        disproved: bool,
+    ) -> Self {
+        let mut shapes = cache.reader();
+        // A phase that has all shapes behind it needs no warm-up.
+        let warm_up = seen.is_empty();
+        let first = if warm_up { FIRST_PAYLOADS } else { 0 };
+        let known: Vec<bool> = payloads
+            .iter()
+            .enumerate()
+            .map(|(at, p)| at < first || free(p))
+            .collect();
+        let stale: Vec<bool> = payloads.iter().map(stale).collect();
+        for (at, payload) in payloads.iter().enumerate() {
+            if known[at] && !stale[at] {
+                seen.extend(shapes(payload));
+            }
+        }
+        let mut sample: Vec<bool> = known
+            .iter()
+            .enumerate()
+            .map(|(at, known)| at < first || (*known && !disproved))
+            .collect();
+        let mut by_length: Vec<usize> = (0..payloads.len()).filter(|&at| !known[at]).collect();
+        by_length.sort_by_cached_key(|&at| {
+            let payload = payloads[at].as_str();
+            let mut letters = payload.chars().filter(|c| c.is_alphanumeric());
+            let short = letters.nth(MIN_SAMPLE_LETTERS - 1).is_none();
+            (stale[at], short, payload.len())
+        });
+        let mut leads = HashSet::new();
+        for at in by_length {
+            let before = seen.len();
+            seen.extend(shapes(&payloads[at]));
+            let lead = lead(&payloads[at]);
+            let short = warm_up
+                && leads.len() < SHORT_PAYLOADS
+                && lead.contains('<')
+                && leads.insert(lead.to_string());
+            sample[at] = short || seen.len() > before;
+        }
+        let sampled = sample.iter().enumerate().filter(|(_, sample)| **sample);
+        let moved = sampled.map(|(at, _)| at >= first).collect();
+        let mut is_sample = sample.iter();
+        let (samples, rest): (Vec<Payload>, Vec<Payload>) = payloads
+            .drain(..)
+            .partition(|_| is_sample.next().is_some_and(|&sample| sample));
+        let samples_end = samples.len();
+        payloads.extend(samples);
+        payloads.extend(rest);
+        Self {
+            holds: !disproved,
+            samples_end,
+            moved,
+            told: 0,
+            seen,
+        }
+    }
+
+    /// Fold in one response: whether the payload came back with nothing it could
+    /// use, or `None` if that cannot be told.
+    pub(super) fn observe(&mut self, inert: Option<bool>) {
+        self.holds &= inert != Some(false);
+        self.told += usize::from(inert.is_some());
+    }
+
+    /// The payload at `at` is in the front for its shape only. It must not count
+    /// toward a budget, whether the proof holds or not: the budget still covers as
+    /// much of the catalog as it would without samples.
+    pub(super) fn is_extra(&self, at: usize) -> bool {
+        self.moved.get(at) == Some(&true)
+    }
+
+    /// `count` payloads were put in at `at`. They end the proof and, like samples,
+    /// come on top of the budget.
+    pub(super) fn make_room(&mut self, at: usize, count: usize) {
+        self.holds = false;
+        if at < self.moved.len() {
+            self.moved.splice(at..at, vec![true; count]);
+            self.samples_end += count;
+        }
+    }
+
+    /// The payloads from `sent` on are others now.
+    pub(super) fn abandon(&mut self, sent: usize) {
+        self.holds = false;
+        self.samples_end = self.samples_end.min(sent);
+        self.moved.truncate(self.samples_end);
+    }
+
+    /// Where the next batch must stop at the latest.
+    pub(super) fn batch_limit(&self, total: usize) -> usize {
+        if self.holds {
+            self.samples_end.min(total)
+        } else {
+            total
+        }
+    }
+
+    /// Whether the phase can end with `sent` payloads done.
+    pub(super) fn complete(&mut self, sent: usize) -> bool {
+        let done = sent >= self.samples_end;
+        // Samples that tell nothing prove nothing.
+        self.holds &= !done || self.told * 2 >= self.samples_end;
+        done && self.holds
+    }
+
+    /// The shapes this phase has shown to be harmless with `sent` payloads: none
+    /// if it ended before the last sample.
+    pub(super) fn into_seen(mut self, sent: usize) -> HashSet<u64> {
+        match self.complete(sent) {
+            true => self.seen,
+            false => HashSet::new(),
+        }
+    }
+}
+
+impl ShapeCache {
+    /// Gives the shapes of a payload. The cache is held as long as it lives: a
+    /// parameter that waits for it finds its shapes ready.
+    fn reader(&self) -> impl FnMut(&Payload) -> Vec<u64> {
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        move |payload| {
+            let shapes = cache.entry(payload.clone()).or_insert_with(|| {
+                let hashes = shapes_of(payload).into_iter().map(|shape| {
+                    let mut hasher = DefaultHasher::new();
+                    shape.hash(&mut hasher);
+                    hasher.finish()
+                });
+                hashes.collect()
+            });
+            shapes.to_vec()
+        }
+    }
+
+    /// The first `count` of `payloads` that a filter cannot tell from `payload`.
+    pub(super) fn alike(
+        &self,
+        payload: &Payload,
+        payloads: &[Payload],
+        count: usize,
+    ) -> Vec<Payload> {
+        let mut shapes = self.reader();
+        let wanted = shapes(payload);
+        let alike = payloads.iter().filter(|p| shapes(p) == wanted);
+        alike.take(count).cloned().collect()
+    }
+}
+
+/// What tells `payload` from others to a filter: the tags in it, the way it
+/// leaves the context it lands in, how it is spelled, and the words in it.
+fn shapes_of(payload: &str) -> Vec<String> {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| regex(r"<([/!?]?[A-Za-z][\w:-]*)([\s/>]?)"));
+    static CALL: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"([A-Za-z_$][\w$]*|[\])}])\s*(\(|`|\?\.)"));
+
+    let mut shapes = Vec::new();
+    let decoded = decode(payload);
+    let start = lead(&decoded).len();
+    for tag in TAG.captures_iter(&decoded) {
+        // Markup in a string of the payload's own is there for its code only.
+        let before = decoded.get(start..tag.get(0).map_or(0, |tag| tag.start()));
+        let quoted = before.is_some_and(|before| {
+            let odd = |quote| before.matches(quote).count() % 2 == 1;
+            ['"', '\'', '`'].into_iter().any(odd)
+        });
+        shapes.push(format!("<{}{quoted}", tag[1].to_ascii_lowercase()));
+        shapes.push(format!("<x{}", &tag[2]));
+    }
+    // A filter for whole tags leaves this to the browser, which finds a `>`.
+    let open = decoded
+        .rsplit('>')
+        .next()
+        .is_some_and(|end| TAG.is_match(end));
+    if open {
+        shapes.push("<x".to_string());
+    }
+    shapes.push(format!(
+        "^{}",
+        lead(payload).chars().take(8).collect::<String>()
+    ));
+    // `javascript:` and its spellings.
+    if let Some((scheme, _)) = payload.split_once(':')
+        && !scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || c.is_whitespace())
+    {
+        let word: String = scheme.split_whitespace().collect();
+        let (split, lower) = (word != scheme, word.to_ascii_lowercase());
+        shapes.push(format!("{lower}:{split}{}", word == lower));
+    }
+    for encoded in ["&#", "&lt;", "%3", "%2", "\\u", "\\x"] {
+        if payload.contains(encoded) {
+            let raw = payload.contains(['<', '"', '\'']);
+            shapes.push(format!("{encoded}{raw}"));
+        }
+    }
+    if !payload.is_ascii() {
+        shapes.push("non-ascii".to_string());
+    }
+
+    // The server may decode what its filter did not look into: then the payload
+    // behind the encoding has to fit the context.
+    let has_tag = TAG.is_match(&decoded);
+    if decoded != payload {
+        let encoding = ['%', '&', '\\'].into_iter().find(|&c| payload.contains(c));
+        let first = lead(&decoded).trim().chars().next();
+        shapes.push(format!("{encoding:?}{first:?}{has_tag}"));
+    }
+    for call in CALL.captures_iter(&decoded) {
+        let name = call[1].to_ascii_lowercase();
+        let with_tag = has_tag && DIALOGS.contains(&name.as_str());
+        shapes.push(format!("{name}{}{with_tag}", &call[2]));
+    }
+    shapes.push(words_of(payload, &decoded, has_tag));
+    shapes
+}
+
+/// The functions a payload calls to prove itself.
+pub(super) const DIALOGS: &[&str] = &["alert", "confirm", "prompt"];
+
+/// How many of the words in a payload, sent as `raw`, are on every block list. A
+/// list has several, so a payload without any of them must be among the samples,
+/// and one for each place that can hold the last of them.
+fn words_of(raw: &str, payload: &str, has_tag: bool) -> String {
+    static HANDLER: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bon[a-z]{3,}\s*="));
+    static USUAL_HANDLER: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"(?i)\bon(?:load|error|click|mouse\w*|focus|blur|key\w*)\s*="));
+    static USUAL_TAG: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"(?i)<(?:script|img|svg|iframe|a|body)\b"));
+    static DIALOG_CALL: LazyLock<Regex> =
+        LazyLock::new(|| regex(&format!(r"(?:{})\s*\(", DIALOGS.join("|"))));
+
+    let rank = |any: bool, usual: bool| u8::from(any) + u8::from(usual);
+    let handler = rank(HANDLER.is_match(payload), USUAL_HANDLER.is_match(payload));
+    let tag = rank(has_tag, USUAL_TAG.is_match(payload));
+    let named = DIALOGS.iter().any(|name| payload.contains(name));
+    let call = rank(named, DIALOG_CALL.is_match(payload));
+    // What hides the name is on some lists as well.
+    let syntax = !named && (raw != payload || raw.contains(['\\', ';', '{', '|']));
+    // `<svg/onload=alert(1)>`
+    let one_word = !payload.contains(char::is_whitespace);
+    format!("words {handler}{tag}{call}{syntax}{one_word}")
+}
+
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("static regex")
+}
+
+/// What stands before the first letter or digit.
+fn lead(payload: &str) -> &str {
+    let end = payload.find(|c: char| c.is_ascii_alphanumeric());
+    &payload[..end.unwrap_or(payload.len())]
+}
+
+/// How many copies of `payload` are in `body` with every letter and digit in one
+/// piece, and only the characters between them changed or gone. The server may
+/// have decoded a payload that is encoded, more than once.
+pub(super) fn whole_copies(body: &str, payload: &str) -> usize {
+    let once = decode(payload);
+    // A letter that is not ASCII is another special character to a filter.
+    let ascii_only = letters(payload, true).len() >= MIN_SAMPLE_LETTERS;
+    let letters = |text: &str| letters(text, ascii_only);
+    let mut wanted = [letters(payload), letters(&once), letters(&decode(&once))];
+    // The encoded form may have the decoded one in it.
+    wanted.sort_by_key(|wanted| std::cmp::Reverse(wanted.len()));
+    let count_in = |mut body: String| {
+        let mut copies = 0;
+        for wanted in wanted.iter().filter(|wanted| !wanted.is_empty()) {
+            let found = body.matches(wanted.as_str()).count();
+            if found > 0 {
+                copies += found;
+                body = body.replace(wanted.as_str(), " ");
+            }
+        }
+        copies
+    };
+    count_in(letters(body)).max(count_in(letters(&decode(body))))
+}
+
+/// Whether `payload`, for which nothing is reported, got further than the active
+/// probe: a `<` came back that did not then, or it added an attribute to a tag.
+/// It is harmless there, but another one of the same shape need not be.
+pub(super) fn got_further(body: &str, payload: &str, sealed: Sealed) -> bool {
+    let once = decode(payload);
+    let raw_lt = |form: &str| form.contains('<') && body.matches(form).count() > sealed.with_raw_lt;
+    raw_lt(payload) || raw_lt(&once) || raw_lt(&decode(&once)) || payload_is_in_a_tag(payload, body)
+}
+
+fn letters(text: &str, ascii_only: bool) -> String {
+    text.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || !ascii_only && c.is_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn decode(text: &str) -> String {
+    decode_escapes(&decode_html_entities(text))
+}
+
+/// `\u003c`, `\x3c`, `\n` and `%3c` without the letters that belong to the
+/// spelling.
+fn decode_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(['\\', '%']) {
+        out.push_str(&rest[..at]);
+        let escape = &rest[at..];
+        let hex = |from: usize, len: usize| {
+            escape
+                .get(from..from + len)
+                .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+                .and_then(char::from_u32)
+        };
+        let (decoded, len) = match escape.as_bytes().get(1) {
+            Some(b'u') if escape.starts_with('\\') => (hex(2, 4), 6),
+            Some(b'x') if escape.starts_with('\\') => (hex(2, 2), 4),
+            Some(b'n' | b'r' | b't' | b'b' | b'f' | b'v') if escape.starts_with('\\') => {
+                (Some(' '), 2)
+            }
+            _ if escape.starts_with('%') => (hex(1, 2), 3),
+            _ => (None, 1),
+        };
+        out.push(decoded.unwrap_or(' '));
+        rest = &escape[if decoded.is_some() { len } else { 1 }..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests;

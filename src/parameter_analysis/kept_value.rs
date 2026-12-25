@@ -110,7 +110,7 @@ struct Candidate {
 
 /// Discovery found this query parameter with its digits-only marker: either
 /// letters are removed, or the value has to start with a number.
-fn only_digits_came_back(p: &Param) -> bool {
+pub(super) fn only_digits_came_back(p: &Param) -> bool {
     p.location == Location::Query
         && matches!(&p.injection_context, Some(ctx) if *ctx != InjectionContext::AttributeUrl(None))
         && p.valid_specials.is_none()

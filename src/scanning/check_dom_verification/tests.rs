@@ -2547,6 +2547,34 @@ fn srcdoc_markup_runs_although_it_is_escaped() {
     assert_eq!(classify_dom_evidence("javascript:alert(1)", url), None);
 }
 
+/// Nothing else on the page tells that the payload came back: it is escaped, live
+/// and has no marker.
+#[test]
+fn a_payload_without_a_marker_verifies_in_srcdoc() {
+    let payload = "\"><svg onload=alert(1)>";
+    let escape = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let verified = |page: String| {
+        let mut echo = Echo::new(&page, payload);
+        verify_dom_response(200, "text/html", &mut echo)
+            .outcome
+            .verified
+    };
+    let frame =
+        |inner: String| format!("<html><body><iframe srcdoc=\"{inner}\"></iframe></body></html>");
+    assert!(verified(frame(escape(payload))));
+    assert!(verified(frame(escape(&format!("<p>{payload}</p>")))));
+    assert!(!verified(frame(escape(&escape(payload)))));
+    assert!(!verified(format!(
+        "<html><body><p title=\"{}\"></p></body></html>",
+        escape(payload)
+    )));
+}
+
 /// Code that names no sink verifies when the payload brought all of it.
 #[test]
 fn injected_script_without_a_sink_name_is_evidence() {

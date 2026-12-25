@@ -1203,14 +1203,14 @@ const NO_SCAN_FLAGS: [&str; 3] = ["--skip-xss-scanning", "--skip-discovery", "--
 #[test]
 fn test_unreachable_preflight_logs_only_the_target_origin() {
     let config = tempfile::NamedTempFile::new().unwrap();
-    // Leave one listener open without answering so HEAD times out and
-    // preflight takes its GET fallback. Port zero fails at connection time.
+    // Leave one listener open without answering so that the
+    // request times out. Port zero fails at connection time.
     let stalled = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     for (port, debug_message) in [
         (0, "preflight transient"),
         (
             stalled.local_addr().unwrap().port(),
-            "preflight HEAD failed",
+            "preflight transient timeout",
         ),
     ] {
         let target = format!(

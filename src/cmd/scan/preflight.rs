@@ -18,8 +18,10 @@ pub(crate) const PREFLIGHT_BODY_BYTES: usize = 8192;
 /// Preflight result containing content-type, CSP, body, WAF, and tech detection info.
 pub(crate) struct PreflightResult {
     pub(crate) content_type: String,
-    /// Content-Type from the GET response whose body is captured below. It can
-    /// differ from HEAD on servers that route the methods separately.
+    /// See [`refuses_the_request`]: `content_type` is not the page's.
+    pub(crate) content_type_unknown: bool,
+    /// Content-Type of the body below: the same, or empty if only HEAD was
+    /// answered.
     pub(crate) response_content_type: String,
     pub(crate) csp_header: Option<(String, String)>,
     pub(crate) response_body: Option<String>,
@@ -42,10 +44,10 @@ pub(crate) struct PreflightResult {
 /// without also skipping legitimate POST-only endpoints whose GET probe
 /// returns no Content-Type.
 pub(crate) enum PreflightOutcome {
-    /// HEAD/GET preflight returned a response with a usable Content-Type.
+    /// The landing page came with a usable Content-Type.
     WithContentType(PreflightResult),
-    /// HEAD returned no Content-Type header — keep scanning and carry the
-    /// GET body/type through for MIME-aware initial-page analysis.
+    /// It came without one — keep scanning and carry the body through for
+    /// MIME-aware initial-page analysis.
     ///
     /// The session baseline rides along rather than being dropped with the
     /// rest: the target still gets scanned, so it still has a session that can
@@ -196,6 +198,75 @@ fn unreachable_outcome(
     PreflightOutcome::Unreachable(classify_reqwest_error_code(e))
 }
 
+/// What the server said to the first requests of a scan.
+enum Landing {
+    Page(crate::utils::http::LandingPage),
+    /// It does not send the page, but it is there: what HEAD returned.
+    HeadOnly(reqwest::StatusCode, reqwest::header::HeaderMap),
+}
+
+/// GET the landing page, twice if need be. `Err` if the server is not there.
+///
+/// One GET is all that a page that answers gets. A connection that breaks or
+/// hangs says little about the server, so HEAD decides whether it is worth
+/// going on: some pages are slow without parameters, some origins and
+/// middleboxes drop one method and serve the other. A host that answers nothing
+/// costs two timeouts.
+async fn first_answer(
+    client: &reqwest::Client,
+    target: &crate::target_parser::Target,
+) -> Result<Landing, reqwest::Error> {
+    // ECONNREFUSED can fire against healthy servers: at high worker counts the
+    // OS throttles new connections. A single short pause usually recovers.
+    const PAUSE_MS: u64 = 200;
+    let get = || crate::utils::http::fetch_landing_page(client, target, PREFLIGHT_BODY_BYTES, 1);
+    let mut fallback = None;
+    match get().await {
+        Ok(page) if page.first.is_some() => return Ok(Landing::Page(page)),
+        Ok(page) => {
+            crate::untick_request_failure();
+            fallback = Some(Landing::Page(page));
+        }
+        Err(e) => {
+            crate::dbg_log!(
+                "preflight transient {}: {} — retrying",
+                describe_reqwest_failure(&e),
+                target.url.origin().ascii_serialization()
+            );
+            if !e.is_connect() {
+                let request = crate::utils::build_preflight_request(client, target, true, None);
+                crate::record_outbound_request().await;
+                let answer = {
+                    let _aside = target.session.stand_aside(target).await;
+                    request.send().await
+                };
+                match answer {
+                    Ok(r) => fallback = Some(Landing::HeadOnly(r.status(), r.headers().clone())),
+                    Err(_) if e.is_timeout() => return Err(e),
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(target.delay.max(PAUSE_MS))).await;
+    match get().await {
+        Ok(page) => Ok(Landing::Page(page)),
+        Err(e) => fallback.ok_or(e),
+    }
+}
+
+/// Whether an answer turns down this one GET with its `Range`, and so tells
+/// nothing about the type of what the target's own method gets.
+fn refuses_the_request(status: reqwest::StatusCode, content_type: &str) -> bool {
+    use reqwest::StatusCode as S;
+    matches!(
+        status,
+        S::METHOD_NOT_ALLOWED | S::NOT_IMPLEMENTED | S::RANGE_NOT_SATISFIABLE
+    ) || content_type
+        .to_ascii_lowercase()
+        .starts_with("multipart/byteranges")
+}
+
 pub(crate) async fn preflight_content_type(
     target: &crate::target_parser::Target,
     args: &ScanArgs,
@@ -212,114 +283,37 @@ pub(crate) async fn preflight_content_type(
         }
     };
 
-    // Prefer HEAD for fast Content-Type detection
-    // build_preflight_request already applies headers, UA, and cookies consistently
     if target.delay > 0 {
         tokio::time::sleep(Duration::from_millis(target.delay)).await;
     }
-    // Retry once on transient connect errors. At high worker counts
-    // ECONNREFUSED can spuriously fire even against healthy servers as the OS
-    // throttles new connection establishment; a single short backoff usually
-    // recovers without losing the target. Non-connect errors (status / body /
-    // decode) fail fast — retry can't help.
-    const PREFLIGHT_MAX_ATTEMPTS: u32 = 2;
-    const PREFLIGHT_RETRY_BACKOFF_MS: u64 = 200;
-    let mut attempt = 0u32;
-    // A HEAD that dies *after* the connection was made (reset, hang) is not a
-    // reachability verdict: some origins and middleboxes drop HEAD and serve
-    // GET normally. Keep the error and let the GET below arbitrate.
-    let mut head_failure: Option<reqwest::Error> = None;
-    let resp = loop {
-        attempt += 1;
-        let request_builder = crate::utils::build_preflight_request(
-            &client,
-            target,
-            true,
-            Some(PREFLIGHT_BODY_BYTES),
-        );
-        crate::record_outbound_request().await;
-        let answer = {
-            let _aside = target.session.stand_aside(target).await;
-            request_builder.send().await
-        };
-        match answer {
-            Ok(r) => break Some(r),
-            Err(e) => {
-                // A timed-out HEAD is not retried: the GET fallback below is
-                // its second attempt, so a tarpit host still costs two
-                // timeouts, not three.
-                if e.is_connect() && attempt < PREFLIGHT_MAX_ATTEMPTS {
-                    crate::dbg_log!(
-                        "preflight transient {} (attempt {}): {} — retrying",
-                        describe_reqwest_failure(&e),
-                        attempt,
-                        target.url.origin().ascii_serialization()
-                    );
-                    tokio::time::sleep(Duration::from_millis(PREFLIGHT_RETRY_BACKOFF_MS)).await;
-                    continue;
-                }
-                if !e.is_connect() {
-                    crate::dbg_log!(
-                        "preflight HEAD failed ({}): {} — falling back to GET",
-                        describe_reqwest_failure(&e),
-                        target.url.origin().ascii_serialization()
-                    );
-                    head_failure = Some(e);
-                    break None;
-                }
-                return unreachable_outcome(target, args, &e);
-            }
-        }
+    let landing = match first_answer(&client, target).await {
+        Ok(landing) => landing,
+        Err(e) => return unreachable_outcome(target, args, &e),
     };
-    let head_status = resp.as_ref().map(|r| r.status().as_u16());
-    let mut head_headers = resp
-        .as_ref()
-        .map(|r| r.headers().clone())
-        .unwrap_or_default();
+    let (status, headers) = match &landing {
+        Landing::Page(page) => (page.status, page.headers.clone()),
+        Landing::HeadOnly(status, headers) => (*status, headers.clone()),
+    };
     // Technology detection accumulator
     let mut tech_result = crate::scanning::tech_detect::TechDetectionResult::default();
 
-    // WAF detection from HEAD response headers (zero extra requests).
+    // WAF detection from the response headers (zero extra requests).
     // Detection runs unconditionally so the operator still sees `waf.detected`
     // in target_summary even with `--waf-bypass off` — that flag only
     // disables payload mutations, not fingerprinting. To suppress
     // detection too, use `--skip-waf-probe` (no provocation request)
     // or just don't read the `waf` field.
-    let mut waf_result = head_status
-        .map(|status| crate::waf::fingerprint_from_response(&head_headers, None, status))
-        .unwrap_or_default();
-    let mut baseline_status = head_status;
+    let mut waf_result = crate::waf::fingerprint_from_response(&headers, None, status.as_u16());
 
-    // Always fetch a small body for CSP parsing and AST analysis
     let mut response_body: Option<String> = None;
     let mut response_content_type = String::new();
     let mut passive_waf_observation = None;
     let mut session_baseline: Option<super::session::SessionBaseline> = None;
     let monitor_session = super::session::monitoring_enabled(args, target);
     let mut page_cut_short = true;
-    // After a HEAD that timed out this is the second attempt already.
-    let attempts = match &head_failure {
-        Some(e) if e.is_timeout() => 1,
-        _ => crate::utils::http::LANDING_PAGE_ATTEMPTS,
-    };
-    let landing =
-        crate::utils::http::fetch_landing_page(&client, target, PREFLIGHT_BODY_BYTES, attempts)
-            .await;
-    // HEAD failed, so GET is the only reachability arbiter left.
-    if let (Err(e), Some(_)) = (&landing, &head_failure) {
-        return unreachable_outcome(target, args, e);
-    }
-    if let Ok(landing) = landing {
+    if let Landing::Page(landing) = landing {
         page_cut_short = landing.cut_short;
-        let status = landing.status;
-        let get_status = status.as_u16();
-        baseline_status = Some(get_status);
-        let get_headers = landing.headers.clone();
-        if head_failure.is_some() {
-            // No HEAD to read the Content-Type / CSP header from.
-            head_headers = get_headers.clone();
-        }
-        response_content_type = get_headers
+        response_content_type = headers
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .unwrap_or("")
@@ -354,8 +348,8 @@ pub(crate) async fn preflight_content_type(
                         // Under `--follow-redirects` where the chain actually
                         // ended, the only thing a baseline can compare against.
                         &landing.url,
-                        get_status,
-                        &get_headers,
+                        status.as_u16(),
+                        &headers,
                         first,
                         check_re.as_ref(),
                     )),
@@ -366,26 +360,19 @@ pub(crate) async fn preflight_content_type(
             // (`SessionBaseline::body_len`); everything below wants the page.
             let body = landing.body().unwrap_or(first);
 
-            // WAF detection from GET response (headers + body). Same
-            // reasoning as the HEAD-based pass above — fingerprinting
-            // runs unconditionally so operators using `--waf-bypass off`
-            // still get the `waf.detected` field populated.
-            let body_waf =
-                crate::waf::fingerprint_from_response(&get_headers, Some(body), get_status);
-            crate::waf::merge_results(&mut waf_result, body_waf);
+            waf_result =
+                crate::waf::fingerprint_from_response(&headers, Some(body), status.as_u16());
 
             // Technology/framework detection from GET response
-            tech_result =
-                crate::scanning::tech_detect::detect_technologies(&get_headers, Some(body));
+            tech_result = crate::scanning::tech_detect::detect_technologies(&headers, Some(body));
         }
         response_body = landing.into_body();
     }
 
-    // Header policy from the HEAD response, `<meta>` policy from the GET
-    // body, combined with the precedence the server / MCP surfaces use
-    // (`csp_header_from_response`) — a page must be analysed identically on
-    // every interface.
-    let csp_header = crate::scanning::select_csp_policy(&head_headers, || {
+    // Header policy and the `<meta>` policy of the body, combined with the
+    // precedence the server / MCP surfaces use (`csp_header_from_response`) — a
+    // page must be analysed identically on every interface.
+    let csp_header = crate::scanning::select_csp_policy(&headers, || {
         response_body
             .as_deref()
             .and_then(crate::scanning::extract_meta_csp)
@@ -393,14 +380,16 @@ pub(crate) async fn preflight_content_type(
 
     // The landing page's own status is the probe's baseline: a probe that
     // merely gets the same blocking status back is not evidence of a WAF.
-    let waf_result = finish_waf_detection(waf_result, baseline_status, target, &client, args).await;
+    let waf_result =
+        finish_waf_detection(waf_result, Some(status.as_u16()), target, &client, args).await;
 
-    let ct_opt = head_headers
+    let ct_opt = headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(ToString::to_string);
     match ct_opt {
         Some(ct) => PreflightOutcome::WithContentType(PreflightResult {
+            content_type_unknown: refuses_the_request(status, &ct),
             content_type: ct,
             response_content_type,
             csp_header,
@@ -609,7 +598,7 @@ mod failure_tests {
     }
 
     #[tokio::test]
-    async fn head_reset_falls_back_to_get() {
+    async fn a_server_that_drops_head_is_scanned() {
         let port = spawn_head_hostile_server().await;
         let target =
             crate::target_parser::parse_target(&format!("http://127.0.0.1:{port}/?q=1")).unwrap();
@@ -619,7 +608,7 @@ mod failure_tests {
                 assert_eq!(r.response_body.as_deref(), Some("<html>ok</html>"));
             }
             PreflightOutcome::NoContentType { .. } => panic!("GET carried a Content-Type"),
-            PreflightOutcome::Unreachable(c) => panic!("HEAD-only failure must not skip: {c}"),
+            PreflightOutcome::Unreachable(c) => panic!("the page answers: {c}"),
         }
     }
 
@@ -666,53 +655,101 @@ mod failure_tests {
             let PreflightOutcome::WithContentType(result) =
                 preflight_content_type(&target, &args()).await
             else {
-                panic!("HEAD carried a Content-Type");
+                panic!("the answers carry a Content-Type");
             };
             assert_eq!(result.response_body.as_deref(), body, "{drops} dropped");
             assert_eq!(result.page_cut_short, cut_short, "{drops} dropped");
         }
     }
 
-    /// A HEAD that hangs past the timeout goes straight to the GET fallback
-    /// instead of a second HEAD, so a tarpit costs two timeouts, not three.
-    #[tokio::test]
-    async fn head_timeout_is_not_retried_before_get() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    /// Accept every request, count it by method, and never answer.
+    async fn spawn_tarpit() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
-        let heads = Arc::new(AtomicUsize::new(0));
-        let counter = heads.clone();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
         tokio::spawn(async move {
-            loop {
-                let Ok((mut sock, _)) = l.accept().await else {
-                    return;
-                };
-                let counter = counter.clone();
+            while let Ok((mut sock, _)) = l.accept().await {
+                let log = log.clone();
                 tokio::spawn(async move {
                     let mut buf = [0u8; 2048];
                     let n = sock.read(&mut buf).await.unwrap_or(0);
-                    if buf[..n].starts_with(b"HEAD") {
-                        counter.fetch_add(1, Ordering::SeqCst);
-                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                        return;
-                    }
-                    let body = "<html>ok</html>";
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let method = String::from_utf8_lossy(&buf[..n]);
+                    let method = method.split(' ').next().unwrap_or_default().to_string();
+                    log.lock().unwrap().push(method);
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 });
             }
         });
+        (port, seen)
+    }
+
+    /// Lists of targets have many of these: each costs two timeouts, not three.
+    #[tokio::test]
+    async fn a_host_that_never_answers_costs_two_requests() {
+        let (port, seen) = spawn_tarpit().await;
         let mut target =
             crate::target_parser::parse_target(&format!("http://127.0.0.1:{port}/?q=1")).unwrap();
         target.timeout = 1;
         assert!(matches!(
             preflight_content_type(&target, &args()).await,
+            PreflightOutcome::Unreachable(crate::cmd::error_codes::REQUEST_TIMEOUT)
+        ));
+        assert_eq!(*seen.lock().unwrap(), ["GET", "HEAD"]);
+    }
+
+    /// The type of a refusal is not the type of the page.
+    #[tokio::test]
+    async fn an_answer_that_refuses_the_request_has_no_type_to_judge() {
+        use axum::http::{StatusCode, header::CONTENT_TYPE};
+        for (status, content_type, unknown) in [
+            (405, "application/problem+json", true),
+            (416, "application/octet-stream", true),
+            (501, "application/problem+json", true),
+            (206, "multipart/byteranges; boundary=x", true),
+            (200, "application/octet-stream", false),
+            (404, "application/problem+json", false),
+        ] {
+            let app = axum::Router::new().fallback(move || async move {
+                let status = StatusCode::from_u16(status).unwrap();
+                (status, [(CONTENT_TYPE, content_type)], "x")
+            });
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+            let target =
+                crate::target_parser::parse_target(&format!("http://127.0.0.1:{port}/?q=1"))
+                    .unwrap();
+            let PreflightOutcome::WithContentType(result) =
+                preflight_content_type(&target, &args()).await
+            else {
+                panic!("the answer has a Content-Type");
+            };
+            assert_eq!(
+                result.content_type_unknown, unknown,
+                "{status} {content_type}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_that_answers_is_requested_once() {
+        use std::sync::Arc;
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let app = axum::Router::new().fallback(move |method: axum::http::Method| {
+            log.lock().unwrap().push(method.to_string());
+            async { axum::response::Html("<html>ok</html>") }
+        });
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let target =
+            crate::target_parser::parse_target(&format!("http://127.0.0.1:{port}/?q=1")).unwrap();
+        assert!(matches!(
+            preflight_content_type(&target, &args()).await,
             PreflightOutcome::WithContentType(_)
         ));
-        assert_eq!(heads.load(Ordering::SeqCst), 1, "timed-out HEAD retried");
+        assert_eq!(*seen.lock().unwrap(), ["GET"]);
     }
 }

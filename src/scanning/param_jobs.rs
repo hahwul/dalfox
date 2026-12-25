@@ -28,6 +28,9 @@ pub(crate) fn estimate_param_requests(
     enc_factor: usize,
     apply_cap: &dyn Fn(usize) -> usize,
 ) -> usize {
+    if sample_is_enough(p, scan_args) {
+        return PLAIN_VALUE_SAMPLE;
+    }
     let refl_len = if let Some(ctx) = &p.injection_context {
         crate::scanning::xss_common::get_dynamic_payloads(ctx, scan_args)
             .unwrap_or_else(|_| vec![])
@@ -43,6 +46,21 @@ pub(crate) fn estimate_param_requests(
     let dom_len = get_dom_payloads(p, scan_args).map_or(0, |v| v.len());
     apply_cap(refl_len).saturating_add(apply_cap(dom_len))
 }
+/// Payloads sent to a parameter that takes letters and digits only
+/// ([`Param::plain_only`]), to see that none of them leaves a trace.
+pub(crate) const PLAIN_VALUE_SAMPLE: usize = 15;
+
+/// Whether [`PLAIN_VALUE_SAMPLE`] payloads are enough for `param`, as long as none
+/// of them comes back. Not for payloads the user asked for, and not for a stored
+/// value: the page that was probed is not the one that shows it.
+pub(crate) fn sample_is_enough(param: &Param, args: &EngineOptions) -> bool {
+    param.plain_only
+        && !args.deep_scan
+        && !args.sxss
+        && !args.only_custom_payload
+        && args.custom_payload.is_none()
+}
+
 /// Whether the HTTP scan phase will actually test `param`.
 ///
 /// URL fragments are client-side only — HTTP servers never see them — so
@@ -549,6 +567,13 @@ impl PayloadLists {
         if waf_strategy.is_some() || !shared_payloads.is_empty() {
             reflection_payloads = dedup_wire_identical(reflection_payloads, param, 0).0;
             dom_payloads = dedup_wire_identical(dom_payloads, param, 0).0;
+        }
+
+        if param.location == crate::parameter_analysis::Location::Header {
+            // No request can carry these.
+            let fits = |p: &String| reqwest::header::HeaderValue::from_str(p).is_ok();
+            reflection_payloads.retain(fits);
+            dom_payloads.retain(fits);
         }
 
         BuiltLists {

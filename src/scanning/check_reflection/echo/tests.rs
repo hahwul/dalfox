@@ -220,7 +220,7 @@ fn plain_verdicts(body: &str, payload: &str) -> (Option<ReflectionKind>, bool) {
         live |= sink(view, v).is_some();
         for at in (0..view.len()).filter(|&at| view.as_bytes()[at..].starts_with(v.as_bytes())) {
             surfaced = true;
-            live |= !escaped_occurrence_is_inert(view.as_bytes(), at);
+            live |= !escaped_occurrence_is_inert(view.as_bytes(), at, true);
         }
     }
     (kind, surfaced && !live)

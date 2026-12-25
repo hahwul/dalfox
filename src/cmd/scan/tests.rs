@@ -3018,7 +3018,7 @@ async fn alibaba_block_page_is_reported_without_scan_strategy() {
     let outcome = super::run_scan(&args).await;
     server.abort();
     assert_eq!(outcome, ScanOutcome::Clean);
-    assert_eq!(requests.load(std::sync::atomic::Ordering::Relaxed), 6);
+    assert_eq!(requests.load(std::sync::atomic::Ordering::Relaxed), 3);
 
     let report: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path).expect("report written")).expect("JSON");

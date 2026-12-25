@@ -82,7 +82,7 @@ Every format except `plain` auto-silences the banner.
 | `-W, --mining-dict-word` | Path to custom wordlist for dictionary mining |
 | `--remote-wordlists` | `burp,assetnote` (comma-separated) |
 
-Mining packs candidate names into bounded canary buckets (~64 names per request), so a large wordlist is not one request per entry; details in `advanced.md`.
+Mining packs candidate names into bounded canary buckets (~96 names per request), so a large wordlist is not one request per entry; details in `advanced.md`.
 
 **Common fast-mode combo**: `--skip-mining` (or `--skip-mining-dom`) + explicit `-p` for the params you care about. With `--skip-discovery`, always pass `-p` (bare name is OK for query; use `name:location` for body/header/cookie/json).
 

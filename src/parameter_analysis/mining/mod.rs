@@ -11,7 +11,7 @@
 //!
 //! **Side effects:** HTTP requests for DOM/dict/GF mining probes. Query
 //! candidates are deduplicated and already-discovered Query slots dropped
-//! before probing, then packed into bounded canary buckets (normally 64 names
+//! before probing, then packed into bounded canary buckets (normally 96 names
 //! per request, with an 8 KiB URL budget). A reflected canary identifies its
 //! own name in one response; response changes without a reflected canary are
 //! compared with a same-width control and split four ways to find metric-only

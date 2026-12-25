@@ -430,7 +430,9 @@ async fn a_waf_that_blocks_nothing_is_reported_and_costs_nothing() {
                         headers.insert("server", HeaderValue::from_static("cloudflare"));
                     }
                     let mut q = query.get("q").cloned().unwrap_or_default();
-                    q.retain(|c| c.is_alphanumeric());
+                    // A page that treats every payload alike gets a sample of them.
+                    q.retain(|c| c.is_alphanumeric() || c == '=');
+                    q = q.replace("on", "");
                     async move { (headers, format!("<html><body><p>{q}</p></body></html>")) }
                 },
             ),

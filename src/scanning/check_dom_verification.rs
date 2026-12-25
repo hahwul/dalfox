@@ -26,7 +26,7 @@ use crate::utils::search::find_str;
 use reqwest::Client;
 use tokio::time::{Duration, sleep};
 
-use super::check_reflection::{Echo, is_escaped_echo};
+use super::check_reflection::{Echo, is_escaped_echo, is_in_srcdoc};
 use super::decode_html_entities;
 use super::live_code::{
     Element, PayloadCode, is_executable_url, is_handler_name, url_runs, url_runs_breakout,
@@ -342,6 +342,16 @@ impl DomEvidenceKind {
 ///   handler expression contains a sink call (xss-game L4 shape).
 /// - Any of the above inside an `<iframe srcdoc>` document.
 pub(crate) fn classify_dom_evidence(payload: &str, text: &str) -> Option<DomEvidenceKind> {
+    let worth_parsing = super::evidence_scan::can_hold_evidence(payload, text);
+    classify_dom_evidence_if(worth_parsing, payload, text)
+}
+
+/// [`classify_dom_evidence`]; without `worth_parsing` the DOM is left out.
+pub(super) fn classify_dom_evidence_if(
+    worth_parsing: bool,
+    payload: &str,
+    text: &str,
+) -> Option<DomEvidenceKind> {
     let needs_markers = payload_has_any_marker(payload);
     let needs_attrs = is_executable_url(payload);
     let needs_html_struct = payload.contains('<') && body_looks_html_renderable(text);
@@ -353,7 +363,7 @@ pub(crate) fn classify_dom_evidence(payload: &str, text: &str) -> Option<DomEvid
     // latter used to re-parse the identical body (the common escaped-echo
     // "no V" path paid two full parses per payload response).
     let mut document: Option<scraper::Html> = None;
-    if needs_markers || needs_attrs || needs_html_struct {
+    if worth_parsing && (needs_markers || needs_attrs || needs_html_struct) {
         let document = document.insert(crate::utils::html::parse_document_bounded(text));
         if needs_markers && has_marker_evidence_in_doc(payload, document) {
             return Some(DomEvidenceKind::Marker);
@@ -374,7 +384,7 @@ pub(crate) fn classify_dom_evidence(payload: &str, text: &str) -> Option<DomEvid
     {
         return Some(DomEvidenceKind::JsContext);
     }
-    if needs_js && payload.len() >= MIN_INLINE_HANDLER_BREAKOUT_PAYLOAD_LEN {
+    if worth_parsing && needs_js && payload.len() >= MIN_INLINE_HANDLER_BREAKOUT_PAYLOAD_LEN {
         let document =
             document.get_or_insert_with(|| crate::utils::html::parse_document_bounded(text));
         if has_inline_handler_breakout_evidence_in_doc(payload, document) {
@@ -392,7 +402,28 @@ pub(crate) fn classify_dom_evidence(payload: &str, text: &str) -> Option<DomEvid
     }
     document
         .as_ref()
+        .filter(|_| worth_parsing)
         .and_then(|document| srcdoc_evidence(payload, document))
+}
+
+/// Whether an attribute of `payload` is one in the page: its marker as the `class`
+/// or `id`, or the code of its handler.
+pub(super) fn payload_is_in_a_tag(payload: &str, text: &str) -> bool {
+    if !super::evidence_scan::can_hold_evidence(payload, text) {
+        return false;
+    }
+    let flags = MarkerFlags::from_payload(payload);
+    let decoded = crate::scanning::check_reflection::decode_html_entities(payload);
+    let document = crate::utils::html::parse_document_bounded(text);
+    document.select(selectors::universal()).any(|node| {
+        is_marker_element(node, &flags)
+            || node.value().attrs().any(|(name, code)| {
+                let code = code.trim();
+                is_handler_name(name)
+                    && !code.is_empty()
+                    && (payload.contains(code) || decoded.contains(code))
+            })
+    })
 }
 
 /// Whether every script of `text` that holds the payload is in a `<template>`.
@@ -1085,9 +1116,11 @@ pub(crate) fn verify_dom_response(
     // the inert-echo `reflected` signal above) precisely to preserve that
     // budget's invariant, and `classify_dom_evidence` still independently
     // proves the marker landed on a real sink-carrying element (issue #1118),
-    // so an inert marker echo yields no finding.
-    let reflected_for_evidence =
-        reflected || crate::scanning::check_reflection::payload_marker_present(text, payload);
+    // so an inert marker echo yields no finding. A payload in a `srcdoc` is
+    // escaped and still live, so without a marker it is neither of the two.
+    let reflected_for_evidence = reflected
+        || crate::scanning::check_reflection::payload_marker_present(text, payload)
+        || is_in_srcdoc(echo);
     let evidence_kind = reflected_for_evidence
         .then(|| classify_dom_evidence_for_response(payload, text, content_type))
         .flatten();
