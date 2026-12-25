@@ -2164,7 +2164,10 @@ pub(crate) async fn fetch_injection(
         // A form that sends its fields in the query.
         (Location::Query, None) => {
             if let Some(action) = action.and_then(|action| url::Url::parse(action).ok()) {
-                let names = [param.name.as_str(), param.form_fields.as_deref().unwrap_or("")];
+                let names = [
+                    param.name.as_str(),
+                    param.form_fields.as_deref().unwrap_or(""),
+                ];
                 (target.session).record_submission(&action, names, status, &text);
             }
         }

@@ -393,6 +393,27 @@ pub(crate) fn interleave_payload_families(families: Vec<Vec<String>>) -> Vec<Str
     }
     out
 }
+/// `count` payloads for a request that gets few: first one for each way out of
+/// where a value can be, then the next in line. The head of the list is one
+/// attack in several spellings, for the one place where the value was seen.
+pub(crate) fn pick_different_payloads(payloads: &[Payload], count: usize) -> Vec<String> {
+    let way_out = |payload: &str| {
+        let opening = payload.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+        let opening = &payload[..payload.len() - opening.len()];
+        let quote = opening.chars().find(|c| matches!(c, '"' | '\'' | '`'));
+        (quote, opening.contains('<'))
+    };
+    let mut seen = HashSet::new();
+    let (first, rest): (Vec<_>, Vec<_>) =
+        (payloads.iter().enumerate()).partition(|(at, payload)| {
+            // Without either, it is a URL or encoded.
+            let way = way_out(payload);
+            seen.insert(way) && (*at == 0 || way != (None, false))
+        });
+    (first.into_iter().chain(rest).take(count))
+        .map(|(_, payload)| payload.to_string())
+        .collect()
+}
 /// Resolve the effective per-parameter payload cap from the user's
 /// `--max-payloads-per-param` (`max_payloads`) and `--deep-scan` flags.
 ///

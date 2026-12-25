@@ -188,7 +188,7 @@ Without a callback server of your own, `--blind-oob` registers with interactsh a
 
 ## HTTP Parameter Pollution (HPP)
 
-Some filters only inspect one occurrence of a parameter. With `--hpp`, Dalfox re-sends the first five payloads of each **query** parameter with the parameter duplicated, putting the payload in the last slot, the first slot, and both:
+Some filters only inspect one occurrence of a parameter. With `--hpp`, Dalfox re-sends five payloads of each **query** parameter with the parameter duplicated. They are picked to fit different places on the page (text, an attribute in either quote, a script), because the page may write the second value somewhere else. The payload goes in the last slot, the first slot, and both:
 
 ```bash
 dalfox scan https://target.app --hpp

@@ -763,6 +763,38 @@ fn test_interleave_payload_families_round_robins_and_preserves_order() {
     assert_eq!(out.len(), 6);
 }
 
+#[test]
+fn the_few_payloads_of_a_costly_request_leave_different_places() {
+    let pick = |payloads: &[&str], count| {
+        let payloads: Vec<_> = (payloads.iter())
+            .map(|p| Payload::new(p.to_string()))
+            .collect();
+        pick_different_payloads(&payloads, count)
+    };
+    let list = [
+        "\" onx=1 a=\"",
+        "\" onx=2 a=\"",
+        "\"/onx=1/a=\"",
+        "&#x6a;avascript:1",
+        "\"><svg onx=1>",
+        "\"/><svg onx=1>",
+        "%3Csvg%3E",
+        "'><svg onx=1>",
+        "<svg onx=1>",
+        "</script><svg onx=1>",
+        "' onx=1 a='",
+    ];
+    // The next in line fill what the kinds leave.
+    let kinds = [0, 4, 7, 8, 10];
+    assert_eq!(pick(&list, 5), kinds.map(|at| list[at]));
+    assert_eq!(pick(&list, 7), [0, 4, 7, 8, 10, 1, 2].map(|at| list[at]));
+    assert_eq!(pick(&list, 2), [list[0], list[4]]);
+    // What is best where the value was seen stays first.
+    let url = ["javascript:1", "&#x6a;avascript:1", "\"><svg onx=1>"];
+    assert_eq!(pick(&url, 2), [url[0], url[2]]);
+    assert_eq!(pick(&[], 5), [""; 0]);
+}
+
 /// Issue #1156 recall guarantee (machine-checked): the unknown-context DOM
 /// catalog must place a representative of EVERY DOM-evidence family within the
 /// early-exit budget window, so the inert-echo early exit can never cut a whole
@@ -4522,6 +4554,53 @@ async fn test_run_scanning_hpp_phase_reports_duplicated_param_bypass() {
         1,
         "run_hpp_phase must report at most one finding per param"
     );
+}
+
+/// Which of the two values the page writes where is not known: the one seen in the
+/// field is the harmless one here, and the one with the payload is in the text.
+#[tokio::test]
+async fn hpp_payloads_also_fit_another_place_than_the_one_seen() {
+    use crate::parameter_analysis::DelimiterType;
+    use axum::{Router, extract::RawQuery, response::Html, routing::get};
+
+    fn escape(value: &str) -> String {
+        value.replace('<', "&lt;").replace('"', "&quot;")
+    }
+    async fn page(RawQuery(raw): RawQuery) -> Html<String> {
+        let raw = raw.unwrap_or_default();
+        let values: Vec<String> = url::form_urlencoded::parse(raw.as_bytes())
+            .filter(|(name, _)| name == "q")
+            .map(|(_, value)| value.into_owned())
+            .collect();
+        let [first, .., last] = &values[..] else {
+            let only = values.first().map_or("", String::as_str);
+            let only = escape(only);
+            return Html(format!("<input name=q value=\"{only}\">"));
+        };
+        let first = escape(first);
+        Html(format!("<input name=q value=\"{first}\"><p>{last}</p>"))
+    }
+
+    let app = Router::new().route("/", get(page));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let mut target = parse_target(&format!("http://{addr}/?q=safe")).unwrap();
+    target.reflection_params.push(Param {
+        injection_context: Some(InjectionContext::Attribute(Some(
+            DelimiterType::DoubleQuote,
+        ))),
+        ..Param::new("q".to_string(), "safe".to_string(), Location::Query)
+    });
+    let mut args = integration_scan_args(false);
+    args.hpp = true;
+    let results = Arc::new(Mutex::new(Vec::new()));
+    let handles = ScanRunHandles::new(results.clone(), Arc::new(AtomicUsize::new(0)));
+    run_scanning(&target, Arc::new(args), handles).await;
+    let results = results.lock().await;
+    let found: Vec<_> = results.iter().map(|r| r.inject_type.as_str()).collect();
+    assert_eq!(found, ["inHTML-HPP"]);
 }
 
 /// A query param discovered in a `<form action=…>` lives at the action URL. The

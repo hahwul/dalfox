@@ -1163,17 +1163,13 @@ impl ScanWorkerCtx {
                 }
             }
 
-            // Save a reference copy for the HPP phase (only first 5 payloads)
+            // Save a reference copy for the HPP phase (only 5 payloads)
             // before the reflection phase consumes `reflection_payloads`. Gate on
             // the same condition `run_hpp_phase` checks (Query location) so we don't
             // clone payloads for params whose HPP phase would immediately return.
             let hpp_payloads: Vec<String> =
                 if self.args.hpp && param.location == crate::parameter_analysis::Location::Query {
-                    reflection_payloads
-                        .iter()
-                        .take(5)
-                        .map(|p| p.to_string())
-                        .collect()
+                    pick_different_payloads(&reflection_payloads, 5)
                 } else {
                     vec![]
                 };
