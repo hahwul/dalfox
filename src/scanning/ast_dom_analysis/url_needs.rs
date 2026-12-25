@@ -72,6 +72,8 @@ enum Subject {
     FragmentParam(String),
     /// The query string as a whole.
     Query,
+    /// In a function's summary: what its caller passes.
+    Argument,
 }
 
 /// A part of the URL, and the text that was cut off its start.
@@ -193,7 +195,7 @@ impl<'a> DomXssVisitor<'a> {
             // As if it had the text of the URL, unless it is known to differ.
             let is_tainted = self.is_tainted(value);
             same_text = match is_tainted {
-                true => !Self::changes_text(value),
+                true => !self.changes_text(value),
                 false => !self.var_aliases.contains_key(name),
             };
             condition.copy = (is_tainted && same_text)
@@ -268,20 +270,34 @@ impl<'a> DomXssVisitor<'a> {
             Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::LogicalNot => {
                 self.collect_needs(&unary.argument, !outcome, out);
             }
-            Expression::LogicalExpression(logical) => {
-                let mut left = Vec::new();
-                self.collect_needs(&logical.left, outcome, &mut left);
-                // Either side is enough for `a || b` to hold, and for `a && b`
-                // not to.
-                let both = (logical.operator == LogicalOperator::And) == outcome;
-                // The host that passes one side may not be the page's.
-                let counts = |need: &UrlNeed| both || !matches!(need, UrlNeed::OwnHost(_));
-                left.retain(counts);
-                if both || left.is_empty() {
-                    self.collect_needs(&logical.right, outcome, &mut left);
+            // Either side is enough for `a || b` to hold, and for `a && b` not to.
+            Expression::LogicalExpression(logical)
+                if (logical.operator == LogicalOperator::And) != outcome =>
+            {
+                for side in [&logical.left, &logical.right] {
+                    let mut needs = Vec::new();
+                    self.collect_needs(side, outcome, &mut needs);
+                    // The host that passes one side may not be the page's.
+                    needs.retain(|need| !matches!(need, UrlNeed::OwnHost(_)));
+                    // Another text is certain to be there already.
+                    let mut certain = self.url_needs.iter().chain(out.iter());
+                    let is_ruled_out = certain.any(|known| {
+                        (needs.iter()).any(|need| {
+                            need.same_place(known)
+                                && need.is_exact()
+                                && known.is_exact()
+                                && need != known
+                        })
+                    });
+                    if !needs.is_empty() && !is_ruled_out {
+                        needs.into_iter().for_each(|need| add_need(out, need));
+                        break;
+                    }
                 }
-                left.retain(counts);
-                left.into_iter().for_each(|need| add_need(out, need));
+            }
+            Expression::LogicalExpression(logical) => {
+                self.collect_needs(&logical.left, outcome, out);
+                self.collect_needs(&logical.right, outcome, out);
             }
             Expression::BinaryExpression(binary) => self.comparison_needs(binary, outcome, out),
             Expression::Identifier(id)
@@ -503,7 +519,9 @@ impl<'a> DomXssVisitor<'a> {
                 let fixed = !flags.contains('m') && regex_fixes_host(pattern);
                 (call.arguments.first()?.as_expression()?, fixed)
             }
-            url if self.get_callee_property_name(&call.callee)? == "startsWith" => {
+            url if self.get_callee_property_name(&call.callee)? == "startsWith"
+                && call.arguments.len() == 1 =>
+            {
                 let start = Self::extract_static_string_argument(call, 0)?;
                 (url, fixes_host(&start))
             }
@@ -517,8 +535,15 @@ impl<'a> DomXssVisitor<'a> {
         let Expression::StaticMemberExpression(member) = expr.without_parentheses() else {
             return None;
         };
+        // A `data:` URL has neither.
+        const NO_HOST: &[&str] = &["", "null"];
+        let is_none = matches!(
+            host.without_parentheses(),
+            Expression::StringLiteral(text) if NO_HOST.contains(&text.value.as_str())
+        );
         let part = member.property.name.as_str();
         let fixed = matches!(part, "origin" | "host" | "hostname")
+            && !is_none
             && !self.is_tainted(host)
             && self.url_object_source_for_expr(&member.object).is_some();
         fixed.then(|| self.url_identity(&member.object).map(UrlNeed::OwnHost))?
@@ -533,25 +558,34 @@ impl<'a> DomXssVisitor<'a> {
 
     /// Whether `expr`, which is no copy that [`Self::url_subject`] can follow,
     /// has another text than the URL for certain.
-    fn changes_text(expr: &Expression<'a>) -> bool {
+    fn changes_text(&self, expr: &Expression<'a>) -> bool {
+        let Some(_guard) = self.enter_recursion() else {
+            return true;
+        };
         let method_of = |call: &CallExpression<'a>| match &call.callee {
             Expression::StaticMemberExpression(member) => member.property.name.as_str(),
             _ => "",
         };
         match expr.without_parentheses() {
             Expression::BinaryExpression(_) | Expression::TemplateLiteral(_) => true,
-            Expression::CallExpression(call) => matches!(
-                method_of(call),
-                "slice" | "substring" | "substr" | "replace" | "replaceAll" | "concat"
-            ),
+            Expression::CallExpression(call) => match &call.callee {
+                Expression::Identifier(id) => {
+                    let name = id.name.as_str();
+                    matches!(name, "atob" | "btoa") || self.summary(name).is_some()
+                }
+                _ => matches!(
+                    method_of(call),
+                    "slice" | "substring" | "substr" | "replace" | "replaceAll" | "concat"
+                ),
+            },
             Expression::ComputedMemberExpression(member) => {
                 matches!(&member.object, Expression::CallExpression(call) if method_of(call) == "split")
             }
             Expression::LogicalExpression(logical) => {
-                Self::changes_text(&logical.left) || Self::changes_text(&logical.right)
+                self.changes_text(&logical.left) || self.changes_text(&logical.right)
             }
             Expression::ConditionalExpression(cond) => {
-                Self::changes_text(&cond.consequent) || Self::changes_text(&cond.alternate)
+                self.changes_text(&cond.consequent) || self.changes_text(&cond.alternate)
             }
             _ => false,
         }
@@ -634,6 +668,45 @@ impl<'a> DomXssVisitor<'a> {
         }
     }
 
+    /// `getParam('v')` or `clean(p.get('v'))` of the page's own.
+    fn url_subject_through(
+        &self,
+        call: &CallExpression<'a>,
+        summary: &FunctionSummary,
+    ) -> Option<Copied> {
+        let (_, source) = self.call_taint_and_source(call);
+        match (subject_of_source(&source?)?, &summary.return_cut) {
+            (subject, Some(cut)) => return Some((subject, cut.clone())),
+            // Taken out of the query by hand.
+            (subject @ Subject::Param(_), None)
+                if summary.lookup != Lookup::None
+                    && Self::extract_static_string_argument(call, 0).is_some() =>
+            {
+                return Some((subject, String::new()));
+            }
+            _ => {}
+        }
+        summary.param_return_cuts.iter().find_map(|(idx, cut)| {
+            let argument = call.arguments.get(*idx)?.as_expression()?;
+            let (subject, mut before) = self.url_subject(argument)?;
+            // A fragment that is cut loses the `#` first.
+            match cut.chars().next() {
+                Some(first) if before.is_empty() && subject == Subject::Fragment => {
+                    before.push('#');
+                    before.push_str(&cut[first.len_utf8()..]);
+                }
+                _ => before.push_str(cut),
+            }
+            Some((subject, before))
+        })
+    }
+
+    /// The start of the URL's text that `value` leaves out; `None` if it is not a
+    /// copy of that text.
+    pub(super) fn copied_text_cut(&self, value: &Expression<'a>) -> Option<String> {
+        self.url_subject(value).map(|(_, cut)| cut)
+    }
+
     fn subject_of_variable(&self, name: &str) -> Option<Subject> {
         subject_of_source(self.var_aliases.get(name)?)
     }
@@ -652,10 +725,8 @@ impl<'a> DomXssVisitor<'a> {
         ) {
             return self.url_subject(call.arguments.first()?.as_expression()?);
         }
-        if let Expression::Identifier(_) = &call.callee {
-            // `getParam('v')` of the page's own.
-            let (_, source) = self.call_taint_and_source(call);
-            return Some((subject_of_source(&source?)?, String::new()));
+        if let Expression::Identifier(id) = &call.callee {
+            return self.url_subject_through(call, self.summary(id.name.as_str())?);
         }
         let receiver = self.get_callee_object_expr(&call.callee)?;
         match self.get_callee_property_name(&call.callee)?.as_str() {
@@ -787,6 +858,7 @@ fn need_of((subject, cut): Copied, text: Option<&str>) -> Option<UrlNeed> {
             let value = (!value.is_empty()).then(|| value.to_string());
             is_plain_key(key).then(|| UrlNeed::Query(key.to_string(), value))
         }
+        Subject::Argument => None,
     }
 }
 
@@ -809,6 +881,16 @@ fn subject_of_source(source: &str) -> Option<Subject> {
     match name {
         "location.hash" => Some(Subject::Fragment),
         "location.search" | "location.href" | "URL" => Some(Subject::Query),
+        name if name.starts_with("fn_param_") => Some(Subject::Argument),
+        _ => None,
+    }
+}
+
+/// The part of the URL that `source` is all of, if `key` can be a parameter there.
+pub(super) fn base_of_param(source: &str, key: &str, lookup: Lookup) -> Option<&'static str> {
+    match subject_of_source(source).filter(|_| is_plain_key(key))? {
+        Subject::Query if lookup >= Lookup::Query => Some("location.search"),
+        Subject::Fragment if lookup >= Lookup::QueryOrFragment => Some("location.hash"),
         _ => None,
     }
 }
@@ -1039,6 +1121,97 @@ mod tests {
                  const x = {value}; if (x === 'a') document.write(p.get('q'));"
             );
             assert_eq!(needs(&code), [want], "{value}");
+        }
+    }
+
+    /// What the page's own function returns is a copy only if its body says so.
+    #[test]
+    fn a_function_of_the_page_may_change_the_text() {
+        for (body, call, want) in [
+            ("return s.get('v')", "f()", &["v=a"][..]),
+            ("return s.get(k)", "f('v')", &["v=a"]),
+            (
+                "return location.hash.slice(2).split('/')[0] || 'home'",
+                "f()",
+                &["#/a"],
+            ),
+            (
+                "if (x) return 'home'; return location.hash.slice(1)",
+                "f()",
+                &["#a"],
+            ),
+            ("return k.trim()", "f(p.get('v'))", &["v=a"]),
+            ("return k.slice(1)", "f(p.get('v'))", &["v=/a"]),
+            ("return k.slice(2)", "f(location.hash)", &["#/a"]),
+            ("return k.slice(1)", "f(location.hash.slice(1))", &["#/a"]),
+            ("return location.hash.split('/')[1]", "f()", &[]),
+            ("return 'tab-' + s.get('v')", "f()", &[]),
+            ("return x ? s.get('v') : s.get('v') + 1", "f()", &["v=a"]),
+            (
+                "if (x) return location.hash; return location.hash.slice(1)",
+                "f()",
+                &[],
+            ),
+            ("return k", "atob(p.get('v'))", &[]),
+        ] {
+            for test in [
+                format!("if ({call} === 'a') SINK"),
+                format!("const t = {call}; if (t === 'a') SINK"),
+                format!("switch ({call}) {{ case 'a': SINK }}"),
+            ] {
+                let test = test.replace("SINK", "document.write(p.get('q'));");
+                let code = format!(
+                    "function f(k) {{ const s = new URLSearchParams(location.search); {body} }} {test}"
+                );
+                assert_eq!(needs(&code), want, "{code}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_variable_of_a_block_or_callback_is_not_the_outer_one() {
+        for inner in [
+            "{ const t = p.get('t').slice(1); w = t; }",
+            "if (p.has('t')) { let t = p.get('t').slice(1); w = t; }",
+            "for (const t of p.get('t').slice(1)) { w = t; }",
+            "[p.get('t').slice(1)].forEach(t => { w = t; });",
+            "[1].forEach(() => { const t = p.get('t').slice(1); w = t; });",
+        ] {
+            let code =
+                format!("const t = p.get('t'); {inner} if (t === 'a') document.write(p.get('q'));");
+            assert_eq!(needs(&code), ["t=a"], "{code}");
+        }
+        let code = "const t = p.get('t').slice(1); \
+            [p.get('t')].forEach(t => { if (t === 'a') document.write(p.get('q')); });";
+        assert_eq!(needs(code), ["t=a"]);
+    }
+
+    /// Of `a || b`, the side that the tests around it leave open.
+    #[test]
+    fn one_of_two_tests_must_not_contradict_the_others() {
+        for (code, want) in [
+            (
+                "(function () { if (v === 'a') { if (!x && v !== 'b') return; SINK } })()",
+                &["v=a"][..],
+            ),
+            (
+                "if (v === 'a') { if (v === 'b' || p.has('c')) SINK }",
+                &["v=a", "c=*"],
+            ),
+            (
+                "if (v === 'a' && (v === 'b' || p.has('c'))) SINK",
+                &["v=a", "c=*"],
+            ),
+            ("if (v === 'a' && (v === 'a' || p.has('c'))) SINK", &["v=a"]),
+            (
+                "if (v === 'a' && (v === 'b' && p.has('d') || p.has('c'))) SINK",
+                &["v=a", "c=*"],
+            ),
+            ("if (v === 'b' || p.has('c')) SINK", &["v=b"]),
+        ] {
+            let sink = "document.write(p.get('q'));";
+            let code = format!("const v = p.get('v'); {}", code.replace("SINK", sink));
+            assert_eq!(needs(&code), want, "{code}");
         }
     }
 

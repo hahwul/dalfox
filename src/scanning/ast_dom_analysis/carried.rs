@@ -39,6 +39,8 @@ pub(super) const MAX_CARRY_WORK: usize = 200_000;
 pub(crate) struct CarriedGlobals {
     names: BTreeMap<String, Carried>,
     work_left: usize,
+    /// A script has replaced the browser's `escape`.
+    own_escape: bool,
 }
 
 impl Default for CarriedGlobals {
@@ -46,6 +48,7 @@ impl Default for CarriedGlobals {
         Self {
             names: BTreeMap::new(),
             work_left: MAX_CARRY_WORK,
+            own_escape: false,
         }
     }
 }
@@ -315,6 +318,16 @@ impl<'a> DomXssVisitor<'a> {
             if carried.params_object {
                 self.url_search_params_objects.insert(name.clone());
             }
+        }
+
+        let is_replaced = self.shadowed_builtin_class_names.contains("escape")
+            || (self.source_code.split("window.escape").skip(1)).any(|rest| {
+                let rest = rest.trim_start();
+                rest.starts_with('=') && !rest.starts_with("==")
+            });
+        globals.own_escape |= is_replaced && !written.is_module;
+        if globals.own_escape {
+            self.page_defined_methods.insert("escape");
         }
 
         self.walk_statements(body);

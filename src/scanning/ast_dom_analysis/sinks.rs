@@ -93,6 +93,7 @@ impl<'a> DomXssVisitor<'a> {
         match &assign.left {
             AssignmentTarget::StaticMemberExpression(member) => {
                 let prop_name = member.property.name.as_str();
+                self.note_member_write(member);
                 // `u.href = x` / `u.host = x` — no longer the page's own URL.
                 if !matches!(prop_name, "search" | "hash" | "searchParams")
                     && let Expression::Identifier(obj_id) = &member.object
@@ -293,6 +294,12 @@ impl<'a> DomXssVisitor<'a> {
                     );
                 }
                 let old_url_lead = self.identifier_url_lead(target_name);
+                // After a branch, it may still hold what it did before.
+                let is_certain = self.branch_depth == self.branch_base;
+                let copied_url = (assign.operator == AssignmentOperator::Assign && right_tainted)
+                    .then(|| self.copied_url(&assign.right))
+                    .flatten()
+                    .filter(|url| is_certain || self.url_held_by(target_name) == url);
                 if self.branch_depth == 0 && !Self::assignment_keeps_old_value(assign) {
                     self.note_flag(target_name, &assign.right);
                 }
@@ -404,7 +411,7 @@ impl<'a> DomXssVisitor<'a> {
                     target_name,
                     &assign.right,
                     assign.operator != AssignmentOperator::Assign,
-                    false,
+                    copied_url,
                 );
 
                 // No sink check here: a bare `href = tainted` assigns a plain

@@ -1419,23 +1419,54 @@ fn meet_url_needs(
                     parsed.query_pairs_mut().append_pair(key, value);
                 }
             }
-            // A payload in the fragment already comes after them.
-            UrlNeed::Fragment(_) | UrlNeed::FragmentParam(..)
-                if source_is_in_fragment(vuln.input()) => {}
-            UrlNeed::Fragment(None) if parsed.fragment().is_some_and(|f| !f.is_empty()) => {}
-            UrlNeed::Fragment(text) => parsed.set_fragment(Some(text.as_deref().unwrap_or("1"))),
-            UrlNeed::FragmentParam(key, value) => {
-                let pair = fragment_pair(key, value.as_deref());
-                let fragment = match parsed.fragment() {
-                    Some(text) if !text.is_empty() => format!("{text}&{pair}"),
-                    _ => pair,
-                };
-                parsed.set_fragment(Some(&fragment));
-            }
-            UrlNeed::OwnHost(_) => {}
+            _ => {}
+        }
+    }
+    // A payload in the fragment already comes after them.
+    if !source_is_in_fragment(vuln.input()) {
+        let (wanted, params) = fragment_needs(vuln);
+        let start = match (wanted, parsed.fragment().unwrap_or_default()) {
+            (Some(Some(text)), _) if params.starts_with(text) => "",
+            (Some(Some(text)), _) => text,
+            (Some(None), "") if params.is_empty() => "1",
+            (_, own) => own,
+        };
+        if wanted.is_some() || !params.is_empty() {
+            let fragment = join_fragment(start, &params);
+            parsed.set_fragment(Some(&fragment));
         }
     }
     parsed.into()
+}
+
+/// The text that the fragment must have, `Some(None)` for any, and its parameters.
+fn fragment_needs(
+    vuln: &crate::scanning::ast_dom_analysis::DomXssVulnerability,
+) -> (Option<Option<&str>>, String) {
+    let text = vuln.url_needs.iter().find_map(|need| match need {
+        UrlNeed::Fragment(text) => Some(text.as_deref()),
+        _ => None,
+    });
+    let params: Vec<String> = (vuln.url_needs.iter())
+        .filter_map(|need| match need {
+            UrlNeed::FragmentParam(key, value) => Some(fragment_pair(key, value.as_deref())),
+            _ => None,
+        })
+        .collect();
+    (text, params.join("&"))
+}
+
+/// `params` after `start`, which may be a route, a flag or a parameter, so that a
+/// script reads both: `#/report?debug=1`, `#view&debug=1`.
+fn join_fragment(start: &str, params: &str) -> String {
+    let between = match start.chars().last() {
+        None | Some('?' | '&') => "",
+        _ if params.is_empty() => "",
+        Some('=') => "1&",
+        _ if start.starts_with(['/', '!']) && !start.contains('?') => "?",
+        _ => "&",
+    };
+    format!("{start}{between}{params}")
 }
 
 fn fragment_pair(key: &str, value: Option<&str>) -> String {
@@ -1465,44 +1496,29 @@ fn payload_past_fragment_test(
     else {
         return payload;
     };
-    let params: String = vuln
-        .url_needs
-        .iter()
-        .filter_map(|need| match need {
-            UrlNeed::FragmentParam(key, value) => Some(fragment_pair(key, value.as_deref()) + "&"),
-            _ => None,
-        })
-        .collect();
-    let wanted = vuln.url_needs.iter().find_map(|need| match need {
-        UrlNeed::Fragment(text) => text.as_deref(),
-        _ => None,
-    });
+    let (wanted, params) = fragment_needs(vuln);
+    let wanted = wanted.flatten().unwrap_or_default();
+    let is_param = extract_fragment_param_chain(vuln.input()).is_some();
     // `startsWith('#/search?q=')` with the payload in `q`.
-    let own_key = extract_fragment_param_chain(vuln.input())
-        .and_then(|_| rest.split_inclusive('=').next())
-        .unwrap_or("=");
-    if let Some(before) = wanted.and_then(|wanted| wanted.strip_suffix(own_key))
+    let own_key = (is_param.then(|| rest.split_inclusive('=').next()).flatten()).unwrap_or("=");
+    if let Some(before) = wanted.strip_suffix(own_key)
         && (before.is_empty() || before.ends_with(['?', '&', '/', '!', '#']))
     {
-        let after = params.trim_end_matches('&');
-        let between = if after.is_empty() { "" } else { "&" };
-        return format!("#{before}{rest}{between}{after}");
+        let between = if params.is_empty() { "" } else { "&" };
+        return format!("#{before}{rest}{between}{params}");
     }
-    let start = match wanted {
-        Some(wanted) if !rest.starts_with(wanted) && !params.contains(wanted) => {
-            // The payload's parameter must stay one: `#error=1&msg=…`.
-            let between = match wanted.chars().last() {
-                _ if extract_fragment_param_chain(vuln.input()).is_none() => "",
-                Some('?' | '&') => "",
-                Some('=') => "1&",
-                _ if wanted.starts_with(['/', '!']) => "?",
-                _ => "&",
-            };
-            format!("{wanted}{between}")
-        }
-        _ => String::new(),
+    let rest = match params.as_str() {
+        "" => rest.to_string(),
+        params => format!("{params}&{rest}"),
     };
-    format!("#{start}{params}{rest}")
+    if rest.starts_with(wanted) {
+        return format!("#{rest}");
+    }
+    // Text goes on right after what a test looks for, a parameter must stay one.
+    if is_param || !params.is_empty() {
+        return format!("#{}", join_fragment(wanted, &rest));
+    }
+    format!("#{wanted}{rest}")
 }
 
 /// Grade a flow (see [`grade_ast_finding`]), naming what its PoC link sets

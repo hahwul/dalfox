@@ -399,7 +399,8 @@ impl<'a> DomXssVisitor<'a> {
             }
         }
         self.set_url_lead(var_name, old_url_lead, url_lead);
-        self.note_url_reach(var_name, init, false, true);
+        let copied_url = (self.is_tainted(init).then(|| self.copied_url(init))).flatten();
+        self.note_url_reach(var_name, init, false, copied_url);
         self.untaint_global_alias(var_name);
     }
     /// Find a source in an expression (for alias tracking).

@@ -250,11 +250,8 @@ impl<'a> DomXssVisitor<'a> {
             Statement::ReturnStatement(return_stmt) => {
                 let epoch = self.url_lead_write_epoch;
                 if let Some(argument) = &return_stmt.argument {
-                    if self.collecting_tainted_returns && self.is_tainted(argument) {
-                        let source = self
-                            .find_source_in_expr(argument)
-                            .unwrap_or_else(|| "unknown source".to_string());
-                        self.tainted_return_sources.push(source);
+                    if self.collecting_tainted_returns {
+                        self.collect_tainted_return(argument);
                     }
                     self.walk_expression(argument);
                 }
@@ -1297,25 +1294,7 @@ impl<'a> DomXssVisitor<'a> {
             self.value_locals.insert(name);
         }
         for (name, state) in outer {
-            self.take_binding_state(&name);
-            if state.tainted {
-                self.tainted_vars.insert(name.clone());
-            }
-            if let Some(alias) = state.alias {
-                self.var_aliases.insert(name.clone(), alias);
-            }
-            if state.global {
-                self.global_taints.insert(name.clone());
-            }
-            if state.field_only {
-                self.field_only_taint.insert(name.clone());
-            }
-            if let Some(lead) = state.url_lead {
-                self.url_leads.insert(name.clone(), lead);
-            }
-            if state.page_url {
-                self.page_url_objects.insert(name);
-            }
+            self.restore_binding_state(name, state);
         }
     }
 
@@ -1328,6 +1307,9 @@ impl<'a> DomXssVisitor<'a> {
             field_only: self.field_only_taint.remove(name),
             url_lead: self.url_leads.remove(name),
             page_url: self.page_url_objects.remove(name),
+            flag: self.url_flags.remove(name),
+            url_reach: self.url_reaches.remove(name),
+            same_url: self.same_urls.remove(name),
         }
     }
 
@@ -1347,6 +1329,15 @@ impl<'a> DomXssVisitor<'a> {
         }
         if let Some(lead) = state.url_lead {
             self.url_leads.insert(name.clone(), lead);
+        }
+        if let Some(flag) = state.flag {
+            self.url_flags.insert(name.clone(), flag);
+        }
+        if let Some(reach) = state.url_reach {
+            self.url_reaches.insert(name.clone(), reach);
+        }
+        if let Some(same) = state.same_url {
+            self.same_urls.insert(name.clone(), same);
         }
         if state.page_url {
             self.page_url_objects.insert(name);
@@ -1938,8 +1929,9 @@ impl<'a> DomXssVisitor<'a> {
     /// `location.*`, `URLSearchParams`, `name`, `document.referrer`, …) loads
     /// and runs an attacker-controlled ES module — a real DOM XSS.
     pub(super) fn walk_import_expression(&mut self, import_expr: &ImportExpression<'a>) {
-        if self.for_sink("import", |v| v.is_tainted(&import_expr.source)) {
-            let source = self.find_source_in_expr(&import_expr.source);
+        let is_tainted = |v: &Self| v.is_tainted(&import_expr.source);
+        if self.for_sink("import", is_tainted) {
+            let source = self.for_sink("import", |v| v.find_source_in_expr(&import_expr.source));
             let source = self.script_url_label("import", &import_expr.source, source);
             self.report_vulnerability_with_source(import_expr.span, "import", source);
         }

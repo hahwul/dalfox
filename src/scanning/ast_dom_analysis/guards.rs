@@ -467,7 +467,8 @@ impl<'a> DomXssVisitor<'a> {
 
     pub(super) fn retaint(&mut self, taken: Untainted) {
         for name in taken.vars {
-            self.taint_var(name);
+            self.field_only_taint.remove(name.as_str());
+            self.tainted_vars.insert(name);
         }
         for name in taken.globals {
             self.global_taints.insert(name);

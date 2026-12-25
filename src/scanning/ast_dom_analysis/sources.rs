@@ -48,6 +48,21 @@ impl<'a> DomXssVisitor<'a> {
             format!("URLSearchParams.get({param_name})")
         }
     }
+    /// `getParam('q')`: the parameter that a function of the page looks up in
+    /// `source`, the whole query or fragment.
+    pub(super) fn named_by_key(
+        &self,
+        call: &CallExpression<'a>,
+        summary: &FunctionSummary,
+        source: String,
+    ) -> String {
+        Self::extract_static_string_argument(call, 0)
+            .and_then(|key| {
+                let base = url_needs::base_of_param(&source, &key, summary.lookup)?;
+                Some(self.compose_search_param_source(base, &key))
+            })
+            .unwrap_or(source)
+    }
     pub(super) fn storage_get_source(
         &self,
         call: &CallExpression<'a>,

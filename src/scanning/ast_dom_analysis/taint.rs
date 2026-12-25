@@ -121,7 +121,8 @@ impl<'a> DomXssVisitor<'a> {
                     || self.overridden_coercions.contains(builtin));
             let helps_here = match self.sink_ctx.get() {
                 SinkCtx::Html => true,
-                SinkCtx::Url => coercion || builtin == "encodeURIComponent",
+                SinkCtx::Url => coercion || matches!(builtin, "encodeURIComponent" | "escape"),
+                SinkCtx::Request => coercion || builtin == "encodeURIComponent",
                 SinkCtx::Code => coercion,
             };
             let summary_key = self.get_summary_key_for_callee_expr(&call.callee);
@@ -273,15 +274,16 @@ impl<'a> DomXssVisitor<'a> {
                 return (true, Some(label));
             }
             if let Some(source) = &summary.return_without_tainted_params {
-                return (true, Some(source.clone()));
+                return (true, Some(self.named_by_key(call, summary, source.clone())));
             }
 
             for (idx, fallback_source) in &summary.tainted_param_returns {
                 let (tainted, source_hint) = self.resolve_param_argument_taint(call, alias, *idx);
                 if tainted {
+                    let source = self.label_through_call(fallback_source, None, source_hint);
                     return (
                         true,
-                        self.label_through_call(fallback_source, None, source_hint),
+                        source.map(|source| self.named_by_key(call, summary, source)),
                     );
                 }
             }
@@ -880,6 +882,7 @@ impl<'a> DomXssVisitor<'a> {
     /// Taint `name` as a whole value (see `field_only_taint`).
     pub(super) fn taint_var(&mut self, name: String) -> bool {
         self.field_only_taint.remove(name.as_str());
+        self.note_new_url(&name);
         self.tainted_vars.insert(name)
     }
     /// `o.x` where `o` is tainted only through another field: clean, unless
@@ -1385,6 +1388,15 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
+/// A `new URLSearchParams(text)` for other text than the page's URL.
+fn parses_own_params(src: &str) -> bool {
+    const URL_TEXT: &[&str] = &[")", "location", "window.", "document.", "self.", "top."];
+    src.split("URLSearchParams(").skip(1).any(|rest| {
+        let argument = rest.trim_start();
+        !URL_TEXT.iter().any(|text| argument.starts_with(text))
+    })
+}
+
 /// The `m` of every `m.set(` in the script: collected once, because each
 /// `m.get()` asks.
 pub(super) fn set_receivers(src: &str) -> HashSet<&str> {
@@ -1413,7 +1425,9 @@ pub(super) fn page_defined_methods(src: &str) -> HashSet<&'static str> {
             // These give the text back, maybe by way of a variable. So does the
             // browser for a `javascript:` URL.
             const DECODES: &[&str] = &["unescape", "decodeURI", "fromCharCode", "javascript:"];
-            if *name == "escape" && DECODES.iter().any(|word| src.contains(word)) {
+            if *name == "escape"
+                && (DECODES.iter().any(|word| src.contains(word)) || parses_own_params(src))
+            {
                 return true;
             }
             src.match_indices(name).any(|(i, _)| {

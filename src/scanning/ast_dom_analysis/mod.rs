@@ -420,6 +420,22 @@ struct FunctionSummary {
     /// the place the handler is registered can.
     origin_guard_deps: Vec<String>,
     return_without_tainted_params: Option<String>,
+    /// That is the text of the source without this start (see
+    /// `copied_text_cut`), and the same for `tainted_param_returns`.
+    return_cut: Option<String>,
+    lookup: Lookup,
+    param_return_cuts: BTreeMap<usize, String>,
+}
+
+/// Where a function looks up the parameter that its first argument names, by the
+/// look of its body.
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+enum Lookup {
+    #[default]
+    None,
+    Query,
+    /// Or in a fragment that is written like one.
+    QueryOrFragment,
 }
 
 impl FunctionSummary {
@@ -620,7 +636,8 @@ struct DomXssVisitor<'a> {
     /// Internal flag for summary collection of tainted return values
     collecting_tainted_returns: bool,
     /// Internal buffer for tainted return sources while collecting summaries
-    tainted_return_sources: Vec<String>,
+    /// Each with its `copied_text_cut`.
+    tainted_return_sources: Vec<(String, Option<String>)>,
     collecting_return_url_lead: Cell<bool>,
     in_return_lead_pass: bool,
     return_written_roots: HashSet<String>,
@@ -807,6 +824,9 @@ struct DomXssVisitor<'a> {
     /// tell those apart that hold something new.
     same_urls: ScopedMap<String, String>,
     urls_seen: usize,
+    /// Names given another URL since the outermost function body began (see
+    /// `url_leads_exit`).
+    rebound_urls: Vec<String>,
     /// `XMLHttpRequest` variables opened on a URL the attacker picks.
     xhr_requests: HashMap<String, RequestedUrl>,
     /// The inputs that callers pass to a function which requests them and
@@ -861,9 +881,12 @@ type CallResults = HashMap<(*const (), SinkCtx), (bool, Option<String>)>;
 enum SinkCtx {
     /// Parsed as markup: every recognised sanitizer applies.
     Html,
-    /// Used as a URL: only a number or `encodeURIComponent` (which encodes
-    /// the `:` a scheme needs) is safe.
+    /// Navigated to: only a number, `encodeURIComponent` or `escape` (which
+    /// encode the `:` a scheme needs) is safe.
     Url,
+    /// Requested, for its answer or as a script. `escape` leaves `//host` and
+    /// `../` alone.
+    Request,
     /// Run as script: only a number is safe.
     Code,
 }
@@ -884,12 +907,12 @@ impl SinkCtx {
             )
         {
             SinkCtx::Code
-        } else if is_navigation_sink(sink)
-            || matches!(
-                target,
-                "src" | "import" | "$.getScript" | "jQuery.getScript"
-            )
-        {
+        } else if matches!(
+            target,
+            "src" | "import" | "$.getScript" | "jQuery.getScript"
+        ) {
+            SinkCtx::Request
+        } else if is_navigation_sink(sink) {
             SinkCtx::Url
         } else {
             SinkCtx::Html
@@ -905,6 +928,9 @@ struct BindingState {
     field_only: bool,
     url_lead: Option<(UrlLead, bool)>,
     page_url: bool,
+    flag: Option<url_needs::Condition>,
+    url_reach: Option<UrlReach>,
+    same_url: Option<String>,
 }
 
 /// RAII token returned by [`DomXssVisitor::enter_recursion`]; decrements the
@@ -1254,6 +1280,7 @@ impl<'a> DomXssVisitor<'a> {
             url_reaches: Default::default(),
             same_urls: Default::default(),
             urls_seen: 0,
+            rebound_urls: Vec::new(),
             xhr_requests: HashMap::new(),
             named_requests: HashMap::new(),
             source_needs: Default::default(),

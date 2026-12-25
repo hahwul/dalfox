@@ -921,8 +921,14 @@ impl<'a> DomXssVisitor<'a> {
                     .map(|vuln| (vuln.line, vuln.column, vuln.sink.clone()))
                     .collect(),
             ));
-            if let Some(source) = self.tainted_return_sources.first() {
+            if let Some((source, cut)) = self.tainted_return_sources.first() {
                 summary.tainted_param_returns.insert(idx, source.clone());
+                if let Some(cut) = cut
+                    && (self.tainted_return_sources.iter())
+                        .all(|(_, other)| other.as_ref() == Some(cut))
+                {
+                    summary.param_return_cuts.insert(idx, cut.clone());
+                }
             }
             self.vulnerabilities.truncate(before);
             self.tainted_return_sources.clear();
@@ -990,12 +996,13 @@ impl<'a> DomXssVisitor<'a> {
         self.plain_params = outer_plain_params;
         // An enclosing summary pass's *assumed* parameter (`fn_param_N`,
         // reaching this body through a global it wrote) is not a source.
-        if let Some(source) = self
-            .tainted_return_sources
-            .iter()
-            .find(|source| !source.starts_with("fn_param_"))
-        {
+        let mut returned = (self.tainted_return_sources.iter())
+            .filter(|(source, _)| !source.starts_with("fn_param_"));
+        if let Some((source, cut)) = returned.next() {
             summary.return_without_tainted_params = Some(source.clone());
+            if returned.all(|(_, other)| other == cut) {
+                summary.return_cut = cut.clone();
+            }
         }
         let free: HashSet<Report> = self.vulnerabilities[before..]
             .iter()
@@ -1083,6 +1090,8 @@ impl<'a> DomXssVisitor<'a> {
             self.global_taints.rollback(global_taints_checkpoint);
             self.field_taints.rollback(field_taints_checkpoint);
         }
+
+        summary.lookup = self.lookup_in(formal_params, body_stmts);
 
         // A string lead says nothing about fields extracted from an object
         // or a rest array. Only simple parameter slots preserve a URL lead.
@@ -1210,6 +1219,21 @@ impl<'a> DomXssVisitor<'a> {
 
         self.function_summaries.insert(function_name, summary);
     }
+    fn lookup_in(&self, params: &FormalParameters<'a>, body: &[Statement<'a>]) -> Lookup {
+        const BY_KEY: &[&str] = &["URLSearchParams(", "RegExp("];
+        const IN_PAIRS: &[&str] = &[".get(", "split('&')", "split(\"&\")", "split(/"];
+        const MAX_LEN: usize = 4096;
+        let takes_name = (params.items.first())
+            .is_some_and(|name| matches!(name.pattern, BindingPattern::BindingIdentifier(_)));
+        let body = self.stmts_source(body);
+        let has = |any: &[&str]| any.iter().any(|text| body.contains(text));
+        match body.len() <= MAX_LEN && takes_name {
+            true if has(BY_KEY) => Lookup::QueryOrFragment,
+            true if has(IN_PAIRS) => Lookup::Query,
+            _ => Lookup::None,
+        }
+    }
+
     /// Prove a return lead against all parameters at once, so pinning one
     /// argument cannot hide a different argument that supplies the start.
     fn summary_return_url_lead(
@@ -1320,11 +1344,15 @@ impl<'a> DomXssVisitor<'a> {
             return;
         };
         self.collect_return_url_lead(Some(&stmt.expression));
-        if self.is_tainted(&stmt.expression) {
+        self.collect_tainted_return(&stmt.expression);
+    }
+    pub(super) fn collect_tainted_return(&mut self, value: &Expression<'a>) {
+        if self.is_tainted(value) {
             let source = self
-                .find_source_in_expr(&stmt.expression)
+                .find_source_in_expr(value)
                 .unwrap_or_else(|| "unknown source".to_string());
-            self.tainted_return_sources.push(source);
+            let cut = self.copied_text_cut(value);
+            self.tainted_return_sources.push((source, cut));
         }
     }
     pub(super) fn register_function_declaration(&mut self, func_decl: &Function<'a>) {

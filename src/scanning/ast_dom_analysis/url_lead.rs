@@ -134,6 +134,9 @@ fn regex_misses_http_start(pattern: &str) -> bool {
 pub(super) struct UrlLeadScope {
     checkpoint: scoped_state::Checkpoint,
     kills_start: usize,
+    flags: scoped_state::Checkpoint,
+    same_urls: scoped_state::Checkpoint,
+    rebound_start: usize,
 }
 
 impl<'a> DomXssVisitor<'a> {
@@ -148,7 +151,7 @@ impl<'a> DomXssVisitor<'a> {
     pub(super) fn url_lead(&self, expr: &Expression<'a>) -> UrlLead {
         // What counts as tainted here is what counts in a URL: an HTML
         // escaper does not stop `javascript:` (see `SinkCtx`).
-        self.for_sink("href", |v| v.url_lead_in_url_context(expr))
+        self.for_sink("src", |v| v.url_lead_in_url_context(expr))
     }
 
     fn url_lead_in_url_context(&self, expr: &Expression<'a>) -> UrlLead {
@@ -761,9 +764,14 @@ impl<'a> DomXssVisitor<'a> {
         let scope = UrlLeadScope {
             checkpoint: self.url_leads.checkpoint(),
             kills_start: self.url_lead_kills.len(),
+            flags: self.url_flags.checkpoint(),
+            same_urls: self.same_urls.checkpoint(),
+            rebound_start: self.rebound_urls.len(),
         };
         for name in shadowed {
             self.url_leads.remove(name.as_str());
+            self.url_flags.remove(name.as_str());
+            self.same_urls.remove(name.as_str());
         }
         scope
     }
@@ -795,6 +803,16 @@ impl<'a> DomXssVisitor<'a> {
             }
             // The enclosing body must hand the same verdict further out.
             self.url_lead_kills.push(name);
+        }
+        self.url_flags.rollback(scope.flags);
+        self.same_urls.rollback(scope.same_urls);
+        // An outer name it gave another URL holds an unknown one.
+        let rebound: std::collections::BTreeSet<String> =
+            self.rebound_urls.drain(scope.rebound_start..).collect();
+        for name in rebound.iter().filter(|name| !locals.contains(*name)) {
+            if self.same_urls.contains_key(name) || name.starts_with('.') {
+                self.note_new_url(name);
+            }
         }
     }
 }
