@@ -1398,28 +1398,23 @@ fn meet_url_needs(
         return url;
     };
     for need in &vuln.url_needs {
-        match need {
-            UrlNeed::Query(key, value) => {
-                let present = parsed.query_pairs().find(|(k, _)| k == key);
-                let met = present.as_ref().is_some_and(|(_, has)| match value {
-                    Some(value) => has == value,
-                    None => !has.is_empty(),
-                });
-                let value = value.as_deref().unwrap_or("1");
-                if met {
-                    continue;
-                } else if present.is_some() {
-                    if let Ok(changed) =
-                        url::Url::parse(&set_query_param(parsed.clone(), key, value))
-                    {
-                        parsed = changed;
-                    }
-                } else {
-                    // Appended as text: the payload keeps its encoding.
-                    parsed.query_pairs_mut().append_pair(key, value);
-                }
-            }
-            _ => {}
+        let UrlNeed::Query(key, value) = need else {
+            continue;
+        };
+        let present = parsed.query_pairs().find(|(k, _)| k == key);
+        let met = present.as_ref().is_some_and(|(_, has)| match value {
+            Some(value) => has == value,
+            None => !has.is_empty(),
+        });
+        let value = value.as_deref().unwrap_or("1");
+        if met {
+            continue;
+        }
+        if present.is_none() {
+            // Appended as text: the payload keeps its encoding.
+            parsed.query_pairs_mut().append_pair(key, value);
+        } else if let Ok(changed) = url::Url::parse(&set_query_param(parsed.clone(), key, value)) {
+            parsed = changed;
         }
     }
     // A payload in the fragment already comes after them.
