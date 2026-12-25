@@ -744,3 +744,22 @@ fn a_payload_whose_quotes_are_those_of_the_page_is_data() {
     let html = page("\"-alert(1)-\"");
     assert!(reportable_kind(&Echo::new(&html, "\"-alert(1)-\""), true).is_some());
 }
+
+#[test]
+fn an_end_tag_with_nothing_behind_it_leaves_a_data_script_to_nothing() {
+    let data = |shown: &str| {
+        format!(
+            "<!DOCTYPE html><html><body><script type=\"application/ld+json\">{{\"q\":\"{shown}\"}}</script></body></html>"
+        )
+    };
+    let script = format!("<script class={}>alert(1)</script>", marker());
+    let out = format!("</script>{script}");
+    assert!(reflection_is_inert(&data(&script), &script, true));
+    assert!(!reflection_is_inert(&data(&out), &out, true));
+    // Another copy is in the open.
+    let page = data(&script).replace("<body>", &format!("<body>{script}"));
+    assert!(!reflection_is_inert(&page, &script, true));
+    // Here the code in front of the end tag may run.
+    let page = data(&script).replace("application/ld+json", "text/javascript");
+    assert!(!reflection_is_inert(&page, &script, true));
+}

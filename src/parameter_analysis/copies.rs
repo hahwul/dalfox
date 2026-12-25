@@ -316,6 +316,15 @@ fn ways_out(body: &str, html: &Segment, at: usize) -> Option<WaysOut> {
 /// there are none, for all: a payload that the server decodes may still get out.
 pub(super) fn inert_closer(body: &str) -> Option<String> {
     let marker = crate::scanning::markers::open_marker();
+    let lower;
+    let body = match body.contains(marker) {
+        true => body,
+        // A page may write every value in capitals.
+        false => {
+            lower = body.to_ascii_lowercase();
+            &lower
+        }
+    };
     let open = without_shut_copies(body).filter(|open| open.contains(marker));
     mining::detect_inert_closer(open.as_deref().unwrap_or(body), marker)
 }
@@ -517,13 +526,13 @@ fn open_context(
             element, open_tag, ..
         } => {
             let (before, after) = (&body[html.start..at], &body[at..html.end]);
-            if element.eq_ignore_ascii_case("script") {
+            if element.eq_ignore_ascii_case("script")
+                && crate::scanning::js_context_verify::open_tag_is_javascript(open_tag)
+            {
                 let delim = mining::quote_around(before, after);
-                let runs = crate::scanning::js_context_verify::open_tag_is_javascript(open_tag);
-                let out = runs
-                    && delim
-                        .as_ref()
-                        .is_none_or(|d| closes_js_string(segment, quote_of(d)));
+                let out = delim
+                    .as_ref()
+                    .is_none_or(|d| closes_js_string(segment, quote_of(d)));
                 (1, InjectionContext::Javascript(delim), out || end_tag)
             } else if element.eq_ignore_ascii_case("style") {
                 let delim = mining::quote_around(before, after);

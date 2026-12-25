@@ -138,6 +138,8 @@ pub(super) struct TagAnswer {
     pub(super) sealed: Option<Sealed>,
     /// The value with all of them lost its end.
     pub(super) is_cut: bool,
+    /// One that it lets through, and what has to come before it.
+    pub(super) allowed: Option<(&'static str, String)>,
 }
 
 /// What has to come before an element for it to run where the value of `param` is.
@@ -151,6 +153,13 @@ fn closer(param: &Param) -> String {
 /// `tag` as it is asked for: a start tag that its surroundings can be told by.
 pub(super) fn question(tag: &str) -> String {
     format!("{}<{tag}>{}", open_marker(), close_marker())
+}
+
+/// The element of `allowed` to try handlers on: one that opens on its own, if there is.
+fn for_handlers(allowed: &[&'static str]) -> Option<&'static str> {
+    ["details", ANY, "b", "p", "div", "a", "button", "select"]
+        .into_iter()
+        .find(|tag| allowed.contains(tag))
 }
 
 /// The payloads that need none but the elements in `allowed`.
@@ -185,14 +194,14 @@ impl ScanWorkerCtx {
             && !self.args.only_custom_payload
             && matches!(
                 param.injection_context,
-                None | Some(InjectionContext::Html(_))
+                None | Some(InjectionContext::Html(_) | InjectionContext::Css(_))
             )
             && !blocked('<')
             && !blocked('>')
     }
 
     /// The page that `value` gets, empty if there is none.
-    async fn page_for(
+    pub(super) async fn page_for(
         &self,
         param: &Param,
         value: String,
@@ -258,6 +267,13 @@ impl ScanWorkerCtx {
                 }
             }
         }
+        if allowed.is_empty() && taken.is_none() && !self.cancelled() {
+            // A filter that drops the whole value leaves no copy to read the page by.
+            let page = self
+                .page_for(param, format!("{open}{close}"), waf_streak)
+                .await;
+            taken = Some((page.matches(open).count(), page));
+        }
         crate::dbg_log!(
             "param {}: allowed elements {:?}{}",
             param.name,
@@ -292,6 +308,7 @@ impl ScanWorkerCtx {
             all_pass,
             sealed,
             is_cut,
+            allowed: for_handlers(&allowed).map(|tag| (tag, closer)),
         }
     }
 }

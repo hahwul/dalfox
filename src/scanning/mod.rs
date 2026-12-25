@@ -98,6 +98,7 @@ pub mod xss_common;
 // Scan-hub helper modules (extracted for parallel work / navigability).
 mod ast_dom_phase;
 mod block_learner;
+mod composed;
 mod confidence;
 mod dead_end;
 mod evidence_scan;
@@ -1592,6 +1593,8 @@ impl ScanWorkerCtx {
         let mut learn_from = 0usize;
         // A payload that came back changed runs all the same.
         let mut verified = false;
+        // When to make payloads of the parts that the filter takes, and with which tag.
+        let mut compose = None;
         // The first sample out of its order that is reported.
         let mut got_through = None;
         let mut i = 0usize;
@@ -1666,6 +1669,7 @@ impl ScanWorkerCtx {
                 let found = answer.payloads;
                 self.resize_progress(0, found.len());
                 learn_from = if answer.all_pass { i } else { i + found.len() };
+                compose = answer.allowed.map(|allowed| (i + found.len(), allowed));
                 if let Some(sealed) = answer.sealed {
                     // From here on the parameter is one that lets nothing out.
                     state.sealed = Some(sealed);
@@ -1705,7 +1709,21 @@ impl ScanWorkerCtx {
                     continue;
                 }
             }
-            if i >= learn_from && !nothing_passes && state.learner.due() && !proof.is_under_way(i) {
+            if let Some((_, (tag, closer))) = compose.take_if(|(at, _)| i >= *at)
+                && !state.dom_found_locally
+            {
+                let made = Box::pin(self.compose(param, tag, &closer, waf_streak)).await;
+                self.resize_progress(0, made.len());
+                learn_from = i + made.len();
+                proof.make_room(i, made.len());
+                state.for_allowed_tags.extend(made.iter().cloned());
+                reflection_payloads.splice(i..i, made);
+                total = reflection_payloads.len();
+            }
+            // The elements are asked for first, if at all: what none of them gets through needs
+            // no words.
+            let is_open = !nothing_passes && !traceless && !proof.is_under_way(i);
+            if i >= learn_from && is_open && state.learner.due() {
                 let (sent, unsent) = reflection_payloads.split_at(i);
                 self.learn_refused_tokens(param, sent, unsent, state, waf_streak)
                     .await;
@@ -1833,11 +1851,13 @@ impl ScanWorkerCtx {
                     reflected_kind.is_none() && inert_echo.is_none() && !state.dom_found_locally;
                 // A sample out of its order may lack what the filter looks for.
                 let extra = proof.is_extra(at);
+                // Neither does an encoded one, which a filter for tags has no reason to touch.
+                let asks = !extra && reflection_payload.contains('<');
                 traceless &= reflected_kind.is_none()
                     && match inert_echo {
-                        None => extra || !proven,
-                        Some(check_reflection::InertEcho::Escaped) => extra || other_copy,
-                        Some(check_reflection::InertEcho::Verbatim) => false,
+                        None => !asks || !proven,
+                        Some(check_reflection::InertEcho::Escaped) => !asks || other_copy,
+                        Some(check_reflection::InertEcho::Verbatim) => !asks,
                     };
                 redirected |= is_redirect_dom_status(status);
                 if extra && reflected_kind.is_some() && got_through.is_none() {

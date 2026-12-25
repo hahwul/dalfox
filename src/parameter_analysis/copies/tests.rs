@@ -335,3 +335,16 @@ fn the_end_of_a_comment_alone_is_harmless_without_a_tag() {
     assert!(outside.is_all_of(&page("--&gt;<svg onload=alert(1)&gt;")));
     assert!(!outside.is_all_of(&page("--><svg onload=alert(1)>")));
 }
+
+#[test]
+fn the_end_tag_is_found_around_a_value_in_capitals() {
+    let marker = crate::scanning::markers::open_marker();
+    let page = |value: &str| format!("<html><head><title>{value}</title></head></html>");
+    for value in [marker.to_string(), marker.to_ascii_uppercase()] {
+        assert_eq!(inert_closer(&page(&value)).as_deref(), Some("</title>"));
+    }
+    let data = |kind: &str| format!("<script type=\"{kind}\">{{\"q\":\"{marker}\"}}</script>");
+    let closer = inert_closer(&data("application/ld+json"));
+    assert_eq!(closer.as_deref(), Some("</script>"));
+    assert_eq!(inert_closer(&data("module")), None);
+}

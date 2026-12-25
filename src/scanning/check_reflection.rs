@@ -2147,14 +2147,19 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
             return false;
         }
         let first = next;
-        while occurrences.get(next).is_some_and(|o| o.0 < segment.end) {
-            if occurrences[next].1 > segment.end {
+        let mut ended = 0;
+        while let Some(hit) = occurrences.get(next).filter(|o| o.0 < segment.end) {
+            if hit.1 > segment.end {
                 // It runs past the end of the segment, so it closed it.
-                return false;
+                if !is_end_of_inert_text(&segment.kind, &html[segment.end..hit.1]) {
+                    return false;
+                }
+                ended = 1;
             }
             next += 1;
         }
-        let hits = &occurrences[first..next];
+        // Nothing in front of the end tag has run, and nothing is behind it.
+        let hits = &occurrences[first..next - ended];
         let body = &html[segment.start..segment.end];
         match segment.kind {
             SegmentKind::Text => {}
@@ -2236,9 +2241,9 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
                 // transformed copy. The page's own copy for its code is one, with
                 // the characters escaped that would end the string.
                 if marker_anchor && is_script {
-                    let vetted: usize = hits
+                    let vetted: usize = occurrences[first..next]
                         .iter()
-                        .map(|h| html[h.0..h.1].matches(anchor).count())
+                        .map(|h| html[h.0..h.1.min(segment.end)].matches(anchor).count())
                         .sum();
                     if body.matches(anchor).count() != vetted
                         && !(closed
@@ -2268,6 +2273,22 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
         return false;
     }
     next == occurrences.len()
+}
+
+/// Whether `rest`, the part of a payload behind a segment that it is in, is no more than
+/// the end tag of an element whose content does not run.
+fn is_end_of_inert_text(kind: &crate::utils::html::segments::SegmentKind, rest: &str) -> bool {
+    use crate::scanning::js_context_verify as js;
+    use crate::utils::html::segments::SegmentKind;
+    let SegmentKind::RawText {
+        element, open_tag, ..
+    } = kind
+    else {
+        return false;
+    };
+    let runs = element.eq_ignore_ascii_case("script") && js::open_tag_is_javascript(open_tag);
+    let name = rest.strip_prefix("</").and_then(|r| r.strip_suffix('>'));
+    !runs && name.is_some_and(|name| name.trim_end().eq_ignore_ascii_case(element))
 }
 
 /// `payload` without the quotes at both its ends, if the server removes them: `html` has

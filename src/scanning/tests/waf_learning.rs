@@ -188,7 +188,10 @@ async fn what_was_left_out_wrongly_is_sent_after_all() {
 async fn another_parameter_keeps_what_only_the_first_one_refuses() {
     let (strict, tags) = (
         rule(NO_HOLE),
-        rule(r"on(?:load|error|toggle|focus|start|mouse|click|pointer|animation|close)|<script|</"),
+        // With all that is tried on an element that passes.
+        rule(
+            r"on(?:load|error|toggle|focus|start|mouse|click|pointer|animation|close|wheel|aux|before|page|resize|hash|scroll|key|copy|paste|content|dbl|touch|begin)|<script|</|javascript:",
+        ),
     );
     let answer = move |name: &str, v: &str| {
         let refused = if name == "q" { strict(v) } else { tags(v) };

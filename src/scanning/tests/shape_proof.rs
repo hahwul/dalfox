@@ -816,3 +816,53 @@ async fn a_word_that_is_taken_out_at_the_end_is_no_limit() {
     let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| ()).await;
     assert!(verified(&found), "{} payloads", sent.len());
 }
+
+#[tokio::test]
+async fn a_filter_that_empties_a_value_with_a_tag_is_retired() {
+    // No copy of the value is left to read the page by.
+    let tag = regex::Regex::new(r"(?i)<[a-z/!]").unwrap();
+    let render = move |q: &str| match tag.is_match(q) {
+        true => String::new(),
+        false => q.to_string(),
+    };
+    let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| ()).await;
+    assert!(found.is_empty());
+    assert!(sent.len() < 200, "{} payloads", sent.len());
+}
+
+/// What a filter with a list of tags and handlers refuses.
+fn known_words(q: &str) -> bool {
+    let rule = r"(?i)<(script|svg|img|iframe|body|video|audio|object|input|button|form)|<[a-z][^>]*\son\w+\s*=|javascript:|alert\s*\(|</script\s*><script";
+    regex::Regex::new(rule).unwrap().is_match(q)
+}
+
+#[tokio::test]
+async fn a_payload_is_made_of_the_parts_that_a_filter_does_not_know() {
+    // Each rule has a way around it that the catalog combines with another one's word.
+    let render = |q: &str| match known_words(q) {
+        true => String::new(),
+        false => q.to_string(),
+    };
+    for page in [
+        "<p>@</p>",
+        "<title>@</title>",
+        "<!-- @ -->",
+        "<style>p { color: @ }</style>",
+        "<script type=\"application/ld+json\">{\"q\": \"@\"}</script>",
+    ] {
+        let (_, found, sent) = scan_any(page, 4, render, |_| 200, |_| ()).await;
+        assert!(verified(&found), "{page}: {} payloads", sent.len());
+        assert!(sent.len() < 150, "{page}: {} payloads", sent.len());
+    }
+}
+
+#[tokio::test]
+async fn a_script_with_data_is_left_by_its_end_tag() {
+    let page = "<script type=\"application/ld+json\">{\"q\": \"@\"}</script>";
+    let on = regex::Regex::new(r"(?i)on\w+\s*=").unwrap();
+    let render = move |q: &str| on.replace_all(q, "").into_owned();
+    let (param, found, sent) = scan_any(page, 4, render, |_| 200, |_| ()).await;
+    assert_eq!(param.inert_closer.as_deref(), Some("</script>"));
+    assert!(verified(&found), "{} payloads", sent.len());
+    assert!(sent.len() < 60, "{} payloads", sent.len());
+}

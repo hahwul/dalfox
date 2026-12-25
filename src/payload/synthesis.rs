@@ -647,7 +647,9 @@ pub(crate) fn constrained_payloads(
         match context {
             Ctx::Html(Some(DelimiterType::Comment)) => out.push(format!("-->{SVG}")),
             Ctx::Html(_) => {
-                out.extend(["", "</title>", "</textarea>"].map(|closer| format!("{closer}{SVG}")));
+                let closers = ["title", "textarea", "xmp", "script", "noscript"];
+                out.push(SVG.to_string());
+                out.extend(closers.map(|name| format!("</{name}>{SVG}")));
                 // One less, for a limit of 20.
                 out.push("<svg onload=alert()>".to_string());
             }
@@ -703,11 +705,13 @@ pub(crate) fn context_closer(
 /// Payloads for a value in an element whose content never runs; `closer` ends it.
 pub(crate) fn inert_closer_payloads(closer: &str) -> Vec<String> {
     [
-        "<svg onload=alert(1) class={CLASS}>",
-        "<img src=x onerror=alert`1` class={CLASS}>",
+        ("svg onload", JS_FUNCS[0]),
+        ("img src=x onerror", JS_FUNCS[1]),
+        ("svg onload", JS_FUNCS[2]),
     ]
     .iter()
-    .map(|tag| crate::scanning::markers::fill_markers(&format!("{closer}{tag}")))
+    .map(|(tag, call)| format!("{closer}<{tag}={call} class={{CLASS}}>"))
+    .map(|payload| crate::scanning::markers::fill_markers(&payload))
     .collect()
 }
 

@@ -188,13 +188,15 @@ pub(crate) fn open_tag_is_javascript(open_tag: &str) -> bool {
     fragment
         .select(crate::scanning::selectors::script())
         .next()
-        .is_none_or(|el| {
-            let el = el.value();
-            crate::scanning::ast_integration::script_type_is_javascript(el)
-                || el.attr("type").is_some_and(|t| {
-                    let t = t.trim();
-                    t.eq_ignore_ascii_case("text/babel") || t.eq_ignore_ascii_case("text/jsx")
-                })
+        .is_none_or(|el| is_javascript_element(el.value()))
+}
+
+/// [`open_tag_is_javascript`] for a `<script>` element.
+pub(crate) fn is_javascript_element(script: &scraper::node::Element) -> bool {
+    crate::scanning::ast_integration::script_type_is_javascript(script)
+        || script.attr("type").is_some_and(|t| {
+            let t = t.trim();
+            t.eq_ignore_ascii_case("text/babel") || t.eq_ignore_ascii_case("text/jsx")
         })
 }
 
