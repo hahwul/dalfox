@@ -2157,7 +2157,7 @@ impl ScanWorkerCtx {
                     .and_then(|body| {
                         crate::scanning::check_dom_verification::classify_dom_evidence_for_reflection_body(
                             reflection_payload,
-                            body,
+                            &check_reflection::in_sent_case(body, reflection_payload),
                             body_is_javascript,
                             xml_content_type,
                         )

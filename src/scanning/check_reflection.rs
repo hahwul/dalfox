@@ -24,7 +24,9 @@ use reqwest::Client;
 use tokio::time::{Duration, sleep};
 
 mod echo;
+mod sent_case;
 pub(crate) use echo::Echo;
+pub(crate) use sent_case::in_sent_case;
 
 /// Maximum number of iterative URL-decode passes when building payload variants.
 const MAX_URL_DECODE_ITERATIONS: usize = 4;
@@ -359,7 +361,8 @@ fn is_inert_in_another_case(echo: &Echo) -> bool {
 /// ([`URL_READBACK_ELEMENTS`]). It is whole there and got nowhere else, so another
 /// payload tells no more about the parameter.
 pub(crate) fn is_only_read_back(payload: &str, body: &ReflectionBody) -> bool {
-    let mut echo = Echo::new(&body.text, payload);
+    let shown = in_sent_case(&body.text, payload);
+    let mut echo = Echo::new(&shown, payload);
     echo.read_back_is_live = false;
     body.renderable && !body.js_content_type && reflection_is_inert(&echo, true)
 }
@@ -3942,7 +3945,8 @@ async fn fetch_injection_response(
                     let inline_blocked = super::confidence::inline_blocked(&headers, payload);
                     let html_document =
                         !followed_redirect && !is_js_content_type && !xml_content_type;
-                    let mut echo = Echo::new(&body, payload);
+                    let shown = in_sent_case(&body, payload);
+                    let mut echo = Echo::new(&shown, payload);
                     // Body-aware Path suppression for 4xx/5xx: keep the
                     // finding when the marker reflects somewhere other than
                     // URL-valued attributes (genuine error-page XSS, e.g. a
@@ -3996,6 +4000,7 @@ async fn fetch_injection_response(
                                 &mut echo,
                             )
                             .with_inline_blocked(inline_blocked)
+                            .with_evidence_from(&body)
                         })
                     };
                     if suppressed {
@@ -4120,7 +4125,7 @@ pub(crate) async fn check_reflection_with_dom_outcome(
         let kind = kind.unwrap_or_else(|| {
             let html_document = body.renderable && !body.js_content_type && !xml_content_type;
             reportable_kind_as(
-                &Echo::new(&body.text, payload),
+                &Echo::new(&in_sent_case(&body.text, payload), payload),
                 html_document,
                 xml_content_type,
             )
