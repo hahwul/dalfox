@@ -205,22 +205,67 @@ fn plain_verdicts(body: &str, payload: &str) -> (Option<ReflectionKind>, bool) {
     };
 
     let unescapes = |view: &String| structure(view) > structure(body);
-    let views: Vec<String> = [url, html_url, html]
-        .into_iter()
-        .flatten()
-        .filter(|view| structure(payload) == 0 || unescapes(view))
-        .chain(form.filter(unescapes))
-        .collect();
+    // Where each byte of a percent-decoded text comes from, and where the last ends.
+    let sources = |text: &str| -> Vec<usize> {
+        let (mut starts, mut at) = (Vec::new(), 0);
+        while at < text.len() {
+            starts.push(at);
+            let hex = |i: usize| text.as_bytes().get(i).is_some_and(u8::is_ascii_hexdigit);
+            let is_escape = text.as_bytes()[at] == b'%' && hex(at + 1) && hex(at + 2);
+            at += if is_escape { 3 } else { 1 };
+        }
+        starts.push(at);
+        starts
+    };
+    let one_word = |source: &Option<String>, at: usize, v: &str| {
+        source.as_ref().is_some_and(|source| {
+            let starts = sources(source);
+            let sent = &source.as_bytes()[starts[at]..starts[at + v.len()]];
+            sent.contains(&b'%')
+                && sent
+                    .iter()
+                    .all(|b| !b.is_ascii_whitespace() && !b"\"'`<>=:".contains(b))
+        })
+    };
+    let own = Some(body.to_string());
+    let hits = |view: &str| -> Vec<(usize, String)> {
+        let mut found = Vec::new();
+        for v in &variants {
+            let starts = |&at: &usize| view.as_bytes()[at..].starts_with(v.as_bytes());
+            found.extend((0..view.len()).filter(starts).map(|at| (at, v.clone())));
+        }
+        found
+    };
+    // The first hit of a variant.
+    let has_word = |view: &String| {
+        variants.iter().any(|v| {
+            let first = hits(view).into_iter().find(|(_, w)| w == v);
+            first.is_some_and(|(at, v)| one_word(&own, at, &v))
+        })
+    };
+    let words_only = |view: &String| !unescapes(view) && structure(payload) == 0 && has_word(view);
+    let views: Vec<(String, Option<String>, bool)> =
+        [(url, own.clone()), (html_url, html.clone()), (html, None)]
+            .into_iter()
+            .filter_map(|(view, source)| Some((view?, source, false)))
+            .filter(|(view, ..)| structure(payload) == 0 || unescapes(view))
+            .chain(
+                form.filter(|view| unescapes(view) || words_only(view))
+                    .map(|view| {
+                        let words = words_only(&view);
+                        (view, own.clone(), words)
+                    }),
+            )
+            .collect();
     let mut surfaced = false;
     let mut live = holds(body) || in_handler;
-    for (view, v) in views
-        .iter()
-        .flat_map(|w| variants.iter().map(move |v| (w, v)))
-    {
-        live |= sink(view, v).is_some();
-        for at in (0..view.len()).filter(|&at| view.as_bytes()[at..].starts_with(v.as_bytes())) {
+    for (view, source, words) in &views {
+        live |= variants.iter().any(|v| sink(view, v).is_some());
+        for (at, v) in hits(view) {
             surfaced = true;
-            live |= !escaped_occurrence_is_inert(view.as_bytes(), at, true);
+            let word = one_word(source, at, &v);
+            live |= *words && !word;
+            live |= !escaped_occurrence_is_inert(view.as_bytes(), at, true, word);
         }
     }
     (kind, surfaced && !live)

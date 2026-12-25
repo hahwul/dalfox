@@ -474,7 +474,9 @@ fn open_context(
                     .is_none_or(|d| closes_js_string(&decode(segment), quote_of(d)));
                 (2, InjectionContext::Javascript(delim), out || ends_value)
             } else if mining::is_url_like_attribute(name) {
-                let brings_scheme = starts_address(body, html, at, (element, name));
+                // Percent-encoded, a `:` ends no scheme.
+                let brings_scheme = starts_address(body, html, at, (element, name))
+                    && decode(segment).contains(':');
                 (
                     2,
                     InjectionContext::AttributeUrl(quote),

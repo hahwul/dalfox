@@ -1205,6 +1205,47 @@ pub(crate) fn percent_decoded(input: &str, plus_is_space: bool) -> Option<(Strin
 
 /// Decode form-style URL-encoded text where spaces may be preserved as '+'.
 /// This is intentionally narrow and only used for reflection normalization.
+/// Finds a piece of a percent-decoded text in the text that was decoded.
+struct PercentSource<'a> {
+    text: &'a str,
+    /// The same place in `text` and in the decoded one.
+    at: (usize, usize),
+}
+
+impl<'a> PercentSource<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, at: (0, 0) }
+    }
+
+    /// What was decoded to `from..to`, which must not be before the last one.
+    fn range(&mut self, from: usize, to: usize) -> &'a [u8] {
+        let start = self.go_to(from);
+        let before = self.at;
+        let end = self.go_to(to);
+        self.at = before;
+        &self.text.as_bytes()[start..end]
+    }
+
+    fn go_to(&mut self, decoded: usize) -> usize {
+        let bytes = self.text.as_bytes();
+        while self.at.1 < decoded && self.at.0 < bytes.len() {
+            let is_escape = matches!(bytes[self.at.0..], [b'%', a, b, ..]
+                if a.is_ascii_hexdigit() && b.is_ascii_hexdigit());
+            self.at.0 += if is_escape { 3 } else { 1 };
+            self.at.1 += 1;
+        }
+        self.at.0
+    }
+}
+
+/// Whether a payload is percent-encoded such that it stays one word wherever it is:
+/// no space or quote to end a value with, no `=` for an attribute of its own, and no
+/// `:` for a scheme. A browser undoes this in none of them.
+fn is_one_word(echo: &[u8]) -> bool {
+    let ends_word = |b: &u8| b.is_ascii_whitespace() || br#""'`<>=:"#.contains(b);
+    echo.contains(&b'%') && !echo.iter().any(ends_word)
+}
+
 fn decode_form_urlencoded_like(input: &str) -> Option<String> {
     percent_decoded(input, true).map(|(text, _)| text)
 }
@@ -2236,8 +2277,14 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
 /// URL/form decoding` false positives on `self_link`, `search_shell`,
 /// `meta_refresh`, `redirect_relative`, `data_attribute` and `url_encoded_echo`.
 ///
-/// An unresolvable backwalk (`None`) keeps the finding.
-fn escaped_occurrence_is_inert(bytes: &[u8], at: usize, read_back_is_live: bool) -> bool {
+/// An unresolvable backwalk (`None`) keeps the finding. `one_word` is for an echo that
+/// [`is_one_word`].
+fn escaped_occurrence_is_inert(
+    bytes: &[u8],
+    at: usize,
+    read_back_is_live: bool,
+    one_word: bool,
+) -> bool {
     if occurrence_is_in_html_parsed_attr(bytes, at) {
         return false;
     }
@@ -2259,7 +2306,7 @@ fn escaped_occurrence_is_inert(bytes: &[u8], at: usize, read_back_is_live: bool)
         Some(false) => true,
         None => false,
         Some(true) => {
-            !scheme_at_url_attr_value_start(bytes, at)
+            (one_word || !scheme_at_url_attr_value_start(bytes, at))
                 && !url_attr_value_opens_executable(bytes, at)
         }
     }
@@ -2397,19 +2444,40 @@ fn escaped_echo_is_inert(echo: &Echo) -> bool {
     //       (b) and (e). The `+`→space form decode stays gated for it too: a
     //       whitespace substitution is never evidence of escaping.
     let payload_is_structural = payload.contains(['<', '>', '"', '\'']);
-    let mut views: Vec<_> = [echo.url(), echo.html_url(), echo.html()]
-        .into_iter()
-        .flatten()
-        .filter(|view| !payload_is_structural || view.unescaped_structure)
-        .collect();
-    views.extend(echo.form().filter(|view| view.unescaped_structure));
+    // Each with the text that was percent-decoded, if it was.
+    let html_text = echo.html().map(|view| view.text.as_str());
+    let mut views: Vec<_> = [
+        (echo.url(), Some(echo.body)),
+        (echo.html_url(), html_text),
+        (echo.html(), None),
+    ]
+    .into_iter()
+    .filter_map(|(view, source)| Some((view?, source)))
+    .filter(|(view, _)| !payload_is_structural || view.unescaped_structure)
+    .collect();
+    // `+` for a space is no escaping, unless the rest is escaped as well.
+    let mut form = echo.form();
+    let mut only_words = false;
+    if let Some(view) = form.filter(|view| !view.unescaped_structure) {
+        let hits = variants.iter().zip(&view.hits);
+        only_words = !payload_is_structural
+            && hits
+                .filter_map(|(v, hit)| Some((v, (*hit)?)))
+                .any(|(v, at)| {
+                    !v.is_empty()
+                        && is_one_word(PercentSource::new(echo.body).range(at, at + v.len()))
+                });
+        form = form.filter(|_| only_words);
+    }
+    views.extend(form.map(|view| (view, Some(echo.body))));
+    let form = form.filter(|_| only_words);
 
     // (d) Framework innerHTML sink: the binding decodes the entities and
     //     assigns the result to `innerHTML`, so an escaped tag payload landing
     //     inside one is live. In a decoded view it surfaces as real bytes
     //     inside the sink attribute value, where the mining parser helper
     //     (single source of truth for the sink set) finds it.
-    for view in &views {
+    for (view, _) in &views {
         for (v, hit) in variants.iter().zip(&view.hits) {
             if v.is_empty() || hit.is_none() {
                 continue;
@@ -2425,12 +2493,13 @@ fn escaped_echo_is_inert(echo: &Echo) -> bool {
     // (e) The whole payload must surface in such a view, and every occurrence
     //     must sit somewhere a browser can do nothing with it.
     let mut surfaced = false;
-    for view in &views {
+    for (view, source) in &views {
         let decoded = view.text.as_str();
         for (v, &hit) in variants.iter().zip(&view.hits) {
             if v.is_empty() {
                 continue;
             }
+            let mut sent = source.map(PercentSource::new);
             let mut next = hit;
             let mut scanned = 0usize;
             while let Some(abs) = next {
@@ -2440,7 +2509,13 @@ fn escaped_echo_is_inert(echo: &Echo) -> bool {
                     // provably inert echo".
                     return false;
                 }
-                if !escaped_occurrence_is_inert(decoded.as_bytes(), abs, echo.read_back_is_live) {
+                let one_word =
+                    (sent.as_mut()).is_some_and(|sent| is_one_word(sent.range(abs, abs + v.len())));
+                if !one_word && form.is_some_and(|form| std::ptr::eq(form, *view)) {
+                    return false;
+                }
+                let live = echo.read_back_is_live;
+                if !escaped_occurrence_is_inert(decoded.as_bytes(), abs, live, one_word) {
                     return false;
                 }
                 surfaced = true;
