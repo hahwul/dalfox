@@ -1393,7 +1393,7 @@ fn a_stylesheet_gets_a_payload_without_the_name_of_a_dialog() {
 
 #[test]
 fn allowed_tag_payloads_stay_in_the_tag() {
-    for p in allowed_tag_payloads("b") {
+    for p in allowed_tag_payloads("b", "") {
         assert!(p.starts_with("<b ") && p.ends_with(">x"), "{p}");
         assert!(crate::scanning::markers::carries_scan_marker(&p), "{p}");
     }

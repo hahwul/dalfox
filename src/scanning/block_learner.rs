@@ -6,7 +6,7 @@
 //! value normally, a few probes ask which pieces of the payloads still to be sent
 //! are refused on their own ([`RefusedToken`]), and payloads containing one are
 //! left out. Payloads in an encoding the server demonstrably leaves as it is
-//! ([`Family`]) are left out as well.
+//! ([`Family`]) are left out as well, WAF or not.
 //!
 //! What keeps a bypass from being lost:
 //! * A token is learned from two refusals with an accepted harmless value of the
@@ -23,6 +23,7 @@
 //! that takes two known pieces far apart only by the regular sample.
 
 use super::*;
+use crate::parameter_analysis::copies::are_plain_text;
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -382,8 +383,8 @@ impl Family {
         let Some(form) = form else {
             return false;
         };
-        // An attribute decodes references, and scripts and URLs escapes.
-        if self != Self::Fullwidth && !only_in_text(body, form) {
+        // A handler and a URL decode references, and scripts and URLs escapes.
+        if self != Self::Fullwidth && !are_plain_text(body, form) {
             return false;
         }
         // Apart from those echoes, no layer on the way down to the payload.
@@ -401,46 +402,6 @@ impl Family {
             .iter()
             .any(|l| rest.contains(l.as_str()) || unescaped.contains(l.as_str()))
     }
-}
-
-/// Whether every `form` in `body` lies outside any tag and script. In doubt it
-/// does not. One pass over the body: a page may echo a value thousands of times.
-fn only_in_text(body: &str, form: &str) -> bool {
-    let bytes = body.as_bytes();
-    let starts = |at: usize, name: &str| {
-        bytes
-            .get(at..at + name.len())
-            .is_some_and(|b| b.eq_ignore_ascii_case(name.as_bytes()))
-    };
-    let mut tags = body.match_indices('<').map(|(at, _)| at).peekable();
-    let mut in_script = false;
-    body.match_indices(form).all(|(at, _)| {
-        let mut last_tag = None;
-        while let Some(tag) = tags.next_if(|tag| *tag < at) {
-            if starts(tag, "<script") {
-                in_script = true;
-            } else if starts(tag, "</script") {
-                in_script = false;
-            }
-            last_tag = Some(tag);
-        }
-        // Without a new tag the last one was closed before the previous echo.
-        !in_script && last_tag.is_none_or(|tag| tag_is_closed(&bytes[tag..at]))
-    })
-}
-
-/// Whether a `>` outside quotes ends the tag `text` starts with.
-fn tag_is_closed(text: &[u8]) -> bool {
-    let mut quote = None;
-    for &b in text {
-        match quote {
-            None if b == b'>' => return true,
-            None if matches!(b, b'"' | b'\'') => quote = Some(b),
-            Some(open) if open == b => quote = None,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// What is known about one [`Family`] on this parameter.
@@ -513,7 +474,8 @@ impl BlockLearner {
 
     /// Payloads may be left out, so every answer has to be looked at.
     pub(crate) fn engaged(&self) -> bool {
-        self.engaged
+        let is_proven = |proof: &FamilyProof| !proof.kept && proof.echoes >= FAMILY_PROOFS;
+        self.engaged || self.families.iter().any(is_proven)
     }
 
     fn family_of(param: &Param, value: &Value) -> Option<(Family, String)> {
@@ -534,13 +496,21 @@ impl BlockLearner {
         body: Option<&str>,
         reflected: bool,
     ) {
-        // Before the first refusal there is no WAF to learn about.
-        if !self.on || (self.refusals == 0 && verdict != Verdict::Refused) {
+        if !self.on {
             return;
         }
         let Some(value) = Value::new(param, payload) else {
             return;
         };
+        if verdict == Verdict::Accepted
+            && let Some(body) = body
+        {
+            self.observe_family(param, &value, body, reflected);
+        }
+        // Before the first refusal there is no WAF to learn about.
+        if self.refusals == 0 && verdict != Verdict::Refused {
+            return;
+        }
         match verdict {
             Verdict::Unknown => {}
             Verdict::Refused => {
@@ -559,23 +529,26 @@ impl BlockLearner {
                 if self.accepted.len() < MAX_ACCEPTED {
                     self.accepted.push(value.text.clone().into_owned());
                 }
-                if let Some(body) = body
-                    && let Some((family, decoded)) = Self::family_of(param, &value)
-                {
-                    let proof = &mut self.families[family.slot()];
-                    if proof.kept {
-                        return;
-                    }
-                    if family.echoed_undecoded(&value.text, &decoded, body) {
-                        proof.echoes += 1;
-                        proof.reflected = reflected;
-                        proof.chars.extend(family.encoded(&decoded));
-                    } else {
-                        proof.kept = true;
-                        self.disproved |= proof.echoes >= FAMILY_PROOFS;
-                    }
-                }
             }
+        }
+    }
+
+    /// Fold in a page that took `value`, if it is all in an encoding.
+    fn observe_family(&mut self, param: &Param, value: &Value, body: &str, reflected: bool) {
+        let Some((family, decoded)) = Self::family_of(param, value) else {
+            return;
+        };
+        let proof = &mut self.families[family.slot()];
+        if proof.kept {
+            return;
+        }
+        if family.echoed_undecoded(&value.text, &decoded, body) {
+            proof.echoes += 1;
+            proof.reflected = reflected;
+            proof.chars.extend(family.encoded(&decoded));
+        } else {
+            proof.kept = true;
+            self.disproved |= proof.echoes >= FAMILY_PROOFS;
         }
     }
 
@@ -624,13 +597,11 @@ impl BlockLearner {
     }
 
     /// Decide about the next payload of the list: `None` sends it.
-    fn skip(&mut self, param: &Param, payload: &Payload, reflection_phase: bool) -> Option<Skip> {
+    fn skip(&mut self, param: &Param, payload: &Payload) -> Option<Skip> {
         let value = Value::new(param, payload)?;
         let skip = self.cover(param, &value);
-        // What an undecoded payload spells out cannot fire, but the reflection
-        // phase may still have a finding for it.
-        let new = (reflection_phase || !matches!(skip, Some(Skip::Undecoded { .. })))
-            && self.note_sent(&value);
+        // What an undecoded payload spells out is of no matter.
+        let new = !matches!(skip, Some(Skip::Undecoded { .. })) && self.note_sent(&value);
         let skip = skip?;
         self.covered += 1;
         if new || self.covered.is_multiple_of(SAMPLE_EVERY) {
@@ -1162,8 +1133,8 @@ impl ScanWorkerCtx {
             inert: 0,
         };
         while batch.end < limit && batch.picked.len() < size {
-            let skip = match learner.engaged {
-                true => learner.skip(param, &payloads[batch.end], reflection_phase),
+            let skip = match learner.engaged() {
+                true => learner.skip(param, &payloads[batch.end]),
                 false => None,
             };
             match skip {

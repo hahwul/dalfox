@@ -23,7 +23,7 @@ fn payload(text: impl Into<String>) -> Payload {
 }
 
 fn skip(learner: &mut BlockLearner, param: &Param, text: &str) -> Option<Skip> {
-    learner.skip(param, &payload(text), true)
+    learner.skip(param, &payload(text))
 }
 
 /// A learner past its probes that knows `tokens`.
@@ -264,7 +264,7 @@ fn only_an_unchanged_echo_in_text_proves_an_encoding_inert() {
 #[test]
 fn a_later_echo_in_a_tag_or_script_is_seen() {
     let value = crate::encoding::html_entity_encode("<svg onload=alert(1)>");
-    let inert = |rest: &str| only_in_text(&format!("<p>{value}</p>{rest}"), &value);
+    let inert = |rest: &str| are_plain_text(&format!("<p>{value}</p>{rest}"), &value);
     for text in [
         "".to_string(),
         format!("{value}{value}"),

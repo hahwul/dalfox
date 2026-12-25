@@ -270,7 +270,9 @@ async fn budgets_spent_before_the_switch_do_not_cost_variants() {
         )
         .await;
         assert!(switched.bypass_ran(), "after {after}");
-        let lost = missing(&always.sent, &switched.sent);
+        let mut lost = missing(&always.sent, &switched.sent);
+        // Without one of these it is all in an encoding that the page leaves as it is.
+        lost.retain(|(_, p)| p.contains(['<', '>', '"', '\'']));
         assert!(
             lost.is_empty(),
             "after {after}: {} lost, {lost:?}",
