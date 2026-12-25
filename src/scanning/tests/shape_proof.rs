@@ -974,6 +974,33 @@ async fn a_word_that_empties_the_value_does_not_speak_for_its_element() {
     }
 }
 
+/// Such a list has words of the harmless values as well, so these do not come back either.
+#[tokio::test]
+async fn a_word_in_every_harmless_value_does_not_end_the_phase() {
+    const CALLS: &str = r"(alert|confirm|prompt)\s*\(";
+    for (kept, words) in [
+        (
+            "details",
+            r"<!--|--!?>|<(script|iframe|style)\b|<(form|input)",
+        ),
+        ("b", r"<(math|svg|script|style|template|noscript)\b"),
+        ("xss", r"(<[^>]*>[^<]*){6,}"),
+    ] {
+        let words = regex::Regex::new(&format!("(?i){words}|{CALLS}")).unwrap();
+        for shown in [false, true] {
+            let words = words.clone();
+            let render = move |value: &str| match words.is_match(value) {
+                true if shown => format!("<p>{}</p>", escape(value)),
+                true => "<p>Invalid search term</p>".to_string(),
+                false => format!("<p>{}</p>", sanitize(value, |tag| tag == kept)),
+            };
+            let (_, found, sent) = scan_any("@", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+            assert!(verified(&found), "{kept}, {shown}: sent {}", sent.len());
+            assert!(sent.len() < 260, "{kept}, {shown}: sent {}", sent.len());
+        }
+    }
+}
+
 /// `<<b>svg …>` loses its `<b>`, and nothing looks at the rest again.
 #[tokio::test]
 async fn tags_removed_in_one_go_leave_one_behind() {
@@ -1014,4 +1041,27 @@ async fn two_copies_with_filters_of_their_own_are_not_taken_for_one() {
         let (_, found, sent) = scan_any("@", workers, render, |_| 200, |_| {}).await;
         assert!(verified(&found), "{workers}: sent {}", sent.len());
     }
+}
+
+/// Text in the document of a `srcdoc` does no more than text in the page.
+#[tokio::test]
+async fn text_in_a_srcdoc_is_not_reported() {
+    let render = |value: &str| value.replace(['<', '>', '"'], "");
+    let page = "<iframe srcdoc=\"<p>@</p>\"></iframe>";
+    let (_, found, _) = scan_any(page, DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+    assert!(verified(&found));
+    let found: Vec<_> = found.iter().map(|f| &f.payload).collect();
+    assert!(found.iter().all(|p| p.contains("&lt;")), "{found:?}");
+}
+
+/// The filter leaves an element behind, but not the call in it.
+#[tokio::test]
+async fn a_script_that_lost_its_call_is_not_verified() {
+    fn render(value: &str) -> String {
+        let tag = regex::Regex::new(r"</?[a-zA-Z][^>]*(>|$)").unwrap();
+        let value = tag.replace_all(value, "").into_owned();
+        value.replace(['(', ')', '`', '='], "")
+    }
+    let (_, found, _) = scan_any("<p>@</p>", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+    assert!(!verified(&found), "{:?}", found.first().map(|f| &f.payload));
 }

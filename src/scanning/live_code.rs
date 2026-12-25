@@ -12,6 +12,7 @@ use super::decode_html_entities;
 use super::js_context_verify::{
     handler_runs, script_parses, script_payload_hits_sink, script_runs,
 };
+use super::tag_probe::NESTED;
 
 /// One element of a response (HTML or XML) as these checks read it.
 pub(crate) struct Element<'a> {
@@ -534,9 +535,12 @@ impl PayloadCode {
     /// `<body onload=…>`), from its text.
     ///
     /// The entity-decoded payload is read as well: bypass shapes spell the sink
-    /// with character references a server may decode before it reflects.
+    /// with character references a server may decode before it reflects. One in
+    /// [`NESTED`] is read as the filter leaves it.
     pub(crate) fn of(payload: &str, is_marker: impl Fn(scraper::ElementRef) -> bool) -> Self {
         let mut code = Self::default();
+        let left = (payload.contains(NESTED)).then(|| payload.replace(NESTED, "<"));
+        let payload = left.as_deref().unwrap_or(payload);
         let decoded = decode_html_entities(payload);
         let forms = [Some(payload), (decoded != payload).then_some(&*decoded)];
         let add_elements = |code: &mut Self, lead: &str| {

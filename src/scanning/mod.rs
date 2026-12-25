@@ -130,7 +130,7 @@ use dead_end::DeadEnd;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use length_watch::LengthWatch;
 use repeats::Repeats;
-use shape_proof::{ShapeCache, ShapeProof};
+use shape_proof::{Settled, ShapeCache, ShapeProof};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -994,9 +994,9 @@ impl ScanWorkerCtx {
         Some(!refused && (whole || nothing_out()))
     }
 
-    /// Settle a proof that lacks answers after `sent` payloads: up to four requests
+    /// Settle a proof that lacks answers after `sent` payloads: up to five requests
     /// with [`shape_proof::harmless_markup`], and one for each element that no
-    /// payload got an answer for. Returns whether one of these got through.
+    /// payload got an answer for.
     async fn settle_proof(
         &self,
         param: &Param,
@@ -1004,7 +1004,8 @@ impl ScanWorkerCtx {
         sent: usize,
         state: &mut ParamScanState,
         waf_streak: &std::sync::atomic::AtomicU32,
-    ) -> bool {
+    ) -> Settled {
+        let mut settled = Settled::Stands;
         if proof.is_refused(sent) {
             let marker = crate::scanning::markers::bracketed_marker();
             let (_, body, ..) = self
@@ -1015,9 +1016,9 @@ impl ScanWorkerCtx {
             };
             proof.note_control(body.as_ref().is_some_and(taken));
         } else if proof.needs_answers(sent) {
-            Box::pin(self.ask_for_markup(param, proof, state, waf_streak)).await;
-            if !proof.holds {
-                return true;
+            settled = Box::pin(self.ask_for_markup(param, proof, state, waf_streak)).await;
+            if settled == Settled::GotThrough {
+                return settled;
             }
         }
         let elements = proof.unanswered_elements(sent);
@@ -1039,11 +1040,11 @@ impl ScanWorkerCtx {
                     .await;
                 if harmless == Some(false) {
                     proof.holds = false;
-                    return true;
+                    return Settled::GotThrough;
                 }
             }
         }
-        false
+        settled
     }
 
     async fn ask_for_markup(
@@ -1052,23 +1053,42 @@ impl ScanWorkerCtx {
         proof: &mut ShapeProof,
         state: &mut ParamScanState,
         waf_streak: &std::sync::atomic::AtomicU32,
-    ) {
-        proof.removed = false;
+    ) -> Settled {
+        use crate::scanning::markers::{close_marker, open_marker};
+        let was_removed = std::mem::take(&mut proof.removed);
+        // Values that lost their tags one by one, those that did not, and those of which
+        // nothing came back.
+        let (mut stripped, mut kept, mut gone) = (0, 0, 0);
         for (at, markup) in shape_proof::harmless_markup().iter().enumerate() {
             let (_, body, status, ..) = self
                 .fetch_reflection(param, markup, waf_streak, false)
                 .await;
-            let answer = (status, body.as_ref().map(|body| body.text.as_str()));
+            let text = body.as_ref().map(|body| body.text.as_str());
             match self
-                .came_back_harmless(param, false, answer, state, waf_streak)
+                .came_back_harmless(param, false, (status, text), state, waf_streak)
                 .await
             {
                 Some(true) => proof.note_markup(true),
-                Some(false) => return proof.note_markup(false),
+                Some(false) => {
+                    proof.note_markup(false);
+                    return Settled::GotThrough;
+                }
                 // The others have more in them that may be refused.
-                None if at == 0 => return,
-                None => {}
+                None if at == 0 => return Settled::Stands,
+                None => continue,
             }
+            let page = text.unwrap_or_default().to_ascii_lowercase();
+            if page.contains(&format!("{}{}", open_marker(), close_marker())) {
+                stripped += 1;
+            } else if page.contains(open_marker()) {
+                kept += 1;
+            } else {
+                gone += 1;
+            }
+        }
+        match was_removed && (gone > 0 || stripped > 0 && kept > 0) {
+            true => Settled::Unclear,
+            false => Settled::Stands,
         }
     }
 
@@ -1602,6 +1622,8 @@ impl ScanWorkerCtx {
         let mut compose = None;
         // The first sample out of its order that is reported.
         let mut got_through = None;
+        // Whether the elements are to be asked for although the proof is complete.
+        let mut last_question = false;
         let mut i = 0usize;
         loop {
             // Before a block switches the WAF bypass on: what the application does
@@ -1635,7 +1657,7 @@ impl ScanWorkerCtx {
                 redirect_streak = 0;
                 proof.abandon(i);
             }
-            if i >= total && compose.is_none() {
+            if i >= total && compose.is_none() && !last_question {
                 break;
             }
             if self.cancelled() {
@@ -1658,8 +1680,10 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - i) as u64);
                 break;
             }
-            let mut ask =
-                traceless && i >= tag_probe::PAYLOADS_BEFORE_ASKING && !proof.is_under_way(i);
+            // With nothing in the answer to it, the proof stands.
+            let is_last = std::mem::take(&mut last_question);
+            let mut ask = is_last
+                || traceless && i >= tag_probe::PAYLOADS_BEFORE_ASKING && !proof.is_under_way(i);
             traceless &= !ask;
             // A proof that is under way needs nothing else.
             let mut may_be_cut = !proof.holds;
@@ -1672,6 +1696,10 @@ impl ScanWorkerCtx {
                 state.asked_for_tags = true;
                 let answer = Box::pin(self.ask_for_tags(param, waf_streak)).await;
                 let found = answer.payloads;
+                if is_last && found.is_empty() && answer.allowed.is_none() {
+                    self.inc_progress((total - i) as u64);
+                    break;
+                }
                 self.resize_progress(0, found.len());
                 learn_from = if answer.all_pass { i } else { i + found.len() };
                 compose = answer.allowed.map(|allowed| (i + found.len(), allowed));
@@ -1902,11 +1930,17 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - i) as u64);
                 break;
             }
-            if proof.holds
-                && Box::pin(self.settle_proof(param, &mut proof, i, state, waf_streak)).await
-            {
-                // The payloads with it are refused for something else.
-                traceless = !state.asked_for_tags && self.may_filter_tags(param);
+            if proof.holds {
+                let may_ask = !state.asked_for_tags && self.may_filter_tags(param);
+                match Box::pin(self.settle_proof(param, &mut proof, i, state, waf_streak)).await {
+                    // The payloads with it are refused for something else.
+                    Settled::GotThrough => traceless = may_ask,
+                    Settled::Unclear if may_ask => {
+                        last_question = true;
+                        continue;
+                    }
+                    _ => {}
+                }
             }
             if proof.complete(i) {
                 crate::dbg_log!(

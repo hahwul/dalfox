@@ -695,3 +695,14 @@ fn a_script_url_has_the_marker_at_the_start_of_a_line() {
         assert!(!starts(page), "{page}");
     }
 }
+
+#[test]
+fn a_nested_payload_brings_the_code_that_the_filter_leaves() {
+    let payload = "<<b>script class={M}>alert(1)<<b>/script>".replace("{M}", class_marker());
+    let runs = |text: &str| {
+        let html = format!("<script class={}>x</script>", class_marker());
+        with_element(&html, |e| code_of(&payload).runs_on(&e, || text.into()))
+    };
+    assert!(runs("alert(1)"));
+    assert!(!runs("alert1"));
+}

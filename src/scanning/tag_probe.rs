@@ -129,12 +129,13 @@ const WITH_TAGS: &[(&[&str], &str)] = &[
 
 /// A filter that removes tags in one go leaves the `<` in front of this one, and does not
 /// look again at what follows then.
-const NESTED: &str = "<<b>";
+pub(super) const NESTED: &str = "<<b>";
 
 /// Payloads for such a filter, which `<` stands for [`NESTED`] in, besides [`ON_ANY`].
 const WHEN_NESTED: &[&str] = &[
     "<svg onload=alert(1) class={CLASS}>",
     "<img src=x onerror=alert(1) class={CLASS}>",
+    "<script class={CLASS}>alert(1)</script>",
 ];
 
 /// An element that a filter lets through, to make payloads with.

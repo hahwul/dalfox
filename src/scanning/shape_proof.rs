@@ -96,7 +96,7 @@ const MIN_TOLD: usize = 4;
 /// Every way out of a text or a quoted value that the catalog has, without the code
 /// that a filter in front of the page looks for. Those that it may still refuse by
 /// their name are in values of their own.
-pub(super) fn harmless_markup() -> [String; 4] {
+pub(super) fn harmless_markup() -> [String; 5] {
     let mark = |parts: &[&str]| -> String {
         let (open, close) = (markers::open_marker(), markers::close_marker());
         parts.iter().map(|p| format!("{open}{p}{close}")).collect()
@@ -108,18 +108,11 @@ pub(super) fn harmless_markup() -> [String; 4] {
             "<p>",
             "<x-a>",
             "<xss>",
-            "<math>",
             "<details>",
-            "<input>",
-            "<form>",
-            "<video>",
             "<i/>",
             "<b ",
             "</title>",
             "</textarea>",
-            "<!--",
-            "-->",
-            "--!>",
             "<<b>",
             "\">",
             "'>",
@@ -135,6 +128,9 @@ pub(super) fn harmless_markup() -> [String; 4] {
             "''",
         ]),
         mark(&[
+            "<math>", "<input>", "<form>", "<video>", "<!--", "-->", "--!>",
+        ]),
+        mark(&[
             "<svg>",
             "<animate>",
             "<img>",
@@ -145,6 +141,18 @@ pub(super) fn harmless_markup() -> [String; 4] {
         mark(&["<iframe>"]),
         mark(&["<script>", "</script>"]),
     ]
+}
+
+/// What [`ScanWorkerCtx::settle_proof`] found out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Settled {
+    /// Nothing that speaks against the proof.
+    Stands,
+    /// An element got through, so what it came with was refused.
+    GotThrough,
+    /// The filter takes a harmless value as a whole for something in it, so each element
+    /// has to be asked for on its own.
+    Unclear,
 }
 
 impl ShapeProof {
