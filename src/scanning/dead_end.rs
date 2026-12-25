@@ -185,9 +185,8 @@ mod tests {
         }
         let marker = markers::class_marker();
         let shown = "style=content-visibility:auto oncontentvisibilityautostatechange";
-        for live in [&*format!("\" {shown}=alert(1) class={marker} x=\"")] {
-            assert!(!end.runs_nothing(live), "{live}");
-        }
+        let live = format!("\" {shown}=alert(1) class={marker} x=\"");
+        assert!(!end.runs_nothing(&live), "{live}");
         // The same handler in an element that is shown.
         let end = dead_end("<link href=\"@\"><input value=\"@\">").unwrap();
         assert!(!end.runs_nothing("\" onmouseover=alert(1) x=\""));

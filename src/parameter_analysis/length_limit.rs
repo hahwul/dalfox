@@ -45,8 +45,8 @@ fn reading(body: &str, ruler: &str) -> Option<usize> {
     let starts = body.match_indices(&ruler[..6]);
     let longest = starts.map(|(at, _)| common(at)).max();
     longest.or_else(|| {
-        let marks = ruler.as_bytes().chunks_exact(6).skip(1);
-        let is_there = |mark: &[u8]| std::str::from_utf8(mark).is_ok_and(|m| body.contains(m));
+        let marks = ruler.as_bytes().as_chunks::<6>().0.iter().skip(1);
+        let is_there = |mark: &[u8; 6]| std::str::from_utf8(mark).is_ok_and(|m| body.contains(m));
         (!marks.into_iter().any(is_there)).then_some(0)
     })
 }

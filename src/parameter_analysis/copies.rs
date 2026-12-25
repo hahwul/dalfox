@@ -258,6 +258,32 @@ fn loads_script(element: &str, name: &str) -> bool {
     element.eq_ignore_ascii_case("script") && mining::is_url_like_attribute(name)
 }
 
+/// The quote that ends the string at the end of the script `before` a value. `None` in
+/// code, and in a template literal, which a `${` is enough for.
+fn way_out_of_string(before: &str) -> Option<WayOut> {
+    match crate::payload::js_breakout::enclosing_js_quote(before)? {
+        '"' => Some(WayOut::StringDoubleQuote),
+        '\'' => Some(WayOut::StringSingleQuote),
+        _ => None,
+    }
+}
+
+/// [`ways_out_of_all`] for a `script` that is a response of its own.
+pub(super) fn ways_out_of_strings(script: &str) -> Option<WaysOut> {
+    let open = crate::scanning::markers::open_marker();
+    let mut all = WaysOut::default();
+    let (mut from, mut copies) = (0, 0);
+    while let Some(at) = find_ascii_ci(&script[from..], open).map(|at| from + at) {
+        copies += 1;
+        if copies > MAX_COPIES {
+            return None;
+        }
+        all.add(way_out_of_string(&script[..at])?.into());
+        from = at + open.len();
+    }
+    (copies > 0).then_some(all)
+}
+
 /// Without what nothing gets out of the value at `at` in `html`. `None` where a
 /// payload can do without: code runs as it is, and markup in some attributes too.
 fn ways_out(body: &str, html: &Segment, at: usize) -> Option<WaysOut> {
@@ -285,12 +311,7 @@ fn ways_out(body: &str, html: &Segment, at: usize) -> Option<WaysOut> {
             if !runs {
                 return Some(ways);
             }
-            let quote = match mining::quote_around(&body[html.start..at], &body[at..html.end])? {
-                DelimiterType::DoubleQuote => WayOut::StringDoubleQuote,
-                DelimiterType::SingleQuote => WayOut::StringSingleQuote,
-                _ => return None,
-            };
-            ways.add(quote.into());
+            ways.add(way_out_of_string(&body[html.start..at])?.into());
             Some(ways)
         }
         SegmentKind::AttrValue { element, name }
@@ -501,6 +522,12 @@ pub(crate) fn are_plain_text(body: &str, marker: &str) -> bool {
     plain > 0 && plain == body.matches(marker).count()
 }
 
+/// Whether the script `before` a value leaves no string open. The nearest quote may
+/// say otherwise: in `a='1\', b='@'` it is the one that ends the string.
+fn is_in_code(before: &str) -> bool {
+    crate::payload::js_breakout::enclosing_js_quote(before).is_none()
+}
+
 /// The context of the copy at `at`, if the characters that lead out of it came
 /// back unchanged in `segment`, with a rank (lower is more direct).
 fn open_context(
@@ -530,9 +557,10 @@ fn open_context(
                 && crate::scanning::js_context_verify::open_tag_is_javascript(open_tag)
             {
                 let delim = mining::quote_around(before, after);
-                let out = delim
-                    .as_ref()
-                    .is_none_or(|d| closes_js_string(segment, quote_of(d)));
+                let out = is_in_code(before)
+                    || delim
+                        .as_ref()
+                        .is_none_or(|d| closes_js_string(segment, quote_of(d)));
                 (1, InjectionContext::Javascript(delim), out || end_tag)
             } else if element.eq_ignore_ascii_case("style") {
                 let delim = mining::quote_around(before, after);
@@ -553,9 +581,10 @@ fn open_context(
             let before = decode(&body[html.start..at]);
             if mining::attribute_holds_script(name, &before) {
                 let delim = mining::quote_around(&before, &decode(&body[at..html.end]));
-                let out = delim
-                    .as_ref()
-                    .is_none_or(|d| closes_js_string(&decode(segment), quote_of(d)));
+                let out = is_in_code(&before)
+                    || delim
+                        .as_ref()
+                        .is_none_or(|d| closes_js_string(&decode(segment), quote_of(d)));
                 (2, InjectionContext::Javascript(delim), out || ends_value)
             } else if mining::is_url_like_attribute(name) {
                 // Percent-encoded, a `:` ends no scheme.

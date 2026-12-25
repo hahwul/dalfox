@@ -348,3 +348,33 @@ fn the_end_tag_is_found_around_a_value_in_capitals() {
     assert_eq!(closer.as_deref(), Some("</script>"));
     assert_eq!(inert_closer(&data("module")), None);
 }
+
+#[test]
+fn a_value_in_code_needs_nothing_to_get_out() {
+    let probe = format!(
+        "{}();//{}",
+        crate::scanning::markers::open_marker(),
+        crate::scanning::markers::close_marker()
+    );
+    let page = |a: &str| format!("<script>var a='{a}', b='{probe}';</script>");
+    // The backslash takes the quote with it, so the next one ends the string.
+    let in_code = page("1\\");
+    assert_eq!(ways_out_of_all(&in_code), None);
+    assert_eq!(sealed_copies(&in_code), Sealed::default());
+    let in_string = page("1");
+    assert!(ways_out_of_all(&in_string).is_some_and(|ways| {
+        !ways.is_tried_by(";alert(1)//") && ways.is_tried_by("'-alert(1)-'")
+    }));
+    assert_eq!(sealed_copies(&in_string).copies, 1);
+}
+
+#[test]
+fn a_script_of_its_own_is_left_by_a_quote_only() {
+    let marker = crate::scanning::markers::open_marker();
+    let ways = ways_out_of_strings(&format!("cb({{\"q\":\"{marker}\"}});")).unwrap();
+    assert!(ways.is_tried_by("\"-alert(1)-\""));
+    assert!(!ways.is_tried_by("<img src=x onerror=alert(1)>"));
+    for script in ["@({});", "cb(`@`);", "/**/@ && @({\"q\":\"@\"});", "cb();"] {
+        assert_eq!(ways_out_of_strings(&script.replace('@', marker)), None);
+    }
+}

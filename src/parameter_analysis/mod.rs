@@ -1075,6 +1075,14 @@ pub(crate) struct ProbeResponse {
     status: u16,
 }
 
+impl ProbeResponse {
+    /// A document with markup. In a script nothing of what ends an element or a value
+    /// of one says anything.
+    fn is_page(&self) -> bool {
+        self.markup_document && !crate::utils::is_javascript_content_type(&self.content_type)
+    }
+}
+
 /// Send one active-probe request (counted + rate-limited), then sleep
 /// `--delay` as every discovery and mining probe does.
 async fn send_paced_probe(
@@ -1521,6 +1529,8 @@ async fn active_probe_param_shared(
         param.injection_context.as_ref(),
         Some(InjectionContext::Javascript(_) | InjectionContext::Css(_))
     );
+    let is_page = batched.is_page() && !param.in_cdata;
+    let is_script = crate::utils::is_javascript_content_type(&batched.content_type);
     param.xml_namespace_candidate = (xml_text_context
         && batched.xml_candidate_response
         && !batched.markup_document
@@ -1528,12 +1538,14 @@ async fn active_probe_param_shared(
     .then_some(batched.content_type);
     let batched_response = batched.text;
     param.sealed = match &batched_response {
-        Some(page) if batched.markup_document && !param.in_cdata => copies::sealed_copies(page),
+        Some(page) if is_page => copies::sealed_copies(page),
         _ => Sealed::default(),
     };
-    param.ways_out = (batched_response.as_deref())
-        .filter(|_| batched.markup_document && !param.in_cdata)
-        .and_then(copies::ways_out_of_all);
+    param.ways_out = match batched_response.as_deref() {
+        Some(page) if is_page => copies::ways_out_of_all(page),
+        Some(script) if is_script => copies::ways_out_of_strings(script),
+        _ => None,
+    };
     // The close marker: `str.capitalize()` touches only the first letter.
     param.case_folded = batched_response.as_deref().is_some_and(|text| {
         let close = crate::scanning::markers::close_marker();
@@ -1780,7 +1792,7 @@ async fn active_probe_param_shared(
         invalid = invalid_specials.lock().await.clone();
     }
 
-    if let Some(page) = harmless_page.as_ref().filter(|page| page.markup_document)
+    if let Some(page) = harmless_page.as_ref().filter(|page| page.is_page())
         && !param.in_cdata
         && let Some(page) = &page.text
     {
