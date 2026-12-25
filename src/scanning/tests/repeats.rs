@@ -155,6 +155,8 @@ async fn payloads_that_do_not_end_the_place_of_the_value_are_left_out() {
                 "x\tonfocus=alert(1)",
                 "><svg onload=alert(1)>",
                 "x&#32;onfocus=alert(1)",
+                // In base64, which only the server can read.
+                "PElNRwpzcmM9eApvbmVycm9yPWFsZXJ0KDEpPg==",
             ],
             vec![
                 "javascript:alert(1)",
