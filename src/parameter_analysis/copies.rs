@@ -8,6 +8,7 @@
 //! the context to scan.
 
 use super::*;
+use crate::scanning::check_reflection::decode_html_entities;
 use crate::utils::html::segments::{Segment, SegmentKind, segments};
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -238,6 +239,12 @@ pub(super) fn ways_out_of_all(body: &str) -> Option<WaysOut> {
     (copies > 0 && copies == on_page).then_some(all)
 }
 
+/// [`ways_out_of_all`] for the page of a plain value, if the value is on it.
+pub(super) fn ways_out_of_plain(body: &str) -> Option<Option<WaysOut>> {
+    let open = crate::scanning::markers::open_marker();
+    find_ascii_ci(body, open).map(|_| ways_out_of_all(body))
+}
+
 /// An address that loads a picture or a sound: no scheme runs there.
 fn is_inert_address(element: &str, name: &str) -> bool {
     let is_media = ["img", "image", "video", "audio", "source", "track"]
@@ -319,15 +326,20 @@ fn ways_out(body: &str, html: &Segment, at: usize) -> Option<WaysOut> {
                 && !loads_script(element, name)
                 && !starts_address(body, html, at, (element, name)) =>
         {
-            match body.as_bytes().get(html.start.checked_sub(1)?) {
-                Some(b'"') => one(WayOut::DoubleQuote),
-                Some(b'\'') => one(WayOut::SingleQuote),
-                _ => {
-                    let mut ways = WaysOut::from(WayOut::White);
-                    ways.add(WayOut::ValueGt.into());
-                    Some(ways)
-                }
+            let before = &body[html.start..at];
+            let is_address = mining::is_url_like_attribute(name);
+            // The quotes of its script are none of the page, and may be references.
+            if is_address && mining::attribute_holds_script(name, &decode_html_entities(before)) {
+                return None;
             }
+            let mut ways = match body.as_bytes().get(html.start.checked_sub(1)?) {
+                Some(b'"') => WayOut::DoubleQuote.into(),
+                Some(b'\'') => WayOut::SingleQuote.into(),
+                _ => WaysOut::from(WayOut::White).with(WayOut::ValueGt.into()),
+            };
+            ways.in_address =
+                is_address && !is_inert_address(element, name) && !before.contains(['?', '#']);
+            Some(ways)
         }
         _ => None,
     }
@@ -577,7 +589,7 @@ fn open_context(
             };
             let ends_value = quote.as_ref().is_none_or(|q| segment.contains(quote_of(q)));
             // The browser decodes the attribute before it compiles it.
-            let decode = crate::scanning::check_reflection::decode_html_entities;
+            let decode = decode_html_entities;
             let before = decode(&body[html.start..at]);
             if mining::attribute_holds_script(name, &before) {
                 let delim = mining::quote_around(&before, &decode(&body[at..html.end]));

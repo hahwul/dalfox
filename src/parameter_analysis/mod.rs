@@ -130,6 +130,9 @@ pub struct WaysOut {
     elements: u16,
     /// A `>` alone ends the comment that a copy is in, which has no other text yet.
     empty_comment: bool,
+    /// A copy is in an address behind a path that the server may have put there. It
+    /// leaves a value with a scheme of its own alone.
+    in_address: bool,
 }
 
 impl WaysOut {
@@ -144,6 +147,17 @@ impl WaysOut {
         }
         self.elements |= other.elements;
         self.empty_comment |= other.empty_comment;
+        self.in_address |= other.in_address;
+    }
+
+    /// Whether `payload` may take the place of the address that a copy is in.
+    pub(crate) fn is_replaced_by(&self, payload: &str) -> bool {
+        self.in_address && crate::scanning::live_code::is_executable_url(payload)
+    }
+
+    fn with(mut self, other: Self) -> Self {
+        self.add(other);
+        self
     }
 
     fn needs(&self, way: WayOut) -> bool {
@@ -542,6 +556,11 @@ pub struct Param {
     /// `marker_echoed`.
     #[serde(default, skip)]
     pub ways_out: Option<WaysOut>,
+    /// The same for the page of the plain value that the parameter was found with, if
+    /// that one was looked at. Another page may answer the probe: an error page, which
+    /// shows the value elsewhere. Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub plain_ways_out: Option<Option<WaysOut>>,
     /// An element the filter lets through with its attributes, although it
     /// removes or escapes other `<` (`strip_tags($v, '<b><i>')`).
     /// Scan-internal, like `marker_echoed`.
@@ -723,6 +742,7 @@ impl Param {
             length_limited: false,
             length_limit: None,
             ways_out: None,
+            plain_ways_out: None,
             allowed_tag: None,
             inert_closer: None,
             observed_payloads: Vec::new(),
@@ -774,6 +794,7 @@ impl Param {
         self.invalid_specials = Some(analysis.invalid_specials.clone());
         self.js_breakout = analysis.js_breakout.clone();
         self.in_js_exec_sink = analysis.in_js_exec_sink;
+        self.plain_ways_out = analysis.ways_out;
         self
     }
 
@@ -789,6 +810,7 @@ impl Param {
         self.injection_context = Some(detect_injection_context(body));
         self.js_breakout = detect_js_breakout(body);
         self.in_js_exec_sink = crate::scanning::js_context_verify::detect_js_exec_sink(body);
+        self.plain_ways_out = copies::ways_out_of_plain(body);
         self
     }
 
@@ -834,6 +856,7 @@ pub(crate) struct ReflectionAnalysis {
     invalid_specials: Vec<char>,
     js_breakout: Option<String>,
     in_js_exec_sink: bool,
+    ways_out: Option<Option<WaysOut>>,
 }
 
 impl ReflectionAnalysis {
@@ -866,6 +889,7 @@ impl ReflectionAnalysis {
             in_js_exec_sink: crate::scanning::js_context_verify::detect_js_exec_sink_with_marker(
                 body, marker,
             ),
+            ways_out: copies::ways_out_of_plain(body),
         }
     }
 }
@@ -1792,6 +1816,23 @@ async fn active_probe_param_shared(
         invalid = invalid_specials.lock().await.clone();
     }
 
+    if param.length_limited
+        && param.length_limit.is_none()
+        && param.pre_encoding.is_none()
+        && param.pre_encoding_pipeline.is_none()
+    {
+        param.length_limit = length_limit::measure(&client, target, &param, &semaphore).await;
+        crate::dbg_log!("param {}: {:?}", param.name, param.length_limit);
+        // One character between two markers was too long as well.
+        let probe = crate::scanning::markers::open_marker().len()
+            + crate::scanning::markers::close_marker().len()
+            + 1;
+        if refused && param.length_limit.is_some_and(|limit| limit.chars < probe) {
+            valid.clone_from(&probe_chars);
+            invalid.clear();
+        }
+    }
+
     if let Some(page) = harmless_page.as_ref().filter(|page| page.is_page())
         && !param.in_cdata
         && let Some(page) = &page.text
@@ -1806,13 +1847,18 @@ async fn active_probe_param_shared(
         param.ways_out = copies::ways_out_of_all(page);
     }
 
-    if param.length_limited
-        && param.length_limit.is_none()
-        && param.pre_encoding.is_none()
-        && param.pre_encoding_pipeline.is_none()
-    {
-        param.length_limit = length_limit::measure(&client, target, &param, &semaphore).await;
-        crate::dbg_log!("param {}: {:?}", param.name, param.length_limit);
+    if param.ways_out.is_some() {
+        let mut plain = param.plain_ways_out;
+        if plain.is_none() && harmless_page.is_none() {
+            let page = marker_page(&client, target, &param, &semaphore).await;
+            let page = page.and_then(|page| page.text);
+            plain = page.as_deref().and_then(copies::ways_out_of_plain);
+        }
+        param.ways_out = match (param.ways_out, plain) {
+            (Some(ways), Some(Some(plain))) => Some(ways.with(plain)),
+            (ways, None) => ways,
+            _ => None,
+        };
     }
 
     let iv = invalid.clone();

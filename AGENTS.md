@@ -199,6 +199,9 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   context has to answer `None` until it is known. A JavaScript response is no page
   (`ProbeResponse::is_page`): only the quote of a string counts there. A script with data
   (JSON-LD, a template) is a raw text element like `<title>`.
+- Another page may answer the probe than a plain value: an error page shows the value in a
+  place of its own. So `ways_out` always holds the ways of both (`Param::plain_ways_out`).
+  An address takes a scheme although a path stands before the value: `urljoin()` puts it there.
 - When the bulk probe is refused or cut, the page of a harmless value is what the
   others are compared with (`Sealed::without_probe`).
 - A payload longer than `LengthLimit` is sent only if its call survives the cut. The

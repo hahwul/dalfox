@@ -378,3 +378,28 @@ fn a_script_of_its_own_is_left_by_a_quote_only() {
         assert_eq!(ways_out_of_strings(&script.replace('@', marker)), None);
     }
 }
+
+#[test]
+fn an_address_takes_a_scheme_and_code_in_one_takes_anything() {
+    let marker = crate::scanning::markers::open_marker();
+    let ways = |page: &str| ways_out_of_all(&page.replace('@', marker));
+    let link = "javascript:alert(1)";
+    for page in ["<a href=\"/list/@\">x</a>", "<form action='/@'></form>"] {
+        assert!(ways(page).unwrap().is_replaced_by(link), "{page}");
+    }
+    // The scheme cannot come from what stands behind the path, or loads a picture.
+    for page in [
+        "<a href=\"/list?q=@\">x</a>",
+        "<img src=\"/list/@\">",
+        "<input value=\"@\">",
+    ] {
+        assert!(!ways(page).unwrap().is_replaced_by(link), "{page}");
+    }
+    for page in [
+        "<a href=\"javascript:go('@')\">x</a>",
+        "<a href=\"javascript&#58;go('@')\">x</a>",
+        "<a href=\"@\">x</a>",
+    ] {
+        assert_eq!(ways(page), None, "{page}");
+    }
+}

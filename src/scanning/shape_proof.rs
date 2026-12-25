@@ -619,7 +619,7 @@ fn letters(text: &str, ascii_only: bool) -> String {
 pub(super) fn leads_out(payload: &str, ways: WaysOut) -> bool {
     /// As often as an encoder of the catalog encodes.
     const LAYERS: usize = 4;
-    if !payload.is_ascii() {
+    if !payload.is_ascii() || ways.is_replaced_by(payload) || is_base64(payload) {
         return true;
     }
     let mut text = std::borrow::Cow::Borrowed(payload);
@@ -637,6 +637,13 @@ pub(super) fn leads_out(payload: &str, ways: WaysOut) -> bool {
         text = decoded.into();
     }
     false
+}
+
+/// Made by an encoder that [`decode`] does not undo.
+fn is_base64(payload: &str) -> bool {
+    let body = payload.trim_end_matches('=');
+    let is_digit = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/');
+    payload.len() >= 12 && payload.len().is_multiple_of(4) && body.bytes().all(is_digit)
 }
 
 /// `javascript:…` and its spellings. The quotes in one are for its own code.

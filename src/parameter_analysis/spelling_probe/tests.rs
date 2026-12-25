@@ -78,7 +78,11 @@ async fn probe_at(page: Page, location: Location) -> (Param, Target, usize) {
     let target = parse_target(&format!("http://{addr}/{path}")).unwrap();
     let param = active_probe_param(
         &target,
-        Param::new(name, "a", location),
+        Param {
+            // Discovery has seen the page of a plain value.
+            plain_ways_out: Some(Some(WaysOut::default())),
+            ..Param::new(name, "a", location)
+        },
         Arc::new(Semaphore::new(8)),
     )
     .await;

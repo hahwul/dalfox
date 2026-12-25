@@ -48,6 +48,7 @@ async fn scan_any(
     status: impl Fn(&str) -> u16 + Clone + Send + Sync + 'static,
     change: impl Fn(&mut Param),
 ) -> (Param, Vec<crate::scanning::result::Result>, Vec<String>) {
+    let marked = page.replace('@', &render(markers::bracketed_marker()));
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
     let app = Router::new().route(
@@ -75,7 +76,6 @@ async fn scan_any(
 
     let mut target = parse_target(&format!("http://{addr}/?q=a")).unwrap();
     target.workers = workers;
-    let marked = page.replace('@', markers::bracketed_marker());
     let mut param = crate::parameter_analysis::active_probe_param(
         &target,
         Param::new("q", "a", Location::Query)
@@ -877,4 +877,59 @@ async fn a_payload_is_made_although_a_length_limit_leaves_no_other() {
         let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| ()).await;
         assert!(verified(&found), "{limit}: {} payloads", sent.len());
     }
+}
+
+/// An error page shows the value in a place of its own.
+#[tokio::test]
+async fn an_error_page_that_shows_the_value_does_not_speak_for_the_page() {
+    fn render(value: &str) -> String {
+        match value.contains(['<', '>']) {
+            true => format!("<p>Invalid input: {}</p>", escape(value)),
+            false => format!("<input value=\"{value}\">"),
+        }
+    }
+    for refusal in [200, 400] {
+        let status = move |q: &str| if q.contains(['<', '>']) { refusal } else { 200 };
+        let (_, found, sent) = scan_any("@", DEFAULT_WORKERS, render, status, |_| {}).await;
+        assert!(verified(&found), "{refusal}: sent {}", sent.len());
+    }
+}
+
+/// `urljoin()` and a `/` in front leave an address with a scheme alone.
+#[tokio::test]
+async fn an_address_that_the_server_completes_still_takes_a_scheme() {
+    fn render(value: &str) -> String {
+        let lead = if value.contains(':') { "" } else { "/list/" };
+        format!("<a href=\"{lead}{}\">x</a>", escape(value))
+    }
+    let (_, found, _) = scan_any("@", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+    assert!(verified(&found));
+}
+
+/// No name of a dialog comes through in one piece, but its parts do.
+#[tokio::test]
+async fn a_call_made_of_parts_is_seen_as_one() {
+    fn render(value: &str) -> String {
+        regex::Regex::new("(?i)script|alert|confirm|prompt|onerror|onload")
+            .unwrap()
+            .replace_all(value, "")
+            .into_owned()
+    }
+    for page in ["<script>\n// @\n</script>", "<b onclick=\"f(@)\">x</b>"] {
+        let (_, found, _) = scan_any(page, DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+        assert!(verified(&found), "{page}");
+    }
+}
+
+/// Two markers fit into 22 characters, but not with one more between them.
+#[tokio::test]
+async fn a_limit_of_two_markers_refuses_no_character() {
+    let status = |q: &str| if q.len() <= 22 { 200 } else { 400 };
+    let render = |value: &str| match value.len() <= 22 {
+        true => format!("<p>{value}</p>"),
+        false => "Too long.".to_string(),
+    };
+    let (param, found, _) = scan_any("@", DEFAULT_WORKERS, render, status, |_| {}).await;
+    assert!(param.invalid_specials.unwrap().is_empty());
+    assert!(verified(&found));
 }

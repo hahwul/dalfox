@@ -34,7 +34,6 @@ const NAMES: &[&str] = &[
 
 /// Calls that the first ones of [`JS_FUNCS`] are not enough for.
 const CALLS: &[&str] = &[
-    "confirm(1)",
     "prompt`1`",
     REFERENCE_CALL,
     "(0,alert)(1)",
