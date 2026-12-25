@@ -1725,35 +1725,40 @@ async fn active_probe_param_shared(
                 // Without that check a param that never reflects (`-p`, a
                 // `--sxss` seed whose write page says "saved", an empty 5xx)
                 // would pay ~22 probes, or stored writes, for the same verdict.
-                None if genuine_block
-                    && let Some(page) = marker_page(&client, target, &param, &semaphore).await =>
-                {
-                    harmless_page = Some(page);
-                    need_per_char_fallback = true;
-                    refused = true;
-                    param.length_limited = true;
-                }
-                // Two markers may be too long, and then every probe is.
-                None if genuine_block
-                    && let Some(limit) =
-                        length_limit::below_markers(&client, target, &param, &semaphore).await =>
-                {
-                    param.length_limited = true;
-                    param.length_limit = Some(limit);
-                    valid.clone_from(&probe_chars);
-                }
-                // Cut off behind the open marker, or never echoes at all,
-                // which keeps the legacy "all invalid" classification.
                 None => {
-                    echoes = false;
-                    let cut = batched_response
-                        .as_deref()
-                        .and_then(|body| cut_off_specials(body, &probe_chars));
-                    param.length_limited = cut.is_some();
-                    if cut.is_some() {
-                        harmless_page = marker_page(&client, target, &param, &semaphore).await;
+                    let page = match genuine_block {
+                        true => marker_page(&client, target, &param, &semaphore).await,
+                        false => None,
+                    };
+                    // Two markers may be too long, and then every probe is.
+                    let limit = match genuine_block && page.is_none() {
+                        true => {
+                            length_limit::below_markers(&client, target, &param, &semaphore).await
+                        }
+                        false => None,
+                    };
+                    if page.is_some() {
+                        harmless_page = page;
+                        need_per_char_fallback = true;
+                        refused = true;
+                        param.length_limited = true;
+                    } else if limit.is_some() {
+                        param.length_limited = true;
+                        param.length_limit = limit;
+                        valid.clone_from(&probe_chars);
+                    } else {
+                        // Cut off behind the open marker, or never echoes at all,
+                        // which keeps the legacy "all invalid" classification.
+                        echoes = false;
+                        let cut = batched_response
+                            .as_deref()
+                            .and_then(|body| cut_off_specials(body, &probe_chars));
+                        param.length_limited = cut.is_some();
+                        if cut.is_some() {
+                            harmless_page = marker_page(&client, target, &param, &semaphore).await;
+                        }
+                        (valid, invalid) = cut.unwrap_or_else(|| (Vec::new(), probe_chars.clone()));
                     }
-                    (valid, invalid) = cut.unwrap_or_else(|| (Vec::new(), probe_chars.clone()));
                 }
             }
         }
