@@ -225,6 +225,12 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 - Under `--sxss` the pages that show the value judge a sample, never the answer to
   the submission (`stored_harmless`), and one that another parameter may have left
   there is the last choice (`ShapeProof::plan`).
+- An answer that has not all of a payload tells nothing of the element in it: a word may
+  have emptied the value. So a proof with such answers asks for the elements in harmless
+  values before it ends the phase (`ShapeProof::removed`, `harmless_markup`).
+- The word learner reads one answer for all copies. A copy that lost only the sentinel has
+  a filter of its own, and then nothing is learned. A tag refused with a `>` behind it is
+  refused only so (`RefusedToken::closed`).
 - `is_escaped_echo` is a way in to the DOM evidence as well as to the budgets. If it
   says no to a context that is live although it is escaped, as in a `srcdoc`,
   `verify_dom_response` must look for that context itself.
