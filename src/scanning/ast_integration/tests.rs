@@ -2904,6 +2904,8 @@ fn a_tested_url_can_only_pick_a_path() {
         "let u = id; if (decodeURIComponent(u).startsWith('/go/')) { \
          u = u.slice(4); fetch(decodeURIComponent(u))SHOW }",
         "const c = {}; c.url = id; if (c.url.startsWith('/go/')) { c.url = c.url.slice(4); fetch(c.url)SHOW }",
+        "const c = {}; c.url = id; if (c.url.startsWith('/go/')) { \
+         [1].forEach(() => { c.url = p.get('x') }); fetch(c.url)SHOW }",
         "const u = new URL(id, location); if (u.origin === location.origin) { \
          u.hostname = p.get('h'); fetch(u)SHOW }",
         "const c = {}; c.url = new URL(id, location); if (c.url.origin === location.origin) { \

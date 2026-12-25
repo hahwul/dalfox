@@ -2193,7 +2193,7 @@ fn the_builtin_escape_encodes_markup_and_a_scheme() {
         "document.write('<a href=\"javascript:go(\\'' + escape(location.hash) + '\\')\">x</a>');",
         // Not the browser's.
         "function escape(s) { return s.trim() } el.innerHTML = escape(location.hash);",
-        "function escape(s) { return s.trim() } function show(s) { el.textContent = s } \
+        "function escape(s) { return s.replace(/a/g, 'b') } function show(s) { el.textContent = s } \
          el.innerHTML = escape(location.hash);",
         // It writes `<` as an entity and leaves a scheme alone.
         "function escape(s) { return s.replace(/</g, '&lt;') } location.href = escape(window.name);",

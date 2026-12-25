@@ -159,7 +159,10 @@ impl<'a> DomXssVisitor<'a> {
         let picked = picked.iter().filter(|need| !settled_here(need));
         // The payload is the parameter's value.
         let own_place = |need: &&UrlNeed| (payload_place.iter()).any(|own| own.same_place(need));
-        one_per_place((self.url_needs.iter().chain(picked)).filter(|need| !own_place(need)))
+        one_per_place(
+            (self.url_needs.iter().chain(picked)).filter(|need| !own_place(need)),
+            &self.need_choices.borrow(),
+        )
     }
 
     /// Report a sink a called function reaches with its parameter: `source`,
@@ -237,11 +240,14 @@ impl<'a> DomXssVisitor<'a> {
             };
         for (value, outcome) in picks {
             // Kept for each source, so no more than a finding can have.
-            let needs = one_per_place(self.url_needs.iter().chain(if outcome {
-                &condition.when_true
-            } else {
-                &condition.when_false
-            }));
+            let asked = match outcome {
+                true => &condition.when_true,
+                false => &condition.when_false,
+            };
+            let needs = one_per_place(
+                self.url_needs.iter().chain(asked),
+                &self.need_choices.borrow(),
+            );
             if !needs.is_empty()
                 && self.is_tainted(value)
                 && let Some(source) = self.find_source_in_expr(value)
@@ -825,12 +831,19 @@ impl<'a> DomXssVisitor<'a> {
     }
 }
 
-/// One need per place in the URL, the last exact one.
-fn one_per_place<'n>(all: impl Iterator<Item = &'n UrlNeed>) -> Vec<UrlNeed> {
+/// One need per place in the URL, the last exact one. One that asks for a part of
+/// the text before it adds nothing, unless that is one of several `choices`.
+fn one_per_place<'n>(all: impl Iterator<Item = &'n UrlNeed>, choices: &[UrlNeed]) -> Vec<UrlNeed> {
+    let has_already = |known: &UrlNeed, need: &UrlNeed| {
+        (known.text().zip(need.text())).is_some_and(|(all, part)| all.contains(part))
+            && !choices.contains(known)
+    };
     let mut needs: Vec<UrlNeed> = Vec::new();
     for need in all.filter(|need| !matches!(need, UrlNeed::OwnHost(_))) {
         match needs.iter().position(|known| known.same_place(need)) {
-            Some(at) if need.is_exact() => needs[at] = need.clone(),
+            Some(at) if need.is_exact() && !has_already(&needs[at], need) => {
+                needs[at] = need.clone();
+            }
             None if needs.len() < MAX_NEEDS => needs.push(need.clone()),
             _ => {}
         }
@@ -1270,6 +1283,25 @@ mod tests {
                 &["v=a", "c=*"],
             ),
             ("if (v === 'b' || p.has('c')) SINK", &["v=b"]),
+            // Of two texts, the one that has the other in it.
+            (
+                "if (v === 'abc') { if (v.startsWith('ab')) SINK }",
+                &["v=abc"],
+            ),
+            (
+                "if (v.startsWith('ab')) { if (v === 'abc') SINK }",
+                &["v=abc"],
+            ),
+            ("if (v === 'abc' && v.includes('b')) SINK", &["v=abc"]),
+            (
+                "if (['abc', 'b'].includes(v)) { if (v === 'b') SINK }",
+                &["v=b"],
+            ),
+            (
+                "if (location.hash.startsWith('#/a/b')) { \
+                 if (location.hash.startsWith('#/a') || p.has('c')) SINK }",
+                &["#/a/b"],
+            ),
             // The tests around it leave more than one text.
             (
                 "if (['a', 'b', 'c'].includes(v)) { if (v === 'b' || v === 'c') SINK }",
