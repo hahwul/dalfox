@@ -5,6 +5,7 @@ use crate::target_parser::parse_target;
 mod allowed_tags;
 mod payload_lists;
 mod plain_value;
+mod repeats;
 mod request_efficiency;
 mod waf_learning;
 mod waf_switch;

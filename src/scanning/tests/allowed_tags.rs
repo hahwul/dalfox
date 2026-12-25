@@ -1,4 +1,4 @@
-use super::request_efficiency::worker;
+use super::request_efficiency::{handler, worker};
 use super::*;
 use axum::response::{Html, IntoResponse};
 use axum::{Router, extract::Query, routing::get};
@@ -28,7 +28,7 @@ fn refuse(value: &str, tags: &[&str], handlers: &[&str]) -> Option<String> {
 /// nothing of through, and the number of requests.
 async fn scan(filter: Filter, adjust: fn(&mut ScanWorkerCtx, &mut Param)) -> (Vec<String>, usize) {
     let catalog = (0..150)
-        .map(|i| format!("<marquee onstart=alert({i})>"))
+        .map(|i| format!("<marquee {}=alert({i})>", handler(i)))
         .collect();
     scan_with(catalog, filter, adjust).await
 }
@@ -263,7 +263,7 @@ async fn a_filter_that_leaves_no_element_ends_the_phase() {
     assert!(all > 150 && proven < 40, "{all} {proven}");
 
     let mut catalog: Vec<String> = (0..150)
-        .map(|i| format!("<marquee onstart=alert({i})>"))
+        .map(|i| format!("<marquee {}=alert({i})>", handler(i)))
         .collect();
     catalog.push("<svg onload=alert(1) ".to_string());
     let (found, _) = scan_with(catalog, strip, known).await;

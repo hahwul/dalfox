@@ -1249,21 +1249,32 @@ impl ScanWorkerCtx {
         (from, limit): (usize, usize),
         size: usize,
         reflection_phase: bool,
-        learner: &mut BlockLearner,
+        state: &mut ParamScanState,
     ) -> Batch {
+        let ParamScanState {
+            learner, repeats, ..
+        } = state;
         let mut batch = Batch {
             picked: Vec::with_capacity(size),
             end: from,
             skipped: 0,
             inert: 0,
         };
+        let mut repeated = 0;
         while batch.end < limit && batch.picked.len() < size {
             let skip = match learner.engaged() {
                 true => learner.skip(param, &payloads[batch.end]),
                 false => None,
             };
             match skip {
-                None => batch.picked.push(batch.end),
+                None => match repeats.leaves_out(payloads, batch.end, &self.shapes) {
+                    None => batch.picked.push(batch.end),
+                    Some(repeat) => {
+                        batch.skipped += 1;
+                        repeated += 1;
+                        batch.inert += u32::from(repeat.inert);
+                    }
+                },
                 Some(why) => {
                     batch.skipped += 1;
                     if let Skip::Undecoded { reflected } = why {
@@ -1279,7 +1290,7 @@ impl ScanWorkerCtx {
                 bar.dec_length(batch.skipped as u64);
             }
             if let Some(stats) = &self.request_target().mutation_stats {
-                stats.record_skipped(batch.skipped as u64);
+                stats.record_skipped((batch.skipped - repeated) as u64);
             }
         }
         batch

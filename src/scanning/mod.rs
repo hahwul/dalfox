@@ -104,6 +104,7 @@ pub(crate) mod live_code;
 mod param_jobs;
 mod payload_families;
 mod progress;
+mod repeats;
 mod request_render;
 mod shape_proof;
 pub mod stored_pages;
@@ -123,6 +124,7 @@ use crate::scanning::check_dom_verification::check_dom_verification_with_evidenc
 use crate::scanning::result::FindingType;
 use crate::target_parser::Target;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
+use repeats::Repeats;
 use shape_proof::{ShapeCache, ShapeProof};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -600,6 +602,8 @@ struct ParamScanState {
     late_reflection: Vec<Payload>,
     /// What this parameter's WAF refuses; see [`block_learner`].
     learner: block_learner::BlockLearner,
+    /// What the phase has sent, to leave out payloads that only repeat it.
+    repeats: Repeats,
     /// Reflection already confirmed for this param locally — skip the
     /// remaining reflection payloads.
     reflection_found_locally: bool,
@@ -733,11 +737,19 @@ impl ScanWorkerCtx {
         (reflection.into_vec(), dom.into_vec())
     }
 
-    /// Replace `payloads[sent..]` with the payloads of `full` not sent yet.
-    fn replace_unsent(&self, payloads: &mut Vec<Payload>, sent: usize, full: Vec<Payload>) {
+    /// Replace `payloads[sent..]` with the payloads of `full` not sent yet. Those in
+    /// `left_out` were not either.
+    fn replace_unsent(
+        &self,
+        payloads: &mut Vec<Payload>,
+        sent: usize,
+        full: Vec<Payload>,
+        left_out: &HashSet<Payload>,
+    ) {
         let before = payloads.len();
         payloads.truncate(sent);
-        let mut done: HashSet<Payload> = payloads.iter().cloned().collect();
+        let was_sent = payloads.iter().filter(|p| !left_out.contains(*p));
+        let mut done: HashSet<Payload> = was_sent.cloned().collect();
         payloads.extend(full.into_iter().filter(|p| done.insert(p.clone())));
         self.resize_progress(before, payloads.len());
     }
@@ -1543,6 +1555,7 @@ impl ScanWorkerCtx {
         // full-window boundaries. Early hits avoid a full window of speculation;
         // hard-filter parameters still reach the configured concurrency.
         let mut total = reflection_payloads.len();
+        state.repeats = self.repeats();
         let concurrency = self.request_concurrency();
         // Transformed-inert-echo budget (see `REFLECTION_INERT_ECHO_BUDGET`).
         // Cumulative across the phase, in payload order, so the family-interleave
@@ -1593,7 +1606,8 @@ impl ScanWorkerCtx {
                 let (mut reflection, dom) = self.bypass_payloads(param);
                 // Known to get past the application's own filter, unlike these.
                 reflection.splice(0..0, state.for_allowed_tags.iter().cloned());
-                self.replace_unsent(&mut reflection_payloads, i, reflection);
+                let left_out = state.repeats.end();
+                self.replace_unsent(&mut reflection_payloads, i, reflection, &left_out);
                 self.resize_progress(dom_payloads.len(), dom.len());
                 total = reflection_payloads.len();
                 state.bypass_applied = true;
@@ -1677,14 +1691,8 @@ impl ScanWorkerCtx {
                 }
                 false => proof.batch_limit(total),
             };
-            let batch = self.next_batch(
-                param,
-                &reflection_payloads,
-                (i, limit),
-                chunk,
-                true,
-                &mut state.learner,
-            );
+            let batch =
+                self.next_batch(param, &reflection_payloads, (i, limit), chunk, true, state);
             inert_echo_count += batch.inert;
             let picked = batch.picked.iter().map(|&at| &reflection_payloads[at]);
             let dom_found = state.dom_found_locally;
@@ -1783,13 +1791,12 @@ impl ScanWorkerCtx {
                     false => harmless,
                 };
                 proof.observe_payload(reflection_payload, harmless, param.sealed.outside);
-                if !self.args.deep_scan
-                    && ((reflected_kind.is_none() && inert_echo.is_some()) || read_back)
-                    && !(400..500).contains(&status)
-                    && !proof.is_extra(at)
-                {
+                let inert = ((reflected_kind.is_none() && inert_echo.is_some()) || read_back)
+                    && !(400..500).contains(&status);
+                if inert && !self.args.deep_scan && !proof.is_extra(at) {
                     inert_echo_count += 1;
                 }
+                self.note_repeat(reflection_payload, status, inert, state);
                 nothing_passes &=
                     reflected_kind.is_none() && inert_echo.is_none() && !state.dom_found_locally;
                 // A sample out of its order may lack what the filter looks for.
@@ -1886,6 +1893,8 @@ impl ScanWorkerCtx {
         self.end_learning_phase(param, true, &mut state.learner);
         if self.waf_switch.is_some() && !state.bypass_applied {
             reflection_payloads.truncate(i);
+            let left_out = state.repeats.end();
+            reflection_payloads.retain(|p| !left_out.contains(p));
             state.reflection_sent = reflection_payloads;
         }
         PhaseFlow::Continue
@@ -2411,6 +2420,7 @@ impl ScanWorkerCtx {
         }
         let body_dropped = std::sync::atomic::AtomicBool::new(false);
         let mut total = dom_payloads.len();
+        state.repeats = self.repeats();
         let concurrency = self.request_concurrency();
         // How many payloads have been folded into the progress bar / budgets so
         // far; used to reconcile the bar for the un-launched tail on any early
@@ -2425,7 +2435,8 @@ impl ScanWorkerCtx {
             {
                 let (reflection, mut dom) = self.bypass_payloads(param);
                 dom.splice(0..0, std::mem::take(&mut for_allowed_tags));
-                self.replace_unsent(&mut dom_payloads, i, dom);
+                let left_out = state.repeats.end();
+                self.replace_unsent(&mut dom_payloads, i, dom, &left_out);
                 total = dom_payloads.len();
                 let sent: HashSet<Payload> = std::mem::take(&mut state.reflection_sent)
                     .into_iter()
@@ -2478,14 +2489,7 @@ impl ScanWorkerCtx {
             }
             let chunk = payload_chunk_size(i, concurrency);
             let limit = proof.batch_limit(total);
-            let batch = self.next_batch(
-                param,
-                &dom_payloads,
-                (i, limit),
-                chunk,
-                false,
-                &mut state.learner,
-            );
+            let batch = self.next_batch(param, &dom_payloads, (i, limit), chunk, false, state);
             done += batch.skipped;
             inert_echo_count += batch.inert;
             let picked = batch.picked.iter().map(|&at| &dom_payloads[at]);
@@ -2673,6 +2677,7 @@ impl ScanWorkerCtx {
                     };
                     proof.observe_payload(dom_payload, harmless, param.sealed.outside);
                 }
+                self.note_repeat(dom_payload, status, reflected && !dom_verified, state);
                 if !dom_verified {
                     inert_echo_count =
                         next_inert_echo_count(inert_echo_count, reflected && !proof.is_extra(at));

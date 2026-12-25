@@ -108,9 +108,18 @@ fn catalog() -> Vec<String> {
     catalog_of("miss")
 }
 
+/// The name of another handler for each `i`: payloads that are all alike would not all
+/// be sent.
+pub(super) fn handler(i: usize) -> String {
+    let letter = |at: usize| char::from(b'a' + (at % 26) as u8);
+    format!("onzz{}{}", letter(i / 26), letter(i))
+}
+
 /// Payloads the redirecting server redirects (`miss`) or fails on (`fail`).
 fn catalog_of(miss: &str) -> Vec<String> {
-    (0..150).map(|i| format!("{miss}{i}")).collect()
+    (0..150)
+        .map(|i| format!("{miss}{i} {}=", handler(i)))
+        .collect()
 }
 
 #[tokio::test]

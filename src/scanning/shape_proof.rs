@@ -47,7 +47,14 @@ const SHORT_PAYLOADS: usize = 4;
 /// most of their payloads, and working the shapes out costs more than all else
 /// that a scan does for a parameter that a small page escapes.
 #[derive(Default)]
-pub(super) struct ShapeCache(Mutex<HashMap<Payload, Box<[u64]>>>);
+pub(super) struct ShapeCache {
+    shapes: Mutex<HashMap<Payload, Box<[u64]>>>,
+    marks: Mutex<HashMap<Payload, Box<[MarkId]>>>,
+}
+
+/// A detail of a payload, and how many payloads with it are enough to know what a
+/// filter does with it.
+pub(super) type MarkId = (u64, u32);
 
 /// The state of the proof for one phase.
 #[derive(Default)]
@@ -354,18 +361,33 @@ impl ShapeCache {
     /// Gives the shapes of a payload. The cache is held as long as it lives: a
     /// parameter that waits for it finds its shapes ready.
     fn reader(&self) -> impl FnMut(&Payload) -> Vec<u64> {
-        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cache = self.shapes.lock().unwrap_or_else(PoisonError::into_inner);
         move |payload| {
-            let shapes = cache.entry(payload.clone()).or_insert_with(|| {
-                let hashes = shapes_of(payload).into_iter().map(|shape| {
-                    let mut hasher = DefaultHasher::new();
-                    shape.hash(&mut hasher);
-                    hasher.finish()
-                });
-                hashes.collect()
-            });
+            let shapes = cache
+                .entry(payload.clone())
+                .or_insert_with(|| shapes_of(payload).iter().map(hash_of).collect());
             shapes.to_vec()
         }
+    }
+
+    /// The shapes of `payload` as one number, and one for each other detail that a
+    /// filter may look at on its own ([`details_of`]).
+    pub(super) fn marks(&self, payload: &Payload) -> Box<[MarkId]> {
+        let lock = || self.marks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(marks) = lock().get(payload) {
+            return marks.clone();
+        }
+        let shapes = hash_of(&self.reader()(payload));
+        let details = details_of(payload);
+        let marks: Box<[MarkId]> = std::iter::once((shapes, 2))
+            .chain(
+                details
+                    .iter()
+                    .map(|(detail, enough)| (hash_of(detail), *enough)),
+            )
+            .collect();
+        lock().insert(payload.clone(), marks.clone());
+        marks
     }
 
     /// The first `count` of `payloads` that a filter cannot tell from `payload`.
@@ -380,6 +402,43 @@ impl ShapeCache {
         let alike = payloads.iter().filter(|p| shapes(p) == wanted);
         alike.take(count).cloned().collect()
     }
+}
+
+fn hash_of(value: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Each handler in `payload`, and its scheme, with the calls behind them: one payload for
+/// every pair. Then what stands in front of a handler, how its value starts, and how the
+/// payload ends.
+fn details_of(payload: &str) -> Vec<(String, u32)> {
+    static HANDLER: LazyLock<Regex> =
+        LazyLock::new(|| regex(r#"(?i)(^|[^a-z])(on[a-z]{3,})(\s*=?\s*["'`&\\]?)"#));
+    static CALL: LazyLock<Regex> = LazyLock::new(|| regex(r"[A-Za-z_$][\w$]*\s*[(`]"));
+
+    let mut details = Vec::new();
+    let calls = CALL.find_iter(payload).map(|call| call.as_str());
+    let calls = calls.collect::<Vec<_>>().join(" ");
+    let with_calls = |place: &str| (format!("{} {calls}", place.to_ascii_lowercase()), 1);
+    for handler in HANDLER.captures_iter(payload) {
+        details.push(with_calls(&handler[2]));
+        details.push((format!("before {}", &handler[1]), 2));
+        details.push((format!("value {}", &handler[3]), 2));
+    }
+    details.extend(scheme_of(payload).map(with_calls));
+    let end = payload.chars().next_back();
+    let end = end.filter(|c| !c.is_alphanumeric());
+    details.push((format!("end {end:?}"), 2));
+    details
+}
+
+/// `javascript` and its spellings, if `payload` starts with one.
+fn scheme_of(payload: &str) -> Option<&str> {
+    let (scheme, _) = payload.split_once(':')?;
+    let is_word = |c: char| c.is_ascii_alphabetic() || c.is_whitespace();
+    (!scheme.is_empty() && scheme.chars().all(is_word)).then_some(scheme)
 }
 
 static TAG: LazyLock<Regex> = LazyLock::new(|| regex(r"<([/!?]?[A-Za-z][\w:-]*)([\s/>]?)"));
@@ -415,13 +474,7 @@ fn shapes_of(payload: &str) -> Vec<String> {
         "^{}",
         lead(payload).chars().take(8).collect::<String>()
     ));
-    // `javascript:` and its spellings.
-    if let Some((scheme, _)) = payload.split_once(':')
-        && !scheme.is_empty()
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphabetic() || c.is_whitespace())
-    {
+    if let Some(scheme) = scheme_of(payload) {
         let word: String = scheme.split_whitespace().collect();
         let (split, lower) = (word != scheme, word.to_ascii_lowercase());
         shapes.push(format!("{lower}:{split}{}", word == lower));
