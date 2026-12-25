@@ -2157,10 +2157,18 @@ pub(crate) async fn fetch_injection(
     let text = crate::utils::http::read_body_counted(answer).await.ok()?;
     // JSON is only a guess here, and what the endpoint says to it does not tell
     // whether it takes the form.
-    if let Some(form) = &param.form
-        && param.location != Location::JsonBody
-    {
-        form.record_answer(target, &param.name, status, &text);
+    let action = param.form_action_url.as_deref();
+    match (&param.location, &param.form) {
+        (Location::JsonBody, _) => {}
+        (_, Some(form)) => form.record_answer(target, &param.name, status, &text),
+        // A form that sends its fields in the query.
+        (Location::Query, None) => {
+            if let Some(action) = action.and_then(|action| url::Url::parse(action).ok()) {
+                let names = [param.name.as_str(), param.form_fields.as_deref().unwrap_or("")];
+                (target.session).record_submission(&action, names, status, &text);
+            }
+        }
+        _ => {}
     }
     Some(text)
 }
