@@ -318,12 +318,14 @@ async fn a_full_escaper_in_an_attribute_costs_less_than_the_normal_budget() {
     let (found, sent) = scan(page, DEFAULT_WORKERS, escape).await;
     assert!(found.is_empty());
     assert!(sent.len() < 110, "sent {}", sent.len());
-    for shape in ["javascript:", "java\tscript:", "data:", "&#x", "</script"] {
+    for shape in ["&#x", "</script", "\" on"] {
         assert!(
             sent.iter().any(|p| p.contains(shape)),
             "{shape} never tried"
         );
     }
+    // Of no use in a value that is no address.
+    assert!(!sent.iter().any(|p| p.starts_with("javascript:")));
 }
 
 /// Strings in a script, as `json_encode` and as `addslashes` write them.

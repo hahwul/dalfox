@@ -25,7 +25,7 @@ use super::check_dom_verification::payload_is_in_a_tag;
 use super::check_reflection::decode_html_entities;
 use super::markers;
 use super::param_jobs::Payload;
-use crate::parameter_analysis::{Outside, Sealed};
+use crate::parameter_analysis::{Outside, Sealed, WaysOut};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -322,6 +322,14 @@ impl ShapeProof {
     pub(super) fn complete(&mut self, sent: usize) -> bool {
         let done = sent >= self.samples_end;
         // Samples that tell nothing prove nothing.
+        if self.holds && done && !self.has_enough() {
+            crate::dbg_log!(
+                "too few answers for a proof: {} of {} samples, {} with a way out",
+                self.told,
+                self.samples_end,
+                self.tested
+            );
+        }
         self.holds &= !done || self.has_enough();
         done && self.holds
     }
@@ -515,6 +523,45 @@ fn letters(text: &str, ascii_only: bool) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || !ascii_only && c.is_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect()
+}
+
+/// Whether `payload` gets out of a value by one of the `ways` when it is decoded, or
+/// may be another spelling of one that does.
+pub(super) fn leads_out(payload: &str, ways: WaysOut) -> bool {
+    /// As often as an encoder of the catalog encodes.
+    const LAYERS: usize = 4;
+    if !payload.is_ascii() {
+        return true;
+    }
+    let mut text = std::borrow::Cow::Borrowed(payload);
+    for layer in 0.. {
+        if let Some(at) = ways.first_in(&text) {
+            return !is_address(&text) || brings_markup(&text[at..]);
+        }
+        if layer == LAYERS || !text.contains(['&', '%', '\\']) {
+            break;
+        }
+        let decoded = decode(&text);
+        if decoded == *text {
+            break;
+        }
+        text = decoded.into();
+    }
+    false
+}
+
+/// `javascript:…` and its spellings. The quotes in one are for its own code.
+fn is_address(payload: &str) -> bool {
+    let is_scheme = |c: char| c.is_ascii_alphabetic() || c.is_whitespace();
+    let lead = payload.trim_start();
+    lead.starts_with(|c: char| c.is_ascii_alphabetic())
+        && lead.trim_start_matches(is_scheme).starts_with(':')
+}
+
+/// Whether an element or an event handler is in `rest`.
+fn brings_markup(rest: &str) -> bool {
+    static HANDLER: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bon[a-z]{3,}\s*="));
+    TAG.is_match(rest) || HANDLER.is_match(rest)
 }
 
 fn decode(text: &str) -> String {

@@ -2071,6 +2071,22 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
 
     let mut next = 0;
     for segment in segments(html) {
+        // A server that removes quotes writes the rest between two of its own, and
+        // the payload seems to be there whole.
+        if matches!(segment.kind, SegmentKind::AttrValue { .. })
+            && let Some(quote) = segment.start.checked_sub(1).map(|at| html.as_bytes()[at])
+            && matches!(quote, b'"' | b'\'')
+        {
+            let end = segment.end + usize::from(html.as_bytes().get(segment.end) == Some(&quote));
+            for hit in occurrences[next..].iter_mut() {
+                if hit.0 >= segment.end.max(segment.start) {
+                    break;
+                }
+                if hit.0 + 1 == segment.start && hit.1 <= end {
+                    *hit = (segment.start, hit.1.min(segment.end), hit.2);
+                }
+            }
+        }
         // An occurrence that starts before this segment sits in markup
         // structure: a tag name, an attribute name, the space between
         // attributes, a bogus comment.

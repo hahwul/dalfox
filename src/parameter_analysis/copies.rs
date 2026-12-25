@@ -136,9 +136,7 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
             }
             sealed.outside = match (sealed.outside, ways_out(body, &html, at)) {
                 (Some(mut all), Some(ways)) => {
-                    for way in ways.into_iter().flatten() {
-                        all.needed[way as usize] = true;
-                    }
+                    all.needed.add(ways);
                     for (count, own) in all.counts.iter_mut().zip(Outside::count_in(segment)) {
                         *count = count.saturating_sub(own);
                     }
@@ -154,6 +152,52 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
     } else {
         none
     }
+}
+
+/// What a payload needs a character of to get out of any copy of the probe in `body`.
+/// `None` if it can do without in one of them, or if one is where nothing is known of.
+pub(super) fn ways_out_of_all(body: &str) -> Option<WaysOut> {
+    let open = crate::scanning::markers::open_marker();
+    let mut all = WaysOut::default();
+    let mut copies = 0;
+    for html in segments(body) {
+        let mut from = html.start;
+        while let Some(at) = find_ascii_ci(&body[from..html.end], open).map(|at| from + at) {
+            copies += 1;
+            if copies > MAX_COPIES {
+                return None;
+            }
+            all.add(ways_out(body, &html, at)?);
+            from = at + open.len();
+        }
+    }
+    let mut on_page = 0;
+    let mut rest = body;
+    while let Some(at) = find_ascii_ci(rest, open) {
+        on_page += 1;
+        rest = &rest[at + open.len()..];
+    }
+    (copies > 0 && copies == on_page).then_some(all)
+}
+
+/// An address that loads a picture or a sound: no scheme runs there.
+fn is_inert_address(element: &str, name: &str) -> bool {
+    let is_media = ["img", "image", "video", "audio", "source", "track"]
+        .iter()
+        .any(|e| element.eq_ignore_ascii_case(e));
+    is_media && !name.eq_ignore_ascii_case("data")
+}
+
+/// Whether the value at `at` starts the address in `html`, and may bring a scheme.
+fn starts_address(body: &str, html: &Segment, at: usize, (element, name): (&str, &str)) -> bool {
+    mining::is_url_like_attribute(name)
+        && !is_inert_address(element, name)
+        && body[html.start..at].trim().is_empty()
+}
+
+/// An address whose answer runs: a value in it may be the name of a callback.
+fn loads_script(element: &str, name: &str) -> bool {
+    element.eq_ignore_ascii_case("script") && mining::is_url_like_attribute(name)
 }
 
 /// Without what nothing gets out of the value at `at` in `html`. `None` where a
@@ -178,8 +222,11 @@ fn ways_out(body: &str, html: &Segment, at: usize) -> Option<[Option<WayOut>; 2]
             };
             Some([Some(WayOut::EndTag), Some(quote)])
         }
-        // An address starts with something else, or the copy were open.
-        SegmentKind::AttrValue { element, name } if !runs_its_value(element, name) => {
+        SegmentKind::AttrValue { element, name }
+            if !runs_its_value(element, name)
+                && !loads_script(element, name)
+                && !starts_address(body, html, at, (element, name)) =>
+        {
             match body.as_bytes().get(html.start.checked_sub(1)?) {
                 Some(b'"') => one(WayOut::DoubleQuote),
                 Some(b'\'') => one(WayOut::SingleQuote),
@@ -410,7 +457,7 @@ fn open_context(
                 (3, InjectionContext::Html(None), end_tag)
             }
         }
-        SegmentKind::AttrValue { name, .. } => {
+        SegmentKind::AttrValue { element, name } => {
             let quote = match body.as_bytes().get(html.start.checked_sub(1)?) {
                 Some(b'"') => Some(DelimiterType::DoubleQuote),
                 Some(b'\'') => Some(DelimiterType::SingleQuote),
@@ -427,11 +474,11 @@ fn open_context(
                     .is_none_or(|d| closes_js_string(&decode(segment), quote_of(d)));
                 (2, InjectionContext::Javascript(delim), out || ends_value)
             } else if mining::is_url_like_attribute(name) {
-                let whole = body[html.start..at].trim().is_empty();
+                let brings_scheme = starts_address(body, html, at, (element, name));
                 (
                     2,
                     InjectionContext::AttributeUrl(quote),
-                    whole || ends_value,
+                    brings_scheme || ends_value,
                 )
             } else {
                 (2, InjectionContext::Attribute(quote), ends_value)

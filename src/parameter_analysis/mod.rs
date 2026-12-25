@@ -120,13 +120,40 @@ pub struct Sealed {
     pub outside: Option<Outside>,
 }
 
+/// Which [`WayOut`]s lead out of the copies of a value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WaysOut([bool; WayOut::COUNT]);
+
+impl WaysOut {
+    fn add(&mut self, ways: [Option<WayOut>; 2]) {
+        for way in ways.into_iter().flatten() {
+            self.0[way as usize] = true;
+        }
+    }
+
+    /// Whether `payload` has a character that would lead out of a copy.
+    pub(crate) fn is_tried_by(&self, payload: &str) -> bool {
+        self.first_in(payload).is_some()
+    }
+
+    /// Where the first such character is.
+    pub(crate) fn first_in(&self, payload: &str) -> Option<usize> {
+        // One bit for each character, all of which are below 64.
+        let mut wanted = 0u64;
+        for (way, needed) in WayOut::ALL.into_iter().zip(self.0) {
+            wanted |= u64::from(needed) << way.starts_with();
+        }
+        let leads_out = |&byte: &u8| byte < 64 && wanted >> byte & 1 == 1;
+        payload.as_bytes().iter().position(leads_out)
+    }
+}
+
 /// What stands around the copies of [`Sealed`]: how often the page has each piece
 /// of syntax that would lead out of one of them. A page with a payload in it has
 /// just as many if the payload got none out, whatever became of its letters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Outside {
-    /// Which [`WayOut`]s lead out of a copy.
-    needed: [bool; WayOut::COUNT],
+    needed: WaysOut,
     counts: [usize; WayOut::COUNT],
     /// None of them came back when it was asked for on its own.
     refused: bool,
@@ -182,7 +209,7 @@ impl Sealed {
         if own.is_some_and(|page| !outside.is_all_of(page)) {
             return Self::default();
         }
-        let mut needed = WayOut::ALL.into_iter().zip(outside.needed);
+        let mut needed = WayOut::ALL.into_iter().zip(outside.needed.0);
         outside.refused =
             needed.all(|(way, needed)| !needed || refused.contains(&(way.starts_with() as char)));
         self
@@ -197,19 +224,18 @@ impl Outside {
 
     /// Whether a start tag leads out of a copy.
     pub(crate) fn takes_elements(&self) -> bool {
-        self.needed[WayOut::Tag as usize]
+        self.needed.0[WayOut::Tag as usize]
     }
 
     /// Whether `payload` has a character that would lead out of a copy.
     pub(crate) fn is_tested_by(&self, payload: &str) -> bool {
-        let mut ways = WayOut::ALL.into_iter().zip(self.needed);
-        ways.any(|(way, needed)| needed && payload.as_bytes().contains(&way.starts_with()))
+        self.needed.is_tried_by(payload)
     }
 
     /// Whether `page` has no way out that the page of the probe had not.
     pub(crate) fn is_all_of(&self, page: &str) -> bool {
         let counts = Self::count_in(page);
-        (0..counts.len()).all(|i| !self.needed[i] || self.counts[i] == counts[i])
+        (0..counts.len()).all(|i| !self.needed.0[i] || self.counts[i] == counts[i])
     }
 
     fn count_in(text: &str) -> [usize; WayOut::COUNT] {
@@ -414,6 +440,10 @@ pub struct Param {
     /// Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
     pub length_limit: Option<LengthLimit>,
+    /// What a payload cannot do without on the page of the probe. Scan-internal, like
+    /// `marker_echoed`.
+    #[serde(default, skip)]
+    pub ways_out: Option<WaysOut>,
     /// An element the filter lets through with its attributes, although it
     /// removes or escapes other `<` (`strip_tags($v, '<b><i>')`).
     /// Scan-internal, like `marker_echoed`.
@@ -594,6 +624,7 @@ impl Param {
             case_folded: false,
             length_limited: false,
             length_limit: None,
+            ways_out: None,
             allowed_tag: None,
             inert_closer: None,
             observed_payloads: Vec::new(),
@@ -1395,6 +1426,9 @@ async fn active_probe_param_shared(
         Some(page) if batched.markup_document && !param.in_cdata => copies::sealed_copies(page),
         _ => Sealed::default(),
     };
+    param.ways_out = (batched_response.as_deref())
+        .filter(|_| batched.markup_document && !param.in_cdata)
+        .and_then(copies::ways_out_of_all);
     // The close marker: `str.capitalize()` touches only the first letter.
     param.case_folded = batched_response.as_deref().is_some_and(|text| {
         let close = crate::scanning::markers::close_marker();
@@ -1652,6 +1686,7 @@ async fn active_probe_param_shared(
             .filter(|_| (200..300).contains(&batched.status));
         let refused: &[char] = if refused { &invalid } else { &[] };
         param.sealed = copies::sealed_copies(page).without_probe(own, refused);
+        param.ways_out = copies::ways_out_of_all(page);
     }
 
     if param.length_limited
