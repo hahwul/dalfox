@@ -2900,6 +2900,7 @@ fn a_tested_url_can_only_pick_a_path() {
         "const u = id; if (u.startsWith('/go/')) u.slice(4).split(',').forEach(u => { fetch(u)SHOW })",
         "function go(u) { if (u.startsWith('/go/')) u.slice(4).split(',').forEach(u => { fetch(u)SHOW }) } \
          go(id)",
+        "let u = p.get('x'); if (id.startsWith('/go/')) { if (ready) u = id; fetch(u)SHOW }",
         "let u = id; if (decodeURIComponent(u).startsWith('/go/')) { \
          u = u.slice(4); fetch(decodeURIComponent(u))SHOW }",
         "const c = {}; c.url = id; if (c.url.startsWith('/go/')) { c.url = c.url.slice(4); fetch(c.url)SHOW }",
