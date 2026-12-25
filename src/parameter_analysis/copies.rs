@@ -239,10 +239,14 @@ pub(super) fn ways_out_of_all(body: &str) -> Option<WaysOut> {
     (copies > 0 && copies == on_page).then_some(all)
 }
 
-/// [`ways_out_of_all`] for the page of a plain value, if the value is on it.
-pub(super) fn ways_out_of_plain(body: &str) -> Option<Option<WaysOut>> {
+/// What leads out of the answer to a plain value, if the value is in it.
+pub(super) fn ways_out_of_plain(body: &str) -> Option<PlainWays> {
     let open = crate::scanning::markers::open_marker();
-    find_ascii_ci(body, open).map(|_| ways_out_of_all(body))
+    let is_markup = body.trim_start().starts_with('<');
+    find_ascii_ci(body, open).map(|_| PlainWays {
+        page: ways_out_of_all(body),
+        script: (!is_markup).then(|| ways_out_of_strings(body)).flatten(),
+    })
 }
 
 /// An address that loads a picture or a sound: no scheme runs there.

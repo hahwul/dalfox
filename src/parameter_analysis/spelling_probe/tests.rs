@@ -80,7 +80,10 @@ async fn probe_at(page: Page, location: Location) -> (Param, Target, usize) {
         &target,
         Param {
             // Discovery has seen the page of a plain value.
-            plain_ways_out: Some(Some(WaysOut::default())),
+            plain_ways_out: Some(PlainWays {
+                page: Some(WaysOut::default()),
+                script: None,
+            }),
             ..Param::new(name, "a", location)
         },
         Arc::new(Semaphore::new(8)),

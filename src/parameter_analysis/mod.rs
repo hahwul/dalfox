@@ -135,6 +135,13 @@ pub struct WaysOut {
     in_address: bool,
 }
 
+/// [`Param::ways_out`] for the answer to a plain value, which may be a page or a script.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlainWays {
+    page: Option<WaysOut>,
+    script: Option<WaysOut>,
+}
+
 impl WaysOut {
     #[cfg(test)]
     pub(crate) fn of(page: &str) -> Option<Self> {
@@ -560,7 +567,7 @@ pub struct Param {
     /// that one was looked at. Another page may answer the probe: an error page, which
     /// shows the value elsewhere. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
-    pub plain_ways_out: Option<Option<WaysOut>>,
+    pub plain_ways_out: Option<PlainWays>,
     /// An element the filter lets through with its attributes, although it
     /// removes or escapes other `<` (`strip_tags($v, '<b><i>')`).
     /// Scan-internal, like `marker_echoed`.
@@ -856,7 +863,7 @@ pub(crate) struct ReflectionAnalysis {
     invalid_specials: Vec<char>,
     js_breakout: Option<String>,
     in_js_exec_sink: bool,
-    ways_out: Option<Option<WaysOut>>,
+    ways_out: Option<PlainWays>,
 }
 
 impl ReflectionAnalysis {
@@ -1854,11 +1861,10 @@ async fn active_probe_param_shared(
             let page = page.and_then(|page| page.text);
             plain = page.as_deref().and_then(copies::ways_out_of_plain);
         }
-        param.ways_out = match (param.ways_out, plain) {
-            (Some(ways), Some(Some(plain))) => Some(ways.with(plain)),
-            (ways, None) => ways,
-            _ => None,
-        };
+        if let Some(plain) = plain {
+            let plain = if is_script { plain.script } else { plain.page };
+            param.ways_out = param.ways_out.zip(plain).map(|(a, b)| a.with(b));
+        }
     }
 
     let iv = invalid.clone();
