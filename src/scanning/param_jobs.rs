@@ -207,6 +207,7 @@ fn payload_shape(param: &Param) -> Param {
         in_js_exec_sink: param.in_js_exec_sink,
         case_folded: param.case_folded,
         length_limited: param.length_limited,
+        length_limit: param.length_limit,
         allowed_tag: param.allowed_tag,
         inert_closer: param.inert_closer.clone(),
         observed_payloads: param.observed_payloads.clone(),
@@ -391,6 +392,14 @@ impl PayloadLists {
             }
         }
 
+        let limit = param
+            .length_limit
+            .filter(|_| !args.deep_scan && !args.only_custom_payload);
+        if let Some(limit) = limit {
+            limit.retain(&mut reflection_payloads);
+            limit.retain(&mut dom_payloads);
+        }
+
         // Cap the *base* reflection and DOM catalogs independently (each to
         // `cap`) BEFORE WAF-bypass expansion and the shared-payload append below.
         // An explicit --max-payloads-per-param wins; otherwise a built-in safety
@@ -569,6 +578,10 @@ impl PayloadLists {
             dom_payloads = dedup_wire_identical(dom_payloads, param, 0).0;
         }
 
+        if let Some(limit) = limit {
+            limit.retain(&mut reflection_payloads);
+            limit.retain(&mut dom_payloads);
+        }
         if param.location == crate::parameter_analysis::Location::Header {
             // No request can carry these.
             let fits = |p: &String| reqwest::header::HeaderValue::from_str(p).is_ok();

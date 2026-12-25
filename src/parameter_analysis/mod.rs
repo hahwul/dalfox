@@ -27,6 +27,7 @@ pub(crate) mod copies;
 pub mod discovery;
 pub(crate) mod form_context;
 mod kept_value;
+mod length_limit;
 pub mod mining;
 pub(crate) mod observed;
 mod plain_value;
@@ -40,6 +41,7 @@ use crate::target_parser::Target;
 use crate::target_parser::session::{CookieJar, send_aside};
 pub use discovery::*;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
+pub use length_limit::LengthLimit;
 pub use mining::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{self, Value};
@@ -378,6 +380,10 @@ pub struct Param {
     /// the few shortest payloads go first. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
     pub length_limited: bool,
+    /// That limit, if it could be measured: what does not fit is not sent.
+    /// Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub length_limit: Option<LengthLimit>,
     /// An element the filter lets through with its attributes, although it
     /// removes or escapes other `<` (`strip_tags($v, '<b><i>')`).
     /// Scan-internal, like `marker_echoed`.
@@ -557,6 +563,7 @@ impl Param {
             filter: None,
             case_folded: false,
             length_limited: false,
+            length_limit: None,
             allowed_tag: None,
             inert_closer: None,
             observed_payloads: Vec::new(),
@@ -1588,6 +1595,12 @@ async fn active_probe_param_shared(
         }
         valid = valid_specials.lock().await.clone();
         invalid = invalid_specials.lock().await.clone();
+    }
+
+    if param.length_limited && param.pre_encoding.is_none() && param.pre_encoding_pipeline.is_none()
+    {
+        param.length_limit = length_limit::measure(&client, target, &param, &semaphore).await;
+        crate::dbg_log!("param {}: {:?}", param.name, param.length_limit);
     }
 
     let iv = invalid.clone();
