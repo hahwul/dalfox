@@ -109,6 +109,7 @@ mod payload_families;
 mod progress;
 mod repeats;
 mod request_render;
+mod rewrite;
 mod shape_proof;
 pub mod stored_pages;
 mod tag_probe;
@@ -596,6 +597,10 @@ struct ParamScanState {
     /// it let through ([`shape_proof::ShapeCache::alike`]).
     for_allowed_tags: Vec<Payload>,
     asked_for_tags: bool,
+    /// See [`rewrite`].
+    rewritten: bool,
+    /// The payload that came of it, and what the filter leaves of that.
+    left_by_filter: Option<(Payload, String)>,
     /// What the filter answered then, if it lets none of them through.
     sealed: Option<crate::parameter_analysis::Sealed>,
     /// DOM list rebuilt while the reflection phase was running.
@@ -969,6 +974,25 @@ impl ScanWorkerCtx {
         })
     }
 
+    /// Whether a character that the page of `param` changed in the active probe is in the
+    /// answer to `payload` unchanged.
+    fn sign_came_back(param: &Param, payload: &str, body: Option<&str>) -> bool {
+        let Some(filter) = &param.filter else {
+            return false;
+        };
+        // What one copy changes, another may leave as it is.
+        if param.sealed.copies > 1 {
+            return false;
+        }
+        let changed = [&filter.encoded, &filter.escaped].into_iter().flatten();
+        let changed = changed.map(|&sign| (sign, false));
+        let signs: Vec<(char, bool)> = changed
+            .chain(filter.blocked.iter().map(|&sign| (sign, true)))
+            .filter(|(sign, _)| matches!(sign, '<' | '>' | '"' | '\''))
+            .collect();
+        body.is_some_and(|body| shape_proof::sign_came_back(body, payload, &signs))
+    }
+
     /// Whether the page of `param` took `payload`, for which nothing was reported,
     /// and nothing of it got out of its place: it is `whole`
     /// ([`Self::came_back_whole`]), or the page has no more of the characters that
@@ -1329,6 +1353,15 @@ impl ScanWorkerCtx {
                 if state.nothing_passes {
                     self.inc_progress(dom_payloads.len() as u64);
                 } else {
+                    let is_proven = matches!(state.proven_shapes, Some(Some(_)));
+                    if !is_proven
+                        && !state.dom_found_locally
+                        && !state.only_escaped
+                        && !state.only_redirected
+                        && !state.dom_reuse.values().any(|dom| dom.outcome.verified)
+                    {
+                        Box::pin(self.rewrite(&param, &mut state, &waf_streak)).await;
+                    }
                     // Stage 5b (#1520): client-side template injection fallback —
                     // only when reflection found nothing and a server-template
                     // framework was fingerprinted. Cheap (at most one request) and
@@ -1624,7 +1657,12 @@ impl ScanWorkerCtx {
         let mut got_through = None;
         // Whether the elements are to be asked for although the proof is complete.
         let mut last_question = false;
+        let mut is_sorted = false;
         let mut i = 0usize;
+        if param.changes_first_lt && Box::pin(self.rewrite(param, state, waf_streak)).await {
+            self.inc_progress(total as u64);
+            return PhaseFlow::Continue;
+        }
         loop {
             // Before a block switches the WAF bypass on: what the application does
             // not take, no spelling gets past it.
@@ -1680,10 +1718,27 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - i) as u64);
                 break;
             }
+            if i >= rewrite::PAYLOADS_BEFORE
+                && !nothing_passes
+                && !proof.is_under_way(i)
+                && !last_question
+                && Box::pin(self.rewrite(param, state, waf_streak)).await
+            {
+                // The DOM phase starts with it.
+                self.inc_progress((total - i) as u64);
+                verified = true;
+                break;
+            }
+            if state.repeats.is_strict() && !std::mem::replace(&mut is_sorted, true) {
+                let (sent, unsent) = reflection_payloads.split_at_mut(i);
+                state.repeats.sort(sent, unsent, &self.shapes);
+            }
             // With nothing in the answer to it, the proof stands.
             let is_last = std::mem::take(&mut last_question);
             let mut ask = is_last
-                || traceless && i >= tag_probe::PAYLOADS_BEFORE_ASKING && !proof.is_under_way(i);
+                || traceless
+                    && (i >= tag_probe::PAYLOADS_BEFORE_ASKING || state.repeats.is_strict())
+                    && !proof.is_under_way(i);
             traceless &= !ask;
             // A proof that is under way needs nothing else.
             let mut may_be_cut = !proof.holds;
@@ -1811,15 +1866,18 @@ impl ScanWorkerCtx {
                 let body = reflection_body.as_ref().map(|body| body.text.as_str());
                 let judge =
                     proof.holds && !self.args.sxss && (reflected_kind.is_none() || read_back);
-                let whole = judge && Self::came_back_whole(param, reflection_payload, body);
+                let changed_once = judge && Self::sign_came_back(param, reflection_payload, body);
+                let whole = judge
+                    && !changed_once
+                    && Self::came_back_whole(param, reflection_payload, body);
                 let harmless = match judge {
-                    true => {
+                    true if !changed_once => {
                         let answer = (status, body);
                         let judged =
                             self.came_back_harmless(param, whole, answer, state, waf_streak);
                         judged.await
                     }
-                    false => Some(false),
+                    _ => Some(false),
                 };
                 if !whole {
                     state.length_watch.note(reflection_payload, status, body);
@@ -1943,10 +2001,23 @@ impl ScanWorkerCtx {
                 }
             }
             if proof.complete(i) {
+                if proof.lossy && Box::pin(self.rewrite(param, state, waf_streak)).await {
+                    proof.holds = false;
+                    self.inc_progress((total - i) as u64);
+                    break;
+                }
                 crate::dbg_log!(
                     "reflection phase early-exit (param={}): one payload of every shape came back harmless ({} sent) — skipping remaining payloads",
                     param.name,
                     i,
+                );
+                self.inc_progress((total - i) as u64);
+                break;
+            }
+            if state.repeats.is_used_up() {
+                crate::dbg_log!(
+                    "reflection phase early-exit (param={}): nothing left to ask the filter — skipping remaining payloads",
+                    param.name,
                 );
                 self.inc_progress((total - i) as u64);
                 break;
@@ -1990,6 +2061,9 @@ impl ScanWorkerCtx {
             state.for_allowed_tags.extend(alike);
         }
         state.proven_shapes = Some(proof.holds.then(|| proof.into_seen(i)));
+        state
+            .repeats
+            .remember(&reflection_payloads[..i.min(total)], &self.shapes);
         self.end_learning_phase(param, true, &mut state.learner);
         if self.waf_switch.is_some() && !state.bypass_applied {
             reflection_payloads.truncate(i);
@@ -2263,6 +2337,15 @@ impl ScanWorkerCtx {
                         )
                     });
 
+                // Its handlers are no handlers in this page.
+                if dom_evidence_kind.is_none()
+                    && renderable_text.is_some_and(|body| {
+                        block_learner::is_dead_spelling(reflection_payload, body)
+                    })
+                {
+                    return;
+                }
+
                 // An inert HTML echo into a JS body is not a finding. Lock the
                 // param's reflection slot (so the reflection phase stops here
                 // instead of hammering an endpoint that echoes every payload)
@@ -2535,7 +2618,15 @@ impl ScanWorkerCtx {
         }
         let body_dropped = std::sync::atomic::AtomicBool::new(false);
         let mut total = dom_payloads.len();
-        state.repeats = self.repeats();
+        let nothing_found = !state.reflection_found_locally;
+        state.repeats =
+            std::mem::take(&mut state.repeats).next_phase(self.repeats(), nothing_found);
+        if state.repeats.is_strict() && known.is_none() && !proof.holds {
+            // Some of them may have been too long.
+            let own = for_allowed_tags.len().min(dom_payloads.len());
+            let (own, unsent) = dom_payloads.split_at_mut(own);
+            state.repeats.sort(own, unsent, &self.shapes);
+        }
         let concurrency = self.request_concurrency();
         // How many payloads have been folded into the progress bar / budgets so
         // far; used to reconcile the bar for the un-launched tail on any early
@@ -2755,8 +2846,15 @@ impl ScanWorkerCtx {
                             dom_payload,
                             &self.args,
                         ));
+                        let left = state.left_by_filter.as_ref();
+                        result.shown_payload = left
+                            .filter(|(sent, left)| {
+                                sent == dom_payload && left != dom_payload.as_str()
+                            })
+                            .map(|(_, left)| left.clone());
+                        let shown = result.shown_payload.as_deref().unwrap_or(dom_payload);
                         result.response = response_text
-                            .map(|t| crate::scanning::result::bound_evidence_body(t, dom_payload));
+                            .map(|t| crate::scanning::result::bound_evidence_body(t, shown));
 
                         self.stream_finding(&result);
                         // Defer pushing to shared results (batched)
@@ -2849,6 +2947,14 @@ impl ScanWorkerCtx {
             if proof.complete(i) {
                 crate::dbg_log!(
                     "dom phase early-exit (param={}): one payload of every shape came back harmless — skipping remaining payloads",
+                    param.name,
+                );
+                self.inc_progress((total - done) as u64);
+                break;
+            }
+            if state.repeats.is_used_up() {
+                crate::dbg_log!(
+                    "dom phase early-exit (param={}): nothing left to ask the filter — skipping remaining payloads",
                     param.name,
                 );
                 self.inc_progress((total - done) as u64);

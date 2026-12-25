@@ -244,6 +244,11 @@ fn has_unmarked_handler_evidence_in_doc(payload: &str, document: &scraper::Html)
 /// own and share its few bytes with the payload by accident.
 const MIN_UNNAMED_CODE_LEN: usize = 12;
 
+/// Whether a `//` comment that `text` goes on with holds all of it.
+fn is_one_line(text: &str) -> bool {
+    !text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+}
+
 /// Whether `element` got a handler or a script body from the payload: the value
 /// appears in it verbatim, parses, and can fire there.
 fn has_payload_structural_sink(
@@ -263,9 +268,20 @@ fn has_payload_structural_sink(
     element.attrs.iter().any(|&(name, value)| {
         let value = value.trim();
         is_handler_name(name)
-            && from_payload(value)
             && element.can_fire(name)
-            && js::handler_runs(value, sent().handler_code())
+            && if from_payload(value) {
+                js::handler_runs(value, sent().handler_code())
+            } else {
+                // `<svg/onload=alert(1)//`: the page goes on in the comment, up to its next
+                // white space or `>`.
+                value.contains("//")
+                    && sent().handler_code().any(|code| {
+                        code.ends_with("//")
+                            && value.strip_prefix(code).is_some_and(is_one_line)
+                            && from_payload(code)
+                            && js::handler_runs(code, [code])
+                    })
+            }
     }) || (element.tag.eq_ignore_ascii_case("script") && {
         let text = script_text();
         from_payload(text.trim()) && js::script_runs(&text, sent().script_code())
@@ -324,6 +340,14 @@ impl DomEvidenceKind {
     }
 }
 
+/// Whether `payload` calls something, spelled out or in character references
+/// (`&#x61;&#x6c;…`), which a handler gets decoded.
+fn carries_js_sink(payload: &str) -> bool {
+    use crate::scanning::{check_reflection::decode_html_entities, js_context_verify as js};
+    js::payload_carries_js_sink(payload)
+        || payload.contains("&#") && js::payload_carries_js_sink(&decode_html_entities(payload))
+}
+
 /// Returns the evidence kind that confirms the payload is exploitable, or
 /// `None` if no evidence was found. Used by `check_dom_verification` to avoid
 /// parsing the same response body twice; short-circuits on the marker check
@@ -355,7 +379,7 @@ pub(super) fn classify_dom_evidence_if(
     let needs_markers = payload_has_any_marker(payload);
     let needs_attrs = is_executable_url(payload);
     let needs_html_struct = payload.contains('<') && body_looks_html_renderable(text);
-    let needs_js = crate::scanning::js_context_verify::payload_carries_js_sink(payload);
+    let needs_js = carries_js_sink(payload);
     if !needs_markers && !needs_attrs && !needs_html_struct && !needs_js {
         return None;
     }
@@ -475,7 +499,7 @@ fn classify_dom_evidence_in_recovered_xml(
     let needs_markers = payload_has_any_marker(payload);
     let needs_attrs = is_executable_url(payload);
     let needs_html_struct = payload.contains('<') && body_looks_html_renderable(text);
-    let needs_js = crate::scanning::js_context_verify::payload_carries_js_sink(payload);
+    let needs_js = carries_js_sink(payload);
     if !needs_markers && !needs_attrs && !needs_html_struct && !needs_js {
         return None;
     }
@@ -650,9 +674,21 @@ fn classify_dom_evidence_in_xml(
     payload: &str,
     document: &roxmltree::Document<'_>,
 ) -> Option<DomEvidenceKind> {
-    let mut elements = document
-        .descendants()
-        .filter(|node| node.is_element() && xml_node_is_active(*node));
+    // Nothing in a `<template>` runs. It is the only element that keeps code from running in
+    // XML: a `<title>` or `<textarea>` does not. Nodes are told apart by number, since what an
+    // entity brings has its place in the DTD.
+    let mut behind_template = 0;
+    let mut elements = document.descendants().filter(move |node| {
+        let id = node.id().get_usize();
+        if !node.is_element() || !xml_node_is_active(*node) || id < behind_template {
+            return false;
+        }
+        let name = node.tag_name();
+        if name.name() == "template" && name.namespace() == Some("http://www.w3.org/1999/xhtml") {
+            behind_template = id + node.descendants().len();
+        }
+        true
+    });
     let flags = MarkerFlags::from_payload(payload);
     if flags.any() {
         let nodes: Vec<_> = elements

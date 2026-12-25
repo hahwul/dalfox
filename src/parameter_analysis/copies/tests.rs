@@ -287,6 +287,44 @@ fn a_page_shows_plain_text_only_if_every_copy_is() {
     }
 }
 
+/// A payload in references (or percent escapes) stays what it is in most places.
+#[test]
+fn an_encoded_copy_does_nothing_where_no_one_decodes_it() {
+    for (body, as_references, as_escapes) in [
+        ("<p>M</p>", true, true),
+        ("<input value=M>", true, true),
+        ("<a href='M'>", true, true),
+        ("<script>x='M'</script>", true, false),
+        ("<svg M>", true, false),
+        ("<M>", true, false),
+        ("<b onclick='M'>", false, false),
+        ("<iframe srcdoc='M'></iframe>", false, false),
+        ("<div v-html='M'>", false, false),
+        ("<p>M</p><b onclick='M'>", false, false),
+        ("<p>nothing</p>", false, false),
+    ] {
+        assert_eq!(are_undecoded(body, "M", true), as_references, "{body}");
+        assert_eq!(are_undecoded(body, "M", false), as_escapes, "{body}");
+    }
+    // The page may split it: a part of it is a name, another one a value.
+    assert!(!are_undecoded("<svg a b=c>", "a b", true));
+    assert!(are_undecoded("<p>a b</p>", "a b", true));
+}
+
+#[test]
+fn only_the_value_of_an_attribute_has_its_references_decoded() {
+    for (body, expected) in [
+        ("<b onclick=\"f('M')\">", true),
+        ("<p>M</p><input value=M>", true),
+        ("<p>M</p>", false),
+        ("<script>x='M'</script>", false),
+        ("<b M=x>", false),
+        ("<!-- <b title=M> -->", false),
+    ] {
+        assert_eq!(is_in_attribute(body, "M"), expected, "{body}");
+    }
+}
+
 #[test]
 fn a_page_goes_by_its_places_and_scripts() {
     let probe = format!(

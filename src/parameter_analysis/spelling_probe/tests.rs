@@ -51,6 +51,15 @@ fn no_angles(v: &str) -> String {
 /// Probe a parameter of a server that answers with `page(value)`; returns the
 /// probed parameter, its target and how many requests it took.
 async fn probe_at(page: Page, location: Location) -> (Param, Target, usize) {
+    probe_in(page, location, None).await
+}
+
+/// [`probe_at`] for a value that discovery has seen in this `place`.
+async fn probe_in(
+    page: Page,
+    location: Location,
+    place: Option<InjectionContext>,
+) -> (Param, Target, usize) {
     let hits = Arc::new(AtomicUsize::new(0));
     let (q_hits, p_hits) = (hits.clone(), hits.clone());
     let app = Router::new()
@@ -84,6 +93,7 @@ async fn probe_at(page: Page, location: Location) -> (Param, Target, usize) {
                 page: Some(WaysOut::default()),
                 script: None,
             }),
+            injection_context: place,
             ..Param::new(name, "a", location)
         },
         Arc::new(Semaphore::new(8)),
@@ -378,6 +388,34 @@ async fn an_allowed_tag_is_found() {
     };
     let (param, ..) = probe_at(bare, Location::Query).await;
     assert_eq!(param.allowed_tag, None);
+}
+
+/// `replace('<', '&lt;')` changes the first one only in JavaScript. That is asked along.
+#[tokio::test]
+async fn a_filter_that_changes_the_first_sign_only_is_told_apart() {
+    // Not in text: there it is asked for elements.
+    fn input(v: String) -> Response {
+        Html(format!("<html><body><input value=\"{v}\"></body></html>")).into_response()
+    }
+    let probed = |page: Page| {
+        let quote = Some(crate::parameter_analysis::DelimiterType::DoubleQuote);
+        let place = Some(InjectionContext::Attribute(quote));
+        probe_in(page, Location::Query, place)
+    };
+    let (param, _, once) = probed(|v| input(v.replacen('<', "&lt;", 1))).await;
+    assert!(param.changes_first_lt);
+    let (param, _, all) = probed(|v| input(v.replace('<', "&lt;"))).await;
+    assert!(!param.changes_first_lt);
+    assert_eq!(once, all);
+    // It takes out whole tags, so a `<` alone stays: the first one as well.
+    let (param, ..) = probed(|v| {
+        let tag = regex::Regex::new("<[^>]*>").unwrap();
+        input(tag.replace_all(&v, "").into_owned())
+    })
+    .await;
+    assert!(!param.changes_first_lt);
+    let (param, ..) = probed(input).await;
+    assert!(!param.changes_first_lt);
 }
 
 #[test]

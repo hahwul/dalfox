@@ -244,6 +244,10 @@ pub struct Result {
     /// serialized.
     #[serde(skip)]
     pub wire_payload: Option<String>,
+    /// What the filter of the page leaves of `payload`, when the finding depends on that:
+    /// the evidence shows this. Never serialized either.
+    #[serde(skip)]
+    pub shown_payload: Option<String>,
     /// True when this `Header`-located param is one of the target's cookies,
     /// which the scan injects into the `Cookie` header as `name=value`
     /// (`url_inject::param_is_cookie`) rather than as a header of its own
@@ -480,6 +484,7 @@ impl Result {
                 new_since_baseline: None,
                 poc_url_complete: false,
                 wire_payload: None,
+                shown_payload: None,
                 cookie_param: false,
                 origin_target: None,
                 request: None,

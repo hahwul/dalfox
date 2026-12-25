@@ -164,7 +164,7 @@ const HTML_TEMPLATES: &[&str] = &[
     "<svg onload={JS} id={ID}>",
     "<img src=x onerror={JS} id={ID}>",
     "<body onload={JS} class={CLASS}>",
-    "<marquee onstart={JS} class={CLASS}>",
+    "<marquee onpointerover={JS} class={CLASS}>x",
     "<video src=x onerror={JS} class={CLASS}>",
     "<script class={CLASS}>{JS}</script>",
     // Marker-less fallbacks ([R] only): useful when the marker attribute name

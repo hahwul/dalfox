@@ -573,6 +573,10 @@ pub struct Param {
     /// Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
     pub allowed_tag: Option<&'static str>,
+    /// The filter changes the first `<` of a value and no other. Scan-internal, like
+    /// `marker_echoed`.
+    #[serde(default, skip)]
+    pub changes_first_lt: bool,
     /// End tags to send first: every copy of the value is in an element whose
     /// content never runs (`</title>`, `</template>`). Scan-internal, like
     /// `marker_echoed`.
@@ -751,6 +755,7 @@ impl Param {
             ways_out: None,
             plain_ways_out: None,
             allowed_tag: None,
+            changes_first_lt: false,
             inert_closer: None,
             observed_payloads: Vec::new(),
             paired_payload: None,
@@ -1471,6 +1476,46 @@ fn probe_chars_for(target: &Target, param: &Param) -> Vec<char> {
     }
 }
 
+/// `chars` for as few probes as will do: a filter that refuses a value for one character
+/// mostly looks for those that start markup or end a string. None that is written with a
+/// `;` or a `\` when it is escaped is in one group with these, and no two are a pair that a
+/// filter may take out in one piece.
+fn probe_groups(chars: &[char]) -> Vec<Vec<char>> {
+    let groups = ["<", ">", "\"", "'", "(`", ";\\", ")][}{|$=", ".:,+-/"];
+    // In this order: a `(` counts as a call only behind a letter.
+    let groups = groups.iter().map(|group| {
+        let is_asked = |c: &char| chars.contains(c);
+        group.chars().filter(is_asked).collect::<Vec<char>>()
+    });
+    groups.filter(|group| !group.is_empty()).collect()
+}
+
+/// What stands between the markers in the answer to `chars`, and whether every copy of the
+/// value came back without them.
+async fn ask_for_chars(
+    client: &reqwest::Client,
+    target: &Target,
+    param: &Param,
+    semaphore: &Semaphore,
+    chars: &[char],
+) -> (Option<String>, bool) {
+    let probe = format!(
+        "{}{}{}",
+        crate::scanning::markers::open_marker(),
+        chars.iter().collect::<String>(),
+        crate::scanning::markers::close_marker()
+    );
+    let value = crate::encoding::pre_encoding::apply_param_encoding(&probe, param);
+    let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
+    let answer = send_probe_request_detailed(client, target, param, &value).await;
+    let context = param.injection_context.as_ref();
+    let text = answer.text.as_deref();
+    let only_plain = plain_value::is_verdict(&answer)
+        && text.is_some_and(|text| plain_value::only_plain_came_back(text, context));
+    let segment = text.and_then(extract_reflected_segment);
+    (segment.map(str::to_string), only_plain)
+}
+
 /// Characters that cannot survive `param`'s transport regardless of what the
 /// application does, so they are known-invalid without spending a probe.
 fn transport_invalid_chars(target: &Target, param: &Param) -> Vec<char> {
@@ -1769,63 +1814,39 @@ async fn active_probe_param_shared(
         param.filter = None;
         valid.clear();
         invalid.clear();
-        let mut handles = Vec::new();
-        let valid_specials = Arc::new(Mutex::new(Vec::<char>::new()));
-        let invalid_specials = Arc::new(Mutex::new(Vec::<char>::new()));
-        for &c in &probe_chars {
-            let sem = semaphore.clone();
-            let client_clone = client.clone();
-            let target_clone = target.clone();
-            let param_clone = param.clone();
-            let valid_ref = valid_specials.clone();
-            let invalid_ref = invalid_specials.clone();
-            handles.push(tokio::spawn(crate::with_job_scopes(
-                crate::JobScopes::capture(),
-                async move {
-                    let probe = format!(
-                        "{}{}{}",
-                        crate::scanning::markers::open_marker(),
-                        c,
-                        crate::scanning::markers::close_marker()
-                    );
-                    let pp =
-                        crate::encoding::pre_encoding::apply_param_encoding(&probe, &param_clone);
-                    let _permit = sem.acquire().await.expect("acquire semaphore permit");
-                    let resp = send_probe_request_detailed(
-                        &client_clone,
-                        &target_clone,
-                        &param_clone,
-                        &pp,
-                    )
-                    .await;
-                    let context = param_clone.injection_context.as_ref();
-                    let plain = plain_value::is_verdict(&resp)
-                        && resp
-                            .text
-                            .as_deref()
-                            .is_some_and(|text| plain_value::only_plain_came_back(text, context));
-                    let ok = resp
-                        .text
-                        .as_deref()
-                        .and_then(extract_reflected_segment)
-                        .map(|seg| char_reflected_in_segment(seg, c))
-                        .unwrap_or(false);
-                    if ok {
-                        valid_ref.lock().await.push(c);
-                    } else {
-                        invalid_ref.lock().await.push(c);
-                    }
-                    plain
-                },
-            )));
-        }
         // The page it was refused with may hold no copy of the value at all.
         plain = true;
-        for h in handles {
-            plain &= h.await.unwrap_or(false);
+        let mut groups = match param.location {
+            // Two of them may be a part of the path of their own.
+            Location::Path => probe_chars.iter().map(|&c| vec![c]).collect(),
+            _ => probe_groups(&probe_chars),
+        };
+        while !groups.is_empty() {
+            let answers = groups
+                .iter()
+                .map(|group| ask_for_chars(&client, target, &param, &semaphore, group));
+            let answers = futures::future::join_all(answers).await;
+            let mut refused = Vec::new();
+            for (group, (segment, only_plain)) in
+                std::mem::take(&mut groups).into_iter().zip(answers)
+            {
+                let came_back = |c: &char| {
+                    let segment = segment.as_deref();
+                    segment.is_some_and(|segment| char_reflected_in_segment(segment, *c))
+                };
+                let (passes, fails): (Vec<char>, Vec<char>) =
+                    group.iter().copied().partition(came_back);
+                // One of them may have been too much for the filter.
+                if group.len() > 1 && passes.is_empty() {
+                    refused.extend(group.into_iter().map(|c| vec![c]));
+                    continue;
+                }
+                plain &= only_plain;
+                valid.extend(passes);
+                invalid.extend(fails);
+            }
+            groups = refused;
         }
-        valid = valid_specials.lock().await.clone();
-        invalid = invalid_specials.lock().await.clone();
     }
 
     if param.length_limited

@@ -28,10 +28,11 @@
 //! that takes two known pieces far apart only by the regular sample.
 
 use super::*;
-use crate::parameter_analysis::copies::are_plain_text;
+use crate::parameter_analysis::copies::are_undecoded;
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::sync::LazyLock;
 
 /// Refused payloads that no known token explains before probes are spent. A
 /// weaker WAF is usually past by then.
@@ -58,6 +59,17 @@ const MAX_PROBE_LEN: usize = 1024;
 const LONGEST_ESCAPE: usize = 16;
 /// Pieces joined into one token at most.
 const MAX_TOKEN_PIECES: usize = 4;
+
+/// A handler that does not exist. What refuses it refuses all of them, but for those with a
+/// longer name: the rule may count. A list has too many names to ask for each.
+const ANY_HANDLER: &str = "onqzvwkjqzvwkjqzvw=";
+
+/// Where the handlers in `text` are that [`ANY_HANDLER`] stands for.
+fn handlers(text: &str) -> impl Iterator<Item = Range<usize>> {
+    static HANDLER: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)\b(on[a-z]{3,16}=)").expect("a valid pattern"));
+    HANDLER.find_iter(text).map(|handler| handler.range())
+}
 
 /// What one answer says about the value sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,9 +108,11 @@ impl FilterCheck {
         let passes = param.filter.as_ref()?.allowed.clone();
         let sentinel = match param.injection_context.as_ref()? {
             Ctx::Html(_) => "<q7z>",
-            Ctx::Attribute(Some(DelimiterType::DoubleQuote)) => "\"q7z",
-            Ctx::Attribute(Some(DelimiterType::SingleQuote)) => "'q7z",
-            Ctx::Attribute(None) => "q7z",
+            Ctx::Attribute(delimiter) | Ctx::AttributeUrl(delimiter) => match delimiter {
+                Some(DelimiterType::DoubleQuote) => "\"q7z",
+                Some(DelimiterType::SingleQuote) => "'q7z",
+                _ => "q7z",
+            },
             _ => return None,
         };
         let is_plain = !param.case_folded
@@ -135,14 +149,15 @@ impl FilterCheck {
         start > 0 && lead_passes && !body.contains(&text[..end])
     }
 
-    /// What became of `value` with the sentinel behind it, but for white space and case.
+    /// What became of `value` with the sentinel behind it, but for white space, case, and a
+    /// `\` that the page puts before a quote: it escapes nothing in HTML.
     fn verdict(&self, value: &str, body: &str) -> Verdict {
         let probe = format!("{value}{}", self.sentinel);
         if body.contains(&probe) {
             return Verdict::Accepted;
         }
         let squeeze = |text: &str| -> String {
-            let words = text.split_ascii_whitespace();
+            let words = text.split(|c: char| c.is_ascii_whitespace() || c == '\\');
             words.map(str::to_ascii_lowercase).collect()
         };
         let (body, value) = (squeeze(body), squeeze(value));
@@ -182,17 +197,36 @@ pub(crate) struct RefusedToken {
 
 impl RefusedToken {
     fn covers(&self, value: &Value) -> bool {
-        let haystack = if self.any_case {
-            value.lower()
-        } else {
-            &value.text
-        };
-        // Lowercasing ASCII keeps every byte offset.
         value.len() <= self.len
-            && haystack.find(&self.text).is_some_and(|at| {
-                wire_len(&value.text[..at]) <= self.depth
-                    && (!self.closed || value.text[at + self.text.len()..].contains('>'))
+            && self.places(value).first().is_some_and(|place| {
+                wire_len(&value.text[..place.start]) <= self.depth
+                    && (!self.closed || value.text[place.end..].contains('>'))
             })
+    }
+
+    fn is_any_handler(&self) -> bool {
+        self.text.ends_with(ANY_HANDLER)
+    }
+
+    /// Where it is in `value`.
+    fn places(&self, value: &Value) -> Vec<Range<usize>> {
+        // Lowercasing ASCII keeps every byte offset.
+        let haystack = match self.any_case {
+            true => value.lower(),
+            false => &value.text,
+        };
+        match self.text.strip_suffix(ANY_HANDLER) {
+            Some(left) => handlers(haystack)
+                .filter(|name| {
+                    let is_lower = !haystack[name.clone()].contains(char::is_uppercase);
+                    is_lower && haystack[..name.start].ends_with(left)
+                })
+                .collect(),
+            None => {
+                let found = haystack.match_indices(&self.text);
+                found.map(|(at, text)| at..at + text.len()).collect()
+            }
+        }
     }
 }
 
@@ -227,7 +261,23 @@ impl<'a> Value<'a> {
     }
 }
 
-fn percent_passes_through(param: &Param) -> bool {
+/// `text` with one name for all handlers.
+fn with_any_handler(text: &str) -> Value<'static> {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for name in handlers(text) {
+        out.push_str(&text[from..name.start]);
+        out.push_str(ANY_HANDLER);
+        from = name.end;
+    }
+    out.push_str(&text[from..]);
+    Value {
+        text: Cow::Owned(out),
+        lower: Default::default(),
+    }
+}
+
+pub(super) fn percent_passes_through(param: &Param) -> bool {
     param.location == crate::parameter_analysis::Location::Query
         && param.pre_encoding.is_none()
         && param.pre_encoding_pipeline.is_none()
@@ -398,7 +448,12 @@ enum Family {
     Fullwidth,
     /// Percent-encoded this many times on top of the transport's own.
     Url(usize),
+    /// In plain text, but for the `=` of its handlers. No browser takes a reference there.
+    Equals,
 }
+
+/// The `=` of a handler as a payload spells it for a filter that takes it out.
+const EQUALS_REFERENCE: &str = "&#61;";
 
 /// Most percent-encoding rounds told apart.
 const MAX_URL_ROUNDS: usize = 4;
@@ -408,7 +463,9 @@ impl Family {
     /// that merely contain a reference or an escape belong to none.
     fn of(value: &str) -> Option<(Self, String)> {
         if value.contains(['<', '>', '"', '\'']) {
-            return None;
+            let decoded = value.replace(EQUALS_REFERENCE, "=");
+            let is_handler = decoded != value && with_reference(value).next().is_some();
+            return is_handler.then_some((Self::Equals, decoded));
         }
         if value.contains('\u{200b}') {
             return match Self::of(&value.replace('\u{200b}', ""))? {
@@ -459,6 +516,7 @@ impl Family {
             Self::SpacedEntity => 2,
             Self::Fullwidth => 3,
             Self::Url(rounds) => 3 + rounds,
+            Self::Equals => 4 + MAX_URL_ROUNDS,
         }
     }
 
@@ -469,27 +527,33 @@ impl Family {
             Self::Url(_) => !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.' | '~'),
             Self::PaddedEntity => !c.is_ascii_alphanumeric() && *c != ' ',
             Self::Entity | Self::SpacedEntity | Self::Fullwidth => true,
+            Self::Equals => *c == '=',
         })
     }
 
-    /// `body` hands `value` back in plain text exactly as sent, or escaped once
-    /// more, and nowhere decoded.
+    /// `body` hands `value` back exactly as sent, or escaped once more, where that does
+    /// nothing, and nowhere decoded.
     fn echoed_undecoded(self, value: &str, decoded: &str, body: &str) -> bool {
-        let escaped = value.replace('&', "&amp;");
-        let form = [value, &escaped]
-            .into_iter()
-            .find(|form| body.contains(*form));
-        let Some(form) = form else {
+        let (value, decoded) = match self {
+            // The rest of it may come back in some other way.
+            Self::Equals => match with_reference(value).next() {
+                Some(name) => (name, name.replace(EQUALS_REFERENCE, "=")),
+                None => return false,
+            },
+            _ => (value, decoded.to_string()),
+        };
+        let forms = written_forms(value);
+        let Some(form) = forms.iter().find(|form| body.contains(form.as_str())) else {
             return false;
         };
-        // A handler and a URL decode references, and scripts and URLs escapes.
-        if self != Self::Fullwidth && !are_plain_text(body, form) {
+        let as_references = !matches!(self, Self::Url(_));
+        if self != Self::Fullwidth && !are_undecoded(body, form, as_references) {
             return false;
         }
         // Apart from those echoes, no layer on the way down to the payload.
-        let rest = body.replace(form, "");
+        let rest = body.replace(form.as_str(), "");
         let unescaped = decode_html_entities(&rest);
-        let mut layer = decoded.to_string();
+        let mut layer = decoded;
         let mut layers = vec![layer.clone()];
         if let Self::Url(rounds) = self {
             for _ in 1..rounds {
@@ -501,6 +565,44 @@ impl Family {
             .iter()
             .any(|l| rest.contains(l.as_str()) || unescaped.contains(l.as_str()))
     }
+}
+
+/// Each handler in `value` with its [`EQUALS_REFERENCE`].
+fn with_reference(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .match_indices(EQUALS_REFERENCE)
+        .filter_map(|(at, reference)| {
+            let name = value[..at].rfind(|c: char| !c.is_ascii_alphabetic());
+            let start = name.map_or(0, |before| before + 1);
+            let is_handler = value[start..at].to_ascii_lowercase().starts_with("on");
+            is_handler.then(|| &value[start..at + reference.len()])
+        })
+}
+
+/// Whether nothing but handlers could run in `payload`, and `body` has none of them: each is
+/// spelled with a reference that is not decoded where it stands.
+pub(super) fn is_dead_spelling(payload: &str, body: &str) -> bool {
+    let Some((Family::Equals, decoded)) = Family::of(payload) else {
+        return false;
+    };
+    let lower = payload.to_ascii_lowercase();
+    let runs_otherwise = ["script", "data:"].iter().any(|word| lower.contains(word));
+    !runs_otherwise
+        && handlers(payload).next().is_none()
+        && Family::Equals.echoed_undecoded(payload, &decoded, body)
+}
+
+/// `value` as a page may write it: as it is, escaped once more, and in one case.
+fn written_forms(value: &str) -> Vec<String> {
+    let with = |ampersand: &str| value.replace('&', ampersand);
+    let encoded = urlencoding::encode(value);
+    let mut forms = vec![value.to_string()];
+    if value.contains('&') {
+        forms.extend(["&amp;", "\\u0026", "&#38;", "&#038;", "&#x26;"].map(with));
+    }
+    forms.extend([value.to_ascii_uppercase(), value.to_ascii_lowercase()]);
+    forms.extend([encoded.replace("%20", "+"), encoded.into_owned()]);
+    forms
 }
 
 /// What is known about one [`Family`] on this parameter.
@@ -528,7 +630,7 @@ impl FamilyProof {
 #[derive(Default)]
 pub(crate) struct BlockLearner {
     tokens: Vec<RefusedToken>,
-    families: [FamilyProof; 4 + MAX_URL_ROUNDS],
+    families: [FamilyProof; 5 + MAX_URL_ROUNDS],
     on: bool,
     /// Blocking is established: payloads are refused, harmless text is not.
     engaged: bool,
@@ -583,7 +685,13 @@ impl BlockLearner {
         if param.pre_encoding.is_some() || param.pre_encoding_pipeline.is_some() {
             return None;
         }
-        Family::of(&value.text)
+        let (family, decoded) = Family::of(&value.text)?;
+        // An address may have its scheme in references.
+        let is_address = matches!(
+            param.injection_context,
+            Some(crate::parameter_analysis::InjectionContext::AttributeUrl(_))
+        );
+        (!is_address || shape_proof::scheme_of(&decoded).is_none()).then_some((family, decoded))
     }
 
     /// Fold in the answer to a payload. `body` is the response text, when the
@@ -702,19 +810,28 @@ impl BlockLearner {
         let pieces = pieces(text);
         let mut near = Vec::new();
         for token in self.tokens.iter().filter(|t| t.covers(value)) {
-            let haystack = if token.any_case { value.lower() } else { text };
-            for (at, found) in haystack.match_indices(&token.text) {
-                let end = at + found.len();
+            for Range { start: at, end } in token.places(value) {
                 let first = pieces.iter().position(|p| p.end > at).unwrap_or(0);
                 let last = pieces.iter().position(|p| p.end >= end).unwrap_or(first);
-                let left = &text[pieces[first.saturating_sub(1)].start..end];
-                let right = &text[at..pieces[(last + 1).min(pieces.len() - 1)].end];
+                // One name is as good as another.
+                let own = if token.is_any_handler() {
+                    at..end
+                } else {
+                    end..at
+                };
+                let left = &text[pieces[first.saturating_sub(1)].start..own.start];
+                let right = &text[own.end..pieces[(last + 1).min(pieces.len() - 1)].end];
                 near.extend([hash_of(("left", left)), hash_of(("right", right))]);
             }
         }
         let before = self.sent_features.len();
         self.sent_features.extend(near);
         self.sent_features.len() > before
+    }
+
+    fn refuses_any_handler(&self, value: &Value) -> bool {
+        let mut any = self.tokens.iter().filter(|t| t.is_any_handler());
+        any.any(|t| t.covers(value))
     }
 
     /// Decide about the next payload of the list: `None` sends it.
@@ -726,6 +843,9 @@ impl BlockLearner {
             Some(Skip::Undecoded { .. }) => false,
             // Nor is what stands far from the word that a filter looks for.
             Some(Skip::Refused) if self.filter.is_some() => self.note_sent_near_token(&value),
+            Some(Skip::Refused) if self.refuses_any_handler(&value) => {
+                self.note_sent(&with_any_handler(&value.text))
+            }
             _ => self.note_sent(&value),
         };
         let skip = skip?;
@@ -798,7 +918,7 @@ impl BlockLearner {
             .filter(|v| {
                 !matches!(
                     Family::of(&v.text),
-                    Some((Family::Fullwidth | Family::Entity, _))
+                    Some((Family::Fullwidth | Family::Entity | Family::Equals, _))
                 )
             })
             .map(|v| {
@@ -852,6 +972,21 @@ impl BlockLearner {
                     known: Some(token.clone()),
                 });
             }
+        }
+        let with_handler: Vec<usize> = (0..open.len())
+            .filter(|&i| open[i] && handlers(&unsent.values[i].0.text).next().is_some())
+            .collect();
+        if chosen.len() < count
+            && enough(with_handler.len())
+            && !self.accepted_pieces.contains(&hash_of(ANY_HANDLER))
+        {
+            with_handler.iter().for_each(|&i| open[i] = false);
+            chosen.push(Candidate {
+                text: ANY_HANDLER.to_string(),
+                left: Some(' '),
+                right: None,
+                known: None,
+            });
         }
         while chosen.len() < count {
             let mut score: HashMap<&str, (usize, usize)> = HashMap::new();
@@ -925,7 +1060,11 @@ impl BlockLearner {
         for candidate in candidates {
             let token = candidate.text.to_ascii_lowercase();
             for (value, _) in &unsent.values {
-                if let Some(at) = value.lower().find(&token) {
+                let at = match token.as_str() {
+                    ANY_HANDLER => handlers(value.lower()).next().map(|name| name.start),
+                    _ => value.lower().find(&token),
+                };
+                if let Some(at) = at {
                     let size = value.len();
                     if size <= MAX_PROBE_LEN {
                         depth = depth.max(wire_len(&value.text[..at]));
@@ -1299,6 +1438,7 @@ impl ScanWorkerCtx {
             learner,
             repeats,
             dead_end,
+            dom_reuse,
             ..
         } = state;
         let mut batch = Batch {
@@ -1318,6 +1458,10 @@ impl ScanWorkerCtx {
                 end.is_some_and(|end| end.leaves_out(&payloads[batch.end], &self.shapes))
             };
             match skip {
+                // Its verdict is known.
+                None if dom_reuse.contains_key(&payloads[batch.end]) => {
+                    batch.picked.push(batch.end)
+                }
                 None if is_dead() => {
                     batch.skipped += 1;
                     repeated += 1;

@@ -14,6 +14,59 @@ use super::js_context_verify::{
 };
 use super::tag_probe::NESTED;
 
+/// What shows its content in an SVG tree. A `<title>` does not, nor does an element that SVG
+/// does not know, such as `<svg><marquee>`.
+const SVG_CONTAINERS: &[&str] = &[
+    "a",
+    "foreignobject",
+    "g",
+    "svg",
+    "switch",
+    "text",
+    "textpath",
+    "tspan",
+];
+
+/// What never shows its content in HTML.
+const SHOWS_NO_CONTENT: &[&str] = &[
+    "audio", "datalist", "head", "meter", "option", "progress", "rp", "video",
+];
+
+/// What gives a style to its content in an SVG tree, which is all that
+/// `content-visibility` needs: nothing of it has to be drawn.
+const SVG_STYLES: &[&str] = &[
+    "a",
+    "circle",
+    "clippath",
+    "defs",
+    "ellipse",
+    "filter",
+    "foreignobject",
+    "g",
+    "image",
+    "line",
+    "lineargradient",
+    "marker",
+    "mask",
+    "path",
+    "pattern",
+    "polygon",
+    "polyline",
+    "radialgradient",
+    "rect",
+    "stop",
+    "svg",
+    "switch",
+    "symbol",
+    "text",
+    "textpath",
+    "tspan",
+];
+
+fn is_svg(node: scraper::ElementRef) -> bool {
+    &*node.value().name.ns == "http://www.w3.org/2000/svg"
+}
+
 /// One element of a response (HTML or XML) as these checks read it.
 pub(crate) struct Element<'a> {
     pub(crate) tag: &'a str,
@@ -28,7 +81,7 @@ impl<'a> Element<'a> {
         Self {
             tag: value.name(),
             attrs: value.attrs().collect(),
-            svg: &*value.name.ns == "http://www.w3.org/2000/svg",
+            svg: is_svg(node),
             node: Some(node),
         }
     }
@@ -67,7 +120,8 @@ impl<'a> Element<'a> {
             .is_some_and(|t| t.trim().eq_ignore_ascii_case(value))
     }
 
-    /// Whether the element has a box a user can hover, focus or click.
+    /// Whether the element has a box a user can hover, focus or click. In an SVG tree only
+    /// what SVG draws has one.
     ///
     /// Only what the browser hides on its own counts: `display:none` and the
     /// `hidden` attribute depend on CSS a stylesheet or script can override.
@@ -78,6 +132,12 @@ impl<'a> Element<'a> {
             "base", "br", "head", "link", "meta", "noembed", "noframes", "param", "script",
             "source", "style", "template", "title", "track", "wbr",
         ];
+        if self.svg {
+            const SHAPES: &[&str] = &[
+                "circle", "ellipse", "image", "line", "path", "polygon", "polyline", "rect", "use",
+            ];
+            return self.tag_is(SHAPES) || self.tag_is(SVG_CONTAINERS);
+        }
         if self.tag_is(&["input"]) {
             return !self.type_is("hidden");
         }
@@ -91,13 +151,25 @@ impl<'a> Element<'a> {
     /// `hidden` attribute and `display:none` do not count: a page takes them
     /// away again.
     fn is_inside_unrendered(&self) -> bool {
-        const SHOWS_NO_CONTENT: &[&str] = &[
-            "audio", "datalist", "head", "meter", "option", "progress", "rp", "video",
-        ];
+        self.is_inside(SHOWS_NO_CONTENT, SVG_CONTAINERS)
+    }
+
+    /// Whether an element around this one is one of `html`, or one in an SVG tree that is
+    /// not one of `svg`.
+    fn is_inside(&self, html: &[&str], svg: &[&str]) -> bool {
         self.node.is_some_and(|node| {
-            node.ancestors()
-                .filter_map(scraper::ElementRef::wrap)
-                .any(|e| SHOWS_NO_CONTENT.contains(&e.value().name()))
+            // Their names only: there may be many of them, with many attributes.
+            let mut around = node.ancestors().filter_map(scraper::ElementRef::wrap);
+            around.any(|e| {
+                let is_one_of = |names: &[&str]| {
+                    let name = e.value().name();
+                    names.iter().any(|n| name.eq_ignore_ascii_case(n))
+                };
+                match is_svg(e) {
+                    true => !is_one_of(svg),
+                    false => is_one_of(html),
+                }
+            })
         })
     }
 
@@ -122,6 +194,13 @@ impl<'a> Element<'a> {
     ///   take the page itself to one.
     fn follows_url(&self, attr: &str, scheme: UrlScheme) -> bool {
         let attr = |name: &str| attr.eq_ignore_ascii_case(name);
+        let is_frame = !self.svg
+            && ((attr("src") && self.tag_is(&["iframe", "embed", "frame"]))
+                || (attr("data") && self.tag_is(&["object"])));
+        // No one gets to a link that is not shown, but for one with a key of its own.
+        if !is_frame && self.attr("accesskey").is_none() && self.is_inside_unrendered() {
+            return false;
+        }
         if self.svg {
             // `<svg><iframe>` is an unknown SVG element.
             return scheme == UrlScheme::JavaScript
@@ -133,9 +212,7 @@ impl<'a> Element<'a> {
                         && self.animates_link()
                 };
         }
-        let frame = (attr("src") && self.tag_is(&["iframe", "embed", "frame"]))
-            || (attr("data") && self.tag_is(&["object"]));
-        frame
+        is_frame
             || (scheme == UrlScheme::JavaScript
                 && ((attr("href") && self.tag_is(&["a", "area"]))
                     || (attr("action") && self.tag_is(&["form"]))
@@ -177,6 +254,19 @@ impl<'a> Element<'a> {
             }),
             _ => false,
         }
+    }
+
+    /// Whether every address that it has is empty. That is an error at best.
+    fn has_empty_address(&self) -> bool {
+        let mut addresses = self
+            .attrs
+            .iter()
+            .filter(|(name, _)| {
+                let name = name.to_ascii_lowercase();
+                name.ends_with("src") || name.ends_with("srcset") || name.ends_with("href")
+            })
+            .peekable();
+        addresses.peek().is_some() && addresses.all(|(_, value)| value.trim().is_empty())
     }
 
     /// `src`, `srcset`, or one that a script of the page turns into it, such as
@@ -246,7 +336,7 @@ impl<'a> Element<'a> {
         let is = |event: &str| name.eq_ignore_ascii_case(event);
         // Neither event bubbles, so only an element that loads something gets one.
         if is("onload") {
-            return self.loads_itself() || self.fetches();
+            return self.loads_itself() || self.fetches() && !self.has_empty_address();
         }
         if is("onerror") {
             // The one of `<body>` is the window's.
@@ -269,15 +359,20 @@ impl<'a> Element<'a> {
         {
             return true;
         }
-        if self.is_inside_unrendered() {
-            return false;
+        // One that is open from the start says so wherever it is.
+        if is("ontoggle") && !self.svg && self.tag_is(&["details"]) && self.attr("open").is_some() {
+            return true;
         }
         // Chrome fires it on an element without a box too, such as a hidden
-        // input (Firefox wants a box).
+        // input (Firefox wants a box), or one in the `<defs>` of an `<svg>`.
         if is("oncontentvisibilityautostatechange") {
-            return self
-                .attr("style")
-                .is_some_and(style_arms_content_visibility);
+            return !self.is_inside(SHOWS_NO_CONTENT, SVG_STYLES)
+                && self
+                    .attr("style")
+                    .is_some_and(style_arms_content_visibility);
+        }
+        if self.is_inside_unrendered() {
+            return false;
         }
         self.is_rendered() && !self.is_in_drop_down() && self.gets(&name.to_ascii_lowercase())
     }
@@ -292,20 +387,22 @@ impl<'a> Element<'a> {
         const NO_TEXT: &[&str] = &[
             "button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit",
         ];
+        // Inside `<svg>`, a `<details>` or `<form>` is an unknown SVG element.
+        let is_html = |e: &Element, names: &[&str]| !e.svg && e.tag_is(names);
         let takes_text = |e: &Element| {
             !e.tag_is(NO_CARET) && !(e.tag_is(&["input"]) && NO_TEXT.iter().any(|t| e.type_is(t)))
         };
         let editable = |e: &Element| {
             takes_text(e)
-                && (e.tag_is(&["input", "textarea"])
+                && (is_html(e, &["input", "textarea"])
                     || e.attr("contenteditable")
                         .is_some_and(|v| !v.eq_ignore_ascii_case("false")))
         };
         let changeable = |e: &Element| {
             const BUTTONS: &[&str] = &["button", "image", "reset", "submit"];
             editable(e)
-                || e.tag_is(&["select"])
-                || (e.tag_is(&["input"]) && !BUTTONS.iter().any(|t| e.type_is(t)))
+                || is_html(e, &["select"])
+                || (is_html(e, &["input"]) && !BUTTONS.iter().any(|t| e.type_is(t)))
         };
         // A dialog that is not open yet is opened, and closed again, by the page.
         // One that is open from the start stays, unless `closedby` lets a click
@@ -321,7 +418,7 @@ impl<'a> Element<'a> {
             | "onended" | "onloadeddata" | "onloadedmetadata" | "onloadstart" | "onpause"
             | "onplay" | "onplaying" | "onprogress" | "onratechange" | "onseeked" | "onseeking"
             | "onstalled" | "onsuspend" | "ontimeupdate" | "onvolumechange" | "onwaiting" => {
-                self.tag_is(&["audio", "video"])
+                is_html(self, &["audio", "video"])
             }
             // Events of the window.
             "onafterprint"
@@ -341,7 +438,7 @@ impl<'a> Element<'a> {
             | "onunhandledrejection"
             | "onunload" => self.tag_is(&["body", "frameset"]),
             "onresize" => self.tag_is(&["body", "frameset", "svg", "video"]),
-            "onformdata" | "onreset" | "onsubmit" => self.is_or_holds(|e| e.tag_is(&["form"])),
+            "onformdata" | "onreset" | "onsubmit" => self.is_or_holds(|e| is_html(e, &["form"])),
             "onbeforeinput" => self.is_or_holds(editable),
             "oninput" => self.is_or_holds(changeable),
             "oncopy" | "oncut" | "onpaste" => takes_text(self),
@@ -349,21 +446,26 @@ impl<'a> Element<'a> {
             "onfocusin" | "onfocusout" => self.is_or_holds(|e| e.takes_focus()),
             "onauxclick" | "onclick" | "oncontextmenu" | "ondblclick" | "onmousedown"
             | "onmouseup" => !self.is_disabled(),
-            "ontoggle" => self.tag_is(&["details", "dialog"]) || self.attr("popover").is_some(),
-            "onbeforetoggle" => self.tag_is(&["dialog"]) || self.attr("popover").is_some(),
+            "ontoggle" => {
+                is_html(self, &["details", "dialog"]) || !self.svg && self.attr("popover").is_some()
+            }
+            "onbeforetoggle" => {
+                is_html(self, &["dialog"]) || !self.svg && self.attr("popover").is_some()
+            }
             "oncancel" => {
-                (self.tag_is(&["dialog"]) && closes())
-                    || (self.tag_is(&["input"]) && self.type_is("file"))
+                (is_html(self, &["dialog"]) && closes())
+                    || (is_html(self, &["input"]) && self.type_is("file"))
             }
             "onclose" => {
                 let form = |e: &Element| {
                     let method = e.attr("method").unwrap_or_default();
-                    e.tag_is(&["form"]) && method.eq_ignore_ascii_case("dialog")
+                    is_html(e, &["form"]) && method.eq_ignore_ascii_case("dialog")
                 };
-                self.tag_is(&["dialog"]) && (closes() || self.is_or_holds(form))
+                is_html(self, &["dialog"]) && (closes() || self.is_or_holds(form))
             }
             "onslotchange" => self.tag_is(&["slot"]),
-            "onsecuritypolicyviolation" => false,
+            // Those of `<marquee>` are gone from Chrome.
+            "onsecuritypolicyviolation" | "onstart" | "onbounce" | "onfinish" => false,
             _ => true,
         }
     }
@@ -541,6 +643,14 @@ impl PayloadCode {
         let mut code = Self::default();
         let left = (payload.contains(NESTED)).then(|| payload.replace(NESTED, "<"));
         let payload = left.as_deref().unwrap_or(payload);
+        // One in percent escapes shows its code once the server has decoded it.
+        let mut payload = payload.to_string();
+        if !payload.contains(['<', '=']) {
+            while let Some((unescaped, _)) = percent_decoded(&payload, false) {
+                payload = unescaped;
+            }
+        }
+        let payload = payload.as_str();
         let decoded = decode_html_entities(payload);
         let forms = [Some(payload), (decoded != payload).then_some(&*decoded)];
         let add_elements = |code: &mut Self, lead: &str| {

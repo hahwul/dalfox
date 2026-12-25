@@ -134,7 +134,9 @@ name = "safe_allowlist_html"
 description = "HTML allow-list sanitizer only permits safe tags (p, b, i, br, a)"
 handler_type = "realworld"
 reflection = "<div class=\"content\">{input}</div>"
-expected_detection = false
+# The filter looks for a literal `javascript:`, so `<a href="&#106;avascript:alert(1)">x</a>`
+# passes it and runs on a click.
+expected_detection = true
 filter = "allow_basic_html|strip_dangerous_attrs"
 category = "real_world"
 

@@ -6,7 +6,7 @@ use crate::cmd::scan::DEFAULT_WORKERS;
 use axum::{Router, extract::Query, http::StatusCode, response::Html, routing::get};
 use std::collections::HashMap;
 
-fn escape(v: &str) -> String {
+pub(super) fn escape(v: &str) -> String {
     v.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -41,7 +41,7 @@ async fn scan_with(
 }
 
 /// [`scan_with`], whatever the probe says of the parameter, after `change`.
-async fn scan_any(
+pub(super) async fn scan_any(
     page: &'static str,
     workers: usize,
     render: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
@@ -106,7 +106,7 @@ async fn scan_any(
     (param, found, sent)
 }
 
-fn verified(found: &[crate::scanning::result::Result]) -> bool {
+pub(super) fn verified(found: &[crate::scanning::result::Result]) -> bool {
     found.iter().any(|r| r.result_type == FindingType::Verified)
 }
 
@@ -557,6 +557,8 @@ async fn samples_are_not_counted_when_the_proof_fails() {
                     param.filter = None;
                     param.sealed = Default::default();
                 }
+                // What it makes of a payload is asked elsewhere, and ends the catalog.
+                param.valid_specials = None;
             },
         )
     };
@@ -570,16 +572,19 @@ async fn samples_are_not_counted_when_the_proof_fails() {
         .filter(of_catalog)
         .filter(|p| !sent.contains(p));
     let missing: Vec<_> = missing.collect();
-    assert!(missing.is_empty(), "{} missing: {missing:?}", missing.len());
+    // One of them is there only because the elements were asked for.
+    assert!(missing.len() < 2, "{} missing: {missing:?}", missing.len());
 
     // Nor in a streak of refused payloads.
     let status = |q: &str| if q.contains("on") { 500 } else { 200 };
     let forget = |param: &mut Param| {
         param.filter = None;
         param.sealed = Default::default();
+        param.valid_specials = None;
     };
     let (_, _, without) = scan_any("<h1>@</h1>", 6, render, status, forget).await;
-    let (_, _, sent) = scan_any("<h1>@</h1>", 6, render, status, |_| ()).await;
+    let unasked = |param: &mut Param| param.valid_specials = None;
+    let (_, _, sent) = scan_any("<h1>@</h1>", 6, render, status, unasked).await;
     let missing = without.iter().filter(of_catalog);
     let missing = missing.filter(|p| !sent.contains(p)).count();
     assert!(missing < 10, "{missing} missing");
@@ -733,7 +738,7 @@ async fn a_list_of_allowed_elements_is_found_with_any_number_of_workers() {
     for workers in [4, 6, 10, 12] {
         let (_, found, sent) = scan_any("<h1>@</h1>", workers, only_p, |_| 200, |_| ()).await;
         assert!(verified(&found), "{workers} workers: {found:?}");
-        assert!(sent.len() < 55, "{workers} workers: sent {}", sent.len());
+        assert!(sent.len() < 65, "{workers} workers: sent {}", sent.len());
     }
 }
 

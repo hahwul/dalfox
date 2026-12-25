@@ -79,6 +79,8 @@ pub(super) struct ShapeProof {
     /// An answer had not all of the payload. What the filter took it out for may be a
     /// word in it, so nothing is known of its element.
     pub(super) removed: bool,
+    /// An answer had not all letters of the payload, so another way to write it may do.
+    pub(super) lossy: bool,
     seen: HashSet<u64>,
 }
 
@@ -227,6 +229,7 @@ impl ShapeProof {
             elements: HashMap::new(),
             ways_refused: false,
             removed: false,
+            lossy: false,
             seen,
         }
     }
@@ -461,7 +464,7 @@ fn details_of(payload: &str) -> Vec<(String, u32)> {
 }
 
 /// `javascript` and its spellings, if `payload` starts with one.
-fn scheme_of(payload: &str) -> Option<&str> {
+pub(super) fn scheme_of(payload: &str) -> Option<&str> {
     let (scheme, _) = payload.split_once(':')?;
     let is_word = |c: char| c.is_ascii_alphabetic() || c.is_whitespace();
     (!scheme.is_empty() && scheme.chars().all(is_word)).then_some(scheme)
@@ -622,6 +625,41 @@ pub(super) fn got_further(body: &str, payload: &str, sealed: Sealed) -> bool {
     let once = decode(payload);
     let raw_lt = |form: &str| form.contains('<') && body.matches(form).count() > sealed.with_raw_lt;
     raw_lt(payload) || raw_lt(&once) || raw_lt(&decode(&once)) || payload_is_in_a_tag(payload, body)
+}
+
+/// Whether `body` has a sign of `payload` that the page changes as it was sent, next to
+/// the code that stands there in it: then the filter changes the first one only. `changed`
+/// are the signs, each with whether it is taken out.
+pub(super) fn sign_came_back(body: &str, payload: &str, changed: &[(char, bool)]) -> bool {
+    /// How much of what stands before a sign, and behind it, tells it from the page's own.
+    const BEFORE: usize = 7;
+    const BEHIND: usize = 12;
+    // One that is encoded has its signs once the server has decoded it.
+    let payload = decode(payload);
+    let mut first = HashSet::new();
+    payload.char_indices().any(|(at, sign)| {
+        let Some((_, is_gone)) = changed.iter().find(|(c, _)| *c == sign) else {
+            return false;
+        };
+        if first.insert(sign) {
+            return false;
+        }
+        let end = at + sign.len_utf8();
+        let from = payload[..at].char_indices().rev().nth(BEFORE - 1);
+        let to = payload[end..].char_indices().nth(BEHIND);
+        // The page may have one of its own where the value ends, or a tag of the value was.
+        let next = payload[end..].char_indices().nth(2);
+        let before = match (from, next) {
+            (Some((from, _)), Some((next, _))) => Some(&payload[from..end + next]),
+            (Some((from, _)), None) if !is_gone && sign != '<' => Some(&payload[from..end]),
+            _ => None,
+        };
+        let behind = to.map(|(to, _)| &payload[at..end + to]);
+        // `</script>` is in most pages.
+        let has_code = |piece: &&str| piece.contains(['=', '(', '`']);
+        let mut pieces = before.into_iter().chain(behind).filter(has_code);
+        pieces.any(|piece| body.contains(piece))
+    })
 }
 
 fn letters(text: &str, ascii_only: bool) -> String {

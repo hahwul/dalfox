@@ -7,6 +7,7 @@ mod payload_lists;
 mod plain_value;
 mod repeats;
 mod request_efficiency;
+mod rewrite;
 mod waf_learning;
 mod waf_switch;
 

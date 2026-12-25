@@ -16,6 +16,10 @@ use super::*;
 /// exploited are, and the others get here without the cost of a comparison.
 const PAYLOADS_BEFORE: usize = 64;
 
+/// Payloads that one phase may still send once the filter has answered all questions of
+/// [`rewrite`] and nothing came of it.
+const BUDGET: u32 = 256;
+
 /// What the payloads with one mark have shown.
 struct Mark {
     sent: u32,
@@ -35,6 +39,12 @@ pub(super) struct Repeats {
     /// What was not sent.
     left_out: HashSet<Payload>,
     on: bool,
+    /// One payload with a mark is enough from the first on, and there is a [`BUDGET`].
+    is_strict: bool,
+    /// Payloads sent since then in this phase.
+    asked: u32,
+    /// The shapes of all that the reflection phase sent.
+    seen: HashSet<u64>,
 }
 
 /// Why a payload is left out.
@@ -52,7 +62,7 @@ impl Repeats {
         at: usize,
         cache: &ShapeCache,
     ) -> Option<Repeat> {
-        if !self.on || at < PAYLOADS_BEFORE {
+        if !self.on || at < PAYLOADS_BEFORE && !self.is_strict {
             return None;
         }
         if self.counted == 0 {
@@ -65,21 +75,75 @@ impl Repeats {
         self.counted = at + 1;
         let payload = &payloads[at];
         let marks = cache.marks(payload);
-        let repeats = |(mark, enough): &MarkId| {
+        let is_strict = self.is_strict;
+        let enough = |enough: &u32| if is_strict { 1 } else { *enough };
+        let repeats = |(mark, count): &MarkId| {
             let mark = self.marks.get(mark);
-            mark.is_some_and(|m| m.sent >= *enough && m.shortest <= payload.len())
+            mark.is_some_and(|m| m.sent >= enough(count) && m.shortest <= payload.len())
         };
         if marks.iter().all(repeats) {
-            let is_inert = |(mark, enough): &MarkId| {
+            let is_inert = |(mark, count): &MarkId| {
                 let mark = self.marks.get(mark);
-                mark.is_some_and(|m| m.inert >= *enough)
+                mark.is_some_and(|m| m.inert >= enough(count))
             };
             let inert = marks.first().is_some_and(is_inert);
             self.left_out.insert(payload.clone());
             return Some(Repeat { inert });
         }
         self.count(&marks, payload, false);
+        self.asked += u32::from(self.is_strict);
         None
+    }
+
+    /// The filter has answered all questions of [`rewrite`], and no payload came of it: from
+    /// here on, only one that is new is sent.
+    pub(super) fn be_strict(&mut self) {
+        self.is_strict = self.on;
+    }
+
+    pub(super) fn is_strict(&self) -> bool {
+        self.is_strict
+    }
+
+    pub(super) fn is_used_up(&self) -> bool {
+        self.is_strict && self.asked >= BUDGET
+    }
+
+    /// Move those that have a shape of their own to the front of `unsent`, and those that
+    /// run nothing by themselves to the end. What was sent before in this phase is in `sent`.
+    pub(super) fn sort(&self, sent: &[Payload], unsent: &mut [Payload], cache: &ShapeCache) {
+        let mut seen = self.seen.clone();
+        for payload in sent {
+            seen.extend(cache.shapes(payload));
+        }
+        let clobbering = crate::payload::get_dom_clobbering_payloads();
+        unsent.sort_by_cached_key(|payload| {
+            if clobbering.iter().any(|text| payload.contains(text)) {
+                return 2;
+            }
+            let before = seen.len();
+            seen.extend(cache.shapes(payload));
+            u8::from(seen.len() == before)
+        });
+    }
+
+    /// The reflection phase ends with `sent`.
+    pub(super) fn remember(&mut self, sent: &[Payload], cache: &ShapeCache) {
+        if self.is_strict {
+            self.seen = sent.iter().flat_map(|p| cache.shapes(p)).collect();
+        }
+    }
+
+    /// These for the DOM phase, which starts with `new`. What the reflection phase sent does
+    /// not count where it found something: that one may still be proven to run.
+    pub(super) fn next_phase(self, new: Self, counts: bool) -> Self {
+        let counts = counts && self.is_strict;
+        Self {
+            marks: if counts { self.marks } else { new.marks },
+            seen: if counts { self.seen } else { new.seen },
+            is_strict: self.is_strict,
+            ..new
+        }
     }
 
     /// Nothing is left out from here on. Gives what was.
