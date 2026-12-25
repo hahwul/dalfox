@@ -133,13 +133,16 @@ impl ScanWorkerCtx {
     /// in one detail.
     pub(super) fn repeats(&self) -> Repeats {
         Repeats {
-            on: !self.args.deep_scan
-                && !self.args.only_custom_payload
-                && self.args.custom_payload.is_none()
-                && self.args.remote_payloads.is_empty()
-                && !self.waf_active(),
+            on: self.may_skip_payloads() && !self.waf_active(),
             ..Default::default()
         }
+    }
+
+    pub(super) fn may_skip_payloads(&self) -> bool {
+        !self.args.deep_scan
+            && !self.args.only_custom_payload
+            && self.args.custom_payload.is_none()
+            && self.args.remote_payloads.is_empty()
     }
 
     /// Fold in the answer to `payload`, and whether it was `inert`.

@@ -370,6 +370,11 @@ impl ShapeCache {
         }
     }
 
+    /// The hashes of [`shapes_of`].
+    pub(super) fn shapes(&self, payload: &Payload) -> Vec<u64> {
+        self.reader()(payload)
+    }
+
     /// The shapes of `payload` as one number, and one for each other detail that a
     /// filter may look at on its own ([`details_of`]).
     pub(super) fn marks(&self, payload: &Payload) -> Box<[MarkId]> {

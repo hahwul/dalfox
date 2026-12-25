@@ -1265,7 +1265,10 @@ impl ScanWorkerCtx {
         state: &mut ParamScanState,
     ) -> Batch {
         let ParamScanState {
-            learner, repeats, ..
+            learner,
+            repeats,
+            dead_end,
+            ..
         } = state;
         let mut batch = Batch {
             picked: Vec::with_capacity(size),
@@ -1279,7 +1282,15 @@ impl ScanWorkerCtx {
                 true => learner.skip(param, &payloads[batch.end]),
                 false => None,
             };
+            let mut is_dead = || {
+                let end = dead_end.as_mut();
+                end.is_some_and(|end| end.leaves_out(&payloads[batch.end], &self.shapes))
+            };
             match skip {
+                None if is_dead() => {
+                    batch.skipped += 1;
+                    repeated += 1;
+                }
                 None => match repeats.leaves_out(payloads, batch.end, &self.shapes) {
                     None => batch.picked.push(batch.end),
                     Some(repeat) => {

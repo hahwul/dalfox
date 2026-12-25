@@ -121,7 +121,7 @@ impl LengthLimit {
     pub(crate) fn retain(self, payloads: &mut Vec<String>) {
         let mut seen = std::collections::HashSet::new();
         payloads.retain(|payload| match payload.char_indices().nth(self.chars) {
-            None => true,
+            None => !self.cuts || seen.insert(payload.clone()),
             Some(_) if !self.cuts => false,
             Some((end, _)) => {
                 let kept = &payload[..end];
@@ -176,7 +176,9 @@ mod tests {
             payloads
         };
         assert_eq!(retain(21, true), all()[..1]);
-        assert_eq!(retain(20, true), [""; 0]);
+        // The page has a `>` somewhere.
+        assert_eq!(retain(20, true), all()[..1]);
+        assert_eq!(retain(19, true), [""; 0]);
         assert_eq!(retain(21, false), all()[..1]);
         assert_eq!(retain(39, false).len(), 3);
         assert_eq!(retain(100, true), all());

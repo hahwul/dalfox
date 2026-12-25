@@ -736,3 +736,36 @@ async fn a_list_of_allowed_elements_is_found_with_any_number_of_workers() {
         assert!(sent.len() < 55, "{workers} workers: sent {}", sent.len());
     }
 }
+
+/// Scan a hidden input whose quote comes back, with `lt` for each `<`.
+async fn scan_hidden(
+    lt: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
+) -> (Vec<crate::scanning::result::Result>, Vec<String>) {
+    let page = "<form><input type=hidden name=s value=\"@\"></form>";
+    // The style that makes a hidden element fire is on the block list.
+    let render = move |q: &str| match q.contains("style") {
+        true => String::new(),
+        false => lt(q),
+    };
+    let (_, found, sent) = scan_any(page, 4, render, |_| 200, |_| ()).await;
+    (found, sent)
+}
+
+#[tokio::test]
+async fn an_element_that_gets_no_event_is_not_sent_every_handler() {
+    let (found, sent) = scan_hidden(|q| q.replace('<', "&lt;")).await;
+    let types: Vec<_> = found.iter().map(|r| r.result_type.clone()).collect();
+    assert_eq!(types, [FindingType::Reflected]);
+    assert!(sent.len() < 130, "{} payloads", sent.len());
+}
+
+#[tokio::test]
+async fn a_tag_that_gets_through_behind_a_dead_end_is_still_found() {
+    // One element is left as it is, and that late in the catalog.
+    let (found, sent) = scan_hidden(|q| match only_elements(q, "marquee") {
+        true => q.to_string(),
+        false => q.replace('<', "&lt;"),
+    })
+    .await;
+    assert!(verified(&found), "{} payloads", sent.len());
+}

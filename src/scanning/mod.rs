@@ -99,6 +99,7 @@ pub mod xss_common;
 mod ast_dom_phase;
 mod block_learner;
 mod confidence;
+mod dead_end;
 mod evidence_scan;
 pub(crate) mod live_code;
 mod param_jobs;
@@ -123,6 +124,7 @@ use crate::parameter_analysis::Param;
 use crate::scanning::check_dom_verification::check_dom_verification_with_evidence;
 use crate::scanning::result::FindingType;
 use crate::target_parser::Target;
+use dead_end::DeadEnd;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use repeats::Repeats;
 use shape_proof::{ShapeCache, ShapeProof};
@@ -604,6 +606,8 @@ struct ParamScanState {
     learner: block_learner::BlockLearner,
     /// What the phase has sent, to leave out payloads that only repeat it.
     repeats: Repeats,
+    /// The tag that a reported payload got into and that ran nothing.
+    dead_end: Option<DeadEnd>,
     /// Reflection already confirmed for this param locally — skip the
     /// remaining reflection payloads.
     reflection_found_locally: bool,
@@ -2188,6 +2192,16 @@ impl ScanWorkerCtx {
                     new_reflection || new_verification
                 };
 
+                // Under `--sxss` another page may show the value as well.
+                if dom_evidence_kind.is_none()
+                    && !xml_content_type
+                    && !self.args.sxss
+                    && self.may_skip_payloads()
+                {
+                    state.dead_end = renderable_text
+                        .and_then(|body| DeadEnd::of(reflection_payload, body, status));
+                }
+
                 if should_add {
                     // Build result URL with the reflected payload (via helper).
                     // Use the form action URL when the param came from form
@@ -2494,7 +2508,9 @@ impl ScanWorkerCtx {
             inert_echo_count += batch.inert;
             let picked = batch.picked.iter().map(|&at| &dom_payloads[at]);
             // Under `--sxss` the pages that show the value are judged, not a body.
-            let want_body = state.learner.engaged() || (proof.holds && !self.args.sxss);
+            let want_body = state.learner.engaged()
+                || state.dead_end.is_some()
+                || (proof.holds && !self.args.sxss);
             let fetched = futures::future::join_all(picked.clone().map(|p| {
                 // A verdict the reflection phase already computed for this
                 // exact request (#1661) replaces the fetch; it is folded into
@@ -2678,6 +2694,11 @@ impl ScanWorkerCtx {
                     proof.observe_payload(dom_payload, harmless, param.sealed.outside);
                 }
                 self.note_repeat(dom_payload, status, reflected && !dom_verified, state);
+                // The reflection phase had nothing to report of those that it hands over.
+                if let Some(end) = state.dead_end.as_mut().filter(|_| reported.is_some()) {
+                    let body = body.as_ref().map(|body| body.text.as_str());
+                    end.observe(dom_payload, status, body);
+                }
                 if !dom_verified {
                     inert_echo_count =
                         next_inert_echo_count(inert_echo_count, reflected && !proof.is_extra(at));
