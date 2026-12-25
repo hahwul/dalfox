@@ -227,7 +227,10 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   there is the last choice (`ShapeProof::plan`).
 - An answer that has not all of a payload tells nothing of the element in it: a word may
   have emptied the value. So a proof with such answers asks for the elements in harmless
-  values before it ends the phase (`ShapeProof::removed`, `harmless_markup`).
+  values before it ends the phase (`ShapeProof::removed`, `harmless_markup`). If one of
+  these is emptied too, each element is asked for on its own (`Settled::Unclear`).
+- What proves that a payload runs is read from the payload as the filter leaves it: one
+  in `NESTED` has its code behind the tag that is taken out (`PayloadCode::of`).
 - The word learner reads one answer for all copies. A copy that lost only the sentinel has
   a filter of its own, and then nothing is learned. A tag refused with a `>` behind it is
   refused only so (`RefusedToken::closed`).
