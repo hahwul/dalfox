@@ -250,7 +250,7 @@ async fn a_harmless_copy_does_not_speak_for_the_others() {
     let (found, sent) = scan("<h1>@</h1>", DEFAULT_WORKERS, render).await;
     assert!(!found.is_empty(), "{} sent", sent.len());
 
-    // Nothing gets through, but a word is gone: that is no plain escaper.
+    // Nothing gets through: no matter which word is gone.
     let escapes = |q: &str| {
         let slug: String = q.chars().filter(|c| c.is_alphanumeric()).collect();
         let kept = escape(&q.replace("onload", ""));
@@ -258,7 +258,7 @@ async fn a_harmless_copy_does_not_speak_for_the_others() {
     };
     let (found, sent) = scan("<h1>@</h1>", DEFAULT_WORKERS, escapes).await;
     assert!(found.is_empty(), "{found:?}");
-    assert!(sent.len() > 250, "{} sent", sent.len());
+    assert!(sent.len() < 110, "{} sent", sent.len());
 }
 
 /// The probe is longer than most payloads: a limit may have been all it met.
@@ -379,10 +379,17 @@ async fn an_escaping_error_page_is_retired_as_well() {
     let (found, sent) = scan_with(page, DEFAULT_WORKERS, escape, |_| 404).await;
     assert!(found.is_empty());
     assert!(sent.len() < 110, "sent {}", sent.len());
-    // A block page that shows the value says nothing about the next payload.
+    // A block page that shows the value says nothing about the next payload, but the
+    // page behind it answers most of them.
     let blocks = |q: &str| if q.contains("<svg") { 403 } else { 200 };
     let (_, sent) = scan_with(page, DEFAULT_WORKERS, escape, blocks).await;
-    assert!(sent.len() > 200, "sent {}", sent.len());
+    assert!(sent.len() < 120, "sent {}", sent.len());
+    let behind = |q: &str| match q.contains("<img") {
+        true => q.to_string(),
+        false => escape(q),
+    };
+    let (found, _) = scan_with(page, DEFAULT_WORKERS, behind, blocks).await;
+    assert!(verified(&found), "{found:?}");
 }
 
 /// Everything the proof is not tried on keeps the normal budget.
@@ -472,29 +479,19 @@ async fn only_plain_fully_encoded_params_are_candidates() {
     }
 }
 
-/// A sanitizer that drops some tags and escapes the rest is not a full escaper,
-/// so a payload deep in the normal window keeps its chance, seen tag or not.
+/// A sanitizer that drops some tags and escapes the rest is a full escaper, unless
+/// one of the shapes gets out.
 #[tokio::test]
-async fn one_dropped_tag_restores_the_normal_budget() {
-    let (_, all) = scan("<h1>@</h1>", DEFAULT_WORKERS, |q| {
-        escape(&q.replace("<img", ""))
-    })
-    .await;
-    assert!(all.len() > 250, "sent {}", all.len());
-    let late = all[200..250]
-        .iter()
-        .find(|p| p.to_ascii_lowercase().starts_with("<svg"))
-        .expect("an <svg> payload late in the window")
-        .clone();
-    let (found, _) = scan("<h1>@</h1>", DEFAULT_WORKERS, move |q| {
-        if q == late {
-            q.to_string()
-        } else {
-            escape(&q.replace("<img", ""))
-        }
-    })
-    .await;
-    assert!(verified(&found));
+async fn a_dropped_tag_does_not_hide_one_that_passes() {
+    for passes in ["", "<details", "<video"] {
+        let render = move |q: &str| match !passes.is_empty() && q.contains(passes) {
+            true => q.to_string(),
+            false => escape(&q.replace("<img", "")),
+        };
+        let (found, sent) = scan("<h1>@</h1>", DEFAULT_WORKERS, render).await;
+        assert_eq!(verified(&found), !passes.is_empty(), "{passes}: {found:?}");
+        assert!(sent.len() < 110, "{passes}: sent {}", sent.len());
+    }
 }
 
 /// What the samples leave of the budget reaches as far into the catalog as it did
@@ -551,8 +548,8 @@ async fn samples_are_not_counted_when_the_proof_fails() {
         param.filter = None;
         param.sealed = Default::default();
     };
-    let (_, _, without) = scan_any("<h1>@</h1>", 6, escape, status, forget).await;
-    let (_, _, sent) = scan_any("<h1>@</h1>", 6, escape, status, |_| ()).await;
+    let (_, _, without) = scan_any("<h1>@</h1>", 6, render, status, forget).await;
+    let (_, _, sent) = scan_any("<h1>@</h1>", 6, render, status, |_| ()).await;
     let missing = without.iter().filter(of_catalog);
     let missing = missing.filter(|p| !sent.contains(p)).count();
     assert!(missing < 10, "{missing} missing");

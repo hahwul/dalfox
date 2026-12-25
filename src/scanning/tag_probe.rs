@@ -128,7 +128,7 @@ const WITH_TAGS: &[(&[&str], &str)] = &[
 ];
 
 /// `tag` as it is asked for: a start tag that its surroundings can be told by.
-fn question(tag: &str) -> String {
+pub(super) fn question(tag: &str) -> String {
     format!("{}<{tag}>{}", open_marker(), close_marker())
 }
 

@@ -971,8 +971,46 @@ impl ScanWorkerCtx {
         Some(!refused && (whole || nothing_out()))
     }
 
-    /// Settle a proof that lacks answers with [`shape_proof::harmless_markup`]: up to
-    /// three requests.
+    /// Settle a proof that lacks answers after `sent` payloads: up to three requests
+    /// with [`shape_proof::harmless_markup`], and one for each element that no
+    /// payload got an answer for. Returns whether one of these got through.
+    async fn settle_proof(
+        &self,
+        param: &Param,
+        proof: &mut ShapeProof,
+        sent: usize,
+        state: &mut ParamScanState,
+        waf_streak: &std::sync::atomic::AtomicU32,
+    ) -> bool {
+        if proof.needs_answers(sent) {
+            Box::pin(self.ask_for_markup(param, proof, state, waf_streak)).await;
+        }
+        let elements = proof.unanswered_elements(sent);
+        for names in elements.chunks(self.request_concurrency()) {
+            if !proof.holds || self.cancelled() {
+                break;
+            }
+            let asked = names.iter().map(|name| {
+                let question = tag_probe::question(name);
+                async move {
+                    self.fetch_reflection(param, &question, waf_streak, false)
+                        .await
+                }
+            });
+            for (_, body, status, ..) in futures::future::join_all(asked).await {
+                let answer = (status, body.as_ref().map(|body| body.text.as_str()));
+                let harmless = self
+                    .came_back_harmless(param, false, answer, state, waf_streak)
+                    .await;
+                if harmless == Some(false) {
+                    proof.holds = false;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     async fn ask_for_markup(
         &self,
         param: &Param,
@@ -1758,8 +1796,11 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - i) as u64);
                 break;
             }
-            if proof.needs_answers(i) {
-                Box::pin(self.ask_for_markup(param, &mut proof, state, waf_streak)).await;
+            if proof.holds
+                && Box::pin(self.settle_proof(param, &mut proof, i, state, waf_streak)).await
+            {
+                // The payloads with it are refused for something else.
+                traceless = !state.asked_for_tags && self.may_filter_tags(param);
             }
             if proof.complete(i) {
                 crate::dbg_log!(
@@ -2628,8 +2669,8 @@ impl ScanWorkerCtx {
                 inert_echo_count = 0;
                 early_exit = None;
             }
-            if proof.needs_answers(i) {
-                Box::pin(self.ask_for_markup(param, &mut proof, state, waf_streak)).await;
+            if proof.holds {
+                Box::pin(self.settle_proof(param, &mut proof, i, state, waf_streak)).await;
             }
             if proof.complete(i) {
                 crate::dbg_log!(

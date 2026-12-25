@@ -11,9 +11,15 @@
 //! value, and nothing a payload could use. What is left then only combines the
 //! same parts in another way.
 //!
-//! One exception at any point (a block, a removed word, a raw echo) and the
-//! phase goes on with the rest of the catalog, in its order and on the normal
-//! budget.
+//! A filter that removes words leaves few payloads in one piece. Where the probe
+//! has shown which character leads out of each copy ([`Outside`]), it is enough
+//! that the page has no more of these than before. A filter in front of the page
+//! refuses payloads whole, which says nothing about the page: those it takes speak
+//! for the others, and the elements it never took are asked for by name.
+//!
+//! One exception at any point (a raw echo, a word that is gone where nothing else is
+//! known) and the phase goes on with the rest of the catalog, in its order and on
+//! the normal budget.
 
 use super::check_dom_verification::payload_is_in_a_tag;
 use super::check_reflection::decode_html_entities;
@@ -56,6 +62,9 @@ pub(super) struct ShapeProof {
     /// How many of them had a character that leads out of the value's place, for a
     /// parameter of which that character is known ([`Outside`]).
     tested: usize,
+    /// The elements in the payloads so far, and whether an answer to one with it said
+    /// something.
+    elements: HashMap<String, bool>,
     seen: HashSet<u64>,
 }
 
@@ -190,6 +199,7 @@ impl ShapeProof {
             moved,
             told: 0,
             tested: 0,
+            elements: HashMap::new(),
             seen,
         }
     }
@@ -209,8 +219,27 @@ impl ShapeProof {
         outside: Option<Outside>,
     ) {
         self.observe(inert);
-        let tested = inert.is_some() && outside.is_some_and(|o| o.is_tested_by(payload));
-        self.tested += usize::from(tested);
+        let Some(outside) = outside.filter(|_| self.holds) else {
+            return;
+        };
+        self.tested += usize::from(inert.is_some() && outside.is_tested_by(payload));
+        for tag in TAG.captures_iter(&decode(payload)) {
+            let name = tag[1].trim_start_matches(['/', '!', '?']);
+            *self.elements.entry(name.to_ascii_lowercase()).or_default() |= inert.is_some();
+        }
+    }
+
+    /// The elements that every payload with one of them was refused for, once all
+    /// samples are sent. Given once.
+    pub(super) fn unanswered_elements(&mut self, sent: usize) -> Vec<String> {
+        if !self.holds || sent < self.samples_end {
+            return Vec::new();
+        }
+        let elements = std::mem::take(&mut self.elements);
+        let unanswered = elements.into_iter().filter(|(_, answered)| !answered);
+        let mut names: Vec<String> = unanswered.map(|(name, _)| name).collect();
+        names.sort_unstable();
+        names
     }
 
     /// The samples are still being sent, and some of them were answered.
@@ -317,10 +346,11 @@ impl ShapeCache {
     }
 }
 
+static TAG: LazyLock<Regex> = LazyLock::new(|| regex(r"<([/!?]?[A-Za-z][\w:-]*)([\s/>]?)"));
+
 /// What tells `payload` from others to a filter: the tags in it, the way it
 /// leaves the context it lands in, how it is spelled, and the words in it.
 fn shapes_of(payload: &str) -> Vec<String> {
-    static TAG: LazyLock<Regex> = LazyLock::new(|| regex(r"<([/!?]?[A-Za-z][\w:-]*)([\s/>]?)"));
     static CALL: LazyLock<Regex> =
         LazyLock::new(|| regex(r"([A-Za-z_$][\w$]*|[\])}])\s*(\(|`|\?\.)"));
 
