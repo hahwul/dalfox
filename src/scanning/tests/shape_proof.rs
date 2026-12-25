@@ -866,3 +866,15 @@ async fn a_script_with_data_is_left_by_its_end_tag() {
     assert!(verified(&found), "{} payloads", sent.len());
     assert!(sent.len() < 60, "{} payloads", sent.len());
 }
+
+#[tokio::test]
+async fn a_payload_is_made_although_a_length_limit_leaves_no_other() {
+    for limit in [36, 48, 64] {
+        let render = move |q: &str| match known_words(q) {
+            true => String::new(),
+            false => q.chars().take(limit).collect(),
+        };
+        let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| ()).await;
+        assert!(verified(&found), "{limit}: {} payloads", sent.len());
+    }
+}

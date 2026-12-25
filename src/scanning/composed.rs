@@ -9,7 +9,6 @@
 
 use super::*;
 use crate::payload::synthesis::{JS_FUNCS, REFERENCE_CALL};
-use crate::scanning::markers::{close_marker, open_marker};
 
 /// How `{H}`, a handler, may follow the name of a tag. The first is how the catalog has it.
 const FORMS: &[&str] = &[
@@ -92,7 +91,8 @@ impl ScanWorkerCtx {
                     return Vec::new();
                 }
                 let asked = starts.iter().map(|start| async move {
-                    let question = format!("{}{start}1>{}", open_marker(), close_marker());
+                    // Without markers: a length limit may leave no room for them.
+                    let question = format!("{start}1>");
                     let page = self.page_for(param, question.clone(), waf_streak).await;
                     page.contains(&question)
                 });

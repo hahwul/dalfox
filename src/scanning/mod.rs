@@ -1630,7 +1630,7 @@ impl ScanWorkerCtx {
                 redirect_streak = 0;
                 proof.abandon(i);
             }
-            if i >= total {
+            if i >= total && compose.is_none() {
                 break;
             }
             if self.cancelled() {
@@ -1709,7 +1709,8 @@ impl ScanWorkerCtx {
                     continue;
                 }
             }
-            if let Some((_, (tag, closer))) = compose.take_if(|(at, _)| i >= *at)
+            // A length limit may have left less of the list than that.
+            if let Some((_, (tag, closer))) = compose.take_if(|(at, _)| i >= total.min(*at))
                 && !state.dom_found_locally
             {
                 let made = Box::pin(self.compose(param, tag, &closer, waf_streak)).await;
@@ -1719,6 +1720,9 @@ impl ScanWorkerCtx {
                 state.for_allowed_tags.extend(made.iter().cloned());
                 reflection_payloads.splice(i..i, made);
                 total = reflection_payloads.len();
+            }
+            if i >= total {
+                continue;
             }
             // The elements are asked for first, if at all: what none of them gets through needs
             // no words.
