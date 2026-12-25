@@ -1948,7 +1948,11 @@ fn attr_echo(
     if !url_valued {
         // An event handler, `srcdoc`, `style`, a framework directive, or a
         // name this gate has never heard of.
-        return AttrEcho::Live;
+        let is_document = HTML_PARSED_ATTRS.contains(&name.as_bytes());
+        return match variants.first().filter(|_| is_document) {
+            Some(payload) if is_inert_in_document(raw_value, payload) => AttrEcho::Inert,
+            _ => AttrEcho::Live,
+        };
     }
     // URL-valued. An echo in an encoding this gate cannot undo has an unknown
     // position; a URL the page can read back is a DOM source; a value that
@@ -1993,6 +1997,14 @@ fn attr_echo(
         return AttrEcho::Live;
     }
     AttrEcho::Inert
+}
+
+/// Whether `payload` does nothing in the document that a `srcdoc` with `value` holds.
+fn is_inert_in_document(value: &str, payload: &str) -> bool {
+    let document = decode_html_entities(value);
+    let echo = Echo::new(&document, payload);
+    let is_there = echo.raw_hits().iter().any(Option::is_some);
+    is_there && echo.is_inert_everywhere()
 }
 
 /// Suppression gate that judges an echo **one occurrence at a time**, with a
