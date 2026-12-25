@@ -17,7 +17,6 @@ use super::js_context_verify::{
 pub(crate) struct Element<'a> {
     pub(crate) tag: &'a str,
     pub(crate) attrs: Vec<(&'a str, &'a str)>,
-    /// SVG elements fire `load` whatever their name.
     pub(crate) svg: bool,
     node: Option<scraper::ElementRef<'a>>,
 }
@@ -75,8 +74,8 @@ impl<'a> Element<'a> {
     /// a hidden input, which has no box at all.
     fn is_rendered(&self) -> bool {
         const HIDDEN_BY_THE_BROWSER: &[&str] = &[
-            "base", "head", "link", "meta", "noembed", "noframes", "param", "script", "source",
-            "style", "template", "title", "track",
+            "base", "br", "head", "link", "meta", "noembed", "noframes", "param", "script",
+            "source", "style", "template", "title", "track", "wbr",
         ];
         if self.tag_is(&["input"]) {
             return !self.type_is("hidden");
@@ -142,45 +141,131 @@ impl<'a> Element<'a> {
                     || (attr("formaction") && self.tag_is(&["input", "button"]))))
     }
 
-    /// Whether the event behind the handler attribute `name` can reach this
-    /// element.
-    pub(crate) fn can_fire(&self, name: &str) -> bool {
-        let is = |event: &str| name.eq_ignore_ascii_case(event);
-        // Neither event bubbles, so only an element that fetches or runs
-        // something gets one. A frame that fails to load fires `load`.
-        const FETCHES: &[&str] = &[
-            "body", "embed", "image", "img", "object", "script", "style", "svg", "track",
-        ];
-        let image_input = || self.tag_is(&["input"]) && self.type_is("image");
-        // An icon or a canonical link is silent.
-        if self.tag_is(&["link"]) && (is("onload") || is("onerror")) {
-            return self.attr("rel").is_some_and(|rel| {
+    /// Whether it gets a `load` without an address. Chrome gives one to no other SVG
+    /// element, and a frame that fails to load gets one as well.
+    fn loads_itself(&self) -> bool {
+        const LOADS: &[&str] = &["body", "frame", "frameset", "iframe", "style"];
+        if self.svg {
+            self.tag_is(&["svg"])
+        } else {
+            self.tag_is(LOADS)
+        }
+    }
+
+    /// Whether it fetches what an attribute of it names, which ends in `load` or
+    /// `error`.
+    fn fetches(&self) -> bool {
+        let has = |name| self.attr(name).is_some();
+        if self.svg {
+            return self.tag_is(&["image", "script", "use"]) && (has("href") || has("xlink:href"));
+        }
+        match self.tag.to_ascii_lowercase().as_str() {
+            "img" => self.has_src() || self.parent_is(&["picture"]),
+            "script" => self.has_src(),
+            "input" => self.has_src() && self.type_is("image"),
+            "embed" => self.has_src() || has("type"),
+            "object" => has("data") || has("type"),
+            "track" => self.has_src() || has("default"),
+            // An icon or a canonical link is silent.
+            "link" => self.attr("rel").is_some_and(|rel| {
                 rel.split_ascii_whitespace().any(|kind| {
                     ["stylesheet", "preload", "modulepreload", "prefetch"]
                         .iter()
                         .any(|k| kind.eq_ignore_ascii_case(k))
                 })
-            });
+            }),
+            _ => false,
         }
+    }
+
+    /// `src`, `srcset`, or one that a script of the page turns into it, such as
+    /// `data-src`.
+    fn has_src(&self) -> bool {
+        self.attrs.iter().any(|(name, _)| {
+            let name = name.to_ascii_lowercase();
+            name.ends_with("src") || name.ends_with("srcset")
+        })
+    }
+
+    fn parent_is(&self, names: &[&str]) -> bool {
+        self.node
+            .and_then(|node| node.parent())
+            .and_then(scraper::ElementRef::wrap)
+            .is_some_and(|parent| names.contains(&parent.value().name()))
+    }
+
+    /// Whether it is an entry of a drop-down list, which Chrome draws outside of the
+    /// page.
+    fn is_in_drop_down(&self) -> bool {
+        let list = self
+            .node
+            .filter(|_| self.tag_is(&["optgroup", "option"]))
+            .and_then(|node| {
+                node.ancestors()
+                    .filter_map(scraper::ElementRef::wrap)
+                    .find(|e| e.value().name() == "select")
+            });
+        list.is_some_and(|list| {
+            let rows = list
+                .value()
+                .attr("size")
+                .and_then(|n| n.trim().parse().ok());
+            list.value().attr("multiple").is_none() && rows.unwrap_or(0) < 2
+        })
+    }
+
+    fn is_disabled(&self) -> bool {
+        self.attr("disabled").is_some()
+            && self.tag_is(&[
+                "button", "input", "optgroup", "option", "select", "textarea",
+            ])
+    }
+
+    /// Whether it can have the focus. Chrome gives it to every SVG element with a
+    /// handler for it.
+    fn takes_focus(&self) -> bool {
+        const TAKES_IT: &[&str] = &[
+            "body", "button", "dialog", "embed", "frameset", "iframe", "input", "object", "select",
+            "summary", "textarea",
+        ];
+        let has = |name| self.attr(name).is_some();
+        let index = self.attr("tabindex").map(str::trim);
+        !self.is_disabled()
+            && (self.svg
+                || self.tag_is(TAKES_IT)
+                || has("href") && self.tag_is(&["a", "area"])
+                || has("controls") && self.tag_is(&["audio", "video"])
+                || index.is_some_and(|n| n.parse::<i32>().is_ok())
+                || (self.attr("contenteditable")).is_some_and(|v| !v.eq_ignore_ascii_case("false")))
+    }
+
+    /// Whether the event behind the handler attribute `name` can reach this
+    /// element.
+    pub(crate) fn can_fire(&self, name: &str) -> bool {
+        let is = |event: &str| name.eq_ignore_ascii_case(event);
+        // Neither event bubbles, so only an element that loads something gets one.
         if is("onload") {
-            return self.svg
-                || self.tag_is(FETCHES)
-                || self.tag_is(&["frame", "frameset", "iframe"])
-                || image_input();
+            return self.loads_itself() || self.fetches();
         }
         if is("onerror") {
-            return self.svg
-                || self.tag_is(FETCHES)
-                || self.tag_is(&["audio", "source", "video"])
-                || image_input();
+            // The one of `<body>` is the window's.
+            return (!self.svg && self.tag_is(&["body", "frameset", "style"]))
+                || self.fetches()
+                || (self.has_src() && self.tag_is(&["audio", "video"]))
+                || (self.tag_is(&["source"]) && self.parent_is(&["audio", "video"]));
         }
         // Animation timing exists only inside an SVG tree: `<animate>` after a
         // `<svg` that an unquoted value swallowed is an unknown HTML element.
         if is("onbegin") || is("onend") || is("onrepeat") {
-            return self.svg;
+            const TIMED: &[&str] = &["animate", "animatemotion", "animatetransform", "set"];
+            return self.svg && self.tag_is(TIMED);
         }
-        // An access key clicks an element that is not shown, but no hidden input.
-        if is("onclick") && self.attr("accesskey").is_some() && !self.tag_is(&["input"]) {
+        // An access key clicks an element that is not shown, but no hidden input. An
+        // option it only selects.
+        if is("onclick")
+            && self.attr("accesskey").is_some()
+            && !self.tag_is(&["input", "optgroup", "option"])
+        {
             return true;
         }
         if self.is_inside_unrendered() {
@@ -193,7 +278,7 @@ impl<'a> Element<'a> {
                 .attr("style")
                 .is_some_and(style_arms_content_visibility);
         }
-        self.is_rendered() && self.gets(&name.to_ascii_lowercase())
+        self.is_rendered() && !self.is_in_drop_down() && self.gets(&name.to_ascii_lowercase())
     }
 
     /// Whether the event of the handler `name` ever comes to an element of this
@@ -259,6 +344,10 @@ impl<'a> Element<'a> {
             "onbeforeinput" => self.is_or_holds(editable),
             "oninput" => self.is_or_holds(changeable),
             "oncopy" | "oncut" | "onpaste" => takes_text(self),
+            "onblur" | "onfocus" => self.takes_focus(),
+            "onfocusin" | "onfocusout" => self.is_or_holds(|e| e.takes_focus()),
+            "onauxclick" | "onclick" | "oncontextmenu" | "ondblclick" | "onmousedown"
+            | "onmouseup" => !self.is_disabled(),
             "ontoggle" => self.tag_is(&["details", "dialog"]) || self.attr("popover").is_some(),
             "onbeforetoggle" => self.tag_is(&["dialog"]) || self.attr("popover").is_some(),
             "oncancel" => {
