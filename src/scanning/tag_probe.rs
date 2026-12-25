@@ -184,14 +184,14 @@ impl ScanWorkerCtx {
         body.map_or_else(String::new, |body| body.text)
     }
 
-    /// Payloads made of the elements that `param`'s filter lets through. Costs one
-    /// request, and one for each element if the filter refuses the value for the
-    /// others in it.
+    /// Payloads made of the elements that `param`'s filter lets through, and whether
+    /// these are all: then it is after something else. Costs one request, and one for
+    /// each element if the filter refuses the value for the others in it.
     pub(super) async fn payloads_for_allowed_tags(
         &self,
         param: &Param,
         waf_streak: &std::sync::atomic::AtomicU32,
-    ) -> Vec<Payload> {
+    ) -> (Vec<Payload>, bool) {
         let all: String = TAGS.iter().map(|tag| question(tag)).collect();
         let page = self.page_for(param, all, waf_streak).await;
         let mut allowed: Vec<&str> = TAGS.to_vec();
@@ -216,6 +216,7 @@ impl ScanWorkerCtx {
         let payloads = payloads_from(&allowed);
         let payloads =
             crate::scanning::xss_common::apply_custom_alert_substitution(payloads, &self.args);
-        payloads.into_iter().map(Payload::new).collect()
+        let payloads = payloads.into_iter().map(Payload::new).collect();
+        (payloads, allowed.len() == TAGS.len())
     }
 }

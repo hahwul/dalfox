@@ -1631,9 +1631,10 @@ impl ScanWorkerCtx {
             }
             if ask {
                 state.asked_for_tags = true;
-                let found = Box::pin(self.payloads_for_allowed_tags(param, waf_streak)).await;
+                let (found, all_pass) =
+                    Box::pin(self.payloads_for_allowed_tags(param, waf_streak)).await;
                 self.resize_progress(0, found.len());
-                learn_from = i + found.len();
+                learn_from = if all_pass { i } else { i + found.len() };
                 proof.make_room(i, found.len());
                 state.for_allowed_tags.clone_from(&found);
                 reflection_payloads.splice(i..i, found);
