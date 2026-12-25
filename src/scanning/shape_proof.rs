@@ -17,8 +17,9 @@
 
 use super::check_dom_verification::payload_is_in_a_tag;
 use super::check_reflection::decode_html_entities;
+use super::markers;
 use super::param_jobs::Payload;
-use crate::parameter_analysis::Sealed;
+use crate::parameter_analysis::{Outside, Sealed};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -52,7 +53,73 @@ pub(super) struct ShapeProof {
     moved: Vec<bool>,
     /// How many answers said something.
     told: usize,
+    /// How many of them had a character that leads out of the value's place, for a
+    /// parameter of which that character is known ([`Outside`]).
+    tested: usize,
     seen: HashSet<u64>,
+}
+
+/// So many payloads of different shapes that a page took and let nothing out of
+/// speak for those that a filter in front of the page refused.
+const ENOUGH_TESTED: usize = 12;
+
+/// Payloads after which a filter that has refused all of them is asked about first.
+const SILENT_PAYLOADS: usize = 32;
+
+/// Payloads the page has to have taken for [`harmless_markup`] to speak for the
+/// others.
+const MIN_TOLD: usize = 4;
+
+/// Every way out of a text or a quoted value that the catalog has, without the code
+/// that a filter in front of the page looks for. Those that it may still refuse by
+/// their name are in values of their own.
+pub(super) fn harmless_markup() -> [String; 3] {
+    let mark = |parts: &[&str]| -> String {
+        let (open, close) = (markers::open_marker(), markers::close_marker());
+        parts.iter().map(|p| format!("{open}{p}{close}")).collect()
+    };
+    [
+        mark(&[
+            "<b>",
+            "<a>",
+            "<p>",
+            "<x-a>",
+            "<math>",
+            "<details>",
+            "<input>",
+            "<form>",
+            "<video>",
+            "<i/>",
+            "<b ",
+            "</title>",
+            "</textarea>",
+            "<!--",
+            "-->",
+            "--!>",
+            "<<b>",
+            "\">",
+            "'>",
+            "\" ",
+            "' ",
+            "\"/",
+            "'/",
+            "\"b",
+            "'b",
+            "\\\"",
+            "\\'",
+            "\"\"",
+            "''",
+        ]),
+        mark(&[
+            "<svg>",
+            "<animate>",
+            "<img>",
+            "<body>",
+            "<style>",
+            "<object>",
+        ]),
+        mark(&["<script>", "</script>", "<iframe>"]),
+    ]
 }
 
 impl ShapeProof {
@@ -122,6 +189,7 @@ impl ShapeProof {
             samples_end,
             moved,
             told: 0,
+            tested: 0,
             seen,
         }
     }
@@ -131,6 +199,39 @@ impl ShapeProof {
     pub(super) fn observe(&mut self, inert: Option<bool>) {
         self.holds &= inert != Some(false);
         self.told += usize::from(inert.is_some());
+    }
+
+    /// [`Self::observe`] for the answer to `payload`, where `outside` is known.
+    pub(super) fn observe_payload(
+        &mut self,
+        payload: &str,
+        inert: Option<bool>,
+        outside: Option<Outside>,
+    ) {
+        self.observe(inert);
+        let tested = inert.is_some() && outside.is_some_and(|o| o.is_tested_by(payload));
+        self.tested += usize::from(tested);
+    }
+
+    /// The samples are still being sent, and some of them were answered.
+    pub(super) fn is_under_way(&self, sent: usize) -> bool {
+        self.holds && (self.told > 0 || sent < SILENT_PAYLOADS)
+    }
+
+    /// Everything is sent and nothing got out, but too much was refused to say so of
+    /// the page: see [`harmless_markup`].
+    pub(super) fn needs_answers(&self, sent: usize) -> bool {
+        self.holds && sent >= self.samples_end && !self.has_enough() && self.told >= MIN_TOLD
+    }
+
+    /// The page took [`harmless_markup`] and escaped all of it, or not.
+    pub(super) fn note_markup(&mut self, inert: bool) {
+        self.holds &= inert;
+        self.tested += ENOUGH_TESTED;
+    }
+
+    fn has_enough(&self) -> bool {
+        self.told * 2 >= self.samples_end || self.tested >= ENOUGH_TESTED
     }
 
     /// The payload at `at` is in the front for its shape only. It must not count
@@ -170,7 +271,7 @@ impl ShapeProof {
     pub(super) fn complete(&mut self, sent: usize) -> bool {
         let done = sent >= self.samples_end;
         // Samples that tell nothing prove nothing.
-        self.holds &= !done || self.told * 2 >= self.samples_end;
+        self.holds &= !done || self.has_enough();
         done && self.holds
     }
 

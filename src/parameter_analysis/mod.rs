@@ -115,6 +115,104 @@ pub struct Sealed {
     pub copies: usize,
     /// How many of them have a `<` as it was sent.
     pub with_raw_lt: usize,
+    pub outside: Option<Outside>,
+}
+
+/// What stands around the copies of [`Sealed`]: how often the page has each piece
+/// of syntax that would lead out of one of them. A page with a payload in it has
+/// just as many if the payload got none out, whatever became of its letters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Outside {
+    /// Which [`WayOut`]s lead out of a copy.
+    needed: [bool; WayOut::COUNT],
+    counts: [usize; WayOut::COUNT],
+}
+
+/// A piece of syntax that ends the place a value is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WayOut {
+    /// `<`, in text.
+    Tag,
+    /// `</` and `<!`, in a script and other elements without markup.
+    EndTag,
+    /// `>`, in a comment.
+    Gt,
+    DoubleQuote,
+    SingleQuote,
+    /// A quote without a `\` that escapes it, in a string of a script.
+    StringDoubleQuote,
+    StringSingleQuote,
+}
+
+impl WayOut {
+    const COUNT: usize = 7;
+
+    fn starts_with(self) -> u8 {
+        match self {
+            Self::Tag | Self::EndTag => b'<',
+            Self::Gt => b'>',
+            Self::DoubleQuote | Self::StringDoubleQuote => b'"',
+            Self::SingleQuote | Self::StringSingleQuote => b'\'',
+        }
+    }
+
+    const ALL: [Self; Self::COUNT] = [
+        Self::Tag,
+        Self::EndTag,
+        Self::Gt,
+        Self::DoubleQuote,
+        Self::SingleQuote,
+        Self::StringDoubleQuote,
+        Self::StringSingleQuote,
+    ];
+}
+
+impl Outside {
+    /// Whether `payload` has a character that would lead out of a copy.
+    pub(crate) fn is_tested_by(&self, payload: &str) -> bool {
+        let mut ways = WayOut::ALL.into_iter().zip(self.needed);
+        ways.any(|(way, needed)| needed && payload.as_bytes().contains(&way.starts_with()))
+    }
+
+    /// Whether `page` has no way out that the page of the probe had not.
+    pub(crate) fn is_all_of(&self, page: &str) -> bool {
+        let counts = Self::count_in(page);
+        (0..counts.len()).all(|i| !self.needed[i] || self.counts[i] == counts[i])
+    }
+
+    fn count_in(text: &str) -> [usize; WayOut::COUNT] {
+        let mut counts = [0; WayOut::COUNT];
+        let mut count = |way: WayOut| counts[way as usize] += 1;
+        let bytes = text.as_bytes();
+        let mut is_escaped = false;
+        for (at, &byte) in bytes.iter().enumerate() {
+            let was_escaped = is_escaped;
+            is_escaped = byte == b'\\' && !was_escaped;
+            match byte {
+                b'<' => {
+                    count(WayOut::Tag);
+                    if matches!(bytes.get(at + 1), Some(b'/' | b'!')) {
+                        count(WayOut::EndTag);
+                    }
+                }
+                b'>' => count(WayOut::Gt),
+                b'"' => {
+                    count(WayOut::DoubleQuote);
+                    if !was_escaped {
+                        count(WayOut::StringDoubleQuote);
+                    }
+                }
+                b'\'' => {
+                    count(WayOut::SingleQuote);
+                    if !was_escaped {
+                        count(WayOut::StringSingleQuote);
+                    }
+                }
+                _ => {}
+            }
+        }
+        counts
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

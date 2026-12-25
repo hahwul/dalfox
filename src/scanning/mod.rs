@@ -929,7 +929,7 @@ impl ScanWorkerCtx {
         is_candidate
             && !self.args.deep_scan
             && !self.args.only_custom_payload
-            && !self.waf_active()
+            && (!self.waf_active() || self.waf_switch.is_some())
             && !sample_is_enough(param, &self.args)
             && param.allowed_tag.is_none()
             && param.pre_encoding.is_none()
@@ -938,22 +938,63 @@ impl ScanWorkerCtx {
     }
 
     /// Whether `payload`, for which nothing was reported, is in the answer with
-    /// only its special characters changed, as often as the active probe was. An
-    /// error page counts if a harmless value gets the same status: it is no block
-    /// then.
-    async fn came_back_harmless(
-        &self,
-        param: &Param,
-        payload: &str,
-        (status, body): (u16, Option<&str>),
-        state: &mut ParamScanState,
-        waf_streak: &std::sync::atomic::AtomicU32,
-    ) -> bool {
+    /// only its special characters changed, as often as the active probe was.
+    fn came_back_whole(param: &Param, payload: &str, body: Option<&str>) -> bool {
         body.is_some_and(|body| {
             shape_proof::whole_copies(body, payload) >= param.sealed.copies.max(1)
                 && !shape_proof::got_further(body, payload, param.sealed)
-        }) && ((200..300).contains(&status)
-            || status == self.harmless_status(param, state, waf_streak).await)
+        })
+    }
+
+    /// Whether the page of `param` took `payload`, for which nothing was reported,
+    /// and nothing of it got out of its place: it is `whole`
+    /// ([`Self::came_back_whole`]), or the page has no more of the characters that
+    /// lead out of it than before. An error page counts if a harmless value gets the
+    /// same status. `None` for another one: the payload was refused, which says
+    /// nothing about the page.
+    async fn came_back_harmless(
+        &self,
+        param: &Param,
+        whole: bool,
+        (status, body): (u16, Option<&str>),
+        state: &mut ParamScanState,
+        waf_streak: &std::sync::atomic::AtomicU32,
+    ) -> Option<bool> {
+        let outside = param.sealed.outside;
+        let is_page = (200..300).contains(&status)
+            || status == self.harmless_status(param, state, waf_streak).await;
+        let refused = !is_page || self.waf_engaged() && body.is_some_and(crate::waf::is_block_page);
+        if refused && outside.is_some() {
+            return None;
+        }
+        let nothing_out = || outside.zip(body).is_some_and(|(o, body)| o.is_all_of(body));
+        Some(!refused && (whole || nothing_out()))
+    }
+
+    /// Settle a proof that lacks answers with [`shape_proof::harmless_markup`]: up to
+    /// three requests.
+    async fn ask_for_markup(
+        &self,
+        param: &Param,
+        proof: &mut ShapeProof,
+        state: &mut ParamScanState,
+        waf_streak: &std::sync::atomic::AtomicU32,
+    ) {
+        for (at, markup) in shape_proof::harmless_markup().iter().enumerate() {
+            let (_, body, status, ..) = self
+                .fetch_reflection(param, markup, waf_streak, false)
+                .await;
+            let answer = (status, body.as_ref().map(|body| body.text.as_str()));
+            match self
+                .came_back_harmless(param, false, answer, state, waf_streak)
+                .await
+            {
+                Some(inert) => proof.note_markup(inert),
+                // The others have more in them that may be refused.
+                None if at == 0 => return,
+                None => {}
+            }
+        }
     }
 
     /// Whether every page with a stored value escapes it, by what became of
@@ -1491,8 +1532,9 @@ impl ScanWorkerCtx {
                 state.nothing_passes = true;
                 break;
             }
-            // Also reached after the last batch, whose own blocks count.
-            if self.waf_engaged() && !state.bypass_applied {
+            // Also reached after the last batch, whose own blocks count. Not while the
+            // page may be one that lets nothing out: no spelling helps there.
+            if self.waf_engaged() && !state.bypass_applied && !proof.is_under_way(i) {
                 let (mut reflection, dom) = self.bypass_payloads(param);
                 // Known to get past the application's own filter, unlike these.
                 reflection.splice(0..0, state.for_allowed_tags.iter().cloned());
@@ -1531,7 +1573,8 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - i) as u64);
                 break;
             }
-            let mut ask = traceless && i >= tag_probe::PAYLOADS_BEFORE_ASKING;
+            let mut ask =
+                traceless && i >= tag_probe::PAYLOADS_BEFORE_ASKING && !proof.is_under_way(i);
             traceless &= !ask;
             if ask && redirected {
                 // A page that redirects every value has no filter to ask.
@@ -1548,7 +1591,7 @@ impl ScanWorkerCtx {
                 reflection_payloads.splice(i..i, found);
                 total = reflection_payloads.len();
             }
-            if i >= learn_from && !nothing_passes && state.learner.due() {
+            if i >= learn_from && !nothing_passes && state.learner.due() && !proof.is_under_way(i) {
                 let (sent, unsent) = reflection_payloads.split_at(i);
                 self.learn_refused_tokens(param, sent, unsent, state, waf_streak)
                     .await;
@@ -1558,7 +1601,9 @@ impl ScanWorkerCtx {
             let limit = match nothing_passes {
                 true => PLAIN_VALUE_SAMPLE.min(total),
                 // One answer past it may be enough not to ask.
-                false if traceless => tag_probe::PAYLOADS_BEFORE_ASKING.min(total),
+                false if traceless && i < tag_probe::PAYLOADS_BEFORE_ASKING => {
+                    tag_probe::PAYLOADS_BEFORE_ASKING.min(total)
+                }
                 false => proof.batch_limit(total),
             };
             let batch = self.next_batch(
@@ -1601,18 +1646,19 @@ impl ScanWorkerCtx {
                         check_reflection::is_only_read_back(reflection_payload, body)
                     });
                 let body = reflection_body.as_ref().map(|body| body.text.as_str());
-                let proven = proof.holds
-                    && !self.args.sxss
-                    && (reflected_kind.is_none() || read_back)
-                    && self
-                        .came_back_harmless(
-                            param,
-                            reflection_payload,
-                            (status, body),
-                            state,
-                            waf_streak,
-                        )
-                        .await;
+                let judge =
+                    proof.holds && !self.args.sxss && (reflected_kind.is_none() || read_back);
+                let whole = judge && Self::came_back_whole(param, reflection_payload, body);
+                let harmless = match judge {
+                    true => {
+                        let answer = (status, body);
+                        let judged =
+                            self.came_back_harmless(param, whole, answer, state, waf_streak);
+                        judged.await
+                    }
+                    false => Some(false),
+                };
+                let proven = whole && harmless == Some(true);
                 self.observe_answer(
                     param,
                     reflection_payload,
@@ -1658,13 +1704,14 @@ impl ScanWorkerCtx {
                 // the others, so there `inert_echo` is set only when every page
                 // known to show the value has it escaped
                 // (`stored_pages::is_escaped_everywhere`).
-                proof.observe(match self.args.sxss {
+                let harmless = match self.args.sxss {
                     true => {
                         let escaped = inert_echo == Some(check_reflection::InertEcho::Escaped);
                         self.stored_harmless(reflection_payload, escaped, reflected_kind.is_some())
                     }
-                    false => Some(proven),
-                });
+                    false => harmless,
+                };
+                proof.observe_payload(reflection_payload, harmless, param.sealed.outside);
                 if !self.args.deep_scan
                     && ((reflected_kind.is_none() && inert_echo.is_some()) || read_back)
                     && !(400..500).contains(&status)
@@ -1710,6 +1757,9 @@ impl ScanWorkerCtx {
                 // The DOM phase starts with it.
                 self.inc_progress((total - i) as u64);
                 break;
+            }
+            if proof.needs_answers(i) {
+                Box::pin(self.ask_for_markup(param, &mut proof, state, waf_streak)).await;
             }
             if proof.complete(i) {
                 crate::dbg_log!(
@@ -2294,7 +2344,11 @@ impl ScanWorkerCtx {
         let mut done = 0usize;
         let mut i = 0usize;
         'outer: loop {
-            if self.waf_engaged() && !state.bypass_applied && (known.is_none() || i > 0) {
+            if self.waf_engaged()
+                && !state.bypass_applied
+                && (known.is_none() || i > 0)
+                && !proof.is_under_way(i)
+            {
                 let (reflection, mut dom) = self.bypass_payloads(param);
                 dom.splice(0..0, std::mem::take(&mut for_allowed_tags));
                 self.replace_unsent(&mut dom_payloads, i, dom);
@@ -2342,7 +2396,7 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - done) as u64);
                 break;
             }
-            if state.learner.due() {
+            if state.learner.due() && !proof.is_under_way(i) {
                 let (sent, unsent) = dom_payloads.split_at(i);
                 self.learn_refused_tokens(param, sent, unsent, state, waf_streak)
                     .await;
@@ -2536,18 +2590,14 @@ impl ScanWorkerCtx {
                         None => Some(true),
                         Some(true) => Some(false),
                         Some(false) => {
+                            let whole = Self::came_back_whole(param, dom_payload, body);
                             let answer = (status, body);
-                            let judged = self.came_back_harmless(
-                                param,
-                                dom_payload,
-                                answer,
-                                state,
-                                waf_streak,
-                            );
-                            Some(judged.await)
+                            let judged =
+                                self.came_back_harmless(param, whole, answer, state, waf_streak);
+                            judged.await
                         }
                     };
-                    proof.observe(harmless);
+                    proof.observe_payload(dom_payload, harmless, param.sealed.outside);
                 }
                 if !dom_verified {
                     inert_echo_count =
@@ -2578,6 +2628,17 @@ impl ScanWorkerCtx {
                 inert_echo_count = 0;
                 early_exit = None;
             }
+            if proof.needs_answers(i) {
+                Box::pin(self.ask_for_markup(param, &mut proof, state, waf_streak)).await;
+            }
+            if proof.complete(i) {
+                crate::dbg_log!(
+                    "dom phase early-exit (param={}): one payload of every shape came back harmless — skipping remaining payloads",
+                    param.name,
+                );
+                self.inc_progress((total - done) as u64);
+                break;
+            }
             if self.waf_engaged() && !state.bypass_applied {
                 // The first block may be what tripped the exit. The variants
                 // are still owed, on fresh budgets: back to the top for them.
@@ -2604,14 +2665,6 @@ impl ScanWorkerCtx {
                     inert,
                     blocked,
                     redirects,
-                );
-                self.inc_progress((total - done) as u64);
-                break;
-            }
-            if proof.complete(i) {
-                crate::dbg_log!(
-                    "dom phase early-exit (param={}): one payload of every shape came back harmless — skipping remaining payloads",
-                    param.name,
                 );
                 self.inc_progress((total - done) as u64);
                 break;

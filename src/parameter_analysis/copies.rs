@@ -102,7 +102,13 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
             return none;
         }
     }
-    let mut sealed = none;
+    let mut sealed = Sealed {
+        outside: Some(Outside {
+            needed: Default::default(),
+            counts: Outside::count_in(body),
+        }),
+        ..none
+    };
     for html in segments(body) {
         let mut from = html.start;
         while let Some(at) = find(from, html.end, open) {
@@ -127,6 +133,18 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
             {
                 return none;
             }
+            sealed.outside = match (sealed.outside, ways_out(body, &html, at)) {
+                (Some(mut all), Some(ways)) => {
+                    for way in ways.into_iter().flatten() {
+                        all.needed[way as usize] = true;
+                    }
+                    for (count, own) in all.counts.iter_mut().zip(Outside::count_in(segment)) {
+                        *count = count.saturating_sub(own);
+                    }
+                    Some(all)
+                }
+                _ => None,
+            };
         }
     }
     // One outside every segment is in a tag, but not in a value.
@@ -134,6 +152,40 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
         sealed
     } else {
         none
+    }
+}
+
+/// Without what nothing gets out of the value at `at` in `html`. `None` where a
+/// payload can do without: code runs as it is, and markup in some attributes too.
+fn ways_out(body: &str, html: &Segment, at: usize) -> Option<[Option<WayOut>; 2]> {
+    let one = |way| Some([Some(way), None]);
+    match &html.kind {
+        SegmentKind::Text => one(WayOut::Tag),
+        SegmentKind::Comment => one(WayOut::Gt),
+        SegmentKind::RawText {
+            element, open_tag, ..
+        } => {
+            let runs = element.eq_ignore_ascii_case("script")
+                && crate::scanning::js_context_verify::open_tag_is_javascript(open_tag);
+            if !runs {
+                return one(WayOut::EndTag);
+            }
+            let quote = match mining::quote_around(&body[html.start..at], &body[at..html.end])? {
+                DelimiterType::DoubleQuote => WayOut::StringDoubleQuote,
+                DelimiterType::SingleQuote => WayOut::StringSingleQuote,
+                _ => return None,
+            };
+            Some([Some(WayOut::EndTag), Some(quote)])
+        }
+        // An address starts with something else, or the copy were open.
+        SegmentKind::AttrValue { element, name } if !runs_its_value(element, name) => {
+            match body.as_bytes().get(html.start.checked_sub(1)?) {
+                Some(b'"') => one(WayOut::DoubleQuote),
+                Some(b'\'') => one(WayOut::SingleQuote),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -273,20 +325,24 @@ fn names_in_script(js: &str) -> BTreeSet<&str> {
     names
 }
 
+/// Whether the value of this attribute is code or markup, or sets another one.
+fn runs_its_value(element: &str, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let is_directive = name.starts_with([':', '@', '[', '(', '*'])
+        || ["v-", "x-", "ng-"]
+            .iter()
+            .any(|start| name.starts_with(start));
+    is_directive
+        || mining::is_event_handler_attribute(&name)
+        || matches!(&*name, "srcdoc" | "style" | "innerhtml" | "data-bind")
+        || ["set", "animate"]
+            .iter()
+            .any(|e| element.eq_ignore_ascii_case(e))
+}
+
 /// Whether an escaped payload does nothing wherever `body` has `marker`: it is all
 /// text, comments and attributes that are no URL and run nothing.
 pub(crate) fn are_plain_text(body: &str, marker: &str) -> bool {
-    let runs = |name: &str| {
-        let name = name.to_ascii_lowercase();
-        let is_directive = name.starts_with([':', '@', '[', '(', '*'])
-            || ["v-", "x-", "ng-"]
-                .iter()
-                .any(|start| name.starts_with(start));
-        is_directive
-            || mining::is_event_handler_attribute(&name)
-            || mining::is_url_like_attribute(&name)
-            || matches!(&*name, "srcdoc" | "style" | "innerhtml" | "data-bind")
-    };
     let mut plain = 0;
     for html in segments(body) {
         let copies = body[html.start..html.end].matches(marker).count();
@@ -299,10 +355,8 @@ pub(crate) fn are_plain_text(body: &str, marker: &str) -> bool {
             SegmentKind::AttrValue { element, name } => {
                 let before = html.start.checked_sub(1).map(|at| body.as_bytes()[at]);
                 matches!(before, Some(b'"' | b'\''))
-                    && !runs(name)
-                    && !["set", "animate"]
-                        .iter()
-                        .any(|e| element.eq_ignore_ascii_case(e))
+                    && !runs_its_value(element, name)
+                    && !mining::is_url_like_attribute(name)
             }
             SegmentKind::Unparsed => false,
         };
