@@ -2732,6 +2732,35 @@ async fn probe_edited(edit: fn(&str) -> String) -> Param {
     .await
 }
 
+/// The probe with one tag for each allowed element is longer than most limits.
+#[tokio::test]
+async fn an_allowed_tag_is_found_behind_a_length_limit() {
+    /// Removes the tags but one, after the cut. A tag without an end goes as well.
+    fn strip(v: &str, chars: usize) -> String {
+        let tags = regex::Regex::new(r"<[^>]*>?").unwrap();
+        let kept: String = v.chars().take(chars).collect();
+        let keep = |tag: &regex::Captures| match tag[0].starts_with("<textarea ") {
+            true if tag[0].ends_with('>') => tag[0].to_string(),
+            _ => String::new(),
+        };
+        tags.replace_all(&kept, keep).into_owned()
+    }
+    let limit = |chars| Some(LengthLimit { chars, cuts: true });
+    let p = probe_edited(|v| strip(v, 80)).await;
+    assert_eq!(
+        (p.allowed_tag, p.length_limit),
+        (Some("textarea"), limit(80))
+    );
+    let p = probe_edited(|v| strip(v, 255)).await;
+    assert_eq!(
+        (p.allowed_tag, p.length_limit),
+        (Some("textarea"), limit(255))
+    );
+    // No limit: with the first tag goes all that follows.
+    let p = probe_edited(|v| v.split('<').next().unwrap_or_default().to_string()).await;
+    assert_eq!((p.allowed_tag, p.length_limit), (None, None));
+}
+
 /// A value cut to 30 characters loses the close marker. That used to read as
 /// "every special character is filtered" and dropped all tag payloads.
 #[tokio::test]

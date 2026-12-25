@@ -101,6 +101,7 @@ mod block_learner;
 mod confidence;
 mod dead_end;
 mod evidence_scan;
+mod length_watch;
 pub(crate) mod live_code;
 mod param_jobs;
 mod payload_families;
@@ -126,6 +127,7 @@ use crate::scanning::result::FindingType;
 use crate::target_parser::Target;
 use dead_end::DeadEnd;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
+use length_watch::LengthWatch;
 use repeats::Repeats;
 use shape_proof::{ShapeCache, ShapeProof};
 use std::collections::{HashMap, HashSet};
@@ -608,6 +610,7 @@ struct ParamScanState {
     repeats: Repeats,
     /// The tag that a reported payload got into and that ran nothing.
     dead_end: Option<DeadEnd>,
+    length_watch: LengthWatch,
     /// Reflection already confirmed for this param locally — skip the
     /// remaining reflection payloads.
     reflection_found_locally: bool,
@@ -1176,6 +1179,7 @@ impl ScanWorkerCtx {
 
         let mut state = ParamScanState {
             learner: self.block_learner(&param),
+            length_watch: self.length_watch(&param),
             ..Default::default()
         };
         // Per-parameter consecutive-WAF-block streak driving the `--waf-evasion`
@@ -1649,6 +1653,8 @@ impl ScanWorkerCtx {
             let mut ask =
                 traceless && i >= tag_probe::PAYLOADS_BEFORE_ASKING && !proof.is_under_way(i);
             traceless &= !ask;
+            // A proof that is under way needs nothing else.
+            let mut may_be_cut = !proof.holds;
             if ask && redirected {
                 // A page that redirects every value has no filter to ask.
                 let harmless = self.harmless_status(param, state, waf_streak).await;
@@ -1679,6 +1685,25 @@ impl ScanWorkerCtx {
                 state.for_allowed_tags.clone_from(&found);
                 reflection_payloads.splice(i..i, found);
                 total = reflection_payloads.len();
+                if answer.is_cut {
+                    state.length_watch.suspect();
+                    may_be_cut = true;
+                }
+            }
+            if may_be_cut && let Some(limit) = self.ask_for_length(param, state, waf_streak).await {
+                let mut unsent = reflection_payloads.split_off(i);
+                limit.retain(&mut unsent);
+                if !proof.refuted && self.shape_proof_applies(param) {
+                    proof = self.plan_proof(&mut unsent, HashSet::new(), |_| false, false);
+                    proof.starts_at(i);
+                }
+                reflection_payloads.extend(unsent);
+                self.resize_progress(total, reflection_payloads.len());
+                total = reflection_payloads.len();
+                learn_from = learn_from.min(total);
+                if i >= total {
+                    continue;
+                }
             }
             if i >= learn_from && !nothing_passes && state.learner.due() && !proof.is_under_way(i) {
                 let (sent, unsent) = reflection_payloads.split_at(i);
@@ -1741,6 +1766,9 @@ impl ScanWorkerCtx {
                     }
                     false => Some(false),
                 };
+                let is_cut = !whole && state.length_watch.note(reflection_payload, status, body);
+                // What was cut off might have got out.
+                let harmless = harmless.filter(|harmless| *harmless || !is_cut);
                 let proven = whole && harmless == Some(true);
                 self.observe_answer(
                     param,
@@ -2415,6 +2443,11 @@ impl ScanWorkerCtx {
         if let Some(at) = known {
             dom_payloads[..=at].rotate_right(1);
         }
+        if let Some(limit) = state.length_watch.limit {
+            let before = dom_payloads.len();
+            limit.retain(&mut dom_payloads);
+            self.resize_progress(before, dom_payloads.len());
+        }
         let mut proof = ShapeProof::default();
         if state.only_redirected {
             // What the first phase saw will do.
@@ -2694,6 +2727,10 @@ impl ScanWorkerCtx {
                     proof.observe_payload(dom_payload, harmless, param.sealed.outside);
                 }
                 self.note_repeat(dom_payload, status, reflected && !dom_verified, state);
+                if !reflected && !live_reflection && reported.is_some() {
+                    let body = body.as_ref().map(|body| body.text.as_str());
+                    state.length_watch.note(dom_payload, status, body);
+                }
                 // The reflection phase had nothing to report of those that it hands over.
                 if let Some(end) = state.dead_end.as_mut().filter(|_| reported.is_some()) {
                     let body = body.as_ref().map(|body| body.text.as_str());
@@ -2727,6 +2764,16 @@ impl ScanWorkerCtx {
                 total = dom_payloads.len();
                 inert_echo_count = 0;
                 early_exit = None;
+            }
+            if !proof.holds
+                && let Some(limit) = self.ask_for_length(param, state, waf_streak).await
+            {
+                let mut unsent = dom_payloads.split_off(i);
+                limit.retain(&mut unsent);
+                dom_payloads.extend(unsent);
+                self.resize_progress(total, dom_payloads.len());
+                total = dom_payloads.len();
+                proof.abandon(i);
             }
             if proof.holds {
                 Box::pin(self.settle_proof(param, &mut proof, i, state, waf_streak)).await;

@@ -136,6 +136,8 @@ pub(super) struct TagAnswer {
     pub(super) all_pass: bool,
     /// None of them came through, nor did what leads to where one would run.
     pub(super) sealed: Option<Sealed>,
+    /// The value with all of them lost its end.
+    pub(super) is_cut: bool,
 }
 
 /// What has to come before an element for it to run where the value of `param` is.
@@ -203,7 +205,8 @@ impl ScanWorkerCtx {
     }
 
     /// Ask the filter of `param` which elements it lets through. Costs one request, and
-    /// one for each element if the filter refuses the value for the others in it.
+    /// one for each element if the filter refuses the value for the others in it, or the
+    /// value is too long for the server.
     pub(super) async fn ask_for_tags(
         &self,
         param: &Param,
@@ -222,10 +225,12 @@ impl ScanWorkerCtx {
         let mut allowed: Vec<&str> = TAGS.to_vec();
         allowed.retain(|tag| page.contains(&question(tag)));
         let mut ends = closer.is_empty() || page.contains(&end);
+        // A server that takes fewer characters shows the first questions only.
+        let is_cut = page.matches(open).count() % asked != 0;
         // Nothing left between two markers: the elements were removed, not refused.
-        let removed = page.contains(&format!("{open}{close}"));
+        let removed = !is_cut && page.contains(&format!("{open}{close}"));
         let mut taken = removed.then(|| (page.matches(open).count() / asked, page));
-        if (allowed.is_empty() || !ends) && !removed {
+        if is_cut || (allowed.is_empty() || !ends) && !removed {
             allowed.clear();
             let mut questions: Vec<String> = TAGS.iter().map(|tag| question(tag)).collect();
             if !closer.is_empty() {
@@ -243,7 +248,7 @@ impl ScanWorkerCtx {
                     let passes = page.contains(&asked[at]);
                     match TAGS.get(chunk * self.request_concurrency() + at) {
                         Some(tag) if passes => allowed.push(tag),
-                        None => ends |= passes,
+                        None => ends = passes,
                         Some(_) => {}
                     }
                     let copies = page.matches(open).count();
@@ -286,6 +291,7 @@ impl ScanWorkerCtx {
                 .collect(),
             all_pass,
             sealed,
+            is_cut,
         }
     }
 }

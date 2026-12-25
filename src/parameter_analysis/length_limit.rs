@@ -81,53 +81,77 @@ pub(super) async fn measure(
     param: &Param,
     semaphore: &Arc<Semaphore>,
 ) -> Option<LengthLimit> {
-    let read = async |length: usize| {
-        let ruler = ruler(length);
+    measure_up_to(RULER_LENGTH, client, target, param, semaphore).await
+}
+
+/// The limit of `param`, if it is below `longest`.
+pub(super) async fn measure_up_to(
+    longest: usize,
+    client: &reqwest::Client,
+    target: &Target,
+    param: &Param,
+    semaphore: &Arc<Semaphore>,
+) -> Option<LengthLimit> {
+    let send = |value: String| async move {
         let _permit = semaphore.acquire().await.ok()?;
-        let answer = send_probe_request_detailed(client, target, param, &ruler).await;
+        let answer = send_probe_request_detailed(client, target, param, &value).await;
         // Too many requests, or a server in trouble, is no verdict on the value.
-        if matches!(answer.status, 0 | 429 | 502..=504) {
-            return None;
-        }
-        reading(&answer.text?, &ruler)
+        let is_verdict = !matches!(answer.status, 0 | 429 | 502..=504);
+        answer.text.filter(|_| is_verdict)
     };
-    match read(RULER_LENGTH).await? {
-        RULER_LENGTH => return None,
-        0 => {}
-        chars => return Some(LengthLimit { chars, cuts: true }),
-    }
-    let (mut taken, mut refused) = (0, RULER_LENGTH);
-    while refused - taken > 1 {
-        let length = (taken + refused).div_ceil(2);
-        // The first six tell where a copy starts.
-        if length < 6 {
-            return None;
-        }
-        match read(length).await? {
-            back if back == length => taken = length,
-            0 => refused = length,
-            _ => return None,
-        }
-    }
-    Some(LengthLimit {
-        chars: taken,
-        cuts: false,
-    })
+    LengthLimit::find(send, 0, longest).await
 }
 
 impl LengthLimit {
+    /// The limit between `taken` characters and `longest`, by the pages that `send` gives
+    /// for plain values. `None` if one of `longest` comes back, or nothing can be told.
+    pub(crate) async fn find<F: Future<Output = Option<String>>>(
+        send: impl Fn(String) -> F,
+        mut taken: usize,
+        longest: usize,
+    ) -> Option<Self> {
+        let read = |length: usize| {
+            let ruler = ruler(length);
+            let page = send(ruler.clone());
+            async move { reading(&page.await?, &ruler) }
+        };
+        match read(longest).await? {
+            0 => {}
+            chars => return (chars < longest).then_some(Self { chars, cuts: true }),
+        }
+        let mut refused = longest;
+        while refused - taken > 1 {
+            let length = (taken + refused).div_ceil(2);
+            // The first six tell where a copy starts.
+            if length < 6 {
+                return None;
+            }
+            match read(length).await? {
+                back if back == length => taken = length,
+                0 => refused = length,
+                _ => return None,
+            }
+        }
+        Some(Self {
+            chars: taken,
+            cuts: false,
+        })
+    }
+
     /// Leave out what is of no use in `payloads`: what is refused, or loses its call
     /// and its marker, or is the same as an earlier one after the cut.
-    pub(crate) fn retain(self, payloads: &mut Vec<String>) {
+    pub(crate) fn retain<T: std::borrow::Borrow<String>>(self, payloads: &mut Vec<T>) {
         let mut seen = std::collections::HashSet::new();
-        payloads.retain(|payload| match payload.char_indices().nth(self.chars) {
-            None => !self.cuts || seen.insert(payload.clone()),
-            Some(_) if !self.cuts => false,
-            Some((end, _)) => {
-                let kept = &payload[..end];
-                has_evidence(kept) && seen.insert(kept.to_string())
-            }
-        });
+        payloads.retain(
+            |payload| match payload.borrow().char_indices().nth(self.chars) {
+                None => !self.cuts || seen.insert(payload.borrow().clone()),
+                Some(_) if !self.cuts => false,
+                Some((end, _)) => {
+                    let kept = &payload.borrow()[..end];
+                    has_evidence(kept) && seen.insert(kept.to_string())
+                }
+            },
+        );
     }
 }
 
@@ -182,5 +206,31 @@ mod tests {
         assert_eq!(retain(21, false), all()[..1]);
         assert_eq!(retain(39, false).len(), 3);
         assert_eq!(retain(100, true), all());
+    }
+
+    #[tokio::test]
+    async fn a_limit_is_found_between_two_lengths() {
+        let find = async |limit: usize, cuts: bool, taken: usize| {
+            let sent = std::sync::atomic::AtomicUsize::new(0);
+            let send = |value: String| {
+                sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let page = match value.len() > limit {
+                    true if cuts => value[..limit].to_string(),
+                    true => "Too long.".to_string(),
+                    false => value,
+                };
+                async move { Some(page) }
+            };
+            let found = LengthLimit::find(send, taken, 320).await;
+            (found.map(|f| (f.chars, f.cuts)), sent.into_inner())
+        };
+        for limit in [61, 80, 128, 255, 319] {
+            assert_eq!(find(limit, true, 60).await, (Some((limit, true)), 1));
+            let (found, sent) = find(limit, false, 60).await;
+            assert_eq!(found, Some((limit, false)));
+            assert!(sent <= 10, "{sent} requests for {limit}");
+        }
+        assert_eq!(find(320, true, 60).await.0, None);
+        assert_eq!(find(320, false, 60).await.0, None);
     }
 }

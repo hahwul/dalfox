@@ -60,6 +60,8 @@ pub(super) type MarkId = (u64, u32);
 #[derive(Default)]
 pub(super) struct ShapeProof {
     pub(super) holds: bool,
+    /// A payload got further than the probe.
+    pub(super) refuted: bool,
     /// Where the samples end in the payload list.
     samples_end: usize,
     /// Which payloads before `samples_end` are there only for their shape.
@@ -204,6 +206,7 @@ impl ShapeProof {
         payloads.extend(rest);
         Self {
             holds: !disproved,
+            refuted: false,
             samples_end,
             moved,
             told: 0,
@@ -217,7 +220,8 @@ impl ShapeProof {
     /// Fold in one response: whether the payload came back with nothing it could
     /// use, or `None` if that cannot be told.
     pub(super) fn observe(&mut self, inert: Option<bool>) {
-        self.holds &= inert != Some(false);
+        self.refuted |= inert == Some(false);
+        self.holds &= !self.refuted;
         self.told += usize::from(inert.is_some());
     }
 
@@ -576,6 +580,22 @@ pub(super) fn whole_copies(body: &str, payload: &str) -> usize {
         copies
     };
     count_in(letters(body)).max(count_in(letters(&decode(body))))
+}
+
+/// Whether `body` has the start of `payload` and not its end. A filter that takes a word
+/// out there looks the same.
+pub(super) fn lost_its_end(body: &str, payload: &str) -> bool {
+    const PIECE: usize = 8;
+    let wanted = letters(payload, true);
+    if wanted.len() < 4 * PIECE {
+        return false;
+    }
+    let (start, end) = (&wanted[..2 * PIECE], &wanted[wanted.len() - PIECE..]);
+    let is_cut = |body: String| {
+        let has_start = body.contains(&start[..PIECE]) || body.contains(&start[PIECE..]);
+        has_start && !body.contains(end)
+    };
+    is_cut(letters(&decode(body), true))
 }
 
 /// Whether `payload`, for which nothing is reported, got further than the active

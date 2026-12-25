@@ -769,3 +769,50 @@ async fn a_tag_that_gets_through_behind_a_dead_end_is_still_found() {
     .await;
     assert!(verified(&found), "{} payloads", sent.len());
 }
+
+/// Keep the first `chars` characters of a value, then remove the tags. One that has no end
+/// goes with all that follows.
+fn cut_and_strip(q: &str, chars: usize, allowed: &str) -> String {
+    let tags = regex::Regex::new(r"<[^>]*>?").unwrap();
+    let kept: String = q.chars().take(chars).collect();
+    let keep = |tag: &regex::Captures| {
+        let tag = &tag[0];
+        let is_allowed = !allowed.is_empty() && only_elements(tag, allowed) && tag.ends_with('>');
+        if is_allowed {
+            tag.to_string()
+        } else {
+            String::new()
+        }
+    };
+    tags.replace_all(&kept, keep).into_owned()
+}
+
+#[tokio::test]
+async fn a_limit_longer_than_the_probe_does_not_call_for_the_catalog() {
+    // The question about the elements is cut as well.
+    let render = |q: &str| cut_and_strip(q, 80, "");
+    let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| ()).await;
+    assert!(found.is_empty());
+    assert!(sent.len() < 200, "{} payloads", sent.len());
+}
+
+#[tokio::test]
+async fn an_element_that_a_cut_question_does_not_reach_is_still_found() {
+    // The last one of the question.
+    let render = |q: &str| cut_and_strip(q, 80, "textarea");
+    let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| ()).await;
+    assert!(verified(&found), "{} payloads", sent.len());
+}
+
+#[tokio::test]
+async fn a_word_that_is_taken_out_at_the_end_is_no_limit() {
+    // Looks like a cut, and the ruler comes back whole.
+    let render = |q: &str| {
+        let q = regex::Regex::new(r"(?i)class=\w+>?$")
+            .unwrap()
+            .replace(q, "");
+        q.replace("svg", "").replace("img", "").replace('"', "")
+    };
+    let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| ()).await;
+    assert!(verified(&found), "{} payloads", sent.len());
+}

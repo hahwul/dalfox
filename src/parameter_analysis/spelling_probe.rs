@@ -78,8 +78,28 @@ const ALLOWED_TAGS: &[&str] = &[
 ];
 const TAG_ID: &str = "sqtq7z";
 
-/// One start tag for each of [`ALLOWED_TAGS`], or nothing where a tag in the
-/// response would not be an element.
+/// Behind the last tag: a server that takes fewer characters loses it.
+const TAGS_END: &str = "sqeq7z";
+
+/// Requests for the tags that a server with a length limit did not take at once.
+const MAX_TAG_PIECES: usize = 12;
+
+/// One start tag for each of [`ALLOWED_TAGS`], in values of up to `chars` characters.
+fn tag_pieces(chars: usize) -> Vec<String> {
+    let mut pieces = vec![String::new()];
+    for tag in ALLOWED_TAGS {
+        let tag = format!("<{tag} id={TAG_ID}>");
+        match pieces.last_mut() {
+            Some(piece) if piece.is_empty() || piece.len() + tag.len() <= chars => {
+                piece.push_str(&tag);
+            }
+            _ => pieces.push(tag),
+        }
+    }
+    pieces
+}
+
+/// All of [`tag_pieces`], or nothing where a tag in the response would not be an element.
 fn tag_list(param: &Param) -> String {
     if !matches!(
         param.injection_context,
@@ -87,10 +107,7 @@ fn tag_list(param: &Param) -> String {
     ) {
         return String::new();
     }
-    ALLOWED_TAGS
-        .iter()
-        .map(|tag| format!("<{tag} id={TAG_ID}>"))
-        .collect()
+    tag_pieces(usize::MAX).concat() + TAGS_END
 }
 
 /// The first of [`ALLOWED_TAGS`] that `body` has back with its attribute.
@@ -125,8 +142,11 @@ pub(super) async fn detect_allowed_tag(
         target,
         semaphore,
     };
-    let body = prober.send(param, &tags).await;
-    param.allowed_tag = body.as_deref().and_then(tag_back_in);
+    let open = crate::scanning::markers::open_marker();
+    let body = prober.send(param, &format!("{open}{tags}")).await;
+    prober
+        .read_tags(param, body.as_deref().unwrap_or_default())
+        .await;
 }
 
 struct Prober<'a> {
@@ -146,6 +166,41 @@ impl Prober<'_> {
             .expect("acquire semaphore permit");
         let resp = send_probe_request_detailed(self.client, self.target, param, value).await;
         resp.text.filter(|_| !resp.redirect)
+    }
+
+    /// Read [`Param::allowed_tag`] off `body`, the answer to [`tag_list`] behind a marker. If
+    /// it lost its end, the tags are asked for again in values that the server takes.
+    async fn read_tags(&self, param: &mut Param, body: &str) {
+        param.allowed_tag = tag_back_in(body);
+        let has = |marker| find_ascii_ci(body, marker).is_some();
+        if param.allowed_tag.is_some()
+            || !has(crate::scanning::markers::open_marker())
+            || has(TAGS_END)
+        {
+            return;
+        }
+        let limit = match param.length_limit {
+            Some(limit) => limit,
+            None => {
+                let longest = tag_list(param).len();
+                let (client, target) = (self.client, self.target);
+                let found =
+                    length_limit::measure_up_to(longest, client, target, param, self.semaphore);
+                let Some(limit) = found.await else {
+                    return;
+                };
+                crate::dbg_log!("param {}: {:?}", param.name, limit);
+                param.length_limit = Some(limit);
+                limit
+            }
+        };
+        let pieces = tag_pieces(limit.chars);
+        let answers = pieces
+            .iter()
+            .take(MAX_TAG_PIECES)
+            .map(|piece| self.send(param, piece));
+        let answers = futures::future::join_all(answers).await;
+        param.allowed_tag = answers.iter().flatten().find_map(|body| tag_back_in(body));
     }
 
     /// Whether `<` between the markers comes back raw once `param` is sent with
@@ -243,7 +298,9 @@ pub(super) async fn detect_filter_bypass_spelling(
         .send(param, &format!("{shared}{tags}"))
         .await
         .unwrap_or_default();
-    param.allowed_tag = tag_back_in(&body);
+    if !tags.is_empty() {
+        prober.read_tags(param, &body).await;
+    }
     // Refused, or cut: the tags may be the reason.
     if !tags.is_empty() && !body_has_probe_marker(&body) {
         body = prober.send(param, &shared).await.unwrap_or_default();
