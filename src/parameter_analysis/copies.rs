@@ -111,6 +111,7 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
         }),
         ..none
     };
+    let mut unquoted = false;
     for html in segments(body) {
         let mut from = html.start;
         while let Some(at) = find(from, html.end, open) {
@@ -129,13 +130,18 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
                 let before = &body[html.start..at];
                 before.contains('`')
             };
-            if find(from, end, open).is_some()
-                || interpolates
-                || open_context(body, &html, at, segment).is_some()
-            {
+            let ways = ways_out(body, &html, at);
+            // The probe has no white space, so that one is left to the payloads.
+            let is_unquoted = ways.is_some_and(|ways| ways.needs(WayOut::White));
+            let is_open = match is_unquoted {
+                true => segment.contains('>'),
+                false => open_context(body, &html, at, segment).is_some(),
+            };
+            if find(from, end, open).is_some() || interpolates || is_open {
                 return none;
             }
-            sealed.outside = match (sealed.outside, ways_out(body, &html, at)) {
+            unquoted |= is_unquoted;
+            sealed.outside = match (sealed.outside, ways) {
                 (Some(mut all), Some(ways)) => {
                     all.needed.add(ways);
                     for (count, own) in all.counts.iter_mut().zip(Outside::count_in(segment, false))
@@ -159,7 +165,8 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
         sealed.copies += in_names;
         sealed.outside = None;
     }
-    if sealed.copies == on_page {
+    // Without `outside`, white space that got out of a value would go unnoticed.
+    if sealed.copies == on_page && !(unquoted && sealed.outside.is_none()) {
         sealed
     } else {
         none
@@ -288,10 +295,11 @@ fn ways_out(body: &str, html: &Segment, at: usize) -> Option<WaysOut> {
             match body.as_bytes().get(html.start.checked_sub(1)?) {
                 Some(b'"') => one(WayOut::DoubleQuote),
                 Some(b'\'') => one(WayOut::SingleQuote),
-                _ => Some(WaysOut {
-                    unquoted: true,
-                    ..WaysOut::default()
-                }),
+                _ => {
+                    let mut ways = WaysOut::from(WayOut::White);
+                    ways.add(WayOut::ValueGt.into());
+                    Some(ways)
+                }
             }
         }
         _ => None,

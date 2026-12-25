@@ -1109,7 +1109,8 @@ impl ScanWorkerCtx {
         let probes_before = state.learner.probes;
         let tokens_before = state.learner.tokens.len();
         state.learner.fold_accepted(param);
-        if !self.learning_rounds(param, unsent, state, waf_streak).await {
+        let passes = self.learning_rounds(param, unsent, state, waf_streak).await;
+        if !passes {
             state.learner.aborts += 1;
             crate::dbg_log!(
                 "WAF learning (param={}): harmless text is refused too, nothing learned from this round",
@@ -1121,7 +1122,11 @@ impl ScanWorkerCtx {
             learner.note_sent(&value);
         }
         learner.unexplained = 0;
-        learner.due_at = learner.due_at.saturating_mul(4);
+        // At the end of a phase there may be nothing left to ask about. The next one has
+        // other payloads.
+        if !passes || learner.probes > probes_before + 1 {
+            learner.due_at = learner.due_at.saturating_mul(4);
+        }
         crate::dbg_log!(
             "WAF learning (param={}): {} probes, refused on their own: {:?}",
             param.name,

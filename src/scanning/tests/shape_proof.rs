@@ -330,6 +330,34 @@ async fn a_full_escaper_in_an_attribute_costs_less_than_the_normal_budget() {
 
 /// Strings in a script, as `json_encode` and as `addslashes` write them.
 #[tokio::test]
+async fn a_value_without_quotes_that_nothing_ends_is_retired() {
+    let encode = |q: &str| urlencoding::encode(q).into_owned();
+    let (found, sent) = scan("<form><input name=s value=@></form>", 4, encode).await;
+    assert!(found.is_empty(), "{found:?}");
+    assert!(sent.len() < 160, "{} payloads", sent.len());
+    // Nor where the server drops the white space and escapes the rest.
+    let escape_all = |q: &str| escape(&q.split_ascii_whitespace().collect::<String>());
+    let page = "<input name=s value=@><p>Results</p>";
+    let (found, sent) = scan(page, 4, escape_all).await;
+    assert!(found.is_empty(), "{found:?}");
+    assert!(sent.len() < 160, "{} payloads", sent.len());
+}
+
+#[tokio::test]
+async fn white_space_that_a_filter_forgets_ends_a_value_without_quotes() {
+    let page = "<form><input name=s value=@></form>";
+    for forgotten in ["\t\n\x0c", "\n\x0c", "\x0c"] {
+        let render = move |q: &str| {
+            let is_kept = |c: &char| !c.is_ascii_whitespace() || forgotten.contains(*c);
+            escape(&q.chars().filter(is_kept).collect::<String>())
+        };
+        let (found, sent) = scan(page, 4, render).await;
+        assert!(verified(&found), "{forgotten:?}: {} payloads", sent.len());
+        assert!(sent.len() < 80, "{forgotten:?}: {} payloads", sent.len());
+    }
+}
+
+#[tokio::test]
 async fn a_sealed_js_string_costs_less_than_the_normal_budget() {
     fn json(v: &str) -> String {
         v.replace('\\', "\\\\")

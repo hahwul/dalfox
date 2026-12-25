@@ -733,7 +733,10 @@ fn a_payload_whose_quotes_are_those_of_the_page_is_data() {
     };
     // The server removed the quotes, and the page has the same ones around the value.
     let html = page("-alert(1)-");
-    assert_eq!(reportable_kind(&Echo::new(&html, "\"-alert(1)-\""), true), None);
+    assert_eq!(
+        reportable_kind(&Echo::new(&html, "\"-alert(1)-\""), true),
+        None
+    );
     let call = "self[`al`+`ert`](1)";
     let html = page(call);
     assert_eq!(reportable_kind(&Echo::new(&html, call), true), None);

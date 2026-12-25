@@ -130,15 +130,9 @@ pub struct WaysOut {
     elements: u16,
     /// A `>` alone ends the comment that a copy is in, which has no other text yet.
     empty_comment: bool,
-    /// A copy is a value without quotes, which white space ends, or a `>`.
-    unquoted: bool,
 }
 
 impl WaysOut {
-    /// The characters that end a value without quotes, one bit for each.
-    const ENDS_UNQUOTED: u64 =
-        1 << b'\t' | 1 << b'\n' | 1 << b'\x0c' | 1 << b'\r' | 1 << b' ' | 1 << b'>';
-
     #[cfg(test)]
     pub(crate) fn of(page: &str) -> Option<Self> {
         copies::ways_out_of_all(page)
@@ -150,7 +144,6 @@ impl WaysOut {
         }
         self.elements |= other.elements;
         self.empty_comment |= other.empty_comment;
-        self.unquoted |= other.unquoted;
     }
 
     fn needs(&self, way: WayOut) -> bool {
@@ -166,18 +159,15 @@ impl WaysOut {
     fn first_in(&self, payload: &str) -> Option<usize> {
         // One bit for each character, all of which are below 64.
         let mut wanted = 0u64;
-        for (way, needed) in WayOut::ALL.into_iter().zip(self.needed) {
-            wanted |= u64::from(needed) << way.starts_with();
+        for (way, _) in WayOut::ALL
+            .iter()
+            .zip(self.needed)
+            .filter(|(_, needed)| *needed)
+        {
+            wanted |= way.bytes().iter().fold(0, |bits, byte| bits | 1 << byte);
         }
-        if self.unquoted {
-            wanted |= Self::ENDS_UNQUOTED;
-        }
-        Self::first_of(wanted, payload)
-    }
-
-    fn first_of(wanted: u64, payload: &str) -> Option<usize> {
-        let is_wanted = |&byte: &u8| byte < 64 && wanted >> byte & 1 == 1;
-        payload.as_bytes().iter().position(is_wanted)
+        let leads_out = |&byte: &u8| byte < 64 && wanted >> byte & 1 == 1;
+        payload.as_bytes().iter().position(leads_out)
     }
 
     /// Where the first such character of `payload` is, if all that it takes to get out
@@ -203,11 +193,10 @@ impl WaysOut {
                 && match way {
                     WayOut::EndTag => ends_element(),
                     WayOut::Gt => ends_comment(),
-                    _ => payload.contains(char::from(way.starts_with())),
+                    _ => payload.bytes().any(|byte| way.bytes().contains(&byte)),
                 }
         };
-        let ends_value = || Self::first_of(Self::ENDS_UNQUOTED, payload).is_some();
-        (WayOut::ALL.into_iter().any(gets_out) || self.unquoted && ends_value()).then_some(first)
+        WayOut::ALL.into_iter().any(gets_out).then_some(first)
     }
 }
 
@@ -246,17 +235,23 @@ pub(crate) enum WayOut {
     /// A quote without a `\` that escapes it, in a string of a script.
     StringDoubleQuote,
     StringSingleQuote,
+    /// White space, in a value without quotes.
+    White,
+    /// `>`, there.
+    ValueGt,
 }
 
 impl WayOut {
-    const COUNT: usize = 7;
+    const COUNT: usize = 9;
 
-    fn starts_with(self) -> u8 {
+    /// The characters that it may start with.
+    fn bytes(self) -> &'static [u8] {
         match self {
-            Self::Tag | Self::EndTag => b'<',
-            Self::Gt => b'>',
-            Self::DoubleQuote | Self::StringDoubleQuote => b'"',
-            Self::SingleQuote | Self::StringSingleQuote => b'\'',
+            Self::Tag | Self::EndTag => b"<",
+            Self::Gt | Self::ValueGt => b">",
+            Self::DoubleQuote | Self::StringDoubleQuote => b"\"",
+            Self::SingleQuote | Self::StringSingleQuote => b"'",
+            Self::White => b" \t\n\x0c\r",
         }
     }
 
@@ -268,6 +263,8 @@ impl WayOut {
         Self::SingleQuote,
         Self::StringDoubleQuote,
         Self::StringSingleQuote,
+        Self::White,
+        Self::ValueGt,
     ];
 }
 
@@ -283,8 +280,8 @@ impl Sealed {
             return Self::default();
         }
         let mut needed = WayOut::ALL.into_iter().zip(outside.needed.needed);
-        outside.refused =
-            needed.all(|(way, needed)| !needed || refused.contains(&(way.starts_with() as char)));
+        let is_refused = |byte: &u8| refused.contains(&char::from(*byte));
+        outside.refused = needed.all(|(way, needed)| !needed || way.bytes().iter().all(is_refused));
         self
     }
 }
@@ -350,7 +347,11 @@ impl Outside {
                         count(WayOut::EndTag);
                     }
                 }
-                b'>' => count(WayOut::Gt),
+                b'>' => {
+                    count(WayOut::Gt);
+                    count(WayOut::ValueGt);
+                }
+                b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' => count(WayOut::White),
                 b'"' => {
                     count(WayOut::DoubleQuote);
                     if !was_escaped {

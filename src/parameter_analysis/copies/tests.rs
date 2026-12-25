@@ -166,6 +166,8 @@ fn sealed_needs_every_copy_to_be_dead() {
         format!("<a href=\"/?q={esc}\">next</a>"),
         // A quote that is not the one around the value.
         format!("<input value='{}'>", probe(&SENT.replace('\'', "&#39;"))),
+        // White space ends it. The probe has none, but the payloads do.
+        format!("<input value={esc}>"),
     ] {
         assert!(sealed_copies(&page).copies > 0, "{page}");
     }
@@ -175,7 +177,9 @@ fn sealed_needs_every_copy_to_be_dead() {
         format!("<h1>{esc}</h1><p>{raw}</p>"),
         format!("<h1>{esc}</h1><input value=\"{raw}\">"),
         // No quote to get out of.
-        format!("<input value={esc}>"),
+        format!("<input value={}>", probe(&SENT.replace('<', "&lt;"))),
+        format!("<a href=/x onclick={esc}>"),
+        format!("<input value={esc}><a href=\"{esc}\">"),
         format!("<script>q = {json};</script>"),
         format!("<script>q = \"{esc}</script>"),
         // `${` runs without a quote.
@@ -191,6 +195,22 @@ fn sealed_needs_every_copy_to_be_dead() {
     }
     let page = format!("<h1>{esc}</h1><p>{esc}</p><title>{esc}</title>");
     assert_eq!(sealed_copies(&page).copies, 3);
+}
+
+#[test]
+fn white_space_or_a_gt_leads_out_of_a_value_without_quotes() {
+    let page = |value: &str| format!("<p class=a>x</p>\n<input value={value} name=s>");
+    let outside = sealed_copies(&page(&html_escaped())).outside.unwrap();
+    for inert in ["x", "javascript:alert(1)", "x&#32;onfocus=alert(1)", "\"x'"] {
+        assert!(outside.is_all_of(&page(inert)), "{inert}");
+    }
+    for white in [' ', '\t', '\n', '\x0c', '\r'] {
+        let out = format!("x{white}onfocus=alert(1)");
+        assert!(!outside.is_all_of(&page(&out)), "{out:?}");
+        assert!(outside.is_tested_by(&out), "{out:?}");
+    }
+    assert!(!outside.is_all_of(&page("x><svg")));
+    assert!(!outside.is_tested_by("\"onfocus=alert(1)"));
 }
 
 #[test]

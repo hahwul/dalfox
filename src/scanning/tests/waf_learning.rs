@@ -219,3 +219,29 @@ async fn deep_scan_and_bypass_off_leave_nothing_out() {
         assert!(!run.sent["q"].keys().any(|v| v.contains("q7z3k9w5")));
     }
 }
+
+#[tokio::test]
+async fn a_round_with_nothing_to_ask_about_is_not_counted() {
+    let (mut ctx, param, requests, server) = super::request_efficiency::worker(false).await;
+    Arc::make_mut(&mut ctx.args).waf_bypass = "auto".to_string();
+    let streak = std::sync::atomic::AtomicU32::new(0);
+    let mut state = crate::scanning::ParamScanState {
+        learner: ctx.block_learner(&param),
+        ..Default::default()
+    };
+    let refuse_ten = |state: &mut crate::scanning::ParamScanState| {
+        for i in 0..10 {
+            let payload = format!("x {}=alert(1)", super::request_efficiency::handler(i));
+            ctx.observe_answer(&param, &payload, 403, Some(""), false, state);
+        }
+        state.learner.due()
+    };
+    assert!(refuse_ten(&mut state));
+    // The end of a phase.
+    ctx.learn_refused_tokens(&param, &[], &[], &mut state, &streak)
+        .await;
+    server.abort();
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+    assert!(!state.learner.due());
+    assert!(refuse_ten(&mut state));
+}

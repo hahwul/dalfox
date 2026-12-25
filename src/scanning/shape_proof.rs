@@ -474,6 +474,11 @@ fn shapes_of(payload: &str) -> Vec<String> {
         "^{}",
         lead(payload).chars().take(8).collect::<String>()
     ));
+    // In a value without quotes, what ends it is not in the lead.
+    let white = payload.chars().find(|c| c.is_ascii_whitespace());
+    if let Some(white) = white.filter(|_| payload.starts_with(char::is_alphanumeric)) {
+        shapes.push(format!("x{white:?}"));
+    }
     if let Some(scheme) = scheme_of(payload) {
         let word: String = scheme.split_whitespace().collect();
         let (split, lower) = (word != scheme, word.to_ascii_lowercase());

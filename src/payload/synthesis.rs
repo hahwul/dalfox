@@ -296,8 +296,10 @@ const ATTR_UNQUOTED_TEMPLATES: &[&str] = &[
     //    `partial-encode`/`multireflect` fixtures). Needs no angles.
     "x/onmouseover=\"{JS}\"/id=\"{ID}\"/",
     "x accesskey=x onclick={JS} class={CLASS} ",
-    // 3. No white space in front of the handler, for a filter on `\\son\\w+=`.
+    // 3. No white space in front of the handler, for a filter on `\son\w+=`.
     "x id=\"{ID}\"onfocus={JS} autofocus tabindex=0 ",
+    // 4. The white space that a filter for spaces, tabs and line breaks forgets.
+    "x\x0confocus={JS}\x0cautofocus\x0ctabindex=0\x0cid={ID}\x0c",
 ];
 
 /// URL-bearing attribute value (`href` / `src` / …): the protocol itself
