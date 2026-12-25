@@ -931,7 +931,8 @@ impl ScanWorkerCtx {
             && !self.args.only_custom_payload
             && (!self.waf_active() || self.waf_switch.is_some())
             && !sample_is_enough(param, &self.args)
-            && param.allowed_tag.is_none()
+            // Of no use before the end tag of the element that the value is in.
+            && (param.allowed_tag.is_none() || param.inert_closer.is_some())
             && param.pre_encoding.is_none()
             && param.pre_encoding_pipeline.is_none()
             && param.xml_namespace_candidate.is_none()
@@ -982,7 +983,16 @@ impl ScanWorkerCtx {
         state: &mut ParamScanState,
         waf_streak: &std::sync::atomic::AtomicU32,
     ) -> bool {
-        if proof.needs_answers(sent) {
+        if proof.is_refused(sent) {
+            let marker = crate::scanning::markers::bracketed_marker();
+            let (_, body, ..) = self
+                .fetch_reflection(param, marker, waf_streak, false)
+                .await;
+            let taken = |body: &check_reflection::ReflectionBody| {
+                crate::scanning::markers::probe_reflected(&body.text)
+            };
+            proof.note_control(body.as_ref().is_some_and(taken));
+        } else if proof.needs_answers(sent) {
             Box::pin(self.ask_for_markup(param, proof, state, waf_streak)).await;
         }
         let elements = proof.unanswered_elements(sent);

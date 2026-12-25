@@ -128,6 +128,8 @@ pub struct Outside {
     /// Which [`WayOut`]s lead out of a copy.
     needed: [bool; WayOut::COUNT],
     counts: [usize; WayOut::COUNT],
+    /// None of them came back when it was asked for on its own.
+    refused: bool,
 }
 
 /// A piece of syntax that ends the place a value is in.
@@ -169,7 +171,35 @@ impl WayOut {
     ];
 }
 
+impl Sealed {
+    /// For the page of a harmless value: whether the bulk probe left no more ways out
+    /// on its page `own`, if it was not refused. `refused` are the characters that did
+    /// not come back on their own.
+    fn without_probe(mut self, own: Option<&str>, refused: &[char]) -> Self {
+        let Some(outside) = &mut self.outside else {
+            return Self::default();
+        };
+        if own.is_some_and(|page| !outside.is_all_of(page)) {
+            return Self::default();
+        }
+        let mut needed = WayOut::ALL.into_iter().zip(outside.needed);
+        outside.refused =
+            needed.all(|(way, needed)| !needed || refused.contains(&(way.starts_with() as char)));
+        self
+    }
+}
+
 impl Outside {
+    /// Whether every way out is a character that the page or a filter refuses.
+    pub(crate) fn is_refused(&self) -> bool {
+        self.refused
+    }
+
+    /// Whether a start tag leads out of a copy.
+    pub(crate) fn takes_elements(&self) -> bool {
+        self.needed[WayOut::Tag as usize]
+    }
+
     /// Whether `payload` has a character that would lead out of a copy.
     pub(crate) fn is_tested_by(&self, payload: &str) -> bool {
         let mut ways = WayOut::ALL.into_iter().zip(self.needed);
@@ -1214,12 +1244,12 @@ async fn window_overflow_probe(
 /// Whether `OPEN + CLOSE` with no special char between them reflects. Tells a
 /// block page that tripped on the dense probe (it echoes) apart from a param
 /// that never reflects in this response (it does not), for one request.
-async fn marker_echoes_without_specials(
+async fn marker_page(
     client: &reqwest::Client,
     target: &Target,
     param: &Param,
     semaphore: &Arc<Semaphore>,
-) -> bool {
+) -> Option<ProbeResponse> {
     let probe = format!(
         "{}{}",
         crate::scanning::markers::open_marker(),
@@ -1227,11 +1257,11 @@ async fn marker_echoes_without_specials(
     );
     let payload = crate::encoding::pre_encoding::apply_param_encoding(&probe, param);
     let permit = semaphore.acquire().await.expect("acquire semaphore permit");
-    let resp = send_probe_request_for_param(client, target, param, &payload).await;
+    let resp = send_probe_request_detailed(client, target, param, &payload).await;
     drop(permit);
-    resp.as_deref()
-        .and_then(extract_reflected_segment)
-        .is_some()
+    (resp.text.as_deref())
+        .is_some_and(|text| extract_reflected_segment(text).is_some())
+        .then_some(resp)
 }
 
 /// Coverage safety net: if the batched probe is reflected but **no** char
@@ -1389,6 +1419,8 @@ async fn active_probe_param_shared(
     // The filter answered the bulk probe with a page of its own.
     let mut refused = false;
     let mut echoes = true;
+    // The page of a value without any of the characters.
+    let mut harmless_page = None;
     // Every copy of the value came back without its special characters.
     let mut plain = batched.status != 0
         && batched_response.as_deref().is_some_and(|text| {
@@ -1512,9 +1544,9 @@ async fn active_probe_param_shared(
                 // `--sxss` seed whose write page says "saved", an empty 5xx)
                 // would pay ~22 probes, or stored writes, for the same verdict.
                 None if genuine_block
-                    && marker_echoes_without_specials(&client, target, &param, &semaphore)
-                        .await =>
+                    && let Some(page) = marker_page(&client, target, &param, &semaphore).await =>
                 {
+                    harmless_page = Some(page);
                     need_per_char_fallback = true;
                     refused = true;
                     param.length_limited = true;
@@ -1536,6 +1568,9 @@ async fn active_probe_param_shared(
                         .as_deref()
                         .and_then(|body| cut_off_specials(body, &probe_chars));
                     param.length_limited = cut.is_some();
+                    if cut.is_some() {
+                        harmless_page = marker_page(&client, target, &param, &semaphore).await;
+                    }
                     (valid, invalid) = cut.unwrap_or_else(|| (Vec::new(), probe_chars.clone()));
                 }
             }
@@ -1604,6 +1639,19 @@ async fn active_probe_param_shared(
         }
         valid = valid_specials.lock().await.clone();
         invalid = invalid_specials.lock().await.clone();
+    }
+
+    if let Some(page) = harmless_page.as_ref().filter(|page| page.markup_document)
+        && !param.in_cdata
+        && let Some(page) = &page.text
+    {
+        // What the whole probe left of itself on a page of its own got out of nothing,
+        // or it was refused.
+        let own = batched_response
+            .as_deref()
+            .filter(|_| (200..300).contains(&batched.status));
+        let refused: &[char] = if refused { &invalid } else { &[] };
+        param.sealed = copies::sealed_copies(page).without_probe(own, refused);
     }
 
     if param.length_limited

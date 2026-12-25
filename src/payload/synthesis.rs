@@ -704,18 +704,24 @@ pub(crate) fn inert_closer_payloads(closer: &str) -> Vec<String> {
     .collect()
 }
 
-/// Payloads for `tag`, an element that the filter lets through as it is.
+/// Payloads for `tag`, an element that the filter lets through as it is. `closer` ends
+/// the element that the value is in, if nothing in there runs. A filter that looks at
+/// the first `<` only has lost interest by then.
 ///
 /// The tag stays open: after a `<select>`, which gives what is in it no events,
 /// the browser opens a `<b>` or `<a>` that nobody closed again.
-pub(crate) fn allowed_tag_payloads(tag: &str) -> Vec<String> {
+pub(crate) fn allowed_tag_payloads(tag: &str, closer: &str) -> Vec<String> {
+    let lead = match closer {
+        "" => String::new(),
+        _ => format!("<{tag}>{closer}"),
+    };
     [
         "style=content-visibility:auto oncontentvisibilityautostatechange=alert(1) class={CLASS}",
         "onmouseover=alert(1) class={CLASS}",
         "onmouseover=\"alert`1`\" id=\"{ID}\"",
     ]
     .iter()
-    .map(|attrs| crate::scanning::markers::fill_markers(&format!("<{tag} {attrs}>x")))
+    .map(|attrs| crate::scanning::markers::fill_markers(&format!("{lead}<{tag} {attrs}>x")))
     .collect()
 }
 

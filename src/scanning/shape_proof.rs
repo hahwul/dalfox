@@ -65,6 +65,8 @@ pub(super) struct ShapeProof {
     /// The elements in the payloads so far, and whether an answer to one with it said
     /// something.
     elements: HashMap<String, bool>,
+    /// Each character that leads out was refused on its own ([`Outside::is_refused`]).
+    ways_refused: bool,
     seen: HashSet<u64>,
 }
 
@@ -200,6 +202,7 @@ impl ShapeProof {
             told: 0,
             tested: 0,
             elements: HashMap::new(),
+            ways_refused: false,
             seen,
         }
     }
@@ -218,11 +221,18 @@ impl ShapeProof {
         inert: Option<bool>,
         outside: Option<Outside>,
     ) {
+        if self.holds && inert == Some(false) {
+            crate::dbg_log!("not every shape is harmless: {}", payload);
+        }
         self.observe(inert);
         let Some(outside) = outside.filter(|_| self.holds) else {
             return;
         };
+        self.ways_refused = outside.is_refused();
         self.tested += usize::from(inert.is_some() && outside.is_tested_by(payload));
+        if !outside.takes_elements() {
+            return;
+        }
         for tag in TAG.captures_iter(&decode(payload)) {
             let name = tag[1].trim_start_matches(['/', '!', '?']);
             *self.elements.entry(name.to_ascii_lowercase()).or_default() |= inert.is_some();
@@ -251,6 +261,18 @@ impl ShapeProof {
     /// the page: see [`harmless_markup`].
     pub(super) fn needs_answers(&self, sent: usize) -> bool {
         self.holds && sent >= self.samples_end && !self.has_enough() && self.told >= MIN_TOLD
+    }
+
+    /// Whether no payload with a way out was answered because these are refused one by
+    /// one, which is an answer too as long as the parameter takes other values.
+    pub(super) fn is_refused(&self, sent: usize) -> bool {
+        self.holds && sent >= self.samples_end && !self.has_enough() && self.ways_refused
+    }
+
+    /// The parameter still takes a harmless value, or not.
+    pub(super) fn note_control(&mut self, taken: bool) {
+        self.holds &= taken;
+        self.tested += ENOUGH_TESTED;
     }
 
     /// The page took [`harmless_markup`] and escaped all of it, or not.

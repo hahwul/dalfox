@@ -487,7 +487,10 @@ impl PayloadLists {
         if !args.only_custom_payload {
             let mut first = param.observed_payloads.clone();
             if let Some(tag) = param.allowed_tag {
-                first.extend(crate::payload::synthesis::allowed_tag_payloads(tag));
+                first.extend(crate::payload::synthesis::allowed_tag_payloads(
+                    tag,
+                    param.inert_closer.as_deref().unwrap_or_default(),
+                ));
             }
             if param.framework_sink.is_some() {
                 first.push(crate::payload::synthesis::inner_html_payload());

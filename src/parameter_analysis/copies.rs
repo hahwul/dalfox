@@ -106,6 +106,7 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
         outside: Some(Outside {
             needed: Default::default(),
             counts: Outside::count_in(body),
+            refused: false,
         }),
         ..none
     };
