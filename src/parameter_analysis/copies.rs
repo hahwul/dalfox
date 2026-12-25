@@ -8,6 +8,7 @@
 //! the context to scan.
 
 use super::*;
+use crate::scanning::check_reflection::decode_html_entities;
 use crate::utils::html::segments::{Segment, SegmentKind, segments};
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -102,7 +103,16 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
             return none;
         }
     }
-    let mut sealed = none;
+    let mut sealed = Sealed {
+        outside: Some(Outside {
+            needed: Default::default(),
+            counts: Outside::count_in(body, false),
+            refused: false,
+            names_only: false,
+        }),
+        ..none
+    };
+    let mut unquoted = false;
     for html in segments(body) {
         let mut from = html.start;
         while let Some(at) = find(from, html.end, open) {
@@ -121,19 +131,221 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
                 let before = &body[html.start..at];
                 before.contains('`')
             };
-            if find(from, end, open).is_some()
-                || interpolates
-                || open_context(body, &html, at, segment).is_some()
-            {
+            let ways = match html.kind {
+                // Out of the comment, it still takes a tag.
+                SegmentKind::Comment if !segment.is_empty() && !segment.contains('<') => {
+                    Some(WayOut::Tag.into())
+                }
+                _ => ways_out(body, &html, at),
+            };
+            // The probe has no white space, so that one is left to the payloads.
+            let is_unquoted = ways.is_some_and(|ways| ways.needs(WayOut::White));
+            let is_open = match is_unquoted {
+                true => segment.contains('>'),
+                false => open_context(body, &html, at, segment).is_some(),
+            };
+            if find(from, end, open).is_some() || interpolates || is_open {
                 return none;
             }
+            unquoted |= is_unquoted;
+            sealed.outside = match (sealed.outside, ways) {
+                (Some(mut all), Some(ways)) => {
+                    all.needed.add(ways);
+                    for (count, own) in all.counts.iter_mut().zip(Outside::count_in(segment, false))
+                    {
+                        *count = count.saturating_sub(own);
+                    }
+                    Some(all)
+                }
+                _ => None,
+            };
         }
     }
-    // One outside every segment is in a tag, but not in a value.
-    if sealed.copies == on_page {
+    // One outside every segment is in a tag, but not in a value. Of its name nothing
+    // can be made without white space, for which there are `observed` payloads.
+    let in_names = tag_name_copies(body);
+    if in_names.clone().any(|copy| copy.contains(['<', '>'])) {
+        return none;
+    }
+    let in_names = in_names.count();
+    if in_names > 0 {
+        sealed.copies += in_names;
+        sealed.outside = None;
+    }
+    // Without `outside`, white space that got out of a value would go unnoticed.
+    if sealed.copies == on_page && !(unquoted && sealed.outside.is_none()) {
         sealed
     } else {
         none
+    }
+}
+
+/// What is left of the probe in the names of tags: `<h{{n}}>` and `</h{{n}}>`.
+fn tag_name_copies(body: &str) -> impl Iterator<Item = &str> + Clone {
+    let open = crate::scanning::markers::open_marker();
+    let close = crate::scanning::markers::close_marker();
+    let mut held: Vec<(usize, usize)> = Vec::new();
+    if find_ascii_ci(body, open).is_some() {
+        held.extend(segments(body).map(|html| (html.start, html.end)));
+    }
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let at = from + find_ascii_ci(&body[from..], open)?;
+        from = at + open.len();
+        Some((at, from))
+    })
+    .take(MAX_COPIES)
+    .filter(move |(at, _)| {
+        let next = held.partition_point(|(_, end)| end <= at);
+        let is_name = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let before = body[..*at].trim_end_matches(is_name);
+        !held.get(next).is_some_and(|(start, _)| start <= at)
+            && (before.ends_with('<') || before.ends_with("</"))
+    })
+    .map(move |(_, from)| {
+        let rest = &body[from..];
+        &rest[..find_ascii_ci(rest, close).unwrap_or(rest.len())]
+    })
+}
+
+/// Whether the value names an element.
+pub(super) fn names_element(body: &str) -> bool {
+    tag_name_copies(body).next().is_some()
+}
+
+/// What a payload needs a character of to get out of any copy of the probe in `body`.
+/// `None` if it can do without in one of them, or if one is where nothing is known of.
+pub(super) fn ways_out_of_all(body: &str) -> Option<WaysOut> {
+    let open = crate::scanning::markers::open_marker();
+    let mut all = WaysOut::default();
+    let mut copies = 0;
+    for html in segments(body) {
+        let mut from = html.start;
+        while let Some(at) = find_ascii_ci(&body[from..html.end], open).map(|at| from + at) {
+            copies += 1;
+            if copies > MAX_COPIES {
+                return None;
+            }
+            all.add(ways_out(body, &html, at)?);
+            from = at + open.len();
+        }
+    }
+    let mut on_page = 0;
+    let mut rest = body;
+    while let Some(at) = find_ascii_ci(rest, open) {
+        on_page += 1;
+        rest = &rest[at + open.len()..];
+    }
+    (copies > 0 && copies == on_page).then_some(all)
+}
+
+/// What leads out of the answer to a plain value, if the value is in it.
+pub(super) fn ways_out_of_plain(body: &str) -> Option<PlainWays> {
+    let open = crate::scanning::markers::open_marker();
+    let is_markup = body.trim_start().starts_with('<');
+    find_ascii_ci(body, open).map(|_| PlainWays {
+        page: ways_out_of_all(body),
+        script: (!is_markup).then(|| ways_out_of_strings(body)).flatten(),
+    })
+}
+
+/// An address that loads a picture or a sound: no scheme runs there.
+fn is_inert_address(element: &str, name: &str) -> bool {
+    let is_media = ["img", "image", "video", "audio", "source", "track"]
+        .iter()
+        .any(|e| element.eq_ignore_ascii_case(e));
+    is_media && !name.eq_ignore_ascii_case("data")
+}
+
+/// Whether the value at `at` starts the address in `html`, and may bring a scheme.
+fn starts_address(body: &str, html: &Segment, at: usize, (element, name): (&str, &str)) -> bool {
+    mining::is_url_like_attribute(name)
+        && !is_inert_address(element, name)
+        && body[html.start..at].trim().is_empty()
+}
+
+/// An address whose answer runs: a value in it may be the name of a callback.
+fn loads_script(element: &str, name: &str) -> bool {
+    element.eq_ignore_ascii_case("script") && mining::is_url_like_attribute(name)
+}
+
+/// The quote that ends the string at the end of the script `before` a value. `None` in
+/// code, and in a template literal, which a `${` is enough for.
+fn way_out_of_string(before: &str) -> Option<WayOut> {
+    match crate::payload::js_breakout::enclosing_js_quote(before)? {
+        '"' => Some(WayOut::StringDoubleQuote),
+        '\'' => Some(WayOut::StringSingleQuote),
+        _ => None,
+    }
+}
+
+/// [`ways_out_of_all`] for a `script` that is a response of its own.
+pub(super) fn ways_out_of_strings(script: &str) -> Option<WaysOut> {
+    let open = crate::scanning::markers::open_marker();
+    let mut all = WaysOut::default();
+    let (mut from, mut copies) = (0, 0);
+    while let Some(at) = find_ascii_ci(&script[from..], open).map(|at| from + at) {
+        copies += 1;
+        if copies > MAX_COPIES {
+            return None;
+        }
+        all.add(way_out_of_string(&script[..at])?.into());
+        from = at + open.len();
+    }
+    (copies > 0).then_some(all)
+}
+
+/// Without what nothing gets out of the value at `at` in `html`. `None` where a
+/// payload can do without: code runs as it is, and markup in some attributes too.
+fn ways_out(body: &str, html: &Segment, at: usize) -> Option<WaysOut> {
+    let one = |way: WayOut| Some(way.into());
+    match &html.kind {
+        SegmentKind::Text => one(WayOut::Tag),
+        SegmentKind::Comment => {
+            let before = &body[html.start..at];
+            Some(WaysOut {
+                empty_comment: before.is_empty() || before.ends_with(['-', '!']),
+                ..WayOut::Gt.into()
+            })
+        }
+        SegmentKind::RawText {
+            element, open_tag, ..
+        } => {
+            let runs = element.eq_ignore_ascii_case("script")
+                && crate::scanning::js_context_verify::open_tag_is_javascript(open_tag);
+            let is_open = |name: &&str| name.eq_ignore_ascii_case(element);
+            let bit = RAW_TEXT_ELEMENTS.iter().position(is_open)?;
+            let mut ways = WaysOut {
+                elements: 1 << bit,
+                ..WayOut::EndTag.into()
+            };
+            if !runs {
+                return Some(ways);
+            }
+            ways.add(way_out_of_string(&body[html.start..at])?.into());
+            Some(ways)
+        }
+        SegmentKind::AttrValue { element, name }
+            if !runs_its_value(element, name)
+                && !loads_script(element, name)
+                && !starts_address(body, html, at, (element, name)) =>
+        {
+            let before = &body[html.start..at];
+            let is_address = mining::is_url_like_attribute(name);
+            // The quotes of its script are none of the page, and may be references.
+            if is_address && mining::attribute_holds_script(name, &decode_html_entities(before)) {
+                return None;
+            }
+            let mut ways = match body.as_bytes().get(html.start.checked_sub(1)?) {
+                Some(b'"') => WayOut::DoubleQuote.into(),
+                Some(b'\'') => WayOut::SingleQuote.into(),
+                _ => WaysOut::from(WayOut::White).with(WayOut::ValueGt.into()),
+            };
+            ways.in_address =
+                is_address && !is_inert_address(element, name) && !before.contains(['?', '#']);
+            Some(ways)
+        }
+        _ => None,
     }
 }
 
@@ -141,6 +353,15 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
 /// there are none, for all: a payload that the server decodes may still get out.
 pub(super) fn inert_closer(body: &str) -> Option<String> {
     let marker = crate::scanning::markers::open_marker();
+    let lower;
+    let body = match body.contains(marker) {
+        true => body,
+        // A page may write every value in capitals.
+        false => {
+            lower = body.to_ascii_lowercase();
+            &lower
+        }
+    };
     let open = without_shut_copies(body).filter(|open| open.contains(marker));
     mining::detect_inert_closer(open.as_deref().unwrap_or(body), marker)
 }
@@ -273,20 +494,24 @@ fn names_in_script(js: &str) -> BTreeSet<&str> {
     names
 }
 
+/// Whether the value of this attribute is code or markup, or sets another one.
+fn runs_its_value(element: &str, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let is_directive = name.starts_with([':', '@', '[', '(', '*'])
+        || ["v-", "x-", "ng-"]
+            .iter()
+            .any(|start| name.starts_with(start));
+    is_directive
+        || mining::is_event_handler_attribute(&name)
+        || matches!(&*name, "srcdoc" | "style" | "innerhtml" | "data-bind")
+        || ["set", "animate"]
+            .iter()
+            .any(|e| element.eq_ignore_ascii_case(e))
+}
+
 /// Whether an escaped payload does nothing wherever `body` has `marker`: it is all
 /// text, comments and attributes that are no URL and run nothing.
 pub(crate) fn are_plain_text(body: &str, marker: &str) -> bool {
-    let runs = |name: &str| {
-        let name = name.to_ascii_lowercase();
-        let is_directive = name.starts_with([':', '@', '[', '(', '*'])
-            || ["v-", "x-", "ng-"]
-                .iter()
-                .any(|start| name.starts_with(start));
-        is_directive
-            || mining::is_event_handler_attribute(&name)
-            || mining::is_url_like_attribute(&name)
-            || matches!(&*name, "srcdoc" | "style" | "innerhtml" | "data-bind")
-    };
     let mut plain = 0;
     for html in segments(body) {
         let copies = body[html.start..html.end].matches(marker).count();
@@ -299,10 +524,8 @@ pub(crate) fn are_plain_text(body: &str, marker: &str) -> bool {
             SegmentKind::AttrValue { element, name } => {
                 let before = html.start.checked_sub(1).map(|at| body.as_bytes()[at]);
                 matches!(before, Some(b'"' | b'\''))
-                    && !runs(name)
-                    && !["set", "animate"]
-                        .iter()
-                        .any(|e| element.eq_ignore_ascii_case(e))
+                    && !runs_its_value(element, name)
+                    && !mining::is_url_like_attribute(name)
             }
             SegmentKind::Unparsed => false,
         };
@@ -313,6 +536,12 @@ pub(crate) fn are_plain_text(body: &str, marker: &str) -> bool {
     }
     // Any other one is in a tag, as the name of an attribute say.
     plain > 0 && plain == body.matches(marker).count()
+}
+
+/// Whether the script `before` a value leaves no string open. The nearest quote may
+/// say otherwise: in `a='1\', b='@'` it is the one that ends the string.
+fn is_in_code(before: &str) -> bool {
+    crate::payload::js_breakout::enclosing_js_quote(before).is_none()
 }
 
 /// The context of the copy at `at`, if the characters that lead out of it came
@@ -340,11 +569,12 @@ fn open_context(
             element, open_tag, ..
         } => {
             let (before, after) = (&body[html.start..at], &body[at..html.end]);
-            if element.eq_ignore_ascii_case("script") {
+            if element.eq_ignore_ascii_case("script")
+                && crate::scanning::js_context_verify::open_tag_is_javascript(open_tag)
+            {
                 let delim = mining::quote_around(before, after);
-                let runs = crate::scanning::js_context_verify::open_tag_is_javascript(open_tag);
-                let out = runs
-                    && delim
+                let out = is_in_code(before)
+                    || delim
                         .as_ref()
                         .is_none_or(|d| closes_js_string(segment, quote_of(d)));
                 (1, InjectionContext::Javascript(delim), out || end_tag)
@@ -355,7 +585,7 @@ fn open_context(
                 (3, InjectionContext::Html(None), end_tag)
             }
         }
-        SegmentKind::AttrValue { name, .. } => {
+        SegmentKind::AttrValue { element, name } => {
             let quote = match body.as_bytes().get(html.start.checked_sub(1)?) {
                 Some(b'"') => Some(DelimiterType::DoubleQuote),
                 Some(b'\'') => Some(DelimiterType::SingleQuote),
@@ -363,20 +593,23 @@ fn open_context(
             };
             let ends_value = quote.as_ref().is_none_or(|q| segment.contains(quote_of(q)));
             // The browser decodes the attribute before it compiles it.
-            let decode = crate::scanning::check_reflection::decode_html_entities;
+            let decode = decode_html_entities;
             let before = decode(&body[html.start..at]);
             if mining::attribute_holds_script(name, &before) {
                 let delim = mining::quote_around(&before, &decode(&body[at..html.end]));
-                let out = delim
-                    .as_ref()
-                    .is_none_or(|d| closes_js_string(&decode(segment), quote_of(d)));
+                let out = is_in_code(&before)
+                    || delim
+                        .as_ref()
+                        .is_none_or(|d| closes_js_string(&decode(segment), quote_of(d)));
                 (2, InjectionContext::Javascript(delim), out || ends_value)
             } else if mining::is_url_like_attribute(name) {
-                let whole = body[html.start..at].trim().is_empty();
+                // Percent-encoded, a `:` ends no scheme.
+                let brings_scheme = starts_address(body, html, at, (element, name))
+                    && decode(segment).contains(':');
                 (
                     2,
                     InjectionContext::AttributeUrl(quote),
-                    whole || ends_value,
+                    brings_scheme || ends_value,
                 )
             } else {
                 (2, InjectionContext::Attribute(quote), ends_value)

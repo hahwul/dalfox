@@ -78,7 +78,14 @@ async fn probe_at(page: Page, location: Location) -> (Param, Target, usize) {
     let target = parse_target(&format!("http://{addr}/{path}")).unwrap();
     let param = active_probe_param(
         &target,
-        Param::new(name, "a", location),
+        Param {
+            // Discovery has seen the page of a plain value.
+            plain_ways_out: Some(PlainWays {
+                page: Some(WaysOut::default()),
+                script: None,
+            }),
+            ..Param::new(name, "a", location)
+        },
         Arc::new(Semaphore::new(8)),
     )
     .await;
@@ -320,15 +327,16 @@ async fn records_nothing_for_harmless_echoes() {
 }
 
 /// What the probe costs when nothing decodes: one request on top of the bulk
-/// probe for a parameter that echoes, none for one with a raw `<` or no echo.
+/// probe for a parameter that echoes, none for one with a raw `<`.
 #[tokio::test]
 async fn costs_one_request_when_no_spelling_works() {
     let pages: [(&str, Page, usize); 5] = [
         ("escaped", |v| html(escape(&v)), 2),
         ("stripped", |v| html(no_angles(&v)), 2),
         ("raw", html, 1),
-        // The bulk, window and bare-marker probes.
-        ("never echoed", |_| html("saved".into()), 3),
+        // The bulk, window and bare-marker probes, and a value shorter than a marker.
+        // Discovery leaves out a parameter that shows nothing.
+        ("never echoed", |_| html("saved".into()), 4),
         (
             "escaped in JSON",
             |v| ([("content-type", "application/json")], escape(&v)).into_response(),

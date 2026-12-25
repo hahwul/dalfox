@@ -12,6 +12,7 @@ use super::decode_html_entities;
 use super::js_context_verify::{
     handler_runs, script_parses, script_payload_hits_sink, script_runs,
 };
+use super::tag_probe::NESTED;
 
 /// One element of a response (HTML or XML) as these checks read it.
 pub(crate) struct Element<'a> {
@@ -534,30 +535,44 @@ impl PayloadCode {
     /// `<body onload=…>`), from its text.
     ///
     /// The entity-decoded payload is read as well: bypass shapes spell the sink
-    /// with character references a server may decode before it reflects.
+    /// with character references a server may decode before it reflects. One in
+    /// [`NESTED`] is read as the filter leaves it.
     pub(crate) fn of(payload: &str, is_marker: impl Fn(scraper::ElementRef) -> bool) -> Self {
         let mut code = Self::default();
+        let left = (payload.contains(NESTED)).then(|| payload.replace(NESTED, "<"));
+        let payload = left.as_deref().unwrap_or(payload);
         let decoded = decode_html_entities(payload);
         let forms = [Some(payload), (decoded != payload).then_some(&*decoded)];
-        for form in forms.into_iter().flatten() {
-            // Breakouts such as `'"><svg/class=… onload=…//` leave their tag open.
-            let closed = if form.trim_end().ends_with('>') {
-                form.to_string()
-            } else {
-                format!("{form}>")
-            };
-            // Bounded: html5ever is O(depth^2) and this runs once per payload,
-            // which `--custom-payload` files and remote lists supply too.
-            let fragment = crate::utils::html::parse_fragment_bounded(&closed);
-            for node in fragment.select(super::selectors::universal()) {
-                if is_marker(node) {
-                    code.add_element(node);
+        let add_elements = |code: &mut Self, lead: &str| {
+            for form in forms.into_iter().flatten() {
+                // Breakouts such as `'"><svg/class=… onload=…//` leave their tag open.
+                let end = if form.trim_end().ends_with('>') {
+                    ""
+                } else {
+                    ">"
+                };
+                // Bounded: html5ever is O(depth^2) and this runs once per payload,
+                // which `--custom-payload` files and remote lists supply too.
+                let markup = format!("{lead}{form}{end}");
+                let fragment = crate::utils::html::parse_fragment_bounded(&markup);
+                for node in fragment.select(super::selectors::universal()) {
+                    if is_marker(node) {
+                        code.add_element(node);
+                    }
                 }
             }
-        }
+        };
+        add_elements(&mut code, "");
         if code.tags.is_empty() {
             for form in forms.into_iter().flatten() {
                 code.add_handlers_in_text(form);
+            }
+        }
+        // `iframe src=javascript:…`, for a value that names an element.
+        if code.tags.is_empty() && code.is_empty() && !payload.contains('<') {
+            add_elements(&mut code, "<");
+            if code.is_empty() {
+                code.tags.clear();
             }
         }
         code

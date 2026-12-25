@@ -166,6 +166,8 @@ fn sealed_needs_every_copy_to_be_dead() {
         format!("<a href=\"/?q={esc}\">next</a>"),
         // A quote that is not the one around the value.
         format!("<input value='{}'>", probe(&SENT.replace('\'', "&#39;"))),
+        // White space ends it. The probe has none, but the payloads do.
+        format!("<input value={esc}>"),
     ] {
         assert!(sealed_copies(&page).copies > 0, "{page}");
     }
@@ -175,7 +177,9 @@ fn sealed_needs_every_copy_to_be_dead() {
         format!("<h1>{esc}</h1><p>{raw}</p>"),
         format!("<h1>{esc}</h1><input value=\"{raw}\">"),
         // No quote to get out of.
-        format!("<input value={esc}>"),
+        format!("<input value={}>", probe(&SENT.replace('<', "&lt;"))),
+        format!("<a href=/x onclick={esc}>"),
+        format!("<input value={esc}><a href=\"{esc}\">"),
         format!("<script>q = {json};</script>"),
         format!("<script>q = \"{esc}</script>"),
         // `${` runs without a quote.
@@ -191,6 +195,42 @@ fn sealed_needs_every_copy_to_be_dead() {
     }
     let page = format!("<h1>{esc}</h1><p>{esc}</p><title>{esc}</title>");
     assert_eq!(sealed_copies(&page).copies, 3);
+}
+
+#[test]
+fn white_space_or_a_gt_leads_out_of_a_value_without_quotes() {
+    let page = |value: &str| format!("<p class=a>x</p>\n<input value={value} name=s>");
+    let outside = sealed_copies(&page(&html_escaped())).outside.unwrap();
+    for inert in ["x", "javascript:alert(1)", "x&#32;onfocus=alert(1)", "\"x'"] {
+        assert!(outside.is_all_of(&page(inert)), "{inert}");
+    }
+    for white in [' ', '\t', '\n', '\x0c', '\r'] {
+        let out = format!("x{white}onfocus=alert(1)");
+        assert!(!outside.is_all_of(&page(&out)), "{out:?}");
+        assert!(outside.is_tested_by(&out), "{out:?}");
+    }
+    assert!(!outside.is_all_of(&page("x><svg")));
+    assert!(!outside.is_tested_by("\"onfocus=alert(1)"));
+}
+
+#[test]
+fn a_value_may_name_an_element() {
+    let esc = html_escaped();
+    for (page, names, copies) in [
+        (format!("<{esc} class=t>Hi</{esc}>"), true, 2),
+        (format!("<h{esc}>Hi</h{esc}><p>{esc}</p>"), true, 3),
+        (format!("<p>{esc}</p><x-{esc}>"), true, 2),
+        // `<` in there starts another tag.
+        (format!("<{}>", probe(SENT)), true, 0),
+        (format!("<p>{esc}</p>"), false, 1),
+        (format!("<p>1 <2 {esc}</p>"), false, 1),
+        (format!("<p {esc}>"), false, 0),
+        (format!("<p title=\"<{esc}\">"), false, 1),
+        (format!("<!--<{esc}-->"), false, 1),
+    ] {
+        assert_eq!(names_element(&page), names, "{page}");
+        assert_eq!(sealed_copies(&page).copies, copies, "{page}");
+    }
 }
 
 /// `<title>` shows the term raw and the input escaped: the page as a whole is no
@@ -280,4 +320,86 @@ fn a_page_goes_by_its_places_and_scripts() {
     // The rest of the page is not one more copy, wherever the echo was cut.
     let cut = format!("<p>{}'", crate::scanning::markers::open_marker());
     assert_eq!(page_traits(&cut.repeat(3)).len(), 1);
+}
+
+#[test]
+fn the_end_of_a_comment_alone_is_harmless_without_a_tag() {
+    let page = |value: &str| format!("<p>a</p><!-- {value} --><p>b</p>");
+    let no_lt = probe(&SENT.replace('<', "&lt;"));
+    let outside = sealed_copies(&page(&no_lt)).outside.unwrap();
+    assert!(outside.is_all_of(&page("--> &lt;svg onload=alert(1)>")));
+    assert!(!outside.is_all_of(&page("--><svg onload=alert(1)>")));
+    // Where a `<` comes back it says nothing, but the end of the comment does.
+    let no_gt = probe(&SENT.replace('>', "&gt;"));
+    let outside = sealed_copies(&page(&no_gt)).outside.unwrap();
+    assert!(outside.is_all_of(&page("--&gt;<svg onload=alert(1)&gt;")));
+    assert!(!outside.is_all_of(&page("--><svg onload=alert(1)>")));
+}
+
+#[test]
+fn the_end_tag_is_found_around_a_value_in_capitals() {
+    let marker = crate::scanning::markers::open_marker();
+    let page = |value: &str| format!("<html><head><title>{value}</title></head></html>");
+    for value in [marker.to_string(), marker.to_ascii_uppercase()] {
+        assert_eq!(inert_closer(&page(&value)).as_deref(), Some("</title>"));
+    }
+    let data = |kind: &str| format!("<script type=\"{kind}\">{{\"q\":\"{marker}\"}}</script>");
+    let closer = inert_closer(&data("application/ld+json"));
+    assert_eq!(closer.as_deref(), Some("</script>"));
+    assert_eq!(inert_closer(&data("module")), None);
+}
+
+#[test]
+fn a_value_in_code_needs_nothing_to_get_out() {
+    let probe = format!(
+        "{}();//{}",
+        crate::scanning::markers::open_marker(),
+        crate::scanning::markers::close_marker()
+    );
+    let page = |a: &str| format!("<script>var a='{a}', b='{probe}';</script>");
+    // The backslash takes the quote with it, so the next one ends the string.
+    let in_code = page("1\\");
+    assert_eq!(ways_out_of_all(&in_code), None);
+    assert_eq!(sealed_copies(&in_code), Sealed::default());
+    let in_string = page("1");
+    assert!(ways_out_of_all(&in_string).is_some_and(|ways| {
+        !ways.is_tried_by(";alert(1)//") && ways.is_tried_by("'-alert(1)-'")
+    }));
+    assert_eq!(sealed_copies(&in_string).copies, 1);
+}
+
+#[test]
+fn a_script_of_its_own_is_left_by_a_quote_only() {
+    let marker = crate::scanning::markers::open_marker();
+    let ways = ways_out_of_strings(&format!("cb({{\"q\":\"{marker}\"}});")).unwrap();
+    assert!(ways.is_tried_by("\"-alert(1)-\""));
+    assert!(!ways.is_tried_by("<img src=x onerror=alert(1)>"));
+    for script in ["@({});", "cb(`@`);", "/**/@ && @({\"q\":\"@\"});", "cb();"] {
+        assert_eq!(ways_out_of_strings(&script.replace('@', marker)), None);
+    }
+}
+
+#[test]
+fn an_address_takes_a_scheme_and_code_in_one_takes_anything() {
+    let marker = crate::scanning::markers::open_marker();
+    let ways = |page: &str| ways_out_of_all(&page.replace('@', marker));
+    let link = "javascript:alert(1)";
+    for page in ["<a href=\"/list/@\">x</a>", "<form action='/@'></form>"] {
+        assert!(ways(page).unwrap().is_replaced_by(link), "{page}");
+    }
+    // The scheme cannot come from what stands behind the path, or loads a picture.
+    for page in [
+        "<a href=\"/list?q=@\">x</a>",
+        "<img src=\"/list/@\">",
+        "<input value=\"@\">",
+    ] {
+        assert!(!ways(page).unwrap().is_replaced_by(link), "{page}");
+    }
+    for page in [
+        "<a href=\"javascript:go('@')\">x</a>",
+        "<a href=\"javascript&#58;go('@')\">x</a>",
+        "<a href=\"@\">x</a>",
+    ] {
+        assert_eq!(ways(page), None, "{page}");
+    }
 }

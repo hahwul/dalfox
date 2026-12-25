@@ -24,7 +24,9 @@ use reqwest::Client;
 use tokio::time::{Duration, sleep};
 
 mod echo;
+mod sent_case;
 pub(crate) use echo::Echo;
+pub(crate) use sent_case::in_sent_case;
 
 /// Maximum number of iterative URL-decode passes when building payload variants.
 const MAX_URL_DECODE_ITERATIONS: usize = 4;
@@ -359,7 +361,8 @@ fn is_inert_in_another_case(echo: &Echo) -> bool {
 /// ([`URL_READBACK_ELEMENTS`]). It is whole there and got nowhere else, so another
 /// payload tells no more about the parameter.
 pub(crate) fn is_only_read_back(payload: &str, body: &ReflectionBody) -> bool {
-    let mut echo = Echo::new(&body.text, payload);
+    let shown = in_sent_case(&body.text, payload);
+    let mut echo = Echo::new(&shown, payload);
     echo.read_back_is_live = false;
     body.renderable && !body.js_content_type && reflection_is_inert(&echo, true)
 }
@@ -1203,6 +1206,47 @@ pub(crate) fn percent_decoded(input: &str, plus_is_space: bool) -> Option<(Strin
     Some((String::from_utf8(out).ok()?, unescaped))
 }
 
+/// Finds a piece of a percent-decoded text in the text that was decoded.
+struct PercentSource<'a> {
+    text: &'a str,
+    /// The same place in `text` and in the decoded one.
+    at: (usize, usize),
+}
+
+impl<'a> PercentSource<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, at: (0, 0) }
+    }
+
+    /// What was decoded to `from..to`, which must not be before the last one.
+    fn range(&mut self, from: usize, to: usize) -> &'a [u8] {
+        let start = self.go_to(from);
+        let before = self.at;
+        let end = self.go_to(to);
+        self.at = before;
+        &self.text.as_bytes()[start..end]
+    }
+
+    fn go_to(&mut self, decoded: usize) -> usize {
+        let bytes = self.text.as_bytes();
+        while self.at.1 < decoded && self.at.0 < bytes.len() {
+            let is_escape = matches!(bytes[self.at.0..], [b'%', a, b, ..]
+                if a.is_ascii_hexdigit() && b.is_ascii_hexdigit());
+            self.at.0 += if is_escape { 3 } else { 1 };
+            self.at.1 += 1;
+        }
+        self.at.0
+    }
+}
+
+/// Whether a payload is percent-encoded such that it stays one word wherever it is:
+/// no space or quote to end a value with, no `=` for an attribute of its own, and no
+/// `:` for a scheme. A browser undoes this in none of them.
+fn is_one_word(echo: &[u8]) -> bool {
+    let ends_word = |b: &u8| b.is_ascii_whitespace() || br#""'`<>=:"#.contains(b);
+    echo.contains(&b'%') && !echo.iter().any(ends_word)
+}
+
 /// Decode form-style URL-encoded text where spaces may be preserved as '+'.
 /// This is intentionally narrow and only used for reflection normalization.
 fn decode_form_urlencoded_like(input: &str) -> Option<String> {
@@ -1781,7 +1825,8 @@ const MIN_PAYLOAD_ANCHOR_LEN: usize = 3;
 fn js_calls() -> impl Iterator<Item = &'static str> {
     use crate::payload::{XSS_JAVASCRIPT_PAYLOADS, XSS_JAVASCRIPT_PAYLOADS_SMALL};
     let lists = XSS_JAVASCRIPT_PAYLOADS_SMALL.iter();
-    lists.chain(XSS_JAVASCRIPT_PAYLOADS).copied()
+    let lists = lists.chain(XSS_JAVASCRIPT_PAYLOADS);
+    lists.chain(crate::payload::synthesis::JS_FUNCS).copied()
 }
 
 /// The part of a payload an output encoder leaves alone: the scan's own
@@ -1903,7 +1948,11 @@ fn attr_echo(
     if !url_valued {
         // An event handler, `srcdoc`, `style`, a framework directive, or a
         // name this gate has never heard of.
-        return AttrEcho::Live;
+        let is_document = HTML_PARSED_ATTRS.contains(&name.as_bytes());
+        return match variants.first().filter(|_| is_document) {
+            Some(payload) if is_inert_in_document(raw_value, payload) => AttrEcho::Inert,
+            _ => AttrEcho::Live,
+        };
     }
     // URL-valued. An echo in an encoding this gate cannot undo has an unknown
     // position; a URL the page can read back is a DOM source; a value that
@@ -1928,7 +1977,15 @@ fn attr_echo(
     }
     let head = &head[..window];
     let scheme_part = head.split(['/', '?', '#']).next().unwrap_or(head);
-    if scheme_part.contains('&') || decoded_is_dangerous_scheme(head) {
+    // After a character that no scheme has, a reference makes none either.
+    let may_be_scheme = |lead: &str| {
+        lead.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c.is_ascii_control() || "+-.".contains(c))
+    };
+    let has_reference = scheme_part
+        .split_once('&')
+        .is_some_and(|(lead, _)| may_be_scheme(lead));
+    if has_reference || decoded_is_dangerous_scheme(head) {
         return AttrEcho::Live;
     }
     // At the start of the value the echo *is* the URL, scheme included.
@@ -1940,6 +1997,14 @@ fn attr_echo(
         return AttrEcho::Live;
     }
     AttrEcho::Inert
+}
+
+/// Whether `payload` does nothing in the document that a `srcdoc` with `value` holds.
+fn is_inert_in_document(value: &str, payload: &str) -> bool {
+    let document = decode_html_entities(value);
+    let echo = Echo::new(&document, payload);
+    let is_there = echo.raw_hits().iter().any(Option::is_some);
+    is_there && echo.is_inert_everywhere()
 }
 
 /// Suppression gate that judges an echo **one occurrence at a time**, with a
@@ -2071,6 +2136,22 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
 
     let mut next = 0;
     for segment in segments(html) {
+        // A server that removes quotes writes the rest between two of its own, and
+        // the payload seems to be there whole.
+        if matches!(segment.kind, SegmentKind::AttrValue { .. })
+            && let Some(quote) = segment.start.checked_sub(1).map(|at| html.as_bytes()[at])
+            && matches!(quote, b'"' | b'\'')
+        {
+            let end = segment.end + usize::from(html.as_bytes().get(segment.end) == Some(&quote));
+            for hit in occurrences[next..].iter_mut() {
+                if hit.0 >= segment.end.max(segment.start) {
+                    break;
+                }
+                if hit.0 + 1 == segment.start && hit.1 <= end {
+                    *hit = (segment.start, hit.1.min(segment.end), hit.2);
+                }
+            }
+        }
         // An occurrence that starts before this segment sits in markup
         // structure: a tag name, an attribute name, the space between
         // attributes, a bogus comment.
@@ -2078,14 +2159,19 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
             return false;
         }
         let first = next;
-        while occurrences.get(next).is_some_and(|o| o.0 < segment.end) {
-            if occurrences[next].1 > segment.end {
+        let mut ended = 0;
+        while let Some(hit) = occurrences.get(next).filter(|o| o.0 < segment.end) {
+            if hit.1 > segment.end {
                 // It runs past the end of the segment, so it closed it.
-                return false;
+                if !is_end_of_inert_text(&segment.kind, &html[segment.end..hit.1]) {
+                    return false;
+                }
+                ended = 1;
             }
             next += 1;
         }
-        let hits = &occurrences[first..next];
+        // Nothing in front of the end tag has run, and nothing is behind it.
+        let hits = &occurrences[first..next - ended];
         let body = &html[segment.start..segment.end];
         match segment.kind {
             SegmentKind::Text => {}
@@ -2148,7 +2234,11 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
                             && variants.iter().enumerate().all(|(index, v)| {
                                 !hits.iter().any(|h| h.2 == index)
                                     || (!v.contains('\\')
-                                        && js::echo_is_string_data(body, v, reaches_sink))
+                                        && js::echo_is_string_data(
+                                            body,
+                                            without_removed_quotes(html, v),
+                                            reaches_sink,
+                                        ))
                             })
                     } else {
                         INERT_RAW_TEXT_ELEMENTS
@@ -2163,9 +2253,9 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
                 // transformed copy. The page's own copy for its code is one, with
                 // the characters escaped that would end the string.
                 if marker_anchor && is_script {
-                    let vetted: usize = hits
+                    let vetted: usize = occurrences[first..next]
                         .iter()
-                        .map(|h| html[h.0..h.1].matches(anchor).count())
+                        .map(|h| html[h.0..h.1.min(segment.end)].matches(anchor).count())
                         .sum();
                     if body.matches(anchor).count() != vetted
                         && !(closed
@@ -2197,6 +2287,35 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
     next == occurrences.len()
 }
 
+/// Whether `rest`, the part of a payload behind a segment that it is in, is no more than
+/// the end tag of an element whose content does not run.
+fn is_end_of_inert_text(kind: &crate::utils::html::segments::SegmentKind, rest: &str) -> bool {
+    use crate::scanning::js_context_verify as js;
+    use crate::utils::html::segments::SegmentKind;
+    let SegmentKind::RawText {
+        element, open_tag, ..
+    } = kind
+    else {
+        return false;
+    };
+    let runs = element.eq_ignore_ascii_case("script") && js::open_tag_is_javascript(open_tag);
+    let name = rest.strip_prefix("</").and_then(|r| r.strip_suffix('>'));
+    !runs && name.is_some_and(|name| name.trim_end().eq_ignore_ascii_case(element))
+}
+
+/// `payload` without the quotes at both its ends, if the server removes them: `html` has
+/// it without them too. The ones around the other copies are the page's own then.
+fn without_removed_quotes<'a>(html: &str, payload: &'a str) -> &'a str {
+    let inner = ['"', '\'']
+        .iter()
+        .find_map(|&quote| payload.strip_prefix(quote)?.strip_suffix(quote))
+        .filter(|inner| !inner.is_empty());
+    match inner {
+        Some(inner) if html.matches(inner).count() > html.matches(payload).count() => inner,
+        _ => payload,
+    }
+}
+
 /// Verdict for ONE occurrence of an escaped payload: can a browser still make
 /// it do something?
 ///
@@ -2220,10 +2339,20 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
 /// URL/form decoding` false positives on `self_link`, `search_shell`,
 /// `meta_refresh`, `redirect_relative`, `data_attribute` and `url_encoded_echo`.
 ///
-/// An unresolvable backwalk (`None`) keeps the finding.
-fn escaped_occurrence_is_inert(bytes: &[u8], at: usize, read_back_is_live: bool) -> bool {
+/// An unresolvable backwalk (`None`) keeps the finding. `one_word` is for an echo that
+/// [`is_one_word`].
+fn escaped_occurrence_is_inert(
+    bytes: &[u8],
+    at: usize,
+    read_back_is_live: bool,
+    one_word: bool,
+) -> bool {
     if occurrence_is_in_html_parsed_attr(bytes, at) {
         return false;
+    }
+    // The name of an element, which no attribute follows.
+    if one_word && at > 0 && bytes[at - 1] == b'<' {
+        return true;
     }
     // Checked before the URL-attribute rules, and independently of them:
     // `occurrence_is_in_url_attr` answers on the NEAREST `=`, which for a
@@ -2243,7 +2372,7 @@ fn escaped_occurrence_is_inert(bytes: &[u8], at: usize, read_back_is_live: bool)
         Some(false) => true,
         None => false,
         Some(true) => {
-            !scheme_at_url_attr_value_start(bytes, at)
+            (one_word || !scheme_at_url_attr_value_start(bytes, at))
                 && !url_attr_value_opens_executable(bytes, at)
         }
     }
@@ -2381,19 +2510,40 @@ fn escaped_echo_is_inert(echo: &Echo) -> bool {
     //       (b) and (e). The `+`→space form decode stays gated for it too: a
     //       whitespace substitution is never evidence of escaping.
     let payload_is_structural = payload.contains(['<', '>', '"', '\'']);
-    let mut views: Vec<_> = [echo.url(), echo.html_url(), echo.html()]
-        .into_iter()
-        .flatten()
-        .filter(|view| !payload_is_structural || view.unescaped_structure)
-        .collect();
-    views.extend(echo.form().filter(|view| view.unescaped_structure));
+    // Each with the text that was percent-decoded, if it was.
+    let html_text = echo.html().map(|view| view.text.as_str());
+    let mut views: Vec<_> = [
+        (echo.url(), Some(echo.body)),
+        (echo.html_url(), html_text),
+        (echo.html(), None),
+    ]
+    .into_iter()
+    .filter_map(|(view, source)| Some((view?, source)))
+    .filter(|(view, _)| !payload_is_structural || view.unescaped_structure)
+    .collect();
+    // `+` for a space is no escaping, unless the rest is escaped as well.
+    let mut form = echo.form();
+    let mut only_words = false;
+    if let Some(view) = form.filter(|view| !view.unescaped_structure) {
+        let hits = variants.iter().zip(&view.hits);
+        only_words = !payload_is_structural
+            && hits
+                .filter_map(|(v, hit)| Some((v, (*hit)?)))
+                .any(|(v, at)| {
+                    !v.is_empty()
+                        && is_one_word(PercentSource::new(echo.body).range(at, at + v.len()))
+                });
+        form = form.filter(|_| only_words);
+    }
+    views.extend(form.map(|view| (view, Some(echo.body))));
+    let form = form.filter(|_| only_words);
 
     // (d) Framework innerHTML sink: the binding decodes the entities and
     //     assigns the result to `innerHTML`, so an escaped tag payload landing
     //     inside one is live. In a decoded view it surfaces as real bytes
     //     inside the sink attribute value, where the mining parser helper
     //     (single source of truth for the sink set) finds it.
-    for view in &views {
+    for (view, _) in &views {
         for (v, hit) in variants.iter().zip(&view.hits) {
             if v.is_empty() || hit.is_none() {
                 continue;
@@ -2409,12 +2559,13 @@ fn escaped_echo_is_inert(echo: &Echo) -> bool {
     // (e) The whole payload must surface in such a view, and every occurrence
     //     must sit somewhere a browser can do nothing with it.
     let mut surfaced = false;
-    for view in &views {
+    for (view, source) in &views {
         let decoded = view.text.as_str();
         for (v, &hit) in variants.iter().zip(&view.hits) {
             if v.is_empty() {
                 continue;
             }
+            let mut sent = source.map(PercentSource::new);
             let mut next = hit;
             let mut scanned = 0usize;
             while let Some(abs) = next {
@@ -2424,7 +2575,13 @@ fn escaped_echo_is_inert(echo: &Echo) -> bool {
                     // provably inert echo".
                     return false;
                 }
-                if !escaped_occurrence_is_inert(decoded.as_bytes(), abs, echo.read_back_is_live) {
+                let one_word =
+                    (sent.as_mut()).is_some_and(|sent| is_one_word(sent.range(abs, abs + v.len())));
+                if !one_word && form.is_some_and(|form| std::ptr::eq(form, *view)) {
+                    return false;
+                }
+                let live = echo.read_back_is_live;
+                if !escaped_occurrence_is_inert(decoded.as_bytes(), abs, live, one_word) {
                     return false;
                 }
                 surfaced = true;
@@ -3851,7 +4008,8 @@ async fn fetch_injection_response(
                     let inline_blocked = super::confidence::inline_blocked(&headers, payload);
                     let html_document =
                         !followed_redirect && !is_js_content_type && !xml_content_type;
-                    let mut echo = Echo::new(&body, payload);
+                    let shown = in_sent_case(&body, payload);
+                    let mut echo = Echo::new(&shown, payload);
                     // Body-aware Path suppression for 4xx/5xx: keep the
                     // finding when the marker reflects somewhere other than
                     // URL-valued attributes (genuine error-page XSS, e.g. a
@@ -3905,6 +4063,7 @@ async fn fetch_injection_response(
                                 &mut echo,
                             )
                             .with_inline_blocked(inline_blocked)
+                            .with_evidence_from(&body)
                         })
                     };
                     if suppressed {
@@ -4029,7 +4188,7 @@ pub(crate) async fn check_reflection_with_dom_outcome(
         let kind = kind.unwrap_or_else(|| {
             let html_document = body.renderable && !body.js_content_type && !xml_content_type;
             reportable_kind_as(
-                &Echo::new(&body.text, payload),
+                &Echo::new(&in_sent_case(&body.text, payload), payload),
                 html_document,
                 xml_content_type,
             )

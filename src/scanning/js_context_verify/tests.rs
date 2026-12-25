@@ -1447,3 +1447,25 @@ fn nested_sinks_take_linear_time() {
         start.elapsed()
     );
 }
+
+#[test]
+fn a_name_made_of_literals_is_the_name() {
+    let evidence = |payload: &str| {
+        let html = format!("<script>var c = \"{payload}\";</script>");
+        has_js_context_evidence(payload, &html)
+    };
+    for call in [
+        "self[`al`+`ert`](1)",
+        "self[('al'+'er' + 't')](1)",
+        "self[`alert`](1)",
+    ] {
+        assert!(evidence(&format!("\"-{call}-\"")), "{call}");
+    }
+    for call in [
+        "self[`al`+`arm`](1)",
+        "self[`al`-`ert`](1)",
+        "self[`${x}alert`](1)",
+    ] {
+        assert!(!evidence(&format!("\"-{call}-\"")), "{call}");
+    }
+}

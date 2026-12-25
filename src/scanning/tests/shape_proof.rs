@@ -48,6 +48,7 @@ async fn scan_any(
     status: impl Fn(&str) -> u16 + Clone + Send + Sync + 'static,
     change: impl Fn(&mut Param),
 ) -> (Param, Vec<crate::scanning::result::Result>, Vec<String>) {
+    let marked = page.replace('@', &render(markers::bracketed_marker()));
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
     let app = Router::new().route(
@@ -75,7 +76,6 @@ async fn scan_any(
 
     let mut target = parse_target(&format!("http://{addr}/?q=a")).unwrap();
     target.workers = workers;
-    let marked = page.replace('@', markers::bracketed_marker());
     let mut param = crate::parameter_analysis::active_probe_param(
         &target,
         Param::new("q", "a", Location::Query)
@@ -250,7 +250,7 @@ async fn a_harmless_copy_does_not_speak_for_the_others() {
     let (found, sent) = scan("<h1>@</h1>", DEFAULT_WORKERS, render).await;
     assert!(!found.is_empty(), "{} sent", sent.len());
 
-    // Nothing gets through, but a word is gone: that is no plain escaper.
+    // Nothing gets through: no matter which word is gone.
     let escapes = |q: &str| {
         let slug: String = q.chars().filter(|c| c.is_alphanumeric()).collect();
         let kept = escape(&q.replace("onload", ""));
@@ -258,7 +258,7 @@ async fn a_harmless_copy_does_not_speak_for_the_others() {
     };
     let (found, sent) = scan("<h1>@</h1>", DEFAULT_WORKERS, escapes).await;
     assert!(found.is_empty(), "{found:?}");
-    assert!(sent.len() > 250, "{} sent", sent.len());
+    assert!(sent.len() < 110, "{} sent", sent.len());
 }
 
 /// The probe is longer than most payloads: a limit may have been all it met.
@@ -318,15 +318,45 @@ async fn a_full_escaper_in_an_attribute_costs_less_than_the_normal_budget() {
     let (found, sent) = scan(page, DEFAULT_WORKERS, escape).await;
     assert!(found.is_empty());
     assert!(sent.len() < 110, "sent {}", sent.len());
-    for shape in ["javascript:", "java\tscript:", "data:", "&#x", "</script"] {
+    for shape in ["&#x", "</script", "\" on"] {
         assert!(
             sent.iter().any(|p| p.contains(shape)),
             "{shape} never tried"
         );
     }
+    // Of no use in a value that is no address.
+    assert!(!sent.iter().any(|p| p.starts_with("javascript:")));
 }
 
 /// Strings in a script, as `json_encode` and as `addslashes` write them.
+#[tokio::test]
+async fn a_value_without_quotes_that_nothing_ends_is_retired() {
+    let encode = |q: &str| urlencoding::encode(q).into_owned();
+    let (found, sent) = scan("<form><input name=s value=@></form>", 4, encode).await;
+    assert!(found.is_empty(), "{found:?}");
+    assert!(sent.len() < 160, "{} payloads", sent.len());
+    // Nor where the server drops the white space and escapes the rest.
+    let escape_all = |q: &str| escape(&q.split_ascii_whitespace().collect::<String>());
+    let page = "<input name=s value=@><p>Results</p>";
+    let (found, sent) = scan(page, 4, escape_all).await;
+    assert!(found.is_empty(), "{found:?}");
+    assert!(sent.len() < 160, "{} payloads", sent.len());
+}
+
+#[tokio::test]
+async fn white_space_that_a_filter_forgets_ends_a_value_without_quotes() {
+    let page = "<form><input name=s value=@></form>";
+    for forgotten in ["\t\n\x0c", "\n\x0c", "\x0c"] {
+        let render = move |q: &str| {
+            let is_kept = |c: &char| !c.is_ascii_whitespace() || forgotten.contains(*c);
+            escape(&q.chars().filter(is_kept).collect::<String>())
+        };
+        let (found, sent) = scan(page, 4, render).await;
+        assert!(verified(&found), "{forgotten:?}: {} payloads", sent.len());
+        assert!(sent.len() < 80, "{forgotten:?}: {} payloads", sent.len());
+    }
+}
+
 #[tokio::test]
 async fn a_sealed_js_string_costs_less_than_the_normal_budget() {
     fn json(v: &str) -> String {
@@ -379,10 +409,17 @@ async fn an_escaping_error_page_is_retired_as_well() {
     let (found, sent) = scan_with(page, DEFAULT_WORKERS, escape, |_| 404).await;
     assert!(found.is_empty());
     assert!(sent.len() < 110, "sent {}", sent.len());
-    // A block page that shows the value says nothing about the next payload.
+    // A block page that shows the value says nothing about the next payload, but the
+    // page behind it answers most of them.
     let blocks = |q: &str| if q.contains("<svg") { 403 } else { 200 };
     let (_, sent) = scan_with(page, DEFAULT_WORKERS, escape, blocks).await;
-    assert!(sent.len() > 200, "sent {}", sent.len());
+    assert!(sent.len() < 120, "sent {}", sent.len());
+    let behind = |q: &str| match q.contains("<img") {
+        true => q.to_string(),
+        false => escape(q),
+    };
+    let (found, _) = scan_with(page, DEFAULT_WORKERS, behind, blocks).await;
+    assert!(verified(&found), "{found:?}");
 }
 
 /// Everything the proof is not tried on keeps the normal budget.
@@ -472,29 +509,19 @@ async fn only_plain_fully_encoded_params_are_candidates() {
     }
 }
 
-/// A sanitizer that drops some tags and escapes the rest is not a full escaper,
-/// so a payload deep in the normal window keeps its chance, seen tag or not.
+/// A sanitizer that drops some tags and escapes the rest is a full escaper, unless
+/// one of the shapes gets out.
 #[tokio::test]
-async fn one_dropped_tag_restores_the_normal_budget() {
-    let (_, all) = scan("<h1>@</h1>", DEFAULT_WORKERS, |q| {
-        escape(&q.replace("<img", ""))
-    })
-    .await;
-    assert!(all.len() > 250, "sent {}", all.len());
-    let late = all[200..250]
-        .iter()
-        .find(|p| p.to_ascii_lowercase().starts_with("<svg"))
-        .expect("an <svg> payload late in the window")
-        .clone();
-    let (found, _) = scan("<h1>@</h1>", DEFAULT_WORKERS, move |q| {
-        if q == late {
-            q.to_string()
-        } else {
-            escape(&q.replace("<img", ""))
-        }
-    })
-    .await;
-    assert!(verified(&found));
+async fn a_dropped_tag_does_not_hide_one_that_passes() {
+    for passes in ["", "<details", "<video"] {
+        let render = move |q: &str| match !passes.is_empty() && q.contains(passes) {
+            true => q.to_string(),
+            false => escape(&q.replace("<img", "")),
+        };
+        let (found, sent) = scan("<h1>@</h1>", DEFAULT_WORKERS, render).await;
+        assert_eq!(verified(&found), !passes.is_empty(), "{passes}: {found:?}");
+        assert!(sent.len() < 110, "{passes}: sent {}", sent.len());
+    }
 }
 
 /// What the samples leave of the budget reaches as far into the catalog as it did
@@ -551,8 +578,8 @@ async fn samples_are_not_counted_when_the_proof_fails() {
         param.filter = None;
         param.sealed = Default::default();
     };
-    let (_, _, without) = scan_any("<h1>@</h1>", 6, escape, status, forget).await;
-    let (_, _, sent) = scan_any("<h1>@</h1>", 6, escape, status, |_| ()).await;
+    let (_, _, without) = scan_any("<h1>@</h1>", 6, render, status, forget).await;
+    let (_, _, sent) = scan_any("<h1>@</h1>", 6, render, status, |_| ()).await;
     let missing = without.iter().filter(of_catalog);
     let missing = missing.filter(|p| !sent.contains(p)).count();
     assert!(missing < 10, "{missing} missing");
@@ -708,4 +735,352 @@ async fn a_list_of_allowed_elements_is_found_with_any_number_of_workers() {
         assert!(verified(&found), "{workers} workers: {found:?}");
         assert!(sent.len() < 55, "{workers} workers: sent {}", sent.len());
     }
+}
+
+/// Scan a hidden input whose quote comes back, with `lt` for each `<`.
+async fn scan_hidden(
+    lt: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
+) -> (Vec<crate::scanning::result::Result>, Vec<String>) {
+    let page = "<form><input type=hidden name=s value=\"@\"></form>";
+    // The style that makes a hidden element fire is on the block list.
+    let render = move |q: &str| match q.contains("style") {
+        true => String::new(),
+        false => lt(q),
+    };
+    let (_, found, sent) = scan_any(page, 4, render, |_| 200, |_| ()).await;
+    (found, sent)
+}
+
+#[tokio::test]
+async fn an_element_that_gets_no_event_is_not_sent_every_handler() {
+    let (found, sent) = scan_hidden(|q| q.replace('<', "&lt;")).await;
+    let types: Vec<_> = found.iter().map(|r| r.result_type.clone()).collect();
+    assert_eq!(types, [FindingType::Reflected]);
+    assert!(sent.len() < 130, "{} payloads", sent.len());
+}
+
+#[tokio::test]
+async fn a_tag_that_gets_through_behind_a_dead_end_is_still_found() {
+    // One element is left as it is, and that late in the catalog.
+    let (found, sent) = scan_hidden(|q| match only_elements(q, "marquee") {
+        true => q.to_string(),
+        false => q.replace('<', "&lt;"),
+    })
+    .await;
+    assert!(verified(&found), "{} payloads", sent.len());
+}
+
+/// Keep the first `chars` characters of a value, then remove the tags. One that has no end
+/// goes with all that follows.
+fn cut_and_strip(q: &str, chars: usize, allowed: &str) -> String {
+    let tags = regex::Regex::new(r"<[^>]*>?").unwrap();
+    let kept: String = q.chars().take(chars).collect();
+    let keep = |tag: &regex::Captures| {
+        let tag = &tag[0];
+        let is_allowed = !allowed.is_empty() && only_elements(tag, allowed) && tag.ends_with('>');
+        if is_allowed {
+            tag.to_string()
+        } else {
+            String::new()
+        }
+    };
+    tags.replace_all(&kept, keep).into_owned()
+}
+
+#[tokio::test]
+async fn a_limit_longer_than_the_probe_does_not_call_for_the_catalog() {
+    // The question about the elements is cut as well.
+    let render = |q: &str| cut_and_strip(q, 80, "");
+    let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| ()).await;
+    assert!(found.is_empty());
+    assert!(sent.len() < 200, "{} payloads", sent.len());
+}
+
+#[tokio::test]
+async fn an_element_that_a_cut_question_does_not_reach_is_still_found() {
+    // The last one of the question.
+    let render = |q: &str| cut_and_strip(q, 80, "textarea");
+    let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| ()).await;
+    assert!(verified(&found), "{} payloads", sent.len());
+}
+
+#[tokio::test]
+async fn a_word_that_is_taken_out_at_the_end_is_no_limit() {
+    // Looks like a cut, and the ruler comes back whole.
+    let render = |q: &str| {
+        let q = regex::Regex::new(r"(?i)class=\w+>?$")
+            .unwrap()
+            .replace(q, "");
+        q.replace("svg", "").replace("img", "").replace('"', "")
+    };
+    let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| ()).await;
+    assert!(verified(&found), "{} payloads", sent.len());
+}
+
+#[tokio::test]
+async fn a_filter_that_empties_a_value_with_a_tag_is_retired() {
+    // No copy of the value is left to read the page by.
+    let tag = regex::Regex::new(r"(?i)<[a-z/!]").unwrap();
+    let render = move |q: &str| match tag.is_match(q) {
+        true => String::new(),
+        false => q.to_string(),
+    };
+    let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| ()).await;
+    assert!(found.is_empty());
+    assert!(sent.len() < 200, "{} payloads", sent.len());
+}
+
+/// What a filter with a list of tags and handlers refuses.
+fn known_words(q: &str) -> bool {
+    let rule = r"(?i)<(script|svg|img|iframe|body|video|audio|object|input|button|form)|<[a-z][^>]*\son\w+\s*=|javascript:|alert\s*\(|</script\s*><script";
+    regex::Regex::new(rule).unwrap().is_match(q)
+}
+
+#[tokio::test]
+async fn a_payload_is_made_of_the_parts_that_a_filter_does_not_know() {
+    // Each rule has a way around it that the catalog combines with another one's word.
+    let render = |q: &str| match known_words(q) {
+        true => String::new(),
+        false => q.to_string(),
+    };
+    for page in [
+        "<p>@</p>",
+        "<title>@</title>",
+        "<!-- @ -->",
+        "<style>p { color: @ }</style>",
+        "<script type=\"application/ld+json\">{\"q\": \"@\"}</script>",
+    ] {
+        let (_, found, sent) = scan_any(page, 4, render, |_| 200, |_| ()).await;
+        assert!(verified(&found), "{page}: {} payloads", sent.len());
+        assert!(sent.len() < 150, "{page}: {} payloads", sent.len());
+    }
+}
+
+#[tokio::test]
+async fn a_script_with_data_is_left_by_its_end_tag() {
+    let page = "<script type=\"application/ld+json\">{\"q\": \"@\"}</script>";
+    let on = regex::Regex::new(r"(?i)on\w+\s*=").unwrap();
+    let render = move |q: &str| on.replace_all(q, "").into_owned();
+    let (param, found, sent) = scan_any(page, 4, render, |_| 200, |_| ()).await;
+    assert_eq!(param.inert_closer.as_deref(), Some("</script>"));
+    assert!(verified(&found), "{} payloads", sent.len());
+    assert!(sent.len() < 60, "{} payloads", sent.len());
+}
+
+#[tokio::test]
+async fn a_payload_is_made_although_a_length_limit_leaves_no_other() {
+    for limit in [36, 48, 64] {
+        let render = move |q: &str| match known_words(q) {
+            true => String::new(),
+            false => q.chars().take(limit).collect(),
+        };
+        let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| ()).await;
+        assert!(verified(&found), "{limit}: {} payloads", sent.len());
+    }
+}
+
+/// An error page shows the value in a place of its own.
+#[tokio::test]
+async fn an_error_page_that_shows_the_value_does_not_speak_for_the_page() {
+    fn render(value: &str) -> String {
+        match value.contains(['<', '>']) {
+            true => format!("<p>Invalid input: {}</p>", escape(value)),
+            false => format!("<input value=\"{value}\">"),
+        }
+    }
+    for refusal in [200, 400] {
+        let status = move |q: &str| if q.contains(['<', '>']) { refusal } else { 200 };
+        let (_, found, sent) = scan_any("@", DEFAULT_WORKERS, render, status, |_| {}).await;
+        assert!(verified(&found), "{refusal}: sent {}", sent.len());
+    }
+}
+
+/// `urljoin()` and a `/` in front leave an address with a scheme alone.
+#[tokio::test]
+async fn an_address_that_the_server_completes_still_takes_a_scheme() {
+    fn render(value: &str) -> String {
+        let has_scheme = regex::Regex::new("^[a-z]+:").unwrap().is_match(value);
+        let lead = if has_scheme { "" } else { "/list/" };
+        format!("<a href=\"{lead}{}\">x</a>", escape(value))
+    }
+    let (_, found, _) = scan_any("@", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+    assert!(verified(&found));
+}
+
+/// No name of a dialog comes through in one piece, but its parts do.
+#[tokio::test]
+async fn a_call_made_of_parts_is_seen_as_one() {
+    fn render(value: &str) -> String {
+        regex::Regex::new("(?i)script|alert|confirm|prompt|onerror|onload")
+            .unwrap()
+            .replace_all(value, "")
+            .into_owned()
+    }
+    for page in ["<script>\n// @\n</script>", "<b onclick=\"f(@)\">x</b>"] {
+        let (_, found, _) = scan_any(page, DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+        assert!(verified(&found), "{page}");
+    }
+}
+
+/// Two markers fit into 22 characters, but not with one more between them.
+#[tokio::test]
+async fn a_limit_of_two_markers_refuses_no_character() {
+    let status = |q: &str| if q.len() <= 22 { 200 } else { 400 };
+    let render = |value: &str| match value.len() <= 22 {
+        true => format!("<p>{value}</p>"),
+        false => "Too long.".to_string(),
+    };
+    let (param, found, _) = scan_any("@", DEFAULT_WORKERS, render, status, |_| {}).await;
+    assert!(param.invalid_specials.unwrap().is_empty());
+    assert!(verified(&found));
+}
+
+/// What a sanitizer makes of `value` that keeps the elements for which `keeps` holds, and
+/// escapes a `<` that is part of none.
+fn sanitize(value: &str, keeps: impl Fn(&str) -> bool) -> String {
+    let tag = regex::Regex::new(r"</?([a-zA-Z][\w:-]*)[^<>]*>").unwrap();
+    let mut out = String::new();
+    let mut at = 0;
+    for found in tag.captures_iter(value) {
+        let whole = found.get(0).unwrap();
+        out.push_str(&escape(&value[at..whole.start()]));
+        if keeps(&found[1].to_ascii_lowercase()) {
+            out.push_str(whole.as_str());
+        }
+        at = whole.end();
+    }
+    out + &escape(&value[at..])
+}
+
+/// A list of words empties the value before the sanitizer sees it. So the answers to the
+/// samples say nothing of the element that it keeps.
+#[tokio::test]
+async fn a_word_that_empties_the_value_does_not_speak_for_its_element() {
+    const CALLS: &str = r"(?i)(alert|confirm|prompt)\s*\(";
+    const HANDLERS: &str = r"(?i)on(load|error|click|mouse\w*|focus\w*|blur|key\w*)=|javascript:";
+    for (kept, words) in [
+        ("details", CALLS),
+        ("iframe", r"(?i)(alert|confirm|prompt)\s*\(|script"),
+        ("body", HANDLERS),
+        ("xss", HANDLERS),
+    ] {
+        let render = move |value: &str| match regex::Regex::new(words).unwrap().is_match(value) {
+            true => "<p></p>".to_string(),
+            false => format!("<p>{}</p>", sanitize(value, |tag| tag == kept)),
+        };
+        let (_, found, sent) = scan_any("@", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+        assert!(verified(&found), "{kept}: sent {}", sent.len());
+        assert!(sent.len() < 260, "{kept}: sent {}", sent.len());
+    }
+}
+
+/// Such a list has words of the harmless values as well, so these do not come back either.
+#[tokio::test]
+async fn a_word_in_every_harmless_value_does_not_end_the_phase() {
+    const CALLS: &str = r"(alert|confirm|prompt)\s*\(";
+    for (kept, words) in [
+        (
+            "details",
+            r"<!--|--!?>|<(script|iframe|style)\b|<(form|input)",
+        ),
+        ("b", r"<(math|svg|script|style|template|noscript)\b"),
+        ("xss", r"(<[^>]*>[^<]*){6,}"),
+    ] {
+        let words = regex::Regex::new(&format!("(?i){words}|{CALLS}")).unwrap();
+        for shown in [false, true] {
+            let words = words.clone();
+            let render = move |value: &str| match words.is_match(value) {
+                true if shown => format!("<p>{}</p>", escape(value)),
+                true => "<p>Invalid search term</p>".to_string(),
+                false => format!("<p>{}</p>", sanitize(value, |tag| tag == kept)),
+            };
+            let (_, found, sent) = scan_any("@", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+            assert!(verified(&found), "{kept}, {shown}: sent {}", sent.len());
+            assert!(sent.len() < 260, "{kept}, {shown}: sent {}", sent.len());
+        }
+    }
+}
+
+/// The proof stands if the filter refuses the only element that it would keep.
+#[tokio::test]
+async fn a_filter_that_keeps_no_element_costs_no_second_catalog() {
+    let tags = "script|iframe|object|embed|form|input|style|svg|img|video|audio|body";
+    let handlers = r"on(load|error|click|mouse\w*|focus\w*|blur|key\w*)\s*=|javascript:";
+    let words = regex::Regex::new(&format!(r"(?i)<({tags})\b|{handlers}")).unwrap();
+    let render = move |value: &str| match words.is_match(value) {
+        true => String::new(),
+        false => sanitize(value, |tag| tag == "img"),
+    };
+    let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| {}).await;
+    assert!(found.is_empty());
+    assert!(sent.len() < 170, "sent {}", sent.len());
+}
+
+/// `<<b>svg …>` loses its `<b>`, and nothing looks at the rest again.
+#[tokio::test]
+async fn tags_removed_in_one_go_leave_one_behind() {
+    fn render(value: &str) -> String {
+        let tag = regex::Regex::new(r"</?[a-zA-Z][^>]*(>|$)").unwrap();
+        tag.replace_all(value, "").into_owned()
+    }
+    let (_, found, sent) = scan_any("<p>@</p>", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+    assert!(verified(&found));
+    assert!(sent.len() < 60, "sent {}", sent.len());
+    // Until nothing changes.
+    let render = |value: &str| {
+        let mut value = value.to_string();
+        while render(&value) != value {
+            value = render(&value);
+        }
+        value
+    };
+    let (_, found, _) = scan_any("<p>@</p>", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+    assert!(found.is_empty());
+}
+
+/// The input loses the words and the text loses the tags, but not one without a `>`.
+#[tokio::test]
+async fn two_copies_with_filters_of_their_own_are_not_taken_for_one() {
+    fn render(value: &str) -> String {
+        let without = |pattern: &str| {
+            let pattern = regex::Regex::new(pattern).unwrap();
+            pattern.replace_all(value, "").into_owned()
+        };
+        format!(
+            "<input value=\"{}\"><p>{}</p>",
+            without("(?i)<script[^>]*>|onerror|onload").replace('"', "&quot;"),
+            without("(?i)<[a-z][^>]*>"),
+        )
+    }
+    for workers in [1, DEFAULT_WORKERS] {
+        let (_, found, sent) = scan_any("@", workers, render, |_| 200, |_| {}).await;
+        assert!(verified(&found), "{workers}: sent {}", sent.len());
+    }
+}
+
+/// Text in the document of a `srcdoc` does no more than text in the page.
+#[tokio::test]
+async fn text_in_a_srcdoc_is_not_reported() {
+    let page = "<iframe srcdoc=\"<p>@</p>\"></iframe>";
+    let render = |value: &str| value.replace(['<', '>', '"', '&'], "");
+    let (_, found, _) = scan_any(page, DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+    assert!(found.is_empty(), "{:?}", found[0].payload);
+    // With a reference it is markup.
+    let render = |value: &str| value.replace(['<', '>', '"'], "");
+    let (_, found, _) = scan_any(page, DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+    assert!(verified(&found));
+    let found: Vec<_> = found.iter().map(|f| &f.payload).collect();
+    assert!(found.iter().all(|p| p.contains("&lt;")), "{found:?}");
+}
+
+/// The filter leaves an element behind, but not the call in it.
+#[tokio::test]
+async fn a_script_that_lost_its_call_is_not_verified() {
+    fn render(value: &str) -> String {
+        let tag = regex::Regex::new(r"</?[a-zA-Z][^>]*(>|$)").unwrap();
+        let value = tag.replace_all(value, "").into_owned();
+        value.replace(['(', ')', '`', '='], "")
+    }
+    let (_, found, _) = scan_any("<p>@</p>", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+    assert!(!verified(&found), "{:?}", found.first().map(|f| &f.payload));
 }

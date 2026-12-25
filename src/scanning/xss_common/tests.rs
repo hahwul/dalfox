@@ -241,7 +241,8 @@ fn test_get_dynamic_payloads_basic() {
         ..base_args()
     };
 
-    let payloads = get_dynamic_payloads(&context, &args).unwrap();
+    let payloads =
+        get_dynamic_payloads(&context, &args, &crate::encoding::Selection::all()).unwrap();
     assert!(!payloads.is_empty());
     // Check that original payloads are included
     let cls = crate::scanning::markers::class_marker().to_lowercase();
@@ -283,7 +284,8 @@ fn protocol_scheme_survives_builtin_safety_cap_in_attribute_context() {
         let label = format!("{delim:?}");
         let context = InjectionContext::Attribute(delim);
         let args = base_args();
-        let payloads = get_dynamic_payloads(&context, &args).unwrap();
+        let payloads =
+            get_dynamic_payloads(&context, &args, &crate::encoding::Selection::all()).unwrap();
         let pos = payloads
             .iter()
             .position(|p| p.contains("javascript:"))
@@ -305,7 +307,8 @@ fn dynamic_payloads_carry_the_tag_filter_shapes_early_and_raw() {
         ..base_args()
     };
     let shapes = crate::payload::synthesis::tag_filter_payloads(&context);
-    let payloads = get_dynamic_payloads(&context, &args).unwrap();
+    let payloads =
+        get_dynamic_payloads(&context, &args, &crate::encoding::Selection::all()).unwrap();
     // Behind the first plain payload, inside every early-exit budget.
     assert_eq!(payloads[1..=shapes.len()], shapes);
     for shape in &shapes {
@@ -324,7 +327,7 @@ fn test_get_dynamic_payloads_only_custom() {
     };
 
     // This will fail if file doesn't exist, but for test structure it's fine
-    let result = get_dynamic_payloads(&context, &args);
+    let result = get_dynamic_payloads(&context, &args, &crate::encoding::Selection::all());
     // In real test, we'd create a temp file
     assert!(result.is_err()); // Since file doesn't exist
 }
@@ -335,7 +338,8 @@ fn test_get_dynamic_payloads_no_encoders() {
     // base_args() already sets encoders to ["none"].
     let args = base_args();
 
-    let payloads = get_dynamic_payloads(&context, &args).unwrap();
+    let payloads =
+        get_dynamic_payloads(&context, &args, &crate::encoding::Selection::all()).unwrap();
     assert!(!payloads.is_empty());
     // Should only have original payloads, no encoded ones
     assert!(
@@ -398,6 +402,7 @@ fn test_generate_adaptive_payloads_filters_angle_brackets_in_attribute() {
         &['<', '>'],
         &[],
         false,
+        &crate::encoding::Selection::all(),
     );
     assert!(!payloads.is_empty());
     assert!(
@@ -408,7 +413,13 @@ fn test_generate_adaptive_payloads_filters_angle_brackets_in_attribute() {
 
 #[test]
 fn test_generate_adaptive_payloads_no_specials_keeps_base() {
-    let payloads = generate_adaptive_payloads(&InjectionContext::Html(None), &[], &[], false);
+    let payloads = generate_adaptive_payloads(
+        &InjectionContext::Html(None),
+        &[],
+        &[],
+        false,
+        &crate::encoding::Selection::all(),
+    );
     assert!(!payloads.is_empty());
     assert!(payloads.iter().any(|p| p.contains("onerror=alert(1)")));
 }
@@ -419,8 +430,20 @@ fn test_generate_adaptive_payloads_raw_only_drops_encoded_variants() {
     // raw payloads, while the default keeps them.
     let ctx = InjectionContext::Attribute(Some(DelimiterType::DoubleQuote));
     let blocked = ['<', '>', '"', '\''];
-    let raw = generate_adaptive_payloads(&ctx, &blocked, &[], true);
-    let full = generate_adaptive_payloads(&ctx, &blocked, &[], false);
+    let raw = generate_adaptive_payloads(
+        &ctx,
+        &blocked,
+        &[],
+        true,
+        &crate::encoding::Selection::all(),
+    );
+    let full = generate_adaptive_payloads(
+        &ctx,
+        &blocked,
+        &[],
+        false,
+        &crate::encoding::Selection::all(),
+    );
     assert!(!raw.is_empty());
     assert!(
         raw.iter().all(|p| !p.contains('%')),
@@ -529,7 +552,12 @@ fn test_get_dynamic_payloads_custom_numeric_alert_value() {
         custom_alert_value: "9999".to_string(),
         ..base_args()
     };
-    let payloads = get_dynamic_payloads(&InjectionContext::Html(None), &args).unwrap();
+    let payloads = get_dynamic_payloads(
+        &InjectionContext::Html(None),
+        &args,
+        &crate::encoding::Selection::all(),
+    )
+    .unwrap();
     assert!(
         payloads.iter().any(|p| p.contains("alert(9999)")),
         "custom numeric alert value must be substituted into payloads"
@@ -543,7 +571,12 @@ fn test_get_dynamic_payloads_custom_string_alert_value() {
         custom_alert_value: "xss".to_string(),
         ..base_args()
     };
-    let payloads = get_dynamic_payloads(&InjectionContext::Html(None), &args).unwrap();
+    let payloads = get_dynamic_payloads(
+        &InjectionContext::Html(None),
+        &args,
+        &crate::encoding::Selection::all(),
+    )
+    .unwrap();
     assert!(
         payloads.iter().any(|p| p.contains("alert('xss')")),
         "string alert type must wrap the value in quotes"
@@ -606,6 +639,7 @@ fn test_adaptive_tab_variants_replace_every_space() {
         &['<', '>'],
         &[],
         true,
+        &crate::encoding::Selection::all(),
     );
     let tab = payloads
         .iter()

@@ -668,6 +668,20 @@ fn attr_echo_reports_absence_without_an_echo() {
 }
 
 #[test]
+fn attr_echo_takes_no_scheme_after_a_character_that_none_has() {
+    let payload = "><script>x.call(new(Set)([alert]),alert)&&alert(1)</script>";
+    let echo = |value: &str, payload: &str| {
+        let variants = vec![payload.to_string()];
+        attr_echo("img", "src", value, &variants, "alert", true, true)
+    };
+    assert_eq!(echo(&format!("/{payload}"), payload), AttrEcho::Inert);
+    assert_eq!(echo(&format!("a>{payload}"), payload), AttrEcho::Inert);
+    // This decoder does not know the reference, but a browser does.
+    let value = "java&Tab;script&colon;alert(1)";
+    assert_eq!(echo(value, "alert(1)"), AttrEcho::Live);
+}
+
+#[test]
 fn attr_echo_names_are_case_insensitive() {
     let variants = vec!["alert(1)".to_string()];
     assert_eq!(
@@ -710,4 +724,42 @@ fn attr_echo_names_are_case_insensitive() {
         ),
         AttrEcho::Inert
     );
+}
+
+#[test]
+fn a_payload_whose_quotes_are_those_of_the_page_is_data() {
+    let page = |v: &str| {
+        format!("<h1>{v}</h1><input value=\"{v}\"><script>var q=\"{v}\"; track(q);</script>")
+    };
+    // The server removed the quotes, and the page has the same ones around the value.
+    let html = page("-alert(1)-");
+    assert_eq!(
+        reportable_kind(&Echo::new(&html, "\"-alert(1)-\""), true),
+        None
+    );
+    let call = "self[`al`+`ert`](1)";
+    let html = page(call);
+    assert_eq!(reportable_kind(&Echo::new(&html, call), true), None);
+    // One of its own ends the string.
+    let html = page("\"-alert(1)-\"");
+    assert!(reportable_kind(&Echo::new(&html, "\"-alert(1)-\""), true).is_some());
+}
+
+#[test]
+fn an_end_tag_with_nothing_behind_it_leaves_a_data_script_to_nothing() {
+    let data = |shown: &str| {
+        format!(
+            "<!DOCTYPE html><html><body><script type=\"application/ld+json\">{{\"q\":\"{shown}\"}}</script></body></html>"
+        )
+    };
+    let script = format!("<script class={}>alert(1)</script>", marker());
+    let out = format!("</script>{script}");
+    assert!(reflection_is_inert(&data(&script), &script, true));
+    assert!(!reflection_is_inert(&data(&out), &out, true));
+    // Another copy is in the open.
+    let page = data(&script).replace("<body>", &format!("<body>{script}"));
+    assert!(!reflection_is_inert(&page, &script, true));
+    // Here the code in front of the end tag may run.
+    let page = data(&script).replace("application/ld+json", "text/javascript");
+    assert!(!reflection_is_inert(&page, &script, true));
 }

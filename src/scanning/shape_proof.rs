@@ -11,14 +11,21 @@
 //! value, and nothing a payload could use. What is left then only combines the
 //! same parts in another way.
 //!
-//! One exception at any point (a block, a removed word, a raw echo) and the
-//! phase goes on with the rest of the catalog, in its order and on the normal
-//! budget.
+//! A filter that removes words leaves few payloads in one piece. Where the probe
+//! has shown which character leads out of each copy ([`Outside`]), it is enough
+//! that the page has no more of these than before. A filter in front of the page
+//! refuses payloads whole, which says nothing about the page: those it takes speak
+//! for the others, and the elements it never took are asked for by name.
+//!
+//! One exception at any point (a raw echo, a word that is gone where nothing else is
+//! known) and the phase goes on with the rest of the catalog, in its order and on
+//! the normal budget.
 
 use super::check_dom_verification::payload_is_in_a_tag;
 use super::check_reflection::decode_html_entities;
+use super::markers;
 use super::param_jobs::Payload;
-use crate::parameter_analysis::Sealed;
+use crate::parameter_analysis::{Outside, Sealed, WaysOut};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -40,19 +47,112 @@ const SHORT_PAYLOADS: usize = 4;
 /// most of their payloads, and working the shapes out costs more than all else
 /// that a scan does for a parameter that a small page escapes.
 #[derive(Default)]
-pub(super) struct ShapeCache(Mutex<HashMap<Payload, Box<[u64]>>>);
+pub(super) struct ShapeCache {
+    shapes: Mutex<HashMap<Payload, Box<[u64]>>>,
+    marks: Mutex<HashMap<Payload, Box<[MarkId]>>>,
+}
+
+/// A detail of a payload, and how many payloads with it are enough to know what a
+/// filter does with it.
+pub(super) type MarkId = (u64, u32);
 
 /// The state of the proof for one phase.
 #[derive(Default)]
 pub(super) struct ShapeProof {
     pub(super) holds: bool,
+    /// A payload got further than the probe.
+    pub(super) refuted: bool,
     /// Where the samples end in the payload list.
     samples_end: usize,
     /// Which payloads before `samples_end` are there only for their shape.
     moved: Vec<bool>,
     /// How many answers said something.
     told: usize,
+    /// How many of them had a character that leads out of the value's place, for a
+    /// parameter of which that character is known ([`Outside`]).
+    tested: usize,
+    /// The elements in the payloads so far, and whether an answer to one with it said
+    /// something.
+    elements: HashMap<String, bool>,
+    /// Each character that leads out was refused on its own ([`Outside::is_refused`]).
+    ways_refused: bool,
+    /// An answer had not all of the payload. What the filter took it out for may be a
+    /// word in it, so nothing is known of its element.
+    pub(super) removed: bool,
     seen: HashSet<u64>,
+}
+
+/// So many payloads of different shapes that a page took and let nothing out of
+/// speak for those that a filter in front of the page refused.
+const ENOUGH_TESTED: usize = 12;
+
+/// Payloads after which a filter that has refused all of them is asked about first.
+const SILENT_PAYLOADS: usize = 32;
+
+/// Payloads the page has to have taken for [`harmless_markup`] to speak for the
+/// others.
+const MIN_TOLD: usize = 4;
+
+/// Every way out of a text or a quoted value that the catalog has, without the code
+/// that a filter in front of the page looks for. Those that it may still refuse by
+/// their name are in values of their own.
+pub(super) fn harmless_markup() -> [String; 5] {
+    let mark = |parts: &[&str]| -> String {
+        let (open, close) = (markers::open_marker(), markers::close_marker());
+        parts.iter().map(|p| format!("{open}{p}{close}")).collect()
+    };
+    [
+        mark(&[
+            "<b>",
+            "<a>",
+            "<p>",
+            "<x-a>",
+            "<xss>",
+            "<details>",
+            "<i/>",
+            "<b ",
+            "</title>",
+            "</textarea>",
+            "<<b>",
+            "\">",
+            "'>",
+            "\" ",
+            "' ",
+            "\"/",
+            "'/",
+            "\"b",
+            "'b",
+            "\\\"",
+            "\\'",
+            "\"\"",
+            "''",
+        ]),
+        mark(&[
+            "<math>", "<input>", "<form>", "<video>", "<!--", "-->", "--!>",
+        ]),
+        mark(&[
+            "<svg>",
+            "<animate>",
+            "<img>",
+            "<body>",
+            "<style>",
+            "<object>",
+        ]),
+        mark(&["<iframe>"]),
+        mark(&["<script>", "</script>"]),
+    ]
+}
+
+/// What [`ScanWorkerCtx::settle_proof`] found out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Settled {
+    /// Nothing that speaks against the proof.
+    Stands,
+    /// An element got through, so what it came with was refused.
+    GotThrough,
+    /// The filter takes a harmless value as a whole for something in it, so each element
+    /// has to be asked for on its own.
+    Unclear,
 }
 
 impl ShapeProof {
@@ -119,9 +219,14 @@ impl ShapeProof {
         payloads.extend(rest);
         Self {
             holds: !disproved,
+            refuted: false,
             samples_end,
             moved,
             told: 0,
+            tested: 0,
+            elements: HashMap::new(),
+            ways_refused: false,
+            removed: false,
             seen,
         }
     }
@@ -129,8 +234,83 @@ impl ShapeProof {
     /// Fold in one response: whether the payload came back with nothing it could
     /// use, or `None` if that cannot be told.
     pub(super) fn observe(&mut self, inert: Option<bool>) {
-        self.holds &= inert != Some(false);
+        self.refuted |= inert == Some(false);
+        self.holds &= !self.refuted;
         self.told += usize::from(inert.is_some());
+    }
+
+    /// [`Self::observe`] for the answer to `payload`, where `outside` is known.
+    pub(super) fn observe_payload(
+        &mut self,
+        payload: &str,
+        inert: Option<bool>,
+        outside: Option<Outside>,
+    ) {
+        if self.holds && inert == Some(false) {
+            crate::dbg_log!("not every shape is harmless: {}", payload);
+        }
+        self.observe(inert);
+        let Some(outside) = outside.filter(|_| self.holds) else {
+            return;
+        };
+        self.ways_refused = outside.is_refused();
+        self.tested += usize::from(inert.is_some() && outside.is_tested_by(payload));
+        if !outside.takes_elements() {
+            return;
+        }
+        for tag in TAG.captures_iter(&decode(payload)) {
+            let name = tag[1].trim_start_matches(['/', '!', '?']);
+            *self.elements.entry(name.to_ascii_lowercase()).or_default() |= inert.is_some();
+        }
+    }
+
+    /// The elements that every payload with one of them was refused for, once all
+    /// samples are sent. Given once.
+    pub(super) fn unanswered_elements(&mut self, sent: usize) -> Vec<String> {
+        if !self.holds || sent < self.samples_end {
+            return Vec::new();
+        }
+        let elements = std::mem::take(&mut self.elements);
+        let unanswered = elements.into_iter().filter(|(_, answered)| !answered);
+        let mut names: Vec<String> = unanswered.map(|(name, _)| name).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// The samples are still being sent, and some of them were answered.
+    pub(super) fn is_under_way(&self, sent: usize) -> bool {
+        self.holds && (self.told > 0 || sent < SILENT_PAYLOADS)
+    }
+
+    /// Everything is sent and nothing got out, but too much was refused or removed to say
+    /// so of the page: see [`harmless_markup`].
+    pub(super) fn needs_answers(&self, sent: usize) -> bool {
+        self.holds
+            && sent >= self.samples_end
+            && (self.removed || !self.has_enough())
+            && self.told >= MIN_TOLD
+    }
+
+    /// Whether no payload with a way out was answered because these are refused one by
+    /// one, which is an answer too as long as the parameter takes other values.
+    pub(super) fn is_refused(&self, sent: usize) -> bool {
+        self.holds && sent >= self.samples_end && !self.has_enough() && self.ways_refused
+    }
+
+    /// The parameter still takes a harmless value, or not.
+    pub(super) fn note_control(&mut self, taken: bool) {
+        self.holds &= taken;
+        self.tested += ENOUGH_TESTED;
+    }
+
+    /// The page took [`harmless_markup`] and escaped all of it, or not.
+    pub(super) fn note_markup(&mut self, inert: bool) {
+        self.holds &= inert;
+        self.tested += ENOUGH_TESTED;
+    }
+
+    fn has_enough(&self) -> bool {
+        self.told * 2 >= self.samples_end || self.tested >= ENOUGH_TESTED
     }
 
     /// The payload at `at` is in the front for its shape only. It must not count
@@ -148,6 +328,12 @@ impl ShapeProof {
             self.moved.splice(at..at, vec![true; count]);
             self.samples_end += count;
         }
+    }
+
+    /// The payloads of the plan come after `sent` others.
+    pub(super) fn starts_at(&mut self, sent: usize) {
+        self.samples_end += sent;
+        self.moved.splice(0..0, std::iter::repeat_n(false, sent));
     }
 
     /// The payloads from `sent` on are others now.
@@ -170,7 +356,15 @@ impl ShapeProof {
     pub(super) fn complete(&mut self, sent: usize) -> bool {
         let done = sent >= self.samples_end;
         // Samples that tell nothing prove nothing.
-        self.holds &= !done || self.told * 2 >= self.samples_end;
+        if self.holds && done && !self.has_enough() {
+            crate::dbg_log!(
+                "too few answers for a proof: {} of {} samples, {} with a way out",
+                self.told,
+                self.samples_end,
+                self.tested
+            );
+        }
+        self.holds &= !done || self.has_enough();
         done && self.holds
     }
 
@@ -188,18 +382,38 @@ impl ShapeCache {
     /// Gives the shapes of a payload. The cache is held as long as it lives: a
     /// parameter that waits for it finds its shapes ready.
     fn reader(&self) -> impl FnMut(&Payload) -> Vec<u64> {
-        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cache = self.shapes.lock().unwrap_or_else(PoisonError::into_inner);
         move |payload| {
-            let shapes = cache.entry(payload.clone()).or_insert_with(|| {
-                let hashes = shapes_of(payload).into_iter().map(|shape| {
-                    let mut hasher = DefaultHasher::new();
-                    shape.hash(&mut hasher);
-                    hasher.finish()
-                });
-                hashes.collect()
-            });
+            let shapes = cache
+                .entry(payload.clone())
+                .or_insert_with(|| shapes_of(payload).iter().map(hash_of).collect());
             shapes.to_vec()
         }
+    }
+
+    /// The hashes of [`shapes_of`].
+    pub(super) fn shapes(&self, payload: &Payload) -> Vec<u64> {
+        self.reader()(payload)
+    }
+
+    /// The shapes of `payload` as one number, and one for each other detail that a
+    /// filter may look at on its own ([`details_of`]).
+    pub(super) fn marks(&self, payload: &Payload) -> Box<[MarkId]> {
+        let lock = || self.marks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(marks) = lock().get(payload) {
+            return marks.clone();
+        }
+        let shapes = hash_of(&self.reader()(payload));
+        let details = details_of(payload);
+        let marks: Box<[MarkId]> = std::iter::once((shapes, 2))
+            .chain(
+                details
+                    .iter()
+                    .map(|(detail, enough)| (hash_of(detail), *enough)),
+            )
+            .collect();
+        lock().insert(payload.clone(), marks.clone());
+        marks
     }
 
     /// The first `count` of `payloads` that a filter cannot tell from `payload`.
@@ -216,10 +430,48 @@ impl ShapeCache {
     }
 }
 
+fn hash_of(value: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Each handler in `payload`, and its scheme, with the calls behind them: one payload for
+/// every pair. Then what stands in front of a handler, how its value starts, and how the
+/// payload ends.
+fn details_of(payload: &str) -> Vec<(String, u32)> {
+    static HANDLER: LazyLock<Regex> =
+        LazyLock::new(|| regex(r#"(?i)(^|[^a-z])(on[a-z]{3,})(\s*=?\s*["'`&\\]?)"#));
+    static CALL: LazyLock<Regex> = LazyLock::new(|| regex(r"[A-Za-z_$][\w$]*\s*[(`]"));
+
+    let mut details = Vec::new();
+    let calls = CALL.find_iter(payload).map(|call| call.as_str());
+    let calls = calls.collect::<Vec<_>>().join(" ");
+    let with_calls = |place: &str| (format!("{} {calls}", place.to_ascii_lowercase()), 1);
+    for handler in HANDLER.captures_iter(payload) {
+        details.push(with_calls(&handler[2]));
+        details.push((format!("before {}", &handler[1]), 2));
+        details.push((format!("value {}", &handler[3]), 2));
+    }
+    details.extend(scheme_of(payload).map(with_calls));
+    let end = payload.chars().next_back();
+    let end = end.filter(|c| !c.is_alphanumeric());
+    details.push((format!("end {end:?}"), 2));
+    details
+}
+
+/// `javascript` and its spellings, if `payload` starts with one.
+fn scheme_of(payload: &str) -> Option<&str> {
+    let (scheme, _) = payload.split_once(':')?;
+    let is_word = |c: char| c.is_ascii_alphabetic() || c.is_whitespace();
+    (!scheme.is_empty() && scheme.chars().all(is_word)).then_some(scheme)
+}
+
+static TAG: LazyLock<Regex> = LazyLock::new(|| regex(r"<([/!?]?[A-Za-z][\w:-]*)([\s/>]?)"));
+
 /// What tells `payload` from others to a filter: the tags in it, the way it
 /// leaves the context it lands in, how it is spelled, and the words in it.
 fn shapes_of(payload: &str) -> Vec<String> {
-    static TAG: LazyLock<Regex> = LazyLock::new(|| regex(r"<([/!?]?[A-Za-z][\w:-]*)([\s/>]?)"));
     static CALL: LazyLock<Regex> =
         LazyLock::new(|| regex(r"([A-Za-z_$][\w$]*|[\])}])\s*(\(|`|\?\.)"));
 
@@ -248,13 +500,12 @@ fn shapes_of(payload: &str) -> Vec<String> {
         "^{}",
         lead(payload).chars().take(8).collect::<String>()
     ));
-    // `javascript:` and its spellings.
-    if let Some((scheme, _)) = payload.split_once(':')
-        && !scheme.is_empty()
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphabetic() || c.is_whitespace())
-    {
+    // In a value without quotes, what ends it is not in the lead.
+    let white = payload.chars().find(|c| c.is_ascii_whitespace());
+    if let Some(white) = white.filter(|_| payload.starts_with(char::is_alphanumeric)) {
+        shapes.push(format!("x{white:?}"));
+    }
+    if let Some(scheme) = scheme_of(payload) {
         let word: String = scheme.split_whitespace().collect();
         let (split, lower) = (word != scheme, word.to_ascii_lowercase());
         shapes.push(format!("{lower}:{split}{}", word == lower));
@@ -348,6 +599,22 @@ pub(super) fn whole_copies(body: &str, payload: &str) -> usize {
     count_in(letters(body)).max(count_in(letters(&decode(body))))
 }
 
+/// Whether `body` has the start of `payload` and not its end. A filter that takes a word
+/// out there looks the same.
+pub(super) fn lost_its_end(body: &str, payload: &str) -> bool {
+    const PIECE: usize = 8;
+    let wanted = letters(payload, true);
+    if wanted.len() < 4 * PIECE {
+        return false;
+    }
+    let (start, end) = (&wanted[..2 * PIECE], &wanted[wanted.len() - PIECE..]);
+    let is_cut = |body: String| {
+        let has_start = body.contains(&start[..PIECE]) || body.contains(&start[PIECE..]);
+        has_start && !body.contains(end)
+    };
+    is_cut(letters(&decode(body), true))
+}
+
 /// Whether `payload`, for which nothing is reported, got further than the active
 /// probe: a `<` came back that did not then, or it added an attribute to a tag.
 /// It is harmless there, but another one of the same shape need not be.
@@ -362,6 +629,52 @@ fn letters(text: &str, ascii_only: bool) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || !ascii_only && c.is_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect()
+}
+
+/// Whether `payload` gets out of a value by one of the `ways` when it is decoded, or
+/// may be another spelling of one that does.
+pub(super) fn leads_out(payload: &str, ways: WaysOut) -> bool {
+    /// As often as an encoder of the catalog encodes.
+    const LAYERS: usize = 4;
+    if !payload.is_ascii() || ways.is_replaced_by(payload) || is_base64(payload) {
+        return true;
+    }
+    let mut text = std::borrow::Cow::Borrowed(payload);
+    for layer in 0.. {
+        if let Some(at) = ways.taken_by(&text) {
+            return !is_address(&text) || brings_markup(&text[at..]);
+        }
+        if layer == LAYERS || !text.contains(['&', '%', '\\']) {
+            break;
+        }
+        let decoded = decode(&text);
+        if decoded == *text {
+            break;
+        }
+        text = decoded.into();
+    }
+    false
+}
+
+/// Made by an encoder that [`decode`] does not undo.
+fn is_base64(payload: &str) -> bool {
+    let body = payload.trim_end_matches('=');
+    let is_digit = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/');
+    payload.len() >= 12 && payload.len().is_multiple_of(4) && body.bytes().all(is_digit)
+}
+
+/// `javascript:…` and its spellings. The quotes in one are for its own code.
+fn is_address(payload: &str) -> bool {
+    let is_scheme = |c: char| c.is_ascii_alphabetic() || c.is_whitespace();
+    let lead = payload.trim_start();
+    lead.starts_with(|c: char| c.is_ascii_alphabetic())
+        && lead.trim_start_matches(is_scheme).starts_with(':')
+}
+
+/// Whether an element or an event handler is in `rest`.
+fn brings_markup(rest: &str) -> bool {
+    static HANDLER: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bon[a-z]{3,}\s*="));
+    TAG.is_match(rest) || HANDLER.is_match(rest)
 }
 
 fn decode(text: &str) -> String {

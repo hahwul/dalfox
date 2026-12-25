@@ -11,6 +11,7 @@ fn token(text: &str, any_case: bool) -> RefusedToken {
         any_case,
         depth: 20,
         len: 100,
+        closed: false,
     }
 }
 
@@ -23,7 +24,7 @@ fn payload(text: impl Into<String>) -> Payload {
 }
 
 fn skip(learner: &mut BlockLearner, param: &Param, text: &str) -> Option<Skip> {
-    learner.skip(param, &payload(text), true)
+    learner.skip(param, &payload(text))
 }
 
 /// A learner past its probes that knows `tokens`.
@@ -264,7 +265,7 @@ fn only_an_unchanged_echo_in_text_proves_an_encoding_inert() {
 #[test]
 fn a_later_echo_in_a_tag_or_script_is_seen() {
     let value = crate::encoding::html_entity_encode("<svg onload=alert(1)>");
-    let inert = |rest: &str| only_in_text(&format!("<p>{value}</p>{rest}"), &value);
+    let inert = |rest: &str| are_plain_text(&format!("<p>{value}</p>{rest}"), &value);
     for text in [
         "".to_string(),
         format!("{value}{value}"),
@@ -390,4 +391,61 @@ fn tokens_are_chosen_from_what_is_still_to_be_sent() {
         !joined.is_empty() && joined.iter().all(|t| pieces(t).len() == 2),
         "{joined:?}"
     );
+}
+
+/// A page that writes every value in lowercase refuses no word for that.
+#[test]
+fn another_case_is_no_change() {
+    use crate::parameter_analysis::{FilterFingerprint, InjectionContext, Location};
+    let param = Param {
+        injection_context: Some(InjectionContext::Html(None)),
+        filter: Some(FilterFingerprint::from_segment("<>", &['<', '>'])),
+        ..Param::new("q", "a", Location::Query)
+    };
+    let check = FilterCheck::new(&param).unwrap();
+    let page = "<p></title><img src=x onerror=alert(1)></p>";
+    assert!(!check.is_changed("</tiTle><IMG src=x onerror=alert(1)>", page));
+    let answer = "<p></title><img<q7z></p>";
+    assert_eq!(check.verdict("</tiTle><IMG", answer), Verdict::Accepted);
+    assert!(check.is_changed("</tiTle><IMG src=x onerror=confirm(1)>", page));
+}
+
+/// The input loses the word and the text loses the element, so no copy shows both.
+#[test]
+fn a_copy_without_the_sentinel_tells_nothing_of_the_word() {
+    use crate::parameter_analysis::{FilterFingerprint, InjectionContext, Location};
+    let check = FilterCheck::new(&Param {
+        injection_context: Some(InjectionContext::Html(None)),
+        filter: Some(FilterFingerprint::from_segment("<>", &['<', '>'])),
+        ..Param::new("q", "a", Location::Query)
+    })
+    .unwrap();
+    let verdict = |page: &str| check.verdict("a onerror= b", page);
+    let refused = "<input value=\"a  b<q7z>\">";
+    assert_eq!(verdict(refused), Verdict::Refused);
+    assert_eq!(
+        verdict(&format!("{refused}<p>a onerror= b</p>")),
+        Verdict::Unknown
+    );
+    for escaped in ["&lt;q7z&gt;", "\\u003cq7z\\u003e", "q7z"] {
+        assert_eq!(
+            verdict(&format!("<p>a onerror= b{escaped}</p>")),
+            Verdict::Refused
+        );
+    }
+}
+
+/// `<img` is taken out up to the next `>`, so without one it stays.
+#[test]
+fn a_tag_that_was_refused_closed_may_pass_open() {
+    let img = RefusedToken {
+        closed: true,
+        ..token("<img", true)
+    };
+    assert!(covers(&img, "<img src=x onerror=alert(1)>"));
+    assert!(!covers(&img, "<img src=x onerror=alert(1)//"));
+    assert!(covers(
+        &token("<img", true),
+        "<img src=x onerror=alert(1)//"
+    ));
 }

@@ -1,6 +1,7 @@
 //! Mining: context detect. See module docs in `mod.rs`.
 
 use super::*;
+use crate::scanning::js_context_verify;
 use std::sync::LazyLock;
 
 pub(crate) fn detect_injection_context(text: &str) -> InjectionContext {
@@ -145,7 +146,7 @@ pub(crate) fn attribute_holds_script(name: &str, before: &str) -> bool {
 
 /// The end tags that lead from the reflected `marker` to where a new element
 /// runs, if it is in one whose content does not: `<title>`, `<textarea>`,
-/// `<template>`, … `None` if any copy of it stands in the open.
+/// `<template>`, a `<script>` with data, … `None` if any copy of it stands in the open.
 pub(crate) fn detect_inert_closer(text: &str, marker: &str) -> Option<String> {
     use scraper::{ElementRef, Node};
     // `<select>` drops what is no option of it.
@@ -156,6 +157,8 @@ pub(crate) fn detect_inert_closer(text: &str, marker: &str) -> Option<String> {
         let name = &element.value().name;
         crate::utils::html::is_inert_template(*element)
             || (&*name.ns == "http://www.w3.org/1999/xhtml" && INERT.contains(&&*name.local))
+            || (&*name.local == "script"
+                && !js_context_verify::is_javascript_element(element.value()))
     };
     if !text.contains(marker) {
         return None;
@@ -293,10 +296,12 @@ pub(crate) fn detect_injection_context_with_marker(text: &str, marker: &str) -> 
         }
     }
 
-    // 1) JavaScript context: marker appears in any <script> text
+    // 1) JavaScript context: marker appears in any <script> text. One that holds data
+    // (`application/ld+json`) is like a <title>: only its end tag leads out of it.
     {
         let sel = selectors::script();
-        for el in document.select(sel) {
+        let runs = |el: &scraper::ElementRef| js_context_verify::is_javascript_element(el.value());
+        for el in document.select(sel).filter(runs) {
             let s = crate::utils::html::own_text(el);
             if s.contains(marker) {
                 let delim = quote_around_marker(&s, marker);

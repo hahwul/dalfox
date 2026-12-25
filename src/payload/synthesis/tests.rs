@@ -1368,7 +1368,7 @@ fn constrained_payloads_answer_what_the_probe_found() {
         let short = constrained_payloads(context, &[], false, true);
         assert!(short.iter().all(|p| p.len() <= 32), "{short:?}");
         assert!(short.iter().any(|p| p.len() <= 30), "{short:?}");
-        assert!(short.iter().all(|p| p.contains("alert(1)")), "{short:?}");
+        assert!(short.iter().all(|p| p.contains("alert(")), "{short:?}");
         // What the filter takes is not used.
         for p in constrained_payloads(context, &['<'], true, true) {
             assert!(!p.contains('<'), "{p}");
@@ -1393,7 +1393,7 @@ fn a_stylesheet_gets_a_payload_without_the_name_of_a_dialog() {
 
 #[test]
 fn allowed_tag_payloads_stay_in_the_tag() {
-    for p in allowed_tag_payloads("b") {
+    for p in allowed_tag_payloads("b", "") {
         assert!(p.starts_with("<b ") && p.ends_with(">x"), "{p}");
         assert!(crate::scanning::markers::carries_scan_marker(&p), "{p}");
     }

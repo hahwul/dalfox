@@ -26,7 +26,7 @@ use crate::utils::search::find_str;
 use reqwest::Client;
 use tokio::time::{Duration, sleep};
 
-use super::check_reflection::{Echo, is_escaped_echo, is_in_srcdoc};
+use super::check_reflection::{Echo, in_sent_case, is_escaped_echo, is_in_srcdoc};
 use super::decode_html_entities;
 use super::live_code::{
     Element, PayloadCode, is_executable_url, is_handler_name, url_runs, url_runs_breakout,
@@ -1023,8 +1023,10 @@ async fn verify_normal_dom(
     match crate::utils::http::read_body_counted(resp).await {
         Ok(text) => {
             let blocked = super::confidence::inline_blocked(&headers, payload);
-            verify_dom_response(status_code, content_type, &mut Echo::new(&text, payload))
+            let shown = in_sent_case(&text, payload);
+            verify_dom_response(status_code, content_type, &mut Echo::new(&shown, payload))
                 .with_inline_blocked(blocked)
+                .with_evidence_from(&text)
         }
         Err(_) => DomVerifyEvidenceOutcome::status_only(status_code),
     }
@@ -1048,6 +1050,16 @@ pub(crate) fn dom_outcome_is_status_only(
 impl DomVerifyEvidenceOutcome {
     pub(crate) fn with_inline_blocked(mut self, blocked: bool) -> Self {
         self.inline_blocked = blocked;
+        self
+    }
+
+    /// The evidence is the page as it came: see [`in_sent_case`].
+    pub(crate) fn with_evidence_from(mut self, page: &str) -> Self {
+        if let Some(text) = &mut self.outcome.response_text
+            && text != page
+        {
+            *text = page.to_string();
+        }
         self
     }
 

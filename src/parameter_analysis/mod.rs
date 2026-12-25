@@ -27,6 +27,7 @@ pub(crate) mod copies;
 pub mod discovery;
 pub(crate) mod form_context;
 mod kept_value;
+mod length_limit;
 pub mod mining;
 pub(crate) mod observed;
 mod plain_value;
@@ -38,8 +39,10 @@ pub(crate) use mining::detect_injection_context;
 use crate::engine_options::EngineOptions;
 use crate::target_parser::Target;
 use crate::target_parser::session::{CookieJar, send_aside};
+use crate::utils::html::segments::RAW_TEXT_ELEMENTS;
 pub use discovery::*;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
+pub use length_limit::LengthLimit;
 pub use mining::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{self, Value};
@@ -115,6 +118,278 @@ pub struct Sealed {
     pub copies: usize,
     /// How many of them have a `<` as it was sent.
     pub with_raw_lt: usize,
+    pub outside: Option<Outside>,
+}
+
+/// Which [`WayOut`]s lead out of the copies of a value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WaysOut {
+    needed: [bool; WayOut::COUNT],
+    /// The raw text elements that a copy is in, one bit for each of
+    /// [`RAW_TEXT_ELEMENTS`]. Nothing but its own end tag ends one.
+    elements: u16,
+    /// A `>` alone ends the comment that a copy is in, which has no other text yet.
+    empty_comment: bool,
+    /// A copy is in an address behind a path that the server may have put there. It
+    /// leaves a value with a scheme of its own alone.
+    in_address: bool,
+}
+
+/// [`Param::ways_out`] for the answer to a plain value, which may be a page or a script.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlainWays {
+    page: Option<WaysOut>,
+    script: Option<WaysOut>,
+}
+
+impl WaysOut {
+    #[cfg(test)]
+    pub(crate) fn of(page: &str) -> Option<Self> {
+        copies::ways_out_of_all(page)
+    }
+
+    fn add(&mut self, other: Self) {
+        for (needed, other) in self.needed.iter_mut().zip(other.needed) {
+            *needed |= other;
+        }
+        self.elements |= other.elements;
+        self.empty_comment |= other.empty_comment;
+        self.in_address |= other.in_address;
+    }
+
+    /// Whether `payload` may take the place of the address that a copy is in.
+    pub(crate) fn is_replaced_by(&self, payload: &str) -> bool {
+        self.in_address && crate::scanning::live_code::is_executable_url(payload)
+    }
+
+    fn with(mut self, other: Self) -> Self {
+        self.add(other);
+        self
+    }
+
+    fn needs(&self, way: WayOut) -> bool {
+        self.needed[way as usize]
+    }
+
+    /// Whether `payload` has a character that would lead out of a copy.
+    pub(crate) fn is_tried_by(&self, payload: &str) -> bool {
+        self.first_in(payload).is_some()
+    }
+
+    /// Where the first such character is.
+    fn first_in(&self, payload: &str) -> Option<usize> {
+        // One bit for each character, all of which are below 64.
+        let mut wanted = 0u64;
+        for (way, _) in WayOut::ALL
+            .iter()
+            .zip(self.needed)
+            .filter(|(_, needed)| *needed)
+        {
+            wanted |= way.bytes().iter().fold(0, |bits, byte| bits | 1 << byte);
+        }
+        let leads_out = |&byte: &u8| byte < 64 && wanted >> byte & 1 == 1;
+        payload.as_bytes().iter().position(leads_out)
+    }
+
+    /// Where the first such character of `payload` is, if all that it takes to get out
+    /// of one of the copies is there.
+    pub(crate) fn taken_by(&self, payload: &str) -> Option<usize> {
+        let first = self.first_in(payload)?;
+        let ends_element = || {
+            let bits = (0..RAW_TEXT_ELEMENTS.len()).filter(|bit| self.elements >> bit & 1 == 1);
+            let mut names = bits.map(|bit| RAW_TEXT_ELEMENTS[bit]);
+            names.any(|name| {
+                let ends = |(at, _): (usize, &str)| {
+                    let rest = &payload.as_bytes()[at + 2..];
+                    rest.len() >= name.len()
+                        && rest[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+                };
+                payload.match_indices("</").any(ends)
+            })
+        };
+        let ends_comment =
+            || payload.contains('>') && (self.empty_comment || payload.contains("--"));
+        let gets_out = |way: WayOut| {
+            self.needs(way)
+                && match way {
+                    WayOut::EndTag => ends_element(),
+                    WayOut::Gt => ends_comment(),
+                    _ => payload.bytes().any(|byte| way.bytes().contains(&byte)),
+                }
+        };
+        WayOut::ALL.into_iter().any(gets_out).then_some(first)
+    }
+}
+
+impl From<WayOut> for WaysOut {
+    fn from(way: WayOut) -> Self {
+        let mut ways = Self::default();
+        ways.needed[way as usize] = true;
+        ways
+    }
+}
+
+/// What stands around the copies of [`Sealed`]: how often the page has each piece
+/// of syntax that would lead out of one of them. A page with a payload in it has
+/// just as many if the payload got none out, whatever became of its letters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Outside {
+    needed: WaysOut,
+    counts: [usize; WayOut::COUNT],
+    /// None of them came back when it was asked for on its own.
+    refused: bool,
+    /// A `<` comes back, but no start tag: then only those count.
+    names_only: bool,
+}
+
+/// A piece of syntax that ends the place a value is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WayOut {
+    /// `<`, in text.
+    Tag,
+    /// `</` and `<!`, in a script and other elements without markup.
+    EndTag,
+    /// `>`, in a comment.
+    Gt,
+    DoubleQuote,
+    SingleQuote,
+    /// A quote without a `\` that escapes it, in a string of a script.
+    StringDoubleQuote,
+    StringSingleQuote,
+    /// White space, in a value without quotes.
+    White,
+    /// `>`, there.
+    ValueGt,
+}
+
+impl WayOut {
+    const COUNT: usize = 9;
+
+    /// The characters that it may start with.
+    fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Tag | Self::EndTag => b"<",
+            Self::Gt | Self::ValueGt => b">",
+            Self::DoubleQuote | Self::StringDoubleQuote => b"\"",
+            Self::SingleQuote | Self::StringSingleQuote => b"'",
+            Self::White => b" \t\n\x0c\r",
+        }
+    }
+
+    const ALL: [Self; Self::COUNT] = [
+        Self::Tag,
+        Self::EndTag,
+        Self::Gt,
+        Self::DoubleQuote,
+        Self::SingleQuote,
+        Self::StringDoubleQuote,
+        Self::StringSingleQuote,
+        Self::White,
+        Self::ValueGt,
+    ];
+}
+
+impl Sealed {
+    /// For the page of a harmless value: whether the bulk probe left no more ways out
+    /// on its page `own`, if it was not refused. `refused` are the characters that did
+    /// not come back on their own.
+    fn without_probe(mut self, own: Option<&str>, refused: &[char]) -> Self {
+        let Some(outside) = &mut self.outside else {
+            return Self::default();
+        };
+        if own.is_some_and(|page| !outside.is_all_of(page)) {
+            return Self::default();
+        }
+        let mut needed = WayOut::ALL.into_iter().zip(outside.needed.needed);
+        let is_refused = |byte: &u8| refused.contains(&char::from(*byte));
+        outside.refused = needed.all(|(way, needed)| !needed || way.bytes().iter().all(is_refused));
+        self
+    }
+}
+
+impl Sealed {
+    /// For a filter that lets a `<` through, but none of the elements that were asked
+    /// for. Their `page` has `copies` copies of the value, which `ways` lead out of.
+    pub(crate) fn without_elements(page: &str, copies: usize, mut ways: WaysOut) -> Self {
+        // What ends a comment or a `<title>` leads to no more than a place for a tag.
+        for way in [WayOut::EndTag, WayOut::Gt] {
+            ways.needed[WayOut::Tag as usize] |= std::mem::take(&mut ways.needed[way as usize]);
+        }
+        Self {
+            copies,
+            with_raw_lt: 0,
+            outside: Some(Outside {
+                needed: ways,
+                counts: Outside::count_in(page, true),
+                refused: false,
+                names_only: true,
+            }),
+        }
+    }
+}
+
+impl Outside {
+    /// Whether every way out is a character that the page or a filter refuses.
+    pub(crate) fn is_refused(&self) -> bool {
+        self.refused
+    }
+
+    /// Whether a start tag leads out of a copy.
+    pub(crate) fn takes_elements(&self) -> bool {
+        self.needed.needs(WayOut::Tag)
+    }
+
+    /// Whether `payload` has a character that would lead out of a copy.
+    pub(crate) fn is_tested_by(&self, payload: &str) -> bool {
+        self.needed.is_tried_by(payload)
+    }
+
+    /// Whether `page` has no way out that the page of the probe had not.
+    pub(crate) fn is_all_of(&self, page: &str) -> bool {
+        let counts = Self::count_in(page, self.names_only);
+        (0..counts.len()).all(|i| !self.needed.needed[i] || self.counts[i] == counts[i])
+    }
+
+    fn count_in(text: &str, names_only: bool) -> [usize; WayOut::COUNT] {
+        let mut counts = [0; WayOut::COUNT];
+        let mut count = |way: WayOut| counts[way as usize] += 1;
+        let bytes = text.as_bytes();
+        let mut is_escaped = false;
+        for (at, &byte) in bytes.iter().enumerate() {
+            let was_escaped = is_escaped;
+            is_escaped = byte == b'\\' && !was_escaped;
+            match byte {
+                b'<' => {
+                    let next = bytes.get(at + 1).copied().unwrap_or_default();
+                    if next.is_ascii_alphabetic() || !names_only {
+                        count(WayOut::Tag);
+                    }
+                    if matches!(next, b'/' | b'!') {
+                        count(WayOut::EndTag);
+                    }
+                }
+                b'>' => {
+                    count(WayOut::Gt);
+                    count(WayOut::ValueGt);
+                }
+                b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' => count(WayOut::White),
+                b'"' => {
+                    count(WayOut::DoubleQuote);
+                    if !was_escaped {
+                        count(WayOut::StringDoubleQuote);
+                    }
+                }
+                b'\'' => {
+                    count(WayOut::SingleQuote);
+                    if !was_escaped {
+                        count(WayOut::StringSingleQuote);
+                    }
+                }
+                _ => {}
+            }
+        }
+        counts
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -280,6 +555,19 @@ pub struct Param {
     /// the few shortest payloads go first. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
     pub length_limited: bool,
+    /// That limit, if it could be measured: what does not fit is not sent.
+    /// Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub length_limit: Option<LengthLimit>,
+    /// What a payload cannot do without on the page of the probe. Scan-internal, like
+    /// `marker_echoed`.
+    #[serde(default, skip)]
+    pub ways_out: Option<WaysOut>,
+    /// The same for the page of the plain value that the parameter was found with, if
+    /// that one was looked at. Another page may answer the probe: an error page, which
+    /// shows the value elsewhere. Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub plain_ways_out: Option<PlainWays>,
     /// An element the filter lets through with its attributes, although it
     /// removes or escapes other `<` (`strip_tags($v, '<b><i>')`).
     /// Scan-internal, like `marker_echoed`.
@@ -459,6 +747,9 @@ impl Param {
             filter: None,
             case_folded: false,
             length_limited: false,
+            length_limit: None,
+            ways_out: None,
+            plain_ways_out: None,
             allowed_tag: None,
             inert_closer: None,
             observed_payloads: Vec::new(),
@@ -510,6 +801,7 @@ impl Param {
         self.invalid_specials = Some(analysis.invalid_specials.clone());
         self.js_breakout = analysis.js_breakout.clone();
         self.in_js_exec_sink = analysis.in_js_exec_sink;
+        self.plain_ways_out = analysis.ways_out;
         self
     }
 
@@ -525,6 +817,7 @@ impl Param {
         self.injection_context = Some(detect_injection_context(body));
         self.js_breakout = detect_js_breakout(body);
         self.in_js_exec_sink = crate::scanning::js_context_verify::detect_js_exec_sink(body);
+        self.plain_ways_out = copies::ways_out_of_plain(body);
         self
     }
 
@@ -570,6 +863,7 @@ pub(crate) struct ReflectionAnalysis {
     invalid_specials: Vec<char>,
     js_breakout: Option<String>,
     in_js_exec_sink: bool,
+    ways_out: Option<PlainWays>,
 }
 
 impl ReflectionAnalysis {
@@ -602,6 +896,7 @@ impl ReflectionAnalysis {
             in_js_exec_sink: crate::scanning::js_context_verify::detect_js_exec_sink_with_marker(
                 body, marker,
             ),
+            ways_out: copies::ways_out_of_plain(body),
         }
     }
 }
@@ -735,14 +1030,21 @@ fn in_cdata(body: &str) -> bool {
 /// Split the probe characters of an echo that was cut off: the open marker came
 /// back, the close marker did not. The characters come back in the order they
 /// were sent, so one that is missing in front of another that arrived was
-/// filtered, and the missing rest of the list is behind the cut. Nothing is
-/// known about those, and a payload may well fit in front of the cut, so they
-/// count as valid. `None` when nothing arrived behind the marker.
+/// filtered, as is one that arrived percent-encoded. The missing rest of the list is
+/// behind the cut. Nothing is known about those, and a payload may well fit in front of
+/// the cut, so they count as valid. `None` when nothing arrived behind the marker.
 fn cut_off_specials(body: &str, probe_chars: &[char]) -> Option<(Vec<char>, Vec<char>)> {
     let open = crate::scanning::markers::open_marker();
     let mut rest = &body[find_ascii_ci(body, open)? + open.len()..];
     let (mut valid, mut invalid, mut missing) = (Vec::new(), Vec::new(), Vec::new());
     for &c in probe_chars {
+        let percent = format!("%{:02x}", u32::from(c));
+        if (rest.get(..percent.len())).is_some_and(|r| r.eq_ignore_ascii_case(&percent)) {
+            rest = &rest[percent.len()..];
+            invalid.append(&mut missing);
+            invalid.push(c);
+            continue;
+        }
         let raw = c.to_string();
         let arrived = std::iter::once(&*raw)
             .chain(encoded_variants(c).iter().copied())
@@ -756,7 +1058,7 @@ fn cut_off_specials(body: &str, probe_chars: &[char]) -> Option<(Vec<char>, Vec<
             None => missing.push(c),
         }
     }
-    if valid.is_empty() {
+    if valid.is_empty() && invalid.is_empty() {
         return None;
     }
     valid.append(&mut missing);
@@ -802,6 +1104,14 @@ pub(crate) struct ProbeResponse {
     redirect: bool,
     /// `0` when there was no answer to use.
     status: u16,
+}
+
+impl ProbeResponse {
+    /// A document with markup. In a script nothing of what ends an element or a value
+    /// of one says anything.
+    fn is_page(&self) -> bool {
+        self.markup_document && !crate::utils::is_javascript_content_type(&self.content_type)
+    }
 }
 
 /// Send one active-probe request (counted + rate-limited), then sleep
@@ -1109,12 +1419,12 @@ async fn window_overflow_probe(
 /// Whether `OPEN + CLOSE` with no special char between them reflects. Tells a
 /// block page that tripped on the dense probe (it echoes) apart from a param
 /// that never reflects in this response (it does not), for one request.
-async fn marker_echoes_without_specials(
+async fn marker_page(
     client: &reqwest::Client,
     target: &Target,
     param: &Param,
     semaphore: &Arc<Semaphore>,
-) -> bool {
+) -> Option<ProbeResponse> {
     let probe = format!(
         "{}{}",
         crate::scanning::markers::open_marker(),
@@ -1122,11 +1432,11 @@ async fn marker_echoes_without_specials(
     );
     let payload = crate::encoding::pre_encoding::apply_param_encoding(&probe, param);
     let permit = semaphore.acquire().await.expect("acquire semaphore permit");
-    let resp = send_probe_request_for_param(client, target, param, &payload).await;
+    let resp = send_probe_request_detailed(client, target, param, &payload).await;
     drop(permit);
-    resp.as_deref()
-        .and_then(extract_reflected_segment)
-        .is_some()
+    (resp.text.as_deref())
+        .is_some_and(|text| extract_reflected_segment(text).is_some())
+        .then_some(resp)
 }
 
 /// Coverage safety net: if the batched probe is reflected but **no** char
@@ -1250,6 +1560,8 @@ async fn active_probe_param_shared(
         param.injection_context.as_ref(),
         Some(InjectionContext::Javascript(_) | InjectionContext::Css(_))
     );
+    let is_page = batched.is_page() && !param.in_cdata;
+    let is_script = crate::utils::is_javascript_content_type(&batched.content_type);
     param.xml_namespace_candidate = (xml_text_context
         && batched.xml_candidate_response
         && !batched.markup_document
@@ -1257,8 +1569,13 @@ async fn active_probe_param_shared(
     .then_some(batched.content_type);
     let batched_response = batched.text;
     param.sealed = match &batched_response {
-        Some(page) if batched.markup_document && !param.in_cdata => copies::sealed_copies(page),
+        Some(page) if is_page => copies::sealed_copies(page),
         _ => Sealed::default(),
+    };
+    param.ways_out = match batched_response.as_deref() {
+        Some(page) if is_page => copies::ways_out_of_all(page),
+        Some(script) if is_script => copies::ways_out_of_strings(script),
+        _ => None,
     };
     // The close marker: `str.capitalize()` touches only the first letter.
     param.case_folded = batched_response.as_deref().is_some_and(|text| {
@@ -1284,6 +1601,8 @@ async fn active_probe_param_shared(
     // The filter answered the bulk probe with a page of its own.
     let mut refused = false;
     let mut echoes = true;
+    // The page of a value without any of the characters.
+    let mut harmless_page = None;
     // Every copy of the value came back without its special characters.
     let mut plain = batched.status != 0
         && batched_response.as_deref().is_some_and(|text| {
@@ -1406,23 +1725,40 @@ async fn active_probe_param_shared(
                 // Without that check a param that never reflects (`-p`, a
                 // `--sxss` seed whose write page says "saved", an empty 5xx)
                 // would pay ~22 probes, or stored writes, for the same verdict.
-                None if genuine_block
-                    && marker_echoes_without_specials(&client, target, &param, &semaphore)
-                        .await =>
-                {
-                    need_per_char_fallback = true;
-                    refused = true;
-                    param.length_limited = true;
-                }
-                // Cut off behind the open marker, or never echoes at all,
-                // which keeps the legacy "all invalid" classification.
                 None => {
-                    echoes = false;
-                    let cut = batched_response
-                        .as_deref()
-                        .and_then(|body| cut_off_specials(body, &probe_chars));
-                    param.length_limited = cut.is_some();
-                    (valid, invalid) = cut.unwrap_or_else(|| (Vec::new(), probe_chars.clone()));
+                    let page = match genuine_block {
+                        true => marker_page(&client, target, &param, &semaphore).await,
+                        false => None,
+                    };
+                    // Two markers may be too long, and then every probe is.
+                    let limit = match genuine_block && page.is_none() {
+                        true => {
+                            length_limit::below_markers(&client, target, &param, &semaphore).await
+                        }
+                        false => None,
+                    };
+                    if page.is_some() {
+                        harmless_page = page;
+                        need_per_char_fallback = true;
+                        refused = true;
+                        param.length_limited = true;
+                    } else if limit.is_some() {
+                        param.length_limited = true;
+                        param.length_limit = limit;
+                        valid.clone_from(&probe_chars);
+                    } else {
+                        // Cut off behind the open marker, or never echoes at all,
+                        // which keeps the legacy "all invalid" classification.
+                        echoes = false;
+                        let cut = batched_response
+                            .as_deref()
+                            .and_then(|body| cut_off_specials(body, &probe_chars));
+                        param.length_limited = cut.is_some();
+                        if cut.is_some() {
+                            harmless_page = marker_page(&client, target, &param, &semaphore).await;
+                        }
+                        (valid, invalid) = cut.unwrap_or_else(|| (Vec::new(), probe_chars.clone()));
+                    }
                 }
             }
         }
@@ -1492,6 +1828,50 @@ async fn active_probe_param_shared(
         invalid = invalid_specials.lock().await.clone();
     }
 
+    if param.length_limited
+        && param.length_limit.is_none()
+        && param.pre_encoding.is_none()
+        && param.pre_encoding_pipeline.is_none()
+    {
+        param.length_limit = length_limit::measure(&client, target, &param, &semaphore).await;
+        crate::dbg_log!("param {}: {:?}", param.name, param.length_limit);
+        // One character between two markers was too long as well.
+        let probe = crate::scanning::markers::open_marker().len()
+            + crate::scanning::markers::close_marker().len()
+            + 1;
+        if refused && param.length_limit.is_some_and(|limit| limit.chars < probe) {
+            valid.clone_from(&probe_chars);
+            invalid.clear();
+        }
+    }
+
+    if let Some(page) = harmless_page.as_ref().filter(|page| page.is_page())
+        && !param.in_cdata
+        && let Some(page) = &page.text
+    {
+        // What the whole probe left of itself on a page of its own got out of nothing,
+        // or it was refused.
+        let own = batched_response
+            .as_deref()
+            .filter(|_| (200..300).contains(&batched.status));
+        let refused: &[char] = if refused { &invalid } else { &[] };
+        param.sealed = copies::sealed_copies(page).without_probe(own, refused);
+        param.ways_out = copies::ways_out_of_all(page);
+    }
+
+    if param.ways_out.is_some() {
+        let mut plain = param.plain_ways_out;
+        if plain.is_none() && harmless_page.is_none() {
+            let page = marker_page(&client, target, &param, &semaphore).await;
+            let page = page.and_then(|page| page.text);
+            plain = page.as_deref().and_then(copies::ways_out_of_plain);
+        }
+        if let Some(plain) = plain {
+            let plain = if is_script { plain.script } else { plain.page };
+            param.ways_out = param.ways_out.zip(plain).map(|(a, b)| a.with(b));
+        }
+    }
+
     let iv = invalid.clone();
     // Fold in the characters the transport itself forbids, so payload
     // generation avoids them rather than learning it the hard way.
@@ -1536,7 +1916,8 @@ async fn active_probe_param_shared(
         .filter(|_| batched.markup_document)
         .or_else(|| param.filter.is_none().then_some(""))
     {
-        param.observed_payloads = observed::payloads(&param, page);
+        let harmless = harmless_page.as_ref().and_then(|page| page.text.as_deref());
+        param.observed_payloads = observed::payloads(&param, page, harmless.unwrap_or(page));
     }
 
     // No raw `<`: look for a spelling the application turns back into one. Skip

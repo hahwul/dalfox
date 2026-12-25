@@ -35,7 +35,7 @@ fn observed(page: &str, filter: Filter) -> Vec<String> {
         filter: Some(fingerprint),
         ..Param::new("q", "1", Location::Query)
     };
-    payloads(&param, &page)
+    payloads(&param, &page, &page)
 }
 
 #[test]
@@ -69,6 +69,48 @@ fn an_attribute_decodes_what_the_filter_does_not_know() {
     assert!(observed("<script>go('{}')</script>", removed).is_empty());
 }
 
+/// WordPress widgets with a setting for the heading's tag, printed with `esc_html`.
+#[test]
+fn a_value_that_names_an_element_brings_its_attributes() {
+    let entity = |c| format!("&#{};", c as u32);
+    for page in ["<{} class=\"title\">Hi</{}>", "<h{}>Hi</h{}>"] {
+        let payloads = observed(page, entity);
+        assert!(payloads.len() > 3, "{payloads:?}");
+        for payload in &payloads {
+            assert!(!payload.contains(['<', '>', '"', '\'']), "{payload}");
+        }
+    }
+    let without_calls = observed("<{}>", |c| match c {
+        '(' | ')' | '`' => String::new(),
+        c => c.to_string(),
+    });
+    assert!(without_calls[0].contains("onerror=&#97;"));
+    assert!(observed("<p>{}</p>", entity).is_empty());
+}
+
+#[test]
+fn a_srcdoc_gets_references_for_what_the_filter_takes() {
+    let frame = "<iframe srcdoc=\"<p>{}</p>\"></iframe>";
+    let payloads = observed(frame, removed);
+    assert!(payloads[0].starts_with("&lt;svg onload=alert(1) class=dlx"));
+    // Escaped once is what the browser undoes.
+    assert!(observed(frame, |c| format!("&#{};", c as u32)).is_empty());
+    assert!(observed(frame, |c| c.to_string()).is_empty());
+    assert!(observed("<iframe src=\"{}\"></iframe>", removed).is_empty());
+}
+
+/// The filter wants no special character at all, and the page of a plain value shows
+/// where it goes.
+#[test]
+fn a_refused_probe_leaves_the_page_of_a_harmless_value() {
+    let param = Param::new("q", "1", Location::Query);
+    let value = markers::bracketed_marker();
+    let tag = payloads(&param, "", &format!("<{value}>Hi</{value}>"));
+    assert!(tag[0].starts_with("img src=x"), "{tag:?}");
+    let frame = payloads(&param, "", &format!("<iframe srcdoc='{value}'>"));
+    assert!(frame[0].starts_with("&lt;svg"), "{frame:?}");
+}
+
 /// The answer to the probe is an error page then, and the characters are asked
 /// for one by one.
 #[test]
@@ -83,7 +125,7 @@ fn a_refused_quote_is_written_as_a_reference() {
             invalid_specials: Some(refused.to_vec()),
             ..Param::new("q", "1", Location::Query)
         };
-        payloads(&param, "<p>Bad request</p>")
+        payloads(&param, "<p>Bad request</p>", "")
     };
     assert_eq!(
         sent(&['\'', '"', '<', '>']),
@@ -126,7 +168,7 @@ fn a_checked_value_gets_what_the_check_lets_through() {
             pre_encoding_pipeline: Some(EncodingPipeline::new(vec![step])),
             ..Param::new("q", "1", Location::Query)
         };
-        payloads(&param, "").into_iter().next()
+        payloads(&param, "", "").into_iter().next()
     };
     let url = || InjectionContext::AttributeUrl(Some(DelimiterType::DoubleQuote));
     let first = |payload: &str| Some(payload.to_string());

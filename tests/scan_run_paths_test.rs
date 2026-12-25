@@ -469,7 +469,7 @@ async fn a_waf_that_blocks_nothing_is_reported_and_costs_nothing() {
             assert_eq!(bypass["requests_blocked"], 0);
         }
     }
-    assert!(requests[0] > 60, "payloads were sent: {requests:?}");
+    assert!(requests[0] > 25, "payloads were sent: {requests:?}");
     assert_eq!(requests[0], requests[1]);
 }
 

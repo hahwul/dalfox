@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-23T13:48:47Z",
+  "generated_at": "2026-12-25T09:38:27Z",
   "tool": "effectiveness",
   "dalfox_version": "3.3.0",
   "corpus": {
@@ -77,13 +77,13 @@
       "metrics": {
         "cases": 809,
         "expected": 730,
-        "tp": 49,
+        "tp": 46,
         "fp": 0,
-        "fn": 681,
+        "fn": 684,
         "tn": 79,
         "precision": 100.0,
-        "recall": 6.71,
-        "f1": 12.58
+        "recall": 6.3,
+        "f1": 11.85
       }
     },
     {
@@ -92,13 +92,13 @@
       "metrics": {
         "cases": 809,
         "expected": 730,
-        "tp": 4,
+        "tp": 2,
         "fp": 0,
-        "fn": 726,
+        "fn": 728,
         "tn": 79,
         "precision": 100.0,
-        "recall": 0.55,
-        "f1": 1.09
+        "recall": 0.27,
+        "f1": 0.54
       }
     },
     {
@@ -107,13 +107,13 @@
       "metrics": {
         "cases": 809,
         "expected": 730,
-        "tp": 494,
+        "tp": 497,
         "fp": 0,
-        "fn": 236,
+        "fn": 233,
         "tn": 79,
         "precision": 100.0,
-        "recall": 67.67,
-        "f1": 80.72
+        "recall": 68.08,
+        "f1": 81.01
       }
     },
     {
@@ -122,13 +122,13 @@
       "metrics": {
         "cases": 809,
         "expected": 730,
-        "tp": 73,
+        "tp": 75,
         "fp": 0,
-        "fn": 657,
+        "fn": 655,
         "tn": 79,
         "precision": 100.0,
-        "recall": 10.0,
-        "f1": 18.18
+        "recall": 10.27,
+        "f1": 18.63
       }
     }
   ],
@@ -303,9 +303,9 @@
     }
   ],
   "timing": {
-    "wall_clock_seconds": 1.7,
-    "median_seconds": 0.015,
-    "slowest_seconds": 0.09,
+    "wall_clock_seconds": 1.3,
+    "median_seconds": 0.012,
+    "slowest_seconds": 0.04,
     "concurrency": 8
   },
   "ast_only": 109,

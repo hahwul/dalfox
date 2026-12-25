@@ -30,8 +30,8 @@ Primary modules:
 - `src/cmd/analyze.rs`: `dalfox analyze`, the DOM-XSS analyzer run on files on disk (no requests). It shares the per-script walk with the scan (`ast_integration::walk_document_scripts`) and renders through `src/cmd/scan/file_report.rs`
 - `src/engine_options.rs`: `EngineOptions`, the subset of `ScanArgs` the engine (`scanning`, `parameter_analysis`) reads. Built with `EngineOptions::from(&ScanArgs)` where a caller enters the engine (once per run in the scan loop and the job runner); the engine takes no other options type
 - `src/config.rs`: config schema + precedence (`apply_to_scan_args_if_default`)
-- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
-- `src/parameter_analysis/`: discovery + mining + parameter filtering. `discovery/` is one file per discovery surface (query/header/path/cookie/form/fragment); `mining/` is one file per probe strategy (`probe_*.rs`) plus `collapse.rs` and the cross-module `context_detect.rs` (`detect_injection_context` family)
+- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
+- `src/parameter_analysis/`: discovery + mining + parameter filtering. `discovery/` is one file per discovery surface (query/header/path/cookie/form/fragment); `copies.rs` judges every copy of the probe on a page, `length_limit.rs` measures how much of a value a server takes; `mining/` is one file per probe strategy (`probe_*.rs`) plus `collapse.rs` and the cross-module `context_detect.rs` (`detect_injection_context` family)
 - `src/payload/`: canonical payloads, dynamic payload generation, remote providers
 - `src/encoding/`: payload encoding pipeline (`apply_encoders_to_payloads`) + pre-encoding detection
 - `src/target_parser/`: URL/file/raw-HTTP target normalization
@@ -193,6 +193,27 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   payload needs was refused on its own. `Param::sealed` plus `ShapeProof`:
   the active probe got out of no copy on the page, and one payload of every shape
   came back whole and inert in each of them.
+- `Param::ways_out` (`copies.rs`) is the syntax that ends the place of each copy: a
+  payload without any of it is not sent. `None` means that a payload may do without:
+  code, a template literal, an address, a copy that the segmenter cannot place. A new
+  context has to answer `None` until it is known. A JavaScript response is no page
+  (`ProbeResponse::is_page`): only the quote of a string counts there. A script with data
+  (JSON-LD, a template) is a raw text element like `<title>`.
+- Another page may answer the probe than a plain value: an error page shows the value in a
+  place of its own. So `ways_out` always holds the ways of both (`Param::plain_ways_out`).
+  An address takes a scheme although a path stands before the value: `urljoin()` puts it there.
+- When the bulk probe is refused or cut, the page of a harmless value is what the
+  others are compared with (`Sealed::without_probe`).
+- A payload longer than `LengthLimit` is sent only if its call survives the cut. The
+  limit is read off a plain value, so an answer that only looks cut (a word taken out at
+  the end) must not set one.
+- `repeats.rs`, `dead_end.rs` and `length_watch.rs` never touch what the operator asked for:
+  they are off under `--deep-scan`, for custom and remote payloads. `repeats.rs` waits for
+  64 payloads, is off behind an active WAF, and what it left out is sent after all if the
+  bypass strategy starts late.
+- The questions that a phase asks (`tag_probe.rs`, `composed.rs`, `block_learner.rs`)
+  change the list behind the index that is being sent. Elements come first: what refuses
+  every tag would teach the word learner nothing.
 - A filter may look for words, encodings or lengths, not characters. So
   `shapes_of` names what a filter can tell apart; a new kind of payload in the
   catalog needs a shape there, or it is never sent to an escaping parameter.
@@ -204,6 +225,15 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 - Under `--sxss` the pages that show the value judge a sample, never the answer to
   the submission (`stored_harmless`), and one that another parameter may have left
   there is the last choice (`ShapeProof::plan`).
+- An answer that has not all of a payload tells nothing of the element in it: a word may
+  have emptied the value. So a proof with such answers asks for the elements in harmless
+  values before it ends the phase (`ShapeProof::removed`, `harmless_markup`). If one of
+  these is emptied too, each element is asked for on its own (`Settled::Unclear`).
+- What proves that a payload runs is read from the payload as the filter leaves it: one
+  in `NESTED` has its code behind the tag that is taken out (`PayloadCode::of`).
+- The word learner reads one answer for all copies. A copy that lost only the sentinel has
+  a filter of its own, and then nothing is learned. A tag refused with a `>` behind it is
+  refused only so (`RefusedToken::closed`).
 - `is_escaped_echo` is a way in to the DOM evidence as well as to the budgets. If it
   says no to a context that is live although it is escaped, as in a `srcdoc`,
   `verify_dom_response` must look for that context itself.

@@ -79,7 +79,7 @@ pub(crate) enum SegmentKind<'a> {
 
 /// Elements whose start tag switches the tokenizer out of the data state.
 /// (`noscript` does because scripting is enabled in a browser.)
-const RAW_TEXT_ELEMENTS: &[&str] = &[
+pub(crate) const RAW_TEXT_ELEMENTS: &[&str] = &[
     "script",
     "style",
     "textarea",

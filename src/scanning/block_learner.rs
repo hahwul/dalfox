@@ -6,7 +6,12 @@
 //! value normally, a few probes ask which pieces of the payloads still to be sent
 //! are refused on their own ([`RefusedToken`]), and payloads containing one are
 //! left out. Payloads in an encoding the server demonstrably leaves as it is
-//! ([`Family`]) are left out as well.
+//! ([`Family`]) are left out as well, WAF or not.
+//!
+//! A filter of the application that drops a value for a word in it, removes the word
+//! or escapes the value for it is learned the same way ([`FilterCheck`]): to come
+//! back changed is to be refused. Only words are learned then. A character that the
+//! filter changes may be of no matter to the payload.
 //!
 //! What keeps a bypass from being lost:
 //! * A token is learned from two refusals with an accepted harmless value of the
@@ -23,6 +28,7 @@
 //! that takes two known pieces far apart only by the regular sample.
 
 use super::*;
+use crate::parameter_analysis::copies::are_plain_text;
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -39,7 +45,7 @@ const MIN_COVERAGE: usize = 12;
 /// Every how many left-out payloads one is sent anyway.
 const SAMPLE_EVERY: u64 = 50;
 /// Unchanged echoes that show the server does not undo an encoding.
-const FAMILY_PROOFS: u32 = 8;
+const FAMILY_PROOFS: u32 = 3;
 /// Rounds that may end in a refused harmless value before learning stops.
 const MAX_ABORTS: u32 = 2;
 /// Unsent payloads looked at when choosing tokens, spread over the whole list.
@@ -48,6 +54,8 @@ const CANDIDATE_SAMPLE: usize = 1500;
 const MAX_ACCEPTED: usize = 256;
 /// Longest value probed. A payload past it is always sent.
 const MAX_PROBE_LEN: usize = 1024;
+/// How far behind a value its sentinel is, whatever it was escaped to.
+const LONGEST_ESCAPE: usize = 16;
 /// Pieces joined into one token at most.
 const MAX_TOKEN_PIECES: usize = 4;
 
@@ -70,6 +78,94 @@ pub(crate) enum Skip {
     },
 }
 
+/// How to tell from a page that the application's own filter changed a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FilterCheck {
+    /// Goes with every probe: what a filter would escape if the word before it made it
+    /// do so, and lets through otherwise.
+    sentinel: &'static str,
+    /// The characters that come back as they are sent.
+    passes: Vec<char>,
+}
+
+impl FilterCheck {
+    /// `None` where a changed value may run all the same, as in a script, and where
+    /// nothing can be told.
+    fn new(param: &Param) -> Option<Self> {
+        use crate::parameter_analysis::{DelimiterType, InjectionContext as Ctx};
+        let passes = param.filter.as_ref()?.allowed.clone();
+        let sentinel = match param.injection_context.as_ref()? {
+            Ctx::Html(_) => "<q7z>",
+            Ctx::Attribute(Some(DelimiterType::DoubleQuote)) => "\"q7z",
+            Ctx::Attribute(Some(DelimiterType::SingleQuote)) => "'q7z",
+            Ctx::Attribute(None) => "q7z",
+            _ => return None,
+        };
+        let is_plain = !param.case_folded
+            && param.length_limit.is_none()
+            && param.pre_encoding.is_none()
+            && param.pre_encoding_pipeline.is_none();
+        let first = sentinel.chars().next()?;
+        (is_plain && (first == 'q' || passes.contains(&first))).then_some(Self { sentinel, passes })
+    }
+
+    /// Whether a word is missing from `text` on the page, or something was done to it
+    /// that characters like these do not bring about. Another case is no change: a page
+    /// may write every value in lowercase.
+    fn is_changed(&self, text: &str, body: &str) -> bool {
+        if body.contains(text) {
+            return false;
+        }
+        let (text, body) = (&text.to_ascii_lowercase(), &body.to_ascii_lowercase());
+        if body.contains(text) {
+            return false;
+        }
+        if shape_proof::whole_copies(body, text) == 0 {
+            return true;
+        }
+        // Up to the first word: `<svg`, `"><img`, `" on`.
+        let word = |c: char| c.is_ascii_alphanumeric();
+        let start = text.find(word).unwrap_or(text.len());
+        let end = text[start..]
+            .find(|c| !word(c))
+            .map_or(text.len(), |n| start + n);
+        let lead_passes = text[..start]
+            .chars()
+            .all(|c| c == ' ' || self.passes.contains(&c));
+        start > 0 && lead_passes && !body.contains(&text[..end])
+    }
+
+    /// What became of `value` with the sentinel behind it, but for white space and case.
+    fn verdict(&self, value: &str, body: &str) -> Verdict {
+        let probe = format!("{value}{}", self.sentinel);
+        if body.contains(&probe) {
+            return Verdict::Accepted;
+        }
+        let squeeze = |text: &str| -> String {
+            let words = text.split_ascii_whitespace();
+            words.map(str::to_ascii_lowercase).collect()
+        };
+        let (body, value) = (squeeze(body), squeeze(value));
+        if body.contains(&squeeze(&probe)) {
+            return Verdict::Accepted;
+        }
+        // A copy that lost the sentinel alone has another filter than the one it is for.
+        let lost_it = |(at, _): (usize, &str)| {
+            let behind = body[at + value.len()..].chars().take(LONGEST_ESCAPE);
+            !behind.collect::<String>().contains("q7z")
+        };
+        match body.match_indices(&value).any(lost_it) {
+            true => Verdict::Unknown,
+            false => Verdict::Refused,
+        }
+    }
+
+    /// Whether a probe with `text` in it says nothing of a value without a `>`.
+    fn closes(&self, text: &str) -> bool {
+        self.sentinel.contains('>') && text.contains('<') && !text.contains('>')
+    }
+}
+
 /// A piece of text the WAF refused on its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RefusedToken {
@@ -79,6 +175,9 @@ pub(crate) struct RefusedToken {
     /// Most text in front of it, and longest value, it was refused with.
     depth: usize,
     len: usize,
+    /// It starts a tag, and was refused with a `>` behind it. A filter for whole tags
+    /// takes one that has none.
+    closed: bool,
 }
 
 impl RefusedToken {
@@ -90,9 +189,10 @@ impl RefusedToken {
         };
         // Lowercasing ASCII keeps every byte offset.
         value.len() <= self.len
-            && haystack
-                .find(&self.text)
-                .is_some_and(|at| wire_len(&value.text[..at]) <= self.depth)
+            && haystack.find(&self.text).is_some_and(|at| {
+                wire_len(&value.text[..at]) <= self.depth
+                    && (!self.closed || value.text[at + self.text.len()..].contains('>'))
+            })
     }
 }
 
@@ -382,8 +482,8 @@ impl Family {
         let Some(form) = form else {
             return false;
         };
-        // An attribute decodes references, and scripts and URLs escapes.
-        if self != Self::Fullwidth && !only_in_text(body, form) {
+        // A handler and a URL decode references, and scripts and URLs escapes.
+        if self != Self::Fullwidth && !are_plain_text(body, form) {
             return false;
         }
         // Apart from those echoes, no layer on the way down to the payload.
@@ -401,46 +501,6 @@ impl Family {
             .iter()
             .any(|l| rest.contains(l.as_str()) || unescaped.contains(l.as_str()))
     }
-}
-
-/// Whether every `form` in `body` lies outside any tag and script. In doubt it
-/// does not. One pass over the body: a page may echo a value thousands of times.
-fn only_in_text(body: &str, form: &str) -> bool {
-    let bytes = body.as_bytes();
-    let starts = |at: usize, name: &str| {
-        bytes
-            .get(at..at + name.len())
-            .is_some_and(|b| b.eq_ignore_ascii_case(name.as_bytes()))
-    };
-    let mut tags = body.match_indices('<').map(|(at, _)| at).peekable();
-    let mut in_script = false;
-    body.match_indices(form).all(|(at, _)| {
-        let mut last_tag = None;
-        while let Some(tag) = tags.next_if(|tag| *tag < at) {
-            if starts(tag, "<script") {
-                in_script = true;
-            } else if starts(tag, "</script") {
-                in_script = false;
-            }
-            last_tag = Some(tag);
-        }
-        // Without a new tag the last one was closed before the previous echo.
-        !in_script && last_tag.is_none_or(|tag| tag_is_closed(&bytes[tag..at]))
-    })
-}
-
-/// Whether a `>` outside quotes ends the tag `text` starts with.
-fn tag_is_closed(text: &[u8]) -> bool {
-    let mut quote = None;
-    for &b in text {
-        match quote {
-            None if b == b'>' => return true,
-            None if matches!(b, b'"' | b'\'') => quote = Some(b),
-            Some(open) if open == b => quote = None,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// What is known about one [`Family`] on this parameter.
@@ -492,6 +552,7 @@ pub(crate) struct BlockLearner {
     /// A sample got through: something may have to be put back.
     disproved: bool,
     dropped: Vec<RefusedToken>,
+    filter: Option<FilterCheck>,
 }
 
 impl BlockLearner {
@@ -513,7 +574,8 @@ impl BlockLearner {
 
     /// Payloads may be left out, so every answer has to be looked at.
     pub(crate) fn engaged(&self) -> bool {
-        self.engaged
+        let is_proven = |proof: &FamilyProof| !proof.kept && proof.echoes >= FAMILY_PROOFS;
+        self.engaged || self.families.iter().any(is_proven)
     }
 
     fn family_of(param: &Param, value: &Value) -> Option<(Family, String)> {
@@ -534,13 +596,21 @@ impl BlockLearner {
         body: Option<&str>,
         reflected: bool,
     ) {
-        // Before the first refusal there is no WAF to learn about.
-        if !self.on || (self.refusals == 0 && verdict != Verdict::Refused) {
+        if !self.on {
             return;
         }
         let Some(value) = Value::new(param, payload) else {
             return;
         };
+        if verdict == Verdict::Accepted
+            && let Some(body) = body
+        {
+            self.observe_family(param, &value, body, reflected);
+        }
+        // Before the first refusal there is no WAF to learn about.
+        if self.refusals == 0 && verdict != Verdict::Refused {
+            return;
+        }
         match verdict {
             Verdict::Unknown => {}
             Verdict::Refused => {
@@ -559,23 +629,26 @@ impl BlockLearner {
                 if self.accepted.len() < MAX_ACCEPTED {
                     self.accepted.push(value.text.clone().into_owned());
                 }
-                if let Some(body) = body
-                    && let Some((family, decoded)) = Self::family_of(param, &value)
-                {
-                    let proof = &mut self.families[family.slot()];
-                    if proof.kept {
-                        return;
-                    }
-                    if family.echoed_undecoded(&value.text, &decoded, body) {
-                        proof.echoes += 1;
-                        proof.reflected = reflected;
-                        proof.chars.extend(family.encoded(&decoded));
-                    } else {
-                        proof.kept = true;
-                        self.disproved |= proof.echoes >= FAMILY_PROOFS;
-                    }
-                }
             }
+        }
+    }
+
+    /// Fold in a page that took `value`, if it is all in an encoding.
+    fn observe_family(&mut self, param: &Param, value: &Value, body: &str, reflected: bool) {
+        let Some((family, decoded)) = Self::family_of(param, value) else {
+            return;
+        };
+        let proof = &mut self.families[family.slot()];
+        if proof.kept {
+            return;
+        }
+        if family.echoed_undecoded(&value.text, &decoded, body) {
+            proof.echoes += 1;
+            proof.reflected = reflected;
+            proof.chars.extend(family.encoded(&decoded));
+        } else {
+            proof.kept = true;
+            self.disproved |= proof.echoes >= FAMILY_PROOFS;
         }
     }
 
@@ -623,14 +696,38 @@ impl BlockLearner {
         self.sent_features.len() > before
     }
 
+    /// [`Self::note_sent`] for what touches the refused tokens in the payload only.
+    fn note_sent_near_token(&mut self, value: &Value) -> bool {
+        let text = &*value.text;
+        let pieces = pieces(text);
+        let mut near = Vec::new();
+        for token in self.tokens.iter().filter(|t| t.covers(value)) {
+            let haystack = if token.any_case { value.lower() } else { text };
+            for (at, found) in haystack.match_indices(&token.text) {
+                let end = at + found.len();
+                let first = pieces.iter().position(|p| p.end > at).unwrap_or(0);
+                let last = pieces.iter().position(|p| p.end >= end).unwrap_or(first);
+                let left = &text[pieces[first.saturating_sub(1)].start..end];
+                let right = &text[at..pieces[(last + 1).min(pieces.len() - 1)].end];
+                near.extend([hash_of(("left", left)), hash_of(("right", right))]);
+            }
+        }
+        let before = self.sent_features.len();
+        self.sent_features.extend(near);
+        self.sent_features.len() > before
+    }
+
     /// Decide about the next payload of the list: `None` sends it.
-    fn skip(&mut self, param: &Param, payload: &Payload, reflection_phase: bool) -> Option<Skip> {
+    fn skip(&mut self, param: &Param, payload: &Payload) -> Option<Skip> {
         let value = Value::new(param, payload)?;
         let skip = self.cover(param, &value);
-        // What an undecoded payload spells out cannot fire, but the reflection
-        // phase may still have a finding for it.
-        let new = (reflection_phase || !matches!(skip, Some(Skip::Undecoded { .. })))
-            && self.note_sent(&value);
+        let new = match skip {
+            // What an undecoded payload spells out is of no matter.
+            Some(Skip::Undecoded { .. }) => false,
+            // Nor is what stands far from the word that a filter looks for.
+            Some(Skip::Refused) if self.filter.is_some() => self.note_sent_near_token(&value),
+            _ => self.note_sent(&value),
+        };
         let skip = skip?;
         self.covered += 1;
         if new || self.covered.is_multiple_of(SAMPLE_EVERY) {
@@ -788,7 +885,9 @@ impl BlockLearner {
             let best = score
                 .into_iter()
                 .filter(|(token, (covered, _))| {
-                    enough(*covered) && !chosen.iter().any(|c| c.text.eq_ignore_ascii_case(token))
+                    enough(*covered)
+                        && (self.filter.is_none() || is_word(token))
+                        && !chosen.iter().any(|c| c.text.eq_ignore_ascii_case(token))
                 })
                 // The text itself breaks ties, so a scan is repeatable.
                 .max_by(|a, b| (a.1.1, a.1.0, b.0).cmp(&(b.1.1, b.1.0, a.0)))
@@ -839,6 +938,10 @@ impl BlockLearner {
     }
 }
 
+fn is_word(token: &str) -> bool {
+    token.bytes().filter(u8::is_ascii_alphabetic).count() >= 3
+}
+
 /// `middle` behind `depth` characters, in a value of at least `len`, with nothing
 /// but letters and digits touching it.
 fn embed(middle: &str, depth: usize, len: usize) -> String {
@@ -878,13 +981,16 @@ impl ScanWorkerCtx {
                     )
                 )
             });
-        BlockLearner::new(
-            transparent
-                && !self.args.deep_scan
-                && !self.args.sxss
-                && !self.args.only_custom_payload
-                && self.args.waf_bypass != "off",
-        )
+        BlockLearner {
+            filter: FilterCheck::new(param),
+            ..BlockLearner::new(
+                transparent
+                    && !self.args.deep_scan
+                    && !self.args.sxss
+                    && !self.args.only_custom_payload
+                    && self.args.waf_bypass != "off",
+            )
+        }
     }
 
     /// What `status` says about the value sent. `harmless` is the status a
@@ -928,7 +1034,18 @@ impl ScanWorkerCtx {
             return;
         }
         let block_page = self.waf_active() && body.is_some_and(crate::waf::is_block_page);
-        let verdict = self.block_verdict(param, status, block_page, state.harmless_status);
+        let mut verdict = self.block_verdict(param, status, block_page, state.harmless_status);
+        if verdict == Verdict::Accepted
+            && !reflected
+            && let Some(filter) = &state.learner.filter
+            && let Some(value) = Value::new(param, payload)
+        {
+            verdict = match body {
+                Some(body) if filter.is_changed(&value.text, body) => Verdict::Refused,
+                Some(_) => verdict,
+                None => Verdict::Unknown,
+            };
+        }
         state
             .learner
             .observe(param, payload, verdict, body, reflected);
@@ -945,18 +1062,32 @@ impl ScanWorkerCtx {
         state.learner.probes += values.len();
         let mut out = Vec::with_capacity(values.len());
         for batch in values.chunks(self.request_concurrency()) {
+            let sentinel = state.learner.filter.as_ref().map_or("", |f| f.sentinel);
             let answers = futures::future::join_all(batch.iter().map(|value| async move {
-                let payload = payload_for(param, value);
+                let payload = payload_for(param, &format!("{value}{sentinel}"));
                 self.fetch_reflection(param, &payload, waf_streak, false)
                     .await
             }))
             .await;
-            out.extend(answers.into_iter().map(|(_, body, status, ..)| {
-                let page = self.waf_active()
-                    && body.is_some_and(|body| crate::waf::is_block_page(&body.text));
-                let verdict = self.block_verdict(param, status, page, state.harmless_status);
-                (verdict, status)
-            }));
+            out.extend(
+                answers
+                    .into_iter()
+                    .zip(batch)
+                    .map(|((_, body, status, ..), value)| {
+                        let body = body.as_ref().map_or("", |body| body.text.as_str());
+                        let page = self.waf_active() && crate::waf::is_block_page(body);
+                        let verdict =
+                            self.block_verdict(param, status, page, state.harmless_status);
+                        let filter = state.learner.filter.as_ref();
+                        match filter.filter(|_| verdict == Verdict::Accepted) {
+                            Some(filter) => match filter.verdict(value, body) {
+                                Verdict::Accepted => (verdict, status),
+                                changed => (changed, 0),
+                            },
+                            None => (verdict, status),
+                        }
+                    }),
+            );
         }
         out
     }
@@ -1005,7 +1136,8 @@ impl ScanWorkerCtx {
         let probes_before = state.learner.probes;
         let tokens_before = state.learner.tokens.len();
         state.learner.fold_accepted(param);
-        if !self.learning_rounds(param, unsent, state, waf_streak).await {
+        let passes = self.learning_rounds(param, unsent, state, waf_streak).await;
+        if !passes {
             state.learner.aborts += 1;
             crate::dbg_log!(
                 "WAF learning (param={}): harmless text is refused too, nothing learned from this round",
@@ -1017,7 +1149,11 @@ impl ScanWorkerCtx {
             learner.note_sent(&value);
         }
         learner.unexplained = 0;
-        learner.due_at = learner.due_at.saturating_mul(4);
+        // At the end of a phase there may be nothing left to ask about. The next one has
+        // other payloads.
+        if !passes || learner.probes > probes_before + 1 {
+            learner.due_at = learner.due_at.saturating_mul(4);
+        }
         crate::dbg_log!(
             "WAF learning (param={}): {} probes, refused on their own: {:?}",
             param.name,
@@ -1090,6 +1226,8 @@ impl ScanWorkerCtx {
                 })
                 .collect();
             let answers = self.ask(param, &deep, state, waf_streak).await;
+            let filter = state.learner.filter.clone();
+            let closed = |text: &str| filter.as_ref().is_some_and(|f| f.closes(text));
             let mut round = Vec::new();
             for (candidate, (verdict, _)) in suspects.into_iter().zip(answers) {
                 if verdict == Verdict::Refused {
@@ -1100,6 +1238,7 @@ impl ScanWorkerCtx {
                         candidate.text
                     };
                     round.push(RefusedToken {
+                        closed: closed(&text),
                         text,
                         any_case,
                         depth,
@@ -1115,6 +1254,7 @@ impl ScanWorkerCtx {
                 let probe = [embed(&text, depth, len)];
                 if self.ask(param, &probe, state, waf_streak).await[0].0 == Verdict::Refused {
                     round.push(RefusedToken {
+                        closed: closed(&text),
                         text,
                         any_case: false,
                         depth,
@@ -1153,21 +1293,43 @@ impl ScanWorkerCtx {
         (from, limit): (usize, usize),
         size: usize,
         reflection_phase: bool,
-        learner: &mut BlockLearner,
+        state: &mut ParamScanState,
     ) -> Batch {
+        let ParamScanState {
+            learner,
+            repeats,
+            dead_end,
+            ..
+        } = state;
         let mut batch = Batch {
             picked: Vec::with_capacity(size),
             end: from,
             skipped: 0,
             inert: 0,
         };
+        let mut repeated = 0;
         while batch.end < limit && batch.picked.len() < size {
-            let skip = match learner.engaged {
-                true => learner.skip(param, &payloads[batch.end], reflection_phase),
+            let skip = match learner.engaged() {
+                true => learner.skip(param, &payloads[batch.end]),
                 false => None,
             };
+            let mut is_dead = || {
+                let end = dead_end.as_mut();
+                end.is_some_and(|end| end.leaves_out(&payloads[batch.end], &self.shapes))
+            };
             match skip {
-                None => batch.picked.push(batch.end),
+                None if is_dead() => {
+                    batch.skipped += 1;
+                    repeated += 1;
+                }
+                None => match repeats.leaves_out(payloads, batch.end, &self.shapes) {
+                    None => batch.picked.push(batch.end),
+                    Some(repeat) => {
+                        batch.skipped += 1;
+                        repeated += 1;
+                        batch.inert += u32::from(repeat.inert);
+                    }
+                },
                 Some(why) => {
                     batch.skipped += 1;
                     if let Skip::Undecoded { reflected } = why {
@@ -1183,7 +1345,7 @@ impl ScanWorkerCtx {
                 bar.dec_length(batch.skipped as u64);
             }
             if let Some(stats) = &self.request_target().mutation_stats {
-                stats.record_skipped(batch.skipped as u64);
+                stats.record_skipped((batch.skipped - repeated) as u64);
             }
         }
         batch

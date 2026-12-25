@@ -2732,6 +2732,35 @@ async fn probe_edited(edit: fn(&str) -> String) -> Param {
     .await
 }
 
+/// The probe with one tag for each allowed element is longer than most limits.
+#[tokio::test]
+async fn an_allowed_tag_is_found_behind_a_length_limit() {
+    /// Removes the tags but one, after the cut. A tag without an end goes as well.
+    fn strip(v: &str, chars: usize) -> String {
+        let tags = regex::Regex::new(r"<[^>]*>?").unwrap();
+        let kept: String = v.chars().take(chars).collect();
+        let keep = |tag: &regex::Captures| match tag[0].starts_with("<textarea ") {
+            true if tag[0].ends_with('>') => tag[0].to_string(),
+            _ => String::new(),
+        };
+        tags.replace_all(&kept, keep).into_owned()
+    }
+    let limit = |chars| Some(LengthLimit { chars, cuts: true });
+    let p = probe_edited(|v| strip(v, 80)).await;
+    assert_eq!(
+        (p.allowed_tag, p.length_limit),
+        (Some("textarea"), limit(80))
+    );
+    let p = probe_edited(|v| strip(v, 255)).await;
+    assert_eq!(
+        (p.allowed_tag, p.length_limit),
+        (Some("textarea"), limit(255))
+    );
+    // No limit: with the first tag goes all that follows.
+    let p = probe_edited(|v| v.split('<').next().unwrap_or_default().to_string()).await;
+    assert_eq!((p.allowed_tag, p.length_limit), (None, None));
+}
+
 /// A value cut to 30 characters loses the close marker. That used to read as
 /// "every special character is filtered" and dropped all tag payloads.
 #[tokio::test]
@@ -2751,6 +2780,12 @@ async fn active_probe_reads_a_cut_off_echo() {
     .await;
     assert!(p.length_limited);
     assert_eq!(p.invalid_specials.as_deref(), Some(&['<'][..]));
+
+    // Cut off first, and encoded then.
+    let p = probe_edited(|v| urlencoding::encode(&v[..30.min(v.len())]).into_owned()).await;
+    assert_eq!(p.length_limit.map(|limit| limit.chars), Some(30));
+    let invalid = p.invalid_specials.unwrap_or_default();
+    assert!(['<', '>', '"', '\''].iter().all(|c| invalid.contains(c)));
 
     // Refused above 40 characters: the bare markers still pass.
     let p = probe_edited(|v| if v.len() > 40 { "no".into() } else { v.into() }).await;
@@ -2792,4 +2827,34 @@ fn a_probe_in_a_cdata_section_is_seen() {
     ] {
         assert_eq!(in_cdata(&body), expected, "{body}");
     }
+}
+
+/// The answer to the probe and the one to a plain value are the same script, which only
+/// the quote of the string leads out of.
+#[tokio::test]
+async fn a_script_is_compared_with_the_script_of_a_plain_value() {
+    use axum::{Router, extract::Query, routing::get};
+    use std::collections::HashMap;
+
+    let script = |q: &str| format!("cb({{\"q\":\"{}\"}});", q.replace('"', "\\\""));
+    let app = Router::new().route(
+        "/",
+        get(
+            move |Query(params): Query<HashMap<String, String>>| async move {
+                let q = params.get("q").cloned().unwrap_or_default();
+                ([("content-type", "application/javascript")], script(&q))
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let target = parse_target(&format!("http://{addr}/?q=a")).unwrap();
+    let plain = script(crate::scanning::markers::bracketed_marker());
+    let param = Param::new("q", "a", Location::Query).with_reflection_analysis(&plain);
+    let param = active_probe_param(&target, param, Arc::new(Semaphore::new(4))).await;
+    server.abort();
+    let ways = param.ways_out.expect("a string has one way out");
+    assert!(ways.is_tried_by("\"-alert(1)-\""));
+    assert!(!ways.is_tried_by("<svg onload=alert(1)>"));
 }

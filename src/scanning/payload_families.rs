@@ -3,6 +3,7 @@
 //! Extracted from the scanning hub; see `mod.rs` for the pipeline overview.
 
 use super::*;
+use crate::encoding::Selection;
 use crate::parameter_analysis::{DelimiterType, InjectionContext};
 
 /// Label written to `Result.inject_type` for findings produced by the scan
@@ -220,6 +221,7 @@ pub(crate) fn hoist_angle_free_payloads(
 }
 pub(crate) fn get_fallback_reflection_payloads(
     args: &EngineOptions,
+    selection: &Selection,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut base_payloads = if args.only_custom_payload {
         vec![]
@@ -258,7 +260,7 @@ pub(crate) fn get_fallback_reflection_payloads(
         crate::scanning::xss_common::apply_custom_alert_substitution(base_payloads, args);
 
     // Apply encoder policy to unique base payloads
-    let payloads = crate::encoding::apply_encoders_to_payloads(&base_payloads, &args.encoders);
+    let payloads = crate::encoding::encode_selected(&base_payloads, &args.encoders, selection);
 
     Ok(payloads)
 }
@@ -434,8 +436,9 @@ pub(crate) fn effective_payload_cap(max_payloads: usize, deep_scan: bool) -> usi
 pub(crate) fn get_dom_payloads(
     param: &Param,
     args: &EngineOptions,
+    selection: &Selection,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let mut payloads = get_dom_payloads_for_context(param, args)?;
+    let mut payloads = get_dom_payloads_for_context(param, args, selection)?;
 
     // Prepend JSONP-callback verifiers (raw, un-encoded) so a
     // `application/javascript` endpoint that reflects the callable identifier is
@@ -449,7 +452,8 @@ pub(crate) fn get_dom_payloads(
             .invalid_specials
             .as_ref()
             .is_some_and(|c| c.contains(&'(') || c.contains(&')'));
-        payloads.splice(0..0, get_jsonp_callback_payloads(parens_blocked));
+        let callbacks = get_jsonp_callback_payloads(parens_blocked);
+        payloads.splice(0..0, callbacks.into_iter().filter(|p| selection.keeps(p)));
     }
     Ok(crate::scanning::xss_common::apply_custom_alert_substitution(payloads, args))
 }
@@ -507,6 +511,7 @@ pub(crate) fn cdata_payloads() -> Vec<String> {
 pub(crate) fn get_dom_payloads_for_context(
     param: &Param,
     args: &EngineOptions,
+    selection: &Selection,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     // `--only-custom-payload` restricts both the reflection catalog and its DOM
     // verification catalog. The context-specific branches below generate
@@ -539,7 +544,7 @@ pub(crate) fn get_dom_payloads_for_context(
             let raw_tags = get_js_breakout_payloads();
             let sub_tags =
                 crate::scanning::xss_common::apply_custom_alert_substitution(raw_tags, args);
-            let tags = crate::encoding::apply_encoders_to_payloads(&sub_tags, &args.encoders);
+            let tags = crate::encoding::encode_selected(&sub_tags, &args.encoders, selection);
             // Only the first primitive's form of each joiner leads (that is
             // what verifies a handler breakout); the primitive variants follow
             // the tag breakouts, so a `</script>`-exploitable string pays a
@@ -547,10 +552,12 @@ pub(crate) fn get_dom_payloads_for_context(
             // saw the quote JS-escaped, no raw-quote breakout can work, so the
             // tag breakouts go first outright.
             let tail = expression.split_off(expression.len().min(JS_EXPRESSION_JOINERS));
+            let expression = expression.into_iter().filter(|p| selection.keeps(p));
+            let tail = tail.into_iter().filter(|p| selection.keeps(p));
             let mut out: Vec<String> = if js_string_needs_tag_breakout(param, delim.as_ref()) {
                 tags.into_iter().chain(expression).chain(tail).collect()
             } else {
-                expression.into_iter().chain(tags).chain(tail).collect()
+                expression.chain(tags).chain(tail).collect()
             };
             if param.in_js_exec_sink {
                 out.splice(0..0, ["alert(1)".to_string(), "confirm(1)".to_string()]);
@@ -565,7 +572,7 @@ pub(crate) fn get_dom_payloads_for_context(
                 let valid = param.valid_specials.as_deref().unwrap_or_default();
                 let raw_only = args.encoders.iter().any(|e| e == "none");
                 let payloads = crate::scanning::xss_common::generate_adaptive_payloads(
-                    ctx, invalid, valid, raw_only,
+                    ctx, invalid, valid, raw_only, selection,
                 );
                 return Ok(
                     crate::scanning::xss_common::apply_custom_alert_substitution(payloads, args),
@@ -577,7 +584,7 @@ pub(crate) fn get_dom_payloads_for_context(
                 crate::scanning::xss_common::apply_custom_alert_substitution(base_payloads, args);
             // Expand with shared encoder policy helper
             let mut out =
-                crate::encoding::apply_encoders_to_payloads(&base_payloads, &args.encoders);
+                crate::encoding::encode_selected(&base_payloads, &args.encoders, selection);
             if param.in_js_exec_sink {
                 out.splice(0..0, ["alert(1)".to_string(), "confirm(1)".to_string()]);
             }
@@ -616,7 +623,7 @@ pub(crate) fn get_dom_payloads_for_context(
 
             // Expand with shared encoder policy helper
             let mut out =
-                crate::encoding::apply_encoders_to_payloads(&base_payloads, &args.encoders);
+                crate::encoding::encode_selected(&base_payloads, &args.encoders, selection);
             if param.in_js_exec_sink {
                 out.splice(0..0, ["alert(1)".to_string(), "confirm(1)".to_string()]);
             }

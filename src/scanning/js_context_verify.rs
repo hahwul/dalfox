@@ -21,7 +21,7 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 mod sink_names;
 use sink_names::SinkNames;
@@ -71,6 +71,14 @@ const ASSIGNMENT_SINK_IDENTIFIERS_NAV: &[&str] = &["location"];
 /// Quick filter: does the payload look like it carries a JavaScript sink that
 /// could fire when reflected into a script context?
 pub(crate) fn payload_carries_js_sink(payload: &str) -> bool {
+    // The parts of a name, as in `self['al'+'ert']`, count as the name.
+    static JOIN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"['"`]\s*\+\s*['"`]"#).expect("a valid pattern"));
+    let payload = if payload.contains('+') {
+        &*JOIN.replace_all(payload, "")
+    } else {
+        payload
+    };
     JS_SINK_NAMES.iter().any(|s| payload.contains(s))
         || ASSIGNMENT_SINK_PROPERTIES_HTML
             .iter()
@@ -188,13 +196,15 @@ pub(crate) fn open_tag_is_javascript(open_tag: &str) -> bool {
     fragment
         .select(crate::scanning::selectors::script())
         .next()
-        .is_none_or(|el| {
-            let el = el.value();
-            crate::scanning::ast_integration::script_type_is_javascript(el)
-                || el.attr("type").is_some_and(|t| {
-                    let t = t.trim();
-                    t.eq_ignore_ascii_case("text/babel") || t.eq_ignore_ascii_case("text/jsx")
-                })
+        .is_none_or(|el| is_javascript_element(el.value()))
+}
+
+/// [`open_tag_is_javascript`] for a `<script>` element.
+pub(crate) fn is_javascript_element(script: &scraper::node::Element) -> bool {
+    crate::scanning::ast_integration::script_type_is_javascript(script)
+        || script.attr("type").is_some_and(|t| {
+            let t = t.trim();
+            t.eq_ignore_ascii_case("text/babel") || t.eq_ignore_ascii_case("text/jsx")
         })
 }
 
@@ -490,6 +500,21 @@ fn assignment_is_sink(assign: &AssignmentExpression<'_>) -> bool {
     }
 }
 
+/// The string that `expr` stands for, if it is made of literals: `"al" + `ert``.
+fn constant_string<'a>(expr: &Expression<'a>) -> Option<std::borrow::Cow<'a, str>> {
+    match expr {
+        Expression::StringLiteral(lit) => Some(lit.value.as_str().into()),
+        Expression::TemplateLiteral(lit) if lit.expressions.is_empty() => {
+            Some(lit.quasis.first()?.value.cooked?.as_str().into())
+        }
+        Expression::ParenthesizedExpression(p) => constant_string(&p.expression),
+        Expression::BinaryExpression(b) if b.operator == BinaryOperator::Addition => {
+            Some((constant_string(&b.left)?.into_owned() + &constant_string(&b.right)?).into())
+        }
+        _ => None,
+    }
+}
+
 fn callee_identifier_is_sink(callee: &Expression<'_>) -> bool {
     match callee {
         Expression::Identifier(id) => JS_SINK_NAMES.contains(&id.name.as_str()),
@@ -497,9 +522,9 @@ fn callee_identifier_is_sink(callee: &Expression<'_>) -> bool {
             JS_SINK_NAMES.contains(&member.property.name.as_str())
         }
         Expression::ComputedMemberExpression(member) => {
-            // foo["alert"](1) — string-keyed dynamic dispatch
-            if let Expression::StringLiteral(lit) = &member.expression
-                && JS_SINK_NAMES.contains(&lit.value.as_str())
+            // foo["alert"](1), foo["al" + "ert"](1): string-keyed dynamic dispatch
+            if constant_string(&member.expression)
+                .is_some_and(|name| JS_SINK_NAMES.contains(&&*name))
             {
                 return true;
             }
@@ -554,11 +579,8 @@ fn callee_matches_name(callee: &Expression<'_>, name: &str) -> bool {
             m.property.name.as_str() == name && is_global_object(&m.object)
         }
         Expression::ComputedMemberExpression(m) => {
-            if let Expression::StringLiteral(lit) = &m.expression {
-                lit.value.as_str() == name && is_global_object(&m.object)
-            } else {
-                false
-            }
+            constant_string(&m.expression).is_some_and(|key| key == name)
+                && is_global_object(&m.object)
         }
         Expression::ParenthesizedExpression(p) => callee_matches_name(&p.expression, name),
         _ => false,

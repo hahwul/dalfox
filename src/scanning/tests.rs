@@ -5,6 +5,7 @@ use crate::target_parser::parse_target;
 mod allowed_tags;
 mod payload_lists;
 mod plain_value;
+mod repeats;
 mod request_efficiency;
 mod waf_learning;
 mod waf_switch;
@@ -583,7 +584,8 @@ fn test_get_dom_payloads_javascript_context_returns_breakout_payloads() {
         ..Param::new("q".to_string(), "seed".to_string(), Location::Query)
     };
     let args = default_scan_args();
-    let payloads = get_dom_payloads(&param, &args).expect("dom payload generation");
+    let payloads = get_dom_payloads(&param, &args, &crate::encoding::Selection::all())
+        .expect("dom payload generation");
     assert!(
         !payloads.is_empty(),
         "JS context should now produce script breakout payloads"
@@ -625,7 +627,8 @@ fn test_get_dom_payloads_javascript_context_carries_string_breakouts() {
             injection_context: Some(InjectionContext::Javascript(Some(delim))),
             ..Param::new("q".to_string(), "seed".to_string(), Location::Query)
         };
-        let payloads = get_dom_payloads(&param, &args).expect("dom payload generation");
+        let payloads = get_dom_payloads(&param, &args, &crate::encoding::Selection::all())
+            .expect("dom payload generation");
         for want in wants {
             assert!(
                 payloads.iter().any(|p| p == want),
@@ -654,7 +657,8 @@ fn test_get_dom_payloads_javascript_string_breakouts_are_raw_and_bounded_ahead_o
             escaped_specials: escaped,
             ..Param::new("q".to_string(), "seed".to_string(), Location::Query)
         };
-        get_dom_payloads(&param, &args).expect("dom payload generation")
+        get_dom_payloads(&param, &args, &crate::encoding::Selection::all())
+            .expect("dom payload generation")
     };
 
     // Raw only: each string breakout is sent once, never through the encoders.
@@ -691,7 +695,8 @@ fn test_get_dom_payloads_html_context_includes_encoded_variants() {
         ..Param::new("q".to_string(), "seed".to_string(), Location::Query)
     };
     let args = default_scan_args();
-    let payloads = get_dom_payloads(&param, &args).expect("dom payload generation");
+    let payloads = get_dom_payloads(&param, &args, &crate::encoding::Selection::all())
+        .expect("dom payload generation");
     assert!(!payloads.is_empty());
     assert!(payloads.iter().any(|p| p.contains("alert(1)")));
     assert!(payloads.iter().any(|p| p.contains("%3C")));
@@ -726,7 +731,8 @@ fn test_get_dom_payloads_only_custom_honors_known_contexts() {
             injection_context: Some(context),
             ..Param::new("q".to_string(), "seed".to_string(), Location::Query)
         };
-        let payloads = get_dom_payloads(&param, &args).expect("DOM payload generation");
+        let payloads = get_dom_payloads(&param, &args, &crate::encoding::Selection::all())
+            .expect("DOM payload generation");
         assert_eq!(payloads, vec!["<custom-only-payload>".to_string()]);
     }
 
@@ -741,7 +747,8 @@ fn test_get_dom_payloads_unknown_context_falls_back_without_custom_restriction()
     args.custom_payload = None;
     args.encoders = vec!["none".to_string()];
 
-    let payloads = get_dom_payloads(&param, &args).expect("dom fallback payload generation");
+    let payloads = get_dom_payloads(&param, &args, &crate::encoding::Selection::all())
+        .expect("dom fallback payload generation");
     assert!(
         !payloads.is_empty(),
         "fallback should include default HTML/attribute payloads"
@@ -811,7 +818,8 @@ fn test_get_dom_payloads_unknown_context_samples_every_evidence_family_in_budget
     args.custom_payload = None;
     args.only_custom_payload = false;
 
-    let payloads = get_dom_payloads(&param, &args).expect("dom payloads");
+    let payloads =
+        get_dom_payloads(&param, &args, &crate::encoding::Selection::all()).expect("dom payloads");
 
     use std::collections::HashSet;
     let html: HashSet<String> = crate::payload::get_dynamic_xss_html_payloads()
@@ -850,7 +858,8 @@ fn test_get_dom_payloads_unknown_context_samples_every_evidence_family_in_budget
 #[test]
 fn test_get_fallback_reflection_payloads_include_encoder_outputs() {
     let args = default_scan_args();
-    let payloads = get_fallback_reflection_payloads(&args).expect("reflection fallback payloads");
+    let payloads = get_fallback_reflection_payloads(&args, &crate::encoding::Selection::all())
+        .expect("reflection fallback payloads");
 
     // Should include HTML payloads (not raw JS like alert(1))
     assert!(payloads.iter().any(|p| p.contains("onerror=")));
@@ -866,7 +875,8 @@ fn test_get_fallback_reflection_payloads_include_encoder_outputs() {
 fn test_get_fallback_reflection_payloads_custom_alert_value() {
     let mut args = default_scan_args();
     args.custom_alert_value = "7777".to_string();
-    let payloads = get_fallback_reflection_payloads(&args).expect("reflection fallback payloads");
+    let payloads = get_fallback_reflection_payloads(&args, &crate::encoding::Selection::all())
+        .expect("reflection fallback payloads");
     assert!(
         payloads
             .iter()
@@ -890,7 +900,8 @@ fn test_get_dom_payloads_custom_alert_value() {
         "".to_string(),
         crate::parameter_analysis::Location::Query,
     );
-    let payloads = get_dom_payloads(&param, &args).expect("dom payloads");
+    let payloads =
+        get_dom_payloads(&param, &args, &crate::encoding::Selection::all()).expect("dom payloads");
     assert!(
         payloads
             .iter()
@@ -920,7 +931,8 @@ fn test_get_fallback_reflection_payloads_samples_every_family_in_budget_window()
     args.custom_payload = None;
     args.only_custom_payload = false;
 
-    let payloads = get_fallback_reflection_payloads(&args).expect("reflection fallback payloads");
+    let payloads = get_fallback_reflection_payloads(&args, &crate::encoding::Selection::all())
+        .expect("reflection fallback payloads");
 
     use std::collections::HashSet;
     let html: HashSet<String> = crate::payload::get_dynamic_xss_html_payloads()
@@ -961,7 +973,8 @@ fn test_get_fallback_reflection_payloads_union_and_within_family_order_preserved
     args.custom_payload = None;
     args.only_custom_payload = false;
 
-    let payloads = get_fallback_reflection_payloads(&args).expect("reflection fallback payloads");
+    let payloads = get_fallback_reflection_payloads(&args, &crate::encoding::Selection::all())
+        .expect("reflection fallback payloads");
 
     let html = crate::payload::get_dynamic_xss_html_payloads();
     let attr = crate::payload::get_dynamic_xss_attribute_payloads();
@@ -1149,7 +1162,7 @@ fn whole_tag_filter_bypasses_survive_the_prune_and_lead() {
     let is_bypass = crate::payload::synthesis::is_tag_filter_bypass;
 
     let blocked = param(&['<', '>']);
-    let dom = get_dom_payloads(&blocked, &args).unwrap();
+    let dom = get_dom_payloads(&blocked, &args, &crate::encoding::Selection::all()).unwrap();
     assert_eq!(dom.iter().filter(|p| is_bypass(p)).count(), 3);
     let kept = hoist_angle_free_payloads(prune_blocked_raw_angles(dom, &['<', '>']), &['<', '>']);
     let last = kept.iter().rposition(|p| is_bypass(p)).unwrap();
@@ -1160,7 +1173,7 @@ fn whole_tag_filter_bypasses_survive_the_prune_and_lead() {
     );
 
     // An open parameter still leads with the plain shape.
-    let dom = get_dom_payloads(&param(&[]), &args).unwrap();
+    let dom = get_dom_payloads(&param(&[]), &args, &crate::encoding::Selection::all()).unwrap();
     assert!(!is_bypass(&dom[0]));
 }
 
@@ -1173,7 +1186,7 @@ fn jsonp_payloads_avoid_parentheses_only_when_they_are_blocked() {
     };
     let args = default_scan_args();
     let tagged = |invalid: &[char]| {
-        get_dom_payloads(&param(invalid), &args)
+        get_dom_payloads(&param(invalid), &args, &crate::encoding::Selection::all())
             .unwrap()
             .iter()
             .any(|p| p == "alert`1`//")
@@ -1329,7 +1342,8 @@ fn test_expand_waf_payloads_empty_strategy_dedups_originals() {
 fn test_get_fallback_reflection_payloads_none_encoder_keeps_raw_only() {
     let mut args = default_scan_args();
     args.encoders = vec!["none".to_string()];
-    let payloads = get_fallback_reflection_payloads(&args).expect("reflection fallback payloads");
+    let payloads = get_fallback_reflection_payloads(&args, &crate::encoding::Selection::all())
+        .expect("reflection fallback payloads");
 
     // Should include HTML payloads
     assert!(payloads.iter().any(|p| p.contains("onerror=")));
@@ -4936,9 +4950,13 @@ fn test_estimate_param_requests_counts_both_scan_phases() {
     ] {
         let p = param_with_context(ctx.clone());
         let refl_only = match &p.injection_context {
-            Some(c) => crate::scanning::xss_common::get_dynamic_payloads(c, &args)
-                .expect("reflection payloads")
-                .len(),
+            Some(c) => crate::scanning::xss_common::get_dynamic_payloads(
+                c,
+                &args,
+                &crate::encoding::Selection::all(),
+            )
+            .expect("reflection payloads")
+            .len(),
             None => {
                 crate::payload::get_dynamic_xss_html_payloads().len()
                     + crate::payload::XSS_JAVASCRIPT_PAYLOADS.len()
@@ -4958,10 +4976,13 @@ fn test_estimate_param_requests_counts_both_scan_phases() {
     let js_refl = crate::scanning::xss_common::get_dynamic_payloads(
         js.injection_context.as_ref().expect("js context"),
         &args,
+        &crate::encoding::Selection::all(),
     )
     .expect("reflection payloads")
     .len();
-    let js_dom = get_dom_payloads(&js, &args).expect("dom payloads").len();
+    let js_dom = get_dom_payloads(&js, &args, &crate::encoding::Selection::all())
+        .expect("dom payloads")
+        .len();
     assert!(js_dom > 0, "a JS-context param has a DOM payload set");
     assert_eq!(
         estimate_param_requests(&js, &args, 1, &uncapped),
@@ -5007,7 +5028,8 @@ fn test_dom_payloads_with_probe_data_honor_encoders_none() {
     p.valid_specials = Some(vec![]);
     let mut args = default_scan_args();
     args.encoders = vec!["none".to_string()];
-    let none = get_dom_payloads_for_context(&p, &args).expect("dom payloads");
+    let none = get_dom_payloads_for_context(&p, &args, &crate::encoding::Selection::all())
+        .expect("dom payloads");
     assert!(!none.is_empty());
     assert!(
         none.iter()
@@ -5015,7 +5037,8 @@ fn test_dom_payloads_with_probe_data_honor_encoders_none() {
         "`-e none` must send raw payloads only"
     );
     args.encoders = vec!["url".to_string(), "html".to_string()];
-    let encoded = get_dom_payloads_for_context(&p, &args).expect("dom payloads");
+    let encoded = get_dom_payloads_for_context(&p, &args, &crate::encoding::Selection::all())
+        .expect("dom payloads");
     assert!(encoded.len() > none.len());
 }
 

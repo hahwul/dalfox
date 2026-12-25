@@ -1869,29 +1869,25 @@ fn test_inert_encoded_reflection_keeps_raw_breakout() {
     assert!(!is_in_safe_context_decoded(html, payload));
 }
 
+/// A browser looks for the scheme before it percent-decodes anything: both are
+/// relative addresses.
 #[test]
-fn test_inert_encoded_reflection_keeps_quote_echo_in_url_attr() {
-    // A percent-encoded quote break-out inside an href value — the one context
-    // a browser percent-decodes — must be kept (cond d), unlike the same echo
-    // in body text which is demoted.
-    let payload = "\";alert(1)//";
-    let html = "<a href=\"%22;alert(1)//\">x</a>";
-    assert!(
-        !is_inert_encoded_reflection(html, payload),
-        "encoded quote echo inside a URL attribute must be kept"
-    );
-}
-
-#[test]
-fn test_inert_encoded_reflection_keeps_xlink_href_scheme() {
-    // Regression (review finding E): xlink:href is an exec-capable SVG URL sink.
-    // A percent-encoded javascript: scheme there must be kept, like href.
-    let payload = "javascript:alert(1)";
-    let html = "<svg><a xlink:href=\"javascript%3Aalert%281%29\"><text>x</text></a></svg>";
-    assert!(
-        !is_inert_encoded_reflection(html, payload),
-        "javascript: scheme inside xlink:href must be kept"
-    );
+fn test_inert_encoded_reflection_percent_encoded_start_of_url_attr() {
+    for (payload, html) in [
+        (
+            "\";alert(1)//",
+            "<a href=\"%22%3Balert%281%29%2F%2F\">x</a>",
+        ),
+        (
+            "javascript:alert(1)",
+            "<svg><a xlink:href=\"javascript%3Aalert%281%29\"><text>x</text></a></svg>",
+        ),
+    ] {
+        assert!(is_inert_encoded_reflection(html, payload), "{html}");
+    }
+    // Not the scheme itself: what follows it is decoded before it runs.
+    let html = "<svg><a xlink:href=\"javascript:alert%281%29\"><text>x</text></a></svg>";
+    assert!(!is_inert_encoded_reflection(html, "javascript:alert(1)"));
 }
 
 #[test]
@@ -2047,7 +2043,7 @@ fn test_scheme_fp_keeps_executable_scheme_start() {
         "<iframe src=\"javascript:alert(1)\"></iframe>",
         "<a href=\"  javascript:alert(1)\">x</a>", // browser strips leading ws
         "<a href=\"\tjavascript:alert(1)\">x</a>", // TAB stripped from URLs
-        "<svg><a xlink:href=\"javascript%3Aalert%281%29\"><text>x</text></a></svg>",
+        "<svg><a xlink:href=\"javascript:alert%281%29\"><text>x</text></a></svg>",
         "<form action=\"javascript:alert(1)\"></form>",
     ] {
         assert!(
@@ -3174,13 +3170,17 @@ mod escaped_echo {
 
     #[test]
     fn url_attr_scheme_position_is_not_an_escaped_echo() {
-        // The echo IS the URL: the value starts with our payload, so a decoded
-        // executable scheme there navigates. Not provably inert.
-        let html = "<html><body><a href=\"%22;alert(1)//\">x</a></body></html>";
+        // The echo IS the URL: the value starts with our payload, so an executable
+        // scheme there navigates. Not provably inert.
+        let payload = "javascript:'\";alert(1)//";
+        let html = "<html><body><a href=\"javascript:%27%22;alert(1)//\">x</a></body></html>";
         assert!(
-            !is_escaped_echo(html, QUOTE_PAYLOAD),
+            !is_escaped_echo(html, payload),
             "an encoded echo at a URL attribute's scheme position must be kept"
         );
+        // Unlike one that is encoded from its first character.
+        let html = "<html><body><a href=\"%22;alert(1)//\">x</a></body></html>";
+        assert!(is_escaped_echo(html, QUOTE_PAYLOAD));
     }
 
     #[test]
@@ -3256,6 +3256,20 @@ mod escaped_echo {
             !is_escaped_echo(&html, TAG_PAYLOAD),
             "an escaped tag payload inside srcdoc is live and must be kept"
         );
+    }
+
+    #[test]
+    fn a_srcdoc_is_judged_by_the_document_in_it() {
+        let inert = |document: &str, payload: &str| {
+            let html = format!("<html><body><iframe srcdoc=\"{document}\"></iframe></body></html>");
+            reflection_is_inert(&html.replace('@', payload), payload, true)
+        };
+        // Text in there, whatever it would do in an attribute.
+        assert!(inert("<p>@</p>", "java&#9;script:prompt`1`"));
+        assert!(inert("&lt;p title='x'&gt;@&lt;/p&gt;", "alert(1)"));
+        assert!(!inert("<p>@</p>", "&lt;svg onload=alert(1)&gt;"));
+        assert!(!inert("<a href='@'>x</a>", "javascript:alert(1)"));
+        assert!(!inert("<svg onload='@'>", "alert(1)"));
     }
 
     #[test]
@@ -3700,4 +3714,62 @@ fn a_tag_in_a_string_that_a_script_writes_as_html_is_reflected() {
     assert_eq!(kind(&entities, write), None);
     let twice = unicode.replace("\\u003c", "\\u0026lt;");
     assert_eq!(kind(&twice, write), None);
+}
+
+/// A percent-encoded payload is one word: it adds no attribute, and what it starts is
+/// no scheme.
+#[test]
+fn a_percent_encoded_payload_is_inert_in_a_tag() {
+    let marker = crate::scanning::markers::class_marker();
+    let form = |p: &str| urlencoding::encode(p).replace("%20", "+");
+    let percent = |p: &str| urlencoding::encode(p).into_owned();
+    let handler = format!("x onfocus=alert(1) autofocus class={marker}");
+    let quoted = format!("\" onfocus=alert(1) autofocus class={marker} x=\"");
+    for payload in [handler.as_str(), quoted.as_str(), "javascript:alert(1)"] {
+        for echo in [form(payload), percent(payload)] {
+            for page in [
+                "<input value=@>",
+                "<input @>",
+                "<a href=\"@\">x</a>",
+                "<img src='@'>",
+            ] {
+                let body = page.replace('@', &echo);
+                assert_eq!(classify(&body, payload), None, "{body}");
+            }
+        }
+    }
+    let element = format!("iframe src=javascript:alert(1) class={marker} x=");
+    for echo in [form(&element), percent(&element)] {
+        assert_eq!(classify(&format!("<{echo}>x"), &element), None, "{echo}");
+    }
+    // Where the browser decodes it, or a script does.
+    for page in [
+        "<a href=\"javascript:go('@')\">x</a>",
+        "<a href=\"data:text/html,@\">x</a>",
+        "<iframe src=\"/f?u=@\"></iframe>",
+    ] {
+        let body = page.replace('@', &percent(&quoted));
+        assert!(classify(&body, &quoted).is_some(), "{body}");
+    }
+    // What follows the scheme is decoded before it runs.
+    let scheme = "<a href=\"javascript:alert%281%29\">x</a>";
+    assert!(classify(scheme, "javascript:alert(1)").is_some());
+}
+
+/// The payload seems whole between the quotes of a page that removes its own.
+#[test]
+fn a_payload_that_lost_its_quotes_is_inert_in_a_value() {
+    let marker = crate::scanning::markers::class_marker();
+    for quote in ['"', '\''] {
+        let payload = format!("{quote}><details open ontoggle=alert(1) class={marker}>{quote}");
+        let page = |value: &str| format!("<input name=q value={quote}{value}{quote}><p>x</p>");
+        let stripped = page(payload.trim_matches(quote));
+        assert!(stripped.contains(&payload));
+        assert_eq!(classify(&stripped, &payload), None, "{stripped}");
+        assert!(classify(&page(&payload), &payload).is_some());
+    }
+}
+
+fn classify(body: &str, payload: &str) -> Option<ReflectionKind> {
+    reportable_kind(&Echo::new(body, payload), true)
 }

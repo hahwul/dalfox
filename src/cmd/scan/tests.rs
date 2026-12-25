@@ -1557,6 +1557,7 @@ fn dry_run_estimate_includes_dom_half_and_skips_fragment() {
         crate::scanning::xss_common::get_dynamic_payloads(
             q.injection_context.as_ref().unwrap(),
             &crate::engine_options::EngineOptions::from(&args),
+            &crate::encoding::Selection::all(),
         )
         .unwrap()
         .len(),
