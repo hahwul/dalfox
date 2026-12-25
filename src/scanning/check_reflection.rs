@@ -1206,8 +1206,6 @@ pub(crate) fn percent_decoded(input: &str, plus_is_space: bool) -> Option<(Strin
     Some((String::from_utf8(out).ok()?, unescaped))
 }
 
-/// Decode form-style URL-encoded text where spaces may be preserved as '+'.
-/// This is intentionally narrow and only used for reflection normalization.
 /// Finds a piece of a percent-decoded text in the text that was decoded.
 struct PercentSource<'a> {
     text: &'a str,
@@ -1249,6 +1247,8 @@ fn is_one_word(echo: &[u8]) -> bool {
     echo.contains(&b'%') && !echo.iter().any(ends_word)
 }
 
+/// Decode form-style URL-encoded text where spaces may be preserved as '+'.
+/// This is intentionally narrow and only used for reflection normalization.
 fn decode_form_urlencoded_like(input: &str) -> Option<String> {
     percent_decoded(input, true).map(|(text, _)| text)
 }
