@@ -7,7 +7,7 @@
 //! made of those that came back.
 
 use super::*;
-use crate::parameter_analysis::InjectionContext;
+use crate::parameter_analysis::{InjectionContext, Sealed};
 use crate::scanning::markers::{close_marker, open_marker};
 
 /// Payloads without a trace before the elements are asked for. By then most
@@ -127,6 +127,25 @@ const WITH_TAGS: &[(&[&str], &str)] = &[
     (&["body"], "<body onhashchange=alert(1)>"),
 ];
 
+/// What a filter answered about the elements in [`TAGS`].
+#[derive(Default)]
+pub(super) struct TagAnswer {
+    /// Payloads made of those that it lets through.
+    pub(super) payloads: Vec<Payload>,
+    /// It lets all of them through, so it is after something else.
+    pub(super) all_pass: bool,
+    /// None of them came through, nor did what leads to where one would run.
+    pub(super) sealed: Option<Sealed>,
+}
+
+/// What has to come before an element for it to run where the value of `param` is.
+fn closer(param: &Param) -> String {
+    let blocked = |_| false;
+    let end = crate::payload::synthesis::context_closer(param.injection_context.as_ref(), blocked);
+    let inert = param.inert_closer.as_deref().unwrap_or_default();
+    format!("{}{inert}", end.unwrap_or_default())
+}
+
 /// `tag` as it is asked for: a start tag that its surroundings can be told by.
 pub(super) fn question(tag: &str) -> String {
     format!("{}<{tag}>{}", open_marker(), close_marker())
@@ -164,9 +183,8 @@ impl ScanWorkerCtx {
             && !self.args.only_custom_payload
             && matches!(
                 param.injection_context,
-                None | Some(InjectionContext::Html(None))
+                None | Some(InjectionContext::Html(_))
             )
-            && param.inert_closer.is_none()
             && !blocked('<')
             && !blocked('>')
     }
@@ -184,39 +202,90 @@ impl ScanWorkerCtx {
         body.map_or_else(String::new, |body| body.text)
     }
 
-    /// Payloads made of the elements that `param`'s filter lets through, and whether
-    /// these are all: then it is after something else. Costs one request, and one for
-    /// each element if the filter refuses the value for the others in it.
-    pub(super) async fn payloads_for_allowed_tags(
+    /// Ask the filter of `param` which elements it lets through. Costs one request, and
+    /// one for each element if the filter refuses the value for the others in it.
+    pub(super) async fn ask_for_tags(
         &self,
         param: &Param,
         waf_streak: &std::sync::atomic::AtomicU32,
-    ) -> (Vec<Payload>, bool) {
-        let all: String = TAGS.iter().map(|tag| question(tag)).collect();
+    ) -> TagAnswer {
+        let (open, close) = (open_marker(), close_marker());
+        let closer = closer(param);
+        let end = format!("{open}{closer}{close}");
+        let mut all: String = TAGS.iter().map(|tag| question(tag)).collect();
+        let mut asked = TAGS.len();
+        if !closer.is_empty() {
+            all.insert_str(0, &end);
+            asked += 1;
+        }
         let page = self.page_for(param, all, waf_streak).await;
         let mut allowed: Vec<&str> = TAGS.to_vec();
         allowed.retain(|tag| page.contains(&question(tag)));
+        let mut ends = closer.is_empty() || page.contains(&end);
         // Nothing left between two markers: the elements were removed, not refused.
-        let removed = page.contains(&format!("{}{}", open_marker(), close_marker()));
-        if allowed.is_empty() && !removed {
-            for tags in TAGS.chunks(self.request_concurrency()) {
+        let removed = page.contains(&format!("{open}{close}"));
+        let mut taken = removed.then(|| (page.matches(open).count() / asked, page));
+        if (allowed.is_empty() || !ends) && !removed {
+            allowed.clear();
+            let mut questions: Vec<String> = TAGS.iter().map(|tag| question(tag)).collect();
+            if !closer.is_empty() {
+                questions.push(end);
+            }
+            for (chunk, asked) in questions.chunks(self.request_concurrency()).enumerate() {
                 if self.cancelled() {
                     break;
                 }
-                let pages = tags
+                let pages = asked
                     .iter()
-                    .map(|tag| self.page_for(param, question(tag), waf_streak));
+                    .map(|question| self.page_for(param, question.clone(), waf_streak));
                 let pages = futures::future::join_all(pages).await;
-                let answers = tags.iter().zip(&pages);
-                let back = answers.filter(|(tag, page)| page.contains(&question(tag)));
-                allowed.extend(back.map(|(tag, _)| *tag));
+                for (at, page) in pages.into_iter().enumerate() {
+                    let passes = page.contains(&asked[at]);
+                    match TAGS.get(chunk * self.request_concurrency() + at) {
+                        Some(tag) if passes => allowed.push(tag),
+                        None => ends |= passes,
+                        Some(_) => {}
+                    }
+                    let copies = page.matches(open).count();
+                    if !passes && copies > 0 {
+                        taken = Some((copies, page));
+                    }
+                }
             }
         }
-        crate::dbg_log!("param {}: allowed elements {:?}", param.name, allowed);
-        let payloads = payloads_from(&allowed);
+        crate::dbg_log!(
+            "param {}: allowed elements {:?}{}",
+            param.name,
+            allowed,
+            if ends {
+                ""
+            } else {
+                ", but not the way to them"
+            }
+        );
+        if !ends {
+            allowed.clear();
+        }
+        let all_pass = allowed.len() == TAGS.len();
+        let mut payloads = payloads_from(&allowed);
+        if all_pass {
+            // Then it is after something else. If that is the handlers, these do without;
+            // for anything else the catalog has more ways around.
+            payloads.retain(|payload| !payload.contains(" on"));
+        }
         let payloads =
             crate::scanning::xss_common::apply_custom_alert_substitution(payloads, &self.args);
-        let payloads = payloads.into_iter().map(Payload::new).collect();
-        (payloads, allowed.len() == TAGS.len())
+        let sealed = taken
+            .filter(|(copies, _)| allowed.is_empty() && !all_pass && *copies > 0)
+            .zip(param.ways_out)
+            .map(|((copies, page), ways)| Sealed::without_elements(&page, copies, ways));
+        TagAnswer {
+            payloads: payloads
+                .into_iter()
+                .map(|p| Payload::new(format!("{closer}{p}")))
+                .collect(),
+            all_pass,
+            sealed,
+        }
     }
 }

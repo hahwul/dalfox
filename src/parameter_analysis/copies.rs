@@ -105,8 +105,9 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
     let mut sealed = Sealed {
         outside: Some(Outside {
             needed: Default::default(),
-            counts: Outside::count_in(body),
+            counts: Outside::count_in(body, false),
             refused: false,
+            names_only: false,
         }),
         ..none
     };
@@ -137,7 +138,8 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
             sealed.outside = match (sealed.outside, ways_out(body, &html, at)) {
                 (Some(mut all), Some(ways)) => {
                     all.needed.add(ways);
-                    for (count, own) in all.counts.iter_mut().zip(Outside::count_in(segment)) {
+                    for (count, own) in all.counts.iter_mut().zip(Outside::count_in(segment, false))
+                    {
                         *count = count.saturating_sub(own);
                     }
                     Some(all)

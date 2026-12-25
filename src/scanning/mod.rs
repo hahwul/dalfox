@@ -589,6 +589,8 @@ struct ParamScanState {
     /// it let through ([`shape_proof::ShapeCache::alike`]).
     for_allowed_tags: Vec<Payload>,
     asked_for_tags: bool,
+    /// What the filter answered then, if it lets none of them through.
+    sealed: Option<crate::parameter_analysis::Sealed>,
     /// DOM list rebuilt while the reflection phase was running.
     bypass_dom: Option<Vec<Payload>>,
     /// What the reflection phase sent while bypass was held back.
@@ -1294,6 +1296,10 @@ impl ScanWorkerCtx {
                     } else {
                         dom_payloads.into_vec()
                     };
+                    let mut param = std::borrow::Cow::Borrowed(&param);
+                    if let Some(sealed) = state.sealed {
+                        param.to_mut().sealed = sealed;
+                    }
                     if let PhaseFlow::Abort = self
                         .run_dom_phase(&param, dom_payloads, &mut state, &waf_streak)
                         .await
@@ -1509,7 +1515,7 @@ impl ScanWorkerCtx {
     /// response. Returns `Abort` when the global limit was reached mid-loop.
     async fn run_reflection_phase(
         &self,
-        param: &Param,
+        mut param: &Param,
         mut reflection_payloads: Vec<Payload>,
         dom_payloads: &[Payload],
         state: &mut ParamScanState,
@@ -1551,6 +1557,7 @@ impl ScanWorkerCtx {
             ShapeProof::default()
         };
         let mut nothing_passes = sample_is_enough(param, &self.args);
+        let own_param = std::sync::OnceLock::new();
         // No payload has come back in any form.
         let mut traceless = !state.asked_for_tags && self.may_filter_tags(param);
         let mut redirected = false;
@@ -1631,11 +1638,26 @@ impl ScanWorkerCtx {
             }
             if ask {
                 state.asked_for_tags = true;
-                let (found, all_pass) =
-                    Box::pin(self.payloads_for_allowed_tags(param, waf_streak)).await;
+                let answer = Box::pin(self.ask_for_tags(param, waf_streak)).await;
+                let found = answer.payloads;
                 self.resize_progress(0, found.len());
-                learn_from = if all_pass { i } else { i + found.len() };
-                proof.make_room(i, found.len());
+                learn_from = if answer.all_pass { i } else { i + found.len() };
+                if let Some(sealed) = answer.sealed {
+                    // From here on the parameter is one that lets nothing out.
+                    state.sealed = Some(sealed);
+                    param = own_param.get_or_init(|| Param {
+                        sealed,
+                        ..param.clone()
+                    });
+                    if self.shape_proof_applies(param) {
+                        let mut unsent = reflection_payloads.split_off(i);
+                        proof = self.plan_proof(&mut unsent, HashSet::new(), |_| false, false);
+                        proof.starts_at(i);
+                        reflection_payloads.extend(unsent);
+                    }
+                } else {
+                    proof.make_room(i, found.len());
+                }
                 state.for_allowed_tags.clone_from(&found);
                 reflection_payloads.splice(i..i, found);
                 total = reflection_payloads.len();

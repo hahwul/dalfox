@@ -27,6 +27,17 @@ fn refuse(value: &str, tags: &[&str], handlers: &[&str]) -> Option<String> {
 /// The verified payloads for a page behind `filter` after a catalog that it lets
 /// nothing of through, and the number of requests.
 async fn scan(filter: Filter, adjust: fn(&mut ScanWorkerCtx, &mut Param)) -> (Vec<String>, usize) {
+    let catalog = (0..150)
+        .map(|i| format!("<marquee onstart=alert({i})>"))
+        .collect();
+    scan_with(catalog, filter, adjust).await
+}
+
+async fn scan_with(
+    catalog: Vec<String>,
+    filter: Filter,
+    adjust: fn(&mut ScanWorkerCtx, &mut Param),
+) -> (Vec<String>, usize) {
     let requests = Arc::new(AtomicUsize::new(0));
     let count = requests.clone();
     let page = move |Query(query): Query<HashMap<String, String>>| {
@@ -49,9 +60,6 @@ async fn scan(filter: Filter, adjust: fn(&mut ScanWorkerCtx, &mut Param)) -> (Ve
     target.workers = 10;
     ctx.target = Arc::new(target);
     adjust(&mut ctx, &mut param);
-    let catalog: Vec<String> = (0..150)
-        .map(|i| format!("<marquee onstart=alert({i})>"))
-        .collect();
     ctx.scan_param(param, catalog, vec![]).await;
     server.abort();
     let results = ctx.results.lock().await;
@@ -209,11 +217,55 @@ async fn elements_are_asked_for_only_in_html_text() {
             let quote = Some(DelimiterType::DoubleQuote);
             param.injection_context = Some(InjectionContext::Attribute(quote));
         }) as fn(&mut ScanWorkerCtx, &mut Param),
-        |_, param| param.inert_closer = Some("</title>".to_string()),
         |_, param| param.invalid_specials = Some(vec!['>']),
         |ctx, _| Arc::make_mut(&mut ctx.args).only_custom_payload = true,
     ] {
         let (found, _) = scan(filter, adjust).await;
         assert!(found.is_empty(), "{found:?}");
     }
+}
+
+/// Nothing runs in a comment or a `<title>`: what ends it is asked for as well, and
+/// comes before the elements.
+#[tokio::test]
+async fn elements_are_asked_for_behind_what_the_value_is_in() {
+    fn in_title(_: &mut ScanWorkerCtx, param: &mut Param) {
+        param.inert_closer = Some("</title>".to_string());
+    }
+    let filter = |v: &str| refuse(v, &["title", "body"], &["onresize"]);
+    let (found, _) = scan(filter, in_title).await;
+    assert_eq!(found, ["</title><body onresize=alert(1)>"]);
+    // The element passes, but not what has to come before it.
+    let filter = |v: &str| refuse(v, &["body"], &["onresize"]);
+    let (found, _) = scan(filter, in_title).await;
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A filter that lets no element through needs no more than one payload of each
+/// shape, but it gets these: one may look unlike a tag to it.
+#[tokio::test]
+async fn a_filter_that_leaves_no_element_ends_the_phase() {
+    fn known(_: &mut ScanWorkerCtx, param: &mut Param) {
+        param.ways_out = crate::parameter_analysis::WaysOut::of(&format!(
+            "<h1>{}{}</h1>",
+            markers::open_marker(),
+            markers::close_marker()
+        ));
+        assert!(param.ways_out.is_some());
+    }
+    let strip = |v: &str| {
+        let tag = regex::Regex::new(r"<[^>]*>").unwrap();
+        Some(tag.replace_all(v, "").into_owned())
+    };
+    let (found, all) = scan(strip, as_is).await;
+    let (none, proven) = scan(strip, known).await;
+    assert!(found.is_empty() && none.is_empty());
+    assert!(all > 150 && proven < 40, "{all} {proven}");
+
+    let mut catalog: Vec<String> = (0..150)
+        .map(|i| format!("<marquee onstart=alert({i})>"))
+        .collect();
+    catalog.push("<svg onload=alert(1) ".to_string());
+    let (found, _) = scan_with(catalog, strip, known).await;
+    assert_eq!(found, ["<svg onload=alert(1) "]);
 }

@@ -302,6 +302,12 @@ impl ShapeProof {
         }
     }
 
+    /// The payloads of the plan come after `sent` others.
+    pub(super) fn starts_at(&mut self, sent: usize) {
+        self.samples_end += sent;
+        self.moved.splice(0..0, std::iter::repeat_n(false, sent));
+    }
+
     /// The payloads from `sent` on are others now.
     pub(super) fn abandon(&mut self, sent: usize) {
         self.holds = false;

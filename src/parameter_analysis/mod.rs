@@ -125,6 +125,11 @@ pub struct Sealed {
 pub struct WaysOut([bool; WayOut::COUNT]);
 
 impl WaysOut {
+    #[cfg(test)]
+    pub(crate) fn of(page: &str) -> Option<Self> {
+        copies::ways_out_of_all(page)
+    }
+
     fn add(&mut self, ways: [Option<WayOut>; 2]) {
         for way in ways.into_iter().flatten() {
             self.0[way as usize] = true;
@@ -157,6 +162,8 @@ pub struct Outside {
     counts: [usize; WayOut::COUNT],
     /// None of them came back when it was asked for on its own.
     refused: bool,
+    /// A `<` comes back, but no start tag: then only those count.
+    names_only: bool,
 }
 
 /// A piece of syntax that ends the place a value is in.
@@ -216,6 +223,27 @@ impl Sealed {
     }
 }
 
+impl Sealed {
+    /// For a filter that lets a `<` through, but none of the elements that were asked
+    /// for. Their `page` has `copies` copies of the value, which `ways` lead out of.
+    pub(crate) fn without_elements(page: &str, copies: usize, mut ways: WaysOut) -> Self {
+        // What ends a comment or a `<title>` leads to no more than a place for a tag.
+        for way in [WayOut::EndTag, WayOut::Gt] {
+            ways.0[WayOut::Tag as usize] |= std::mem::take(&mut ways.0[way as usize]);
+        }
+        Self {
+            copies,
+            with_raw_lt: 0,
+            outside: Some(Outside {
+                needed: ways,
+                counts: Outside::count_in(page, true),
+                refused: false,
+                names_only: true,
+            }),
+        }
+    }
+}
+
 impl Outside {
     /// Whether every way out is a character that the page or a filter refuses.
     pub(crate) fn is_refused(&self) -> bool {
@@ -234,11 +262,11 @@ impl Outside {
 
     /// Whether `page` has no way out that the page of the probe had not.
     pub(crate) fn is_all_of(&self, page: &str) -> bool {
-        let counts = Self::count_in(page);
+        let counts = Self::count_in(page, self.names_only);
         (0..counts.len()).all(|i| !self.needed.0[i] || self.counts[i] == counts[i])
     }
 
-    fn count_in(text: &str) -> [usize; WayOut::COUNT] {
+    fn count_in(text: &str, names_only: bool) -> [usize; WayOut::COUNT] {
         let mut counts = [0; WayOut::COUNT];
         let mut count = |way: WayOut| counts[way as usize] += 1;
         let bytes = text.as_bytes();
@@ -248,8 +276,11 @@ impl Outside {
             is_escaped = byte == b'\\' && !was_escaped;
             match byte {
                 b'<' => {
-                    count(WayOut::Tag);
-                    if matches!(bytes.get(at + 1), Some(b'/' | b'!')) {
+                    let next = bytes.get(at + 1).copied().unwrap_or_default();
+                    if next.is_ascii_alphabetic() || !names_only {
+                        count(WayOut::Tag);
+                    }
+                    if matches!(next, b'/' | b'!') {
                         count(WayOut::EndTag);
                     }
                 }
