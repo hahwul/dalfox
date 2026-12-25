@@ -1972,7 +1972,15 @@ fn attr_echo(
     }
     let head = &head[..window];
     let scheme_part = head.split(['/', '?', '#']).next().unwrap_or(head);
-    if scheme_part.contains('&') || decoded_is_dangerous_scheme(head) {
+    // After a character that no scheme has, a reference makes none either.
+    let may_be_scheme = |lead: &str| {
+        lead.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c.is_ascii_control() || "+-.".contains(c))
+    };
+    let has_reference = scheme_part
+        .split_once('&')
+        .is_some_and(|(lead, _)| may_be_scheme(lead));
+    if has_reference || decoded_is_dangerous_scheme(head) {
         return AttrEcho::Live;
     }
     // At the start of the value the echo *is* the URL, scheme included.

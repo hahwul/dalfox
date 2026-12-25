@@ -1368,7 +1368,7 @@ fn constrained_payloads_answer_what_the_probe_found() {
         let short = constrained_payloads(context, &[], false, true);
         assert!(short.iter().all(|p| p.len() <= 32), "{short:?}");
         assert!(short.iter().any(|p| p.len() <= 30), "{short:?}");
-        assert!(short.iter().all(|p| p.contains("alert(1)")), "{short:?}");
+        assert!(short.iter().all(|p| p.contains("alert(")), "{short:?}");
         // What the filter takes is not used.
         for p in constrained_payloads(context, &['<'], true, true) {
             assert!(!p.contains('<'), "{p}");

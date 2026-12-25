@@ -668,6 +668,20 @@ fn attr_echo_reports_absence_without_an_echo() {
 }
 
 #[test]
+fn attr_echo_takes_no_scheme_after_a_character_that_none_has() {
+    let payload = "><script>x.call(new(Set)([alert]),alert)&&alert(1)</script>";
+    let echo = |value: &str, payload: &str| {
+        let variants = vec![payload.to_string()];
+        attr_echo("img", "src", value, &variants, "alert", true, true)
+    };
+    assert_eq!(echo(&format!("/{payload}"), payload), AttrEcho::Inert);
+    assert_eq!(echo(&format!("a>{payload}"), payload), AttrEcho::Inert);
+    // This decoder does not know the reference, but a browser does.
+    let value = "java&Tab;script&colon;alert(1)";
+    assert_eq!(echo(value, "alert(1)"), AttrEcho::Live);
+}
+
+#[test]
 fn attr_echo_names_are_case_insensitive() {
     let variants = vec!["alert(1)".to_string()];
     assert_eq!(
