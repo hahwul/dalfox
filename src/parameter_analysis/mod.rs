@@ -39,6 +39,7 @@ pub(crate) use mining::detect_injection_context;
 use crate::engine_options::EngineOptions;
 use crate::target_parser::Target;
 use crate::target_parser::session::{CookieJar, send_aside};
+use crate::utils::html::segments::RAW_TEXT_ELEMENTS;
 pub use discovery::*;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 pub use length_limit::LengthLimit;
@@ -122,7 +123,14 @@ pub struct Sealed {
 
 /// Which [`WayOut`]s lead out of the copies of a value.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct WaysOut([bool; WayOut::COUNT]);
+pub struct WaysOut {
+    needed: [bool; WayOut::COUNT],
+    /// The raw text elements that a copy is in, one bit for each of
+    /// [`RAW_TEXT_ELEMENTS`]. Nothing but its own end tag ends one.
+    elements: u16,
+    /// A `>` alone ends the comment that a copy is in, which has no other text yet.
+    empty_comment: bool,
+}
 
 impl WaysOut {
     #[cfg(test)]
@@ -130,10 +138,16 @@ impl WaysOut {
         copies::ways_out_of_all(page)
     }
 
-    fn add(&mut self, ways: [Option<WayOut>; 2]) {
-        for way in ways.into_iter().flatten() {
-            self.0[way as usize] = true;
+    fn add(&mut self, other: Self) {
+        for (needed, other) in self.needed.iter_mut().zip(other.needed) {
+            *needed |= other;
         }
+        self.elements |= other.elements;
+        self.empty_comment |= other.empty_comment;
+    }
+
+    fn needs(&self, way: WayOut) -> bool {
+        self.needed[way as usize]
     }
 
     /// Whether `payload` has a character that would lead out of a copy.
@@ -142,14 +156,51 @@ impl WaysOut {
     }
 
     /// Where the first such character is.
-    pub(crate) fn first_in(&self, payload: &str) -> Option<usize> {
+    fn first_in(&self, payload: &str) -> Option<usize> {
         // One bit for each character, all of which are below 64.
         let mut wanted = 0u64;
-        for (way, needed) in WayOut::ALL.into_iter().zip(self.0) {
+        for (way, needed) in WayOut::ALL.into_iter().zip(self.needed) {
             wanted |= u64::from(needed) << way.starts_with();
         }
         let leads_out = |&byte: &u8| byte < 64 && wanted >> byte & 1 == 1;
         payload.as_bytes().iter().position(leads_out)
+    }
+
+    /// Where the first such character of `payload` is, if all that it takes to get out
+    /// of one of the copies is there.
+    pub(crate) fn taken_by(&self, payload: &str) -> Option<usize> {
+        let first = self.first_in(payload)?;
+        let ends_element = || {
+            let bits = (0..RAW_TEXT_ELEMENTS.len()).filter(|bit| self.elements >> bit & 1 == 1);
+            let mut names = bits.map(|bit| RAW_TEXT_ELEMENTS[bit]);
+            names.any(|name| {
+                let ends = |(at, _): (usize, &str)| {
+                    let rest = &payload.as_bytes()[at + 2..];
+                    rest.len() >= name.len()
+                        && rest[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+                };
+                payload.match_indices("</").any(ends)
+            })
+        };
+        let ends_comment =
+            || payload.contains('>') && (self.empty_comment || payload.contains("--"));
+        let gets_out = |way: WayOut| {
+            self.needs(way)
+                && match way {
+                    WayOut::EndTag => ends_element(),
+                    WayOut::Gt => ends_comment(),
+                    _ => payload.contains(char::from(way.starts_with())),
+                }
+        };
+        WayOut::ALL.into_iter().any(gets_out).then_some(first)
+    }
+}
+
+impl From<WayOut> for WaysOut {
+    fn from(way: WayOut) -> Self {
+        let mut ways = Self::default();
+        ways.needed[way as usize] = true;
+        ways
     }
 }
 
@@ -216,7 +267,7 @@ impl Sealed {
         if own.is_some_and(|page| !outside.is_all_of(page)) {
             return Self::default();
         }
-        let mut needed = WayOut::ALL.into_iter().zip(outside.needed.0);
+        let mut needed = WayOut::ALL.into_iter().zip(outside.needed.needed);
         outside.refused =
             needed.all(|(way, needed)| !needed || refused.contains(&(way.starts_with() as char)));
         self
@@ -229,7 +280,7 @@ impl Sealed {
     pub(crate) fn without_elements(page: &str, copies: usize, mut ways: WaysOut) -> Self {
         // What ends a comment or a `<title>` leads to no more than a place for a tag.
         for way in [WayOut::EndTag, WayOut::Gt] {
-            ways.0[WayOut::Tag as usize] |= std::mem::take(&mut ways.0[way as usize]);
+            ways.needed[WayOut::Tag as usize] |= std::mem::take(&mut ways.needed[way as usize]);
         }
         Self {
             copies,
@@ -252,7 +303,7 @@ impl Outside {
 
     /// Whether a start tag leads out of a copy.
     pub(crate) fn takes_elements(&self) -> bool {
-        self.needed.0[WayOut::Tag as usize]
+        self.needed.needs(WayOut::Tag)
     }
 
     /// Whether `payload` has a character that would lead out of a copy.
@@ -263,7 +314,7 @@ impl Outside {
     /// Whether `page` has no way out that the page of the probe had not.
     pub(crate) fn is_all_of(&self, page: &str) -> bool {
         let counts = Self::count_in(page, self.names_only);
-        (0..counts.len()).all(|i| !self.needed.0[i] || self.counts[i] == counts[i])
+        (0..counts.len()).all(|i| !self.needed.needed[i] || self.counts[i] == counts[i])
     }
 
     fn count_in(text: &str, names_only: bool) -> [usize; WayOut::COUNT] {

@@ -110,3 +110,49 @@ async fn an_answer_decides_what_a_payload_counts_for() {
     // None of the later ones counts, so each of them is sent.
     assert_eq!(left_out(0, false).1, 0);
 }
+
+/// Only what ends the element or the comment that the value is in leads out of it.
+#[tokio::test]
+async fn payloads_that_do_not_end_the_place_of_the_value_are_left_out() {
+    use crate::parameter_analysis::WaysOut;
+    let probe = format!("{}{}", markers::open_marker(), markers::close_marker());
+    let of = |page: &str| WaysOut::of(&page.replace('@', &probe)).unwrap();
+    let leads_out =
+        |page: &str, payload: &str| crate::scanning::shape_proof::leads_out(payload, of(page));
+    for (page, out, in_place) in [
+        (
+            "<title>@</title>",
+            vec![
+                "</tiTle><script>alert(1)</script>",
+                "&lt;/title&gt;&lt;svg onload=alert(1)&gt;",
+                "%253C/title%253E%253Csvg onload=alert(1)%253E",
+            ],
+            vec!["</textarea><svg onload=alert(1)>", "<svg onload=alert(1)>"],
+        ),
+        (
+            "<!-- @ -->",
+            vec!["--><svg onload=alert(1)>", "--!><svg onload=alert(1)>"],
+            vec!["<svg onload=alert(1)>", "-- <svg onload=alert(1)"],
+        ),
+        // Closed by the next `>`.
+        ("<!--@-->", vec!["<svg onload=alert(1)>"], vec!["-- <svg"]),
+        (
+            r#"<script type="application/json">{"a":"@"}</script>"#,
+            vec!["</script><svg onload=alert(1)>"],
+            vec!["</title><svg onload=alert(1)>"],
+        ),
+        // One of the two copies is enough.
+        (
+            "<title>@</title><p>@</p>",
+            vec!["<svg onload=alert(1)>"],
+            vec!["\" onfocus=alert(1)"],
+        ),
+    ] {
+        for payload in out {
+            assert!(leads_out(page, payload), "{page}: {payload}");
+        }
+        for payload in in_place {
+            assert!(!leads_out(page, payload), "{page}: {payload}");
+        }
+    }
+}

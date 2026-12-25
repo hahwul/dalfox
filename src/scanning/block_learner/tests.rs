@@ -391,3 +391,19 @@ fn tokens_are_chosen_from_what_is_still_to_be_sent() {
         "{joined:?}"
     );
 }
+
+/// A page that writes every value in lowercase refuses no word for that.
+#[test]
+fn another_case_is_no_change() {
+    use crate::parameter_analysis::{FilterFingerprint, InjectionContext, Location};
+    let param = Param {
+        injection_context: Some(InjectionContext::Html(None)),
+        filter: Some(FilterFingerprint::from_segment("<>", &['<', '>'])),
+        ..Param::new("q", "a", Location::Query)
+    };
+    let check = FilterCheck::new(&param).unwrap();
+    let page = "<p></title><img src=x onerror=alert(1)></p>";
+    assert!(!check.is_changed("</tiTle><IMG src=x onerror=alert(1)>", page));
+    assert!(FilterCheck::is_there("</tiTle><IMG", page));
+    assert!(check.is_changed("</tiTle><IMG src=x onerror=confirm(1)>", page));
+}

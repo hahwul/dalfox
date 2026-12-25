@@ -204,25 +204,38 @@ fn loads_script(element: &str, name: &str) -> bool {
 
 /// Without what nothing gets out of the value at `at` in `html`. `None` where a
 /// payload can do without: code runs as it is, and markup in some attributes too.
-fn ways_out(body: &str, html: &Segment, at: usize) -> Option<[Option<WayOut>; 2]> {
-    let one = |way| Some([Some(way), None]);
+fn ways_out(body: &str, html: &Segment, at: usize) -> Option<WaysOut> {
+    let one = |way: WayOut| Some(way.into());
     match &html.kind {
         SegmentKind::Text => one(WayOut::Tag),
-        SegmentKind::Comment => one(WayOut::Gt),
+        SegmentKind::Comment => {
+            let before = &body[html.start..at];
+            Some(WaysOut {
+                empty_comment: before.is_empty() || before.ends_with(['-', '!']),
+                ..WayOut::Gt.into()
+            })
+        }
         SegmentKind::RawText {
             element, open_tag, ..
         } => {
             let runs = element.eq_ignore_ascii_case("script")
                 && crate::scanning::js_context_verify::open_tag_is_javascript(open_tag);
+            let is_open = |name: &&str| name.eq_ignore_ascii_case(element);
+            let bit = RAW_TEXT_ELEMENTS.iter().position(is_open)?;
+            let mut ways = WaysOut {
+                elements: 1 << bit,
+                ..WayOut::EndTag.into()
+            };
             if !runs {
-                return one(WayOut::EndTag);
+                return Some(ways);
             }
             let quote = match mining::quote_around(&body[html.start..at], &body[at..html.end])? {
                 DelimiterType::DoubleQuote => WayOut::StringDoubleQuote,
                 DelimiterType::SingleQuote => WayOut::StringSingleQuote,
                 _ => return None,
             };
-            Some([Some(WayOut::EndTag), Some(quote)])
+            ways.add(quote.into());
+            Some(ways)
         }
         SegmentKind::AttrValue { element, name }
             if !runs_its_value(element, name)

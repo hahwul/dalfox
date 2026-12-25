@@ -594,7 +594,7 @@ pub(super) fn leads_out(payload: &str, ways: WaysOut) -> bool {
     }
     let mut text = std::borrow::Cow::Borrowed(payload);
     for layer in 0.. {
-        if let Some(at) = ways.first_in(&text) {
+        if let Some(at) = ways.taken_by(&text) {
             return !is_address(&text) || brings_markup(&text[at..]);
         }
         if layer == LAYERS || !text.contains(['&', '%', '\\']) {

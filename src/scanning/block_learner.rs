@@ -108,8 +108,13 @@ impl FilterCheck {
     }
 
     /// Whether a word is missing from `text` on the page, or something was done to it
-    /// that characters like these do not bring about.
+    /// that characters like these do not bring about. Another case is no change: a page
+    /// may write every value in lowercase.
     fn is_changed(&self, text: &str, body: &str) -> bool {
+        if body.contains(text) {
+            return false;
+        }
+        let (text, body) = (&text.to_ascii_lowercase(), &body.to_ascii_lowercase());
         if body.contains(text) {
             return false;
         }
@@ -128,9 +133,12 @@ impl FilterCheck {
         start > 0 && lead_passes && !body.contains(&text[..end])
     }
 
-    /// Whether `probe` is on the page, but for white space.
+    /// Whether `probe` is on the page, but for white space and case.
     fn is_there(probe: &str, body: &str) -> bool {
-        let squeeze = |text: &str| -> String { text.split_ascii_whitespace().collect() };
+        let squeeze = |text: &str| -> String {
+            let words = text.split_ascii_whitespace();
+            words.map(str::to_ascii_lowercase).collect()
+        };
         body.contains(probe) || squeeze(body).contains(&squeeze(probe))
     }
 }
