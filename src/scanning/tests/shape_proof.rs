@@ -1001,6 +1001,21 @@ async fn a_word_in_every_harmless_value_does_not_end_the_phase() {
     }
 }
 
+/// The proof stands if the filter keeps no element, however many it refuses in one value.
+#[tokio::test]
+async fn a_filter_that_keeps_no_element_costs_no_second_catalog() {
+    let words = regex::Regex::new(r"(?i)<(script|iframe|form)|(alert|confirm|prompt)\s*\(");
+    let words = words.unwrap();
+    let render = move |value: &str| match words.is_match(value) {
+        true => String::new(),
+        false => sanitize(value, |_| false),
+    };
+    let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| {}).await;
+    assert!(found.is_empty());
+    println!("sent {}", sent.len());
+    assert!(sent.len() < 200, "sent {}", sent.len());
+}
+
 /// `<<b>svg …>` loses its `<b>`, and nothing looks at the rest again.
 #[tokio::test]
 async fn tags_removed_in_one_go_leave_one_behind() {
@@ -1046,8 +1061,12 @@ async fn two_copies_with_filters_of_their_own_are_not_taken_for_one() {
 /// Text in the document of a `srcdoc` does no more than text in the page.
 #[tokio::test]
 async fn text_in_a_srcdoc_is_not_reported() {
-    let render = |value: &str| value.replace(['<', '>', '"'], "");
     let page = "<iframe srcdoc=\"<p>@</p>\"></iframe>";
+    let render = |value: &str| value.replace(['<', '>', '"', '&'], "");
+    let (_, found, _) = scan_any(page, DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+    assert!(found.is_empty(), "{:?}", found[0].payload);
+    // With a reference it is markup.
+    let render = |value: &str| value.replace(['<', '>', '"'], "");
     let (_, found, _) = scan_any(page, DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
     assert!(verified(&found));
     let found: Vec<_> = found.iter().map(|f| &f.payload).collect();

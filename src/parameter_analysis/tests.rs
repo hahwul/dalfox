@@ -2828,3 +2828,33 @@ fn a_probe_in_a_cdata_section_is_seen() {
         assert_eq!(in_cdata(&body), expected, "{body}");
     }
 }
+
+/// The answer to the probe and the one to a plain value are the same script, which only
+/// the quote of the string leads out of.
+#[tokio::test]
+async fn a_script_is_compared_with_the_script_of_a_plain_value() {
+    use axum::{Router, extract::Query, routing::get};
+    use std::collections::HashMap;
+
+    let script = |q: &str| format!("cb({{\"q\":\"{}\"}});", q.replace('"', "\\\""));
+    let app = Router::new().route(
+        "/",
+        get(
+            move |Query(params): Query<HashMap<String, String>>| async move {
+                let q = params.get("q").cloned().unwrap_or_default();
+                ([("content-type", "application/javascript")], script(&q))
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let target = parse_target(&format!("http://{addr}/?q=a")).unwrap();
+    let plain = script(crate::scanning::markers::bracketed_marker());
+    let param = Param::new("q", "a", Location::Query).with_reflection_analysis(&plain);
+    let param = active_probe_param(&target, param, Arc::new(Semaphore::new(4))).await;
+    server.abort();
+    let ways = param.ways_out.expect("a string has one way out");
+    assert!(ways.is_tried_by("\"-alert(1)-\""));
+    assert!(!ways.is_tried_by("<svg onload=alert(1)>"));
+}
