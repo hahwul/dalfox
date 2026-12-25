@@ -148,12 +148,55 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
             };
         }
     }
-    // One outside every segment is in a tag, but not in a value.
+    // One outside every segment is in a tag, but not in a value. Of its name nothing
+    // can be made without white space, for which there are `observed` payloads.
+    let in_names = tag_name_copies(body);
+    if in_names.clone().any(|copy| copy.contains(['<', '>'])) {
+        return none;
+    }
+    let in_names = in_names.count();
+    if in_names > 0 {
+        sealed.copies += in_names;
+        sealed.outside = None;
+    }
     if sealed.copies == on_page {
         sealed
     } else {
         none
     }
+}
+
+/// What is left of the probe in the names of tags: `<h{{n}}>` and `</h{{n}}>`.
+fn tag_name_copies(body: &str) -> impl Iterator<Item = &str> + Clone {
+    let open = crate::scanning::markers::open_marker();
+    let close = crate::scanning::markers::close_marker();
+    let mut held: Vec<(usize, usize)> = Vec::new();
+    if find_ascii_ci(body, open).is_some() {
+        held.extend(segments(body).map(|html| (html.start, html.end)));
+    }
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let at = from + find_ascii_ci(&body[from..], open)?;
+        from = at + open.len();
+        Some((at, from))
+    })
+    .take(MAX_COPIES)
+    .filter(move |(at, _)| {
+        let next = held.partition_point(|(_, end)| end <= at);
+        let is_name = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let before = body[..*at].trim_end_matches(is_name);
+        !held.get(next).is_some_and(|(start, _)| start <= at)
+            && (before.ends_with('<') || before.ends_with("</"))
+    })
+    .map(move |(_, from)| {
+        let rest = &body[from..];
+        &rest[..find_ascii_ci(rest, close).unwrap_or(rest.len())]
+    })
+}
+
+/// Whether the value names an element.
+pub(super) fn names_element(body: &str) -> bool {
+    tag_name_copies(body).next().is_some()
 }
 
 /// What a payload needs a character of to get out of any copy of the probe in `body`.

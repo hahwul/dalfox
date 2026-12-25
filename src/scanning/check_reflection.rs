@@ -2299,6 +2299,10 @@ fn escaped_occurrence_is_inert(
     if occurrence_is_in_html_parsed_attr(bytes, at) {
         return false;
     }
+    // The name of an element, which no attribute follows.
+    if one_word && at > 0 && bytes[at - 1] == b'<' {
+        return true;
+    }
     // Checked before the URL-attribute rules, and independently of them:
     // `occurrence_is_in_url_attr` answers on the NEAREST `=`, which for a
     // position inside a URL's query string is that query parameter's own `=`

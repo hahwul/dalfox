@@ -193,6 +193,26 @@ fn sealed_needs_every_copy_to_be_dead() {
     assert_eq!(sealed_copies(&page).copies, 3);
 }
 
+#[test]
+fn a_value_may_name_an_element() {
+    let esc = html_escaped();
+    for (page, names, copies) in [
+        (format!("<{esc} class=t>Hi</{esc}>"), true, 2),
+        (format!("<h{esc}>Hi</h{esc}><p>{esc}</p>"), true, 3),
+        (format!("<p>{esc}</p><x-{esc}>"), true, 2),
+        // `<` in there starts another tag.
+        (format!("<{}>", probe(SENT)), true, 0),
+        (format!("<p>{esc}</p>"), false, 1),
+        (format!("<p>1 <2 {esc}</p>"), false, 1),
+        (format!("<p {esc}>"), false, 0),
+        (format!("<p title=\"<{esc}\">"), false, 1),
+        (format!("<!--<{esc}-->"), false, 1),
+    ] {
+        assert_eq!(names_element(&page), names, "{page}");
+        assert_eq!(sealed_copies(&page).copies, copies, "{page}");
+    }
+}
+
 /// `<title>` shows the term raw and the input escaped: the page as a whole is no
 /// reason to try without `</title>`.
 #[test]

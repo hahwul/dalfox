@@ -539,25 +539,36 @@ impl PayloadCode {
         let mut code = Self::default();
         let decoded = decode_html_entities(payload);
         let forms = [Some(payload), (decoded != payload).then_some(&*decoded)];
-        for form in forms.into_iter().flatten() {
-            // Breakouts such as `'"><svg/class=… onload=…//` leave their tag open.
-            let closed = if form.trim_end().ends_with('>') {
-                form.to_string()
-            } else {
-                format!("{form}>")
-            };
-            // Bounded: html5ever is O(depth^2) and this runs once per payload,
-            // which `--custom-payload` files and remote lists supply too.
-            let fragment = crate::utils::html::parse_fragment_bounded(&closed);
-            for node in fragment.select(super::selectors::universal()) {
-                if is_marker(node) {
-                    code.add_element(node);
+        let add_elements = |code: &mut Self, lead: &str| {
+            for form in forms.into_iter().flatten() {
+                // Breakouts such as `'"><svg/class=… onload=…//` leave their tag open.
+                let end = if form.trim_end().ends_with('>') {
+                    ""
+                } else {
+                    ">"
+                };
+                // Bounded: html5ever is O(depth^2) and this runs once per payload,
+                // which `--custom-payload` files and remote lists supply too.
+                let markup = format!("{lead}{form}{end}");
+                let fragment = crate::utils::html::parse_fragment_bounded(&markup);
+                for node in fragment.select(super::selectors::universal()) {
+                    if is_marker(node) {
+                        code.add_element(node);
+                    }
                 }
             }
-        }
+        };
+        add_elements(&mut code, "");
         if code.tags.is_empty() {
             for form in forms.into_iter().flatten() {
                 code.add_handlers_in_text(form);
+            }
+        }
+        // `iframe src=javascript:…`, for a value that names an element.
+        if code.tags.is_empty() && code.is_empty() && !payload.contains('<') {
+            add_elements(&mut code, "<");
+            if code.is_empty() {
+                code.tags.clear();
             }
         }
         code

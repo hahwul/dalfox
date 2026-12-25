@@ -43,7 +43,7 @@ const JS_THROW: &str = "throw onerror=alert,1";
 /// `alert(1)` as character references: an attribute value is decoded before it
 /// runs, so this gets past a filter on parentheses, and past one that changes
 /// letters (`ALERT(1)` calls nothing).
-const REFERENCE_CALL: &str = "&#97;&#108;&#101;&#114;&#116;&#40;&#49;&#41;";
+pub(crate) const REFERENCE_CALL: &str = "&#97;&#108;&#101;&#114;&#116;&#40;&#49;&#41;";
 
 /// Leading-window ("positional") filter bypass — see [`positional_pad_payloads`].
 ///

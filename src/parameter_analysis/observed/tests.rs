@@ -69,6 +69,25 @@ fn an_attribute_decodes_what_the_filter_does_not_know() {
     assert!(observed("<script>go('{}')</script>", removed).is_empty());
 }
 
+/// WordPress widgets with a setting for the heading's tag, printed with `esc_html`.
+#[test]
+fn a_value_that_names_an_element_brings_its_attributes() {
+    let entity = |c| format!("&#{};", c as u32);
+    for page in ["<{} class=\"title\">Hi</{}>", "<h{}>Hi</h{}>"] {
+        let payloads = observed(page, entity);
+        assert!(payloads.len() > 3, "{payloads:?}");
+        for payload in &payloads {
+            assert!(!payload.contains(['<', '>', '"', '\'']), "{payload}");
+        }
+    }
+    let without_calls = observed("<{}>", |c| match c {
+        '(' | ')' | '`' => String::new(),
+        c => c.to_string(),
+    });
+    assert!(without_calls[0].contains("onerror=&#97;"));
+    assert!(observed("<p>{}</p>", entity).is_empty());
+}
+
 /// The answer to the probe is an error page then, and the characters are asked
 /// for one by one.
 #[test]

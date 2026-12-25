@@ -3724,6 +3724,10 @@ fn a_percent_encoded_payload_is_inert_in_a_tag() {
             }
         }
     }
+    let element = format!("iframe src=javascript:alert(1) class={marker} x=");
+    for echo in [form(&element), percent(&element)] {
+        assert_eq!(classify(&format!("<{echo}>x"), &element), None, "{echo}");
+    }
     // Where the browser decodes it, or a script does.
     for page in [
         "<a href=\"javascript:go('@')\">x</a>",

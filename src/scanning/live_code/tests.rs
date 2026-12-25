@@ -35,6 +35,18 @@ fn runs(payload: &str, html: &str) -> bool {
 }
 
 #[test]
+fn a_payload_without_its_angle_bracket_brings_the_code_of_its_address() {
+    let payload = "iframe src=javascript:alert(1) class={M} x=";
+    let shown = payload.replace("{M}", class_marker());
+    assert!(runs(payload, &format!("<{shown}>")));
+    assert!(!runs(payload, &format!("<{}>", shown.to_uppercase())));
+    let cut = format!("<iframe class={}>", class_marker());
+    assert!(!runs(payload, &cut));
+    // A fragment of attributes names no element.
+    assert!(runs("x class={M}", &cut));
+}
+
+#[test]
 fn javascript_urls_run_only_where_a_browser_follows_them() {
     // Pin the (element, attribute) pairs that browsers actually dereference
     // as code. xssmaze /mediacontext exercises src reflections on every media
