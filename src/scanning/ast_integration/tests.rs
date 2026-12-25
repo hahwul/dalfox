@@ -2592,7 +2592,7 @@ fn flow_poc(script: &str) -> (String, String) {
 #[test]
 fn poc_links_meet_the_tests_around_the_flow() {
     let encoded = "%3Cimg%20src=x%20onerror=alert(1)%20class=M%3E";
-    let query = "q=%3Cimg+src%3Dx+onerror%3Dalert%281%29+class%3DM%3E";
+    let query = "q=%3Cimg%20src%3Dx%20onerror%3Dalert%281%29%20class%3DM%3E";
     for (test, sink, link) in [
         (
             "p.get('a') === '1'",
@@ -2694,7 +2694,7 @@ fn a_fragment_parameter_gets_its_payload_in_the_fragment() {
         (
             "h.get('mode') === 'x'",
             "new URLSearchParams(location.search).get('x')",
-            "?x=%3Cimg+src%3Dx+onerror%3Dalert%281%29+class%3DM%3E#mode=x".into(),
+            "?x=%3Cimg%20src%3Dx%20onerror%3Dalert%281%29%20class%3DM%3E#mode=x".into(),
         ),
     ] {
         let script = format!(
@@ -2742,7 +2742,7 @@ fn request_flows(script: &str, posture: PageSecurityPosture) -> Vec<String> {
 #[test]
 fn a_request_the_input_picks_is_named() {
     let path = "id Low ?id=..%2F..%2F..%2F..%2FM%3F";
-    let whole = "id High ?id=data%3A%2C%3Cimg+src%3Dx+onerror%3Dalert%281%29+class%3DM%3E";
+    let whole = "id High ?id=data%3A%2C%3Cimg%20src%3Dx%20onerror%3Dalert%281%29%20class%3DM%3E";
     let text = "then(r => r.text()).then(t => { o.innerHTML = t })";
     let get = "r => r.json()).then(d => { o.innerHTML = d.html }";
     for (script, expected) in [
@@ -2920,6 +2920,9 @@ fn a_tested_url_can_only_pick_a_path() {
         "const u = new URL(id, location); if (u.origin === location.origin) fetch(u.href)SHOW",
         "const u = new URL(id, location); if (u.origin === location.origin) fetch(id + '&x=1')SHOW",
         "const u = id.trim(); if (id.startsWith('/api/')) fetch(new Request(u))SHOW",
+        // The name of a parameter is no variable, and `other.url` another URL.
+        "if (p.get('url').startsWith('/api/')) { const url = p.get('url'); fetch(url)SHOW }",
+        "const c = {}; c.url = id; if (c.url.startsWith('/api/')) { d.url = 'x'; fetch(c.url)SHOW }",
         "if (p.get('u').startsWith('/api/')) fetch(p.get('u'))SHOW",
         "if (id.startsWith('/api/')) { const u = new URL(id, location); fetch(u)SHOW }",
         "let u = id; if (u.startsWith('/api/')) { u = u.trim(); fetch(u)SHOW }",

@@ -99,6 +99,9 @@ const MAX_OPEN_NEEDS: usize = 32;
 /// Longest name or value of a need, for the same reason.
 const MAX_NEED_LEN: usize = 256;
 
+/// Most needs known to be one of several. With more, no need rules another out.
+const MAX_CHOICES: usize = 64;
+
 /// Add `need` to the needs of a condition. Without the limit,
 /// `const b = a && a` doubles them each time it is repeated.
 fn add_need(out: &mut Vec<UrlNeed>, need: UrlNeed) {
@@ -274,22 +277,18 @@ impl<'a> DomXssVisitor<'a> {
             Expression::LogicalExpression(logical)
                 if (logical.operator == LogicalOperator::And) != outcome =>
             {
+                let mut has_other = true;
                 for side in [&logical.left, &logical.right] {
                     let mut needs = Vec::new();
                     self.collect_needs(side, outcome, &mut needs);
                     // The host that passes one side may not be the page's.
                     needs.retain(|need| !matches!(need, UrlNeed::OwnHost(_)));
-                    // Another text is certain to be there already.
-                    let mut certain = self.url_needs.iter().chain(out.iter());
-                    let is_ruled_out = certain.any(|known| {
-                        (needs.iter()).any(|need| {
-                            need.same_place(known)
-                                && need.is_exact()
-                                && known.is_exact()
-                                && need != known
-                        })
-                    });
-                    if !needs.is_empty() && !is_ruled_out {
+                    if needs.iter().any(|need| self.is_ruled_out(need, out)) {
+                        has_other = false;
+                    } else if !needs.is_empty() {
+                        if has_other {
+                            self.note_choices(&needs);
+                        }
                         needs.into_iter().for_each(|need| add_need(out, need));
                         break;
                     }
@@ -350,6 +349,35 @@ impl<'a> DomXssVisitor<'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Whether the tests around this one, or `beside` it, hold only for another
+    /// text in the place of `need`.
+    fn is_ruled_out(&self, need: &UrlNeed, beside: &[UrlNeed]) -> bool {
+        let choices = self.need_choices.borrow();
+        if choices.len() >= MAX_CHOICES {
+            return false;
+        }
+        (self.url_needs.iter().chain(beside)).any(|known| {
+            let (Some(text), Some(other)) = (need.text(), known.text()) else {
+                return false;
+            };
+            need.same_place(known)
+                // It may be all of the text or its start.
+                && !text.starts_with(other)
+                && !other.starts_with(text)
+                && !choices.contains(known)
+        })
+    }
+
+    /// Another URL than one with these `needs` passes the same test.
+    fn note_choices(&self, needs: &[UrlNeed]) {
+        let mut choices = self.need_choices.borrow_mut();
+        for need in needs {
+            if choices.len() < MAX_CHOICES && !choices.contains(need) {
+                choices.push(need.clone());
+            }
         }
     }
 
@@ -493,7 +521,11 @@ impl<'a> DomXssVisitor<'a> {
         let (subject, wanted) = match receiver {
             Expression::ArrayExpression(list) => {
                 let first = list.elements.first()?.as_expression()?;
-                return self.equality_need(arg, first, true);
+                let need = self.equality_need(arg, first, true)?;
+                if list.elements.len() > 1 {
+                    self.note_choices(std::slice::from_ref(&need));
+                }
+                return Some(need);
             }
             Expression::RegExpLiteral(re) => {
                 let (pattern, _) = self.regex_literal_parts(re.span)?;
@@ -571,7 +603,7 @@ impl<'a> DomXssVisitor<'a> {
             Expression::CallExpression(call) => match &call.callee {
                 Expression::Identifier(id) => {
                     let name = id.name.as_str();
-                    matches!(name, "atob" | "btoa") || self.summary(name).is_some()
+                    is_base64(name) || self.summary(name).is_some()
                 }
                 _ => matches!(
                     method_of(call),
@@ -674,17 +706,20 @@ impl<'a> DomXssVisitor<'a> {
         call: &CallExpression<'a>,
         summary: &FunctionSummary,
     ) -> Option<Copied> {
-        let (_, source) = self.call_taint_and_source(call);
-        match (subject_of_source(&source?)?, &summary.return_cut) {
-            (subject, Some(cut)) => return Some((subject, cut.clone())),
-            // Taken out of the query by hand.
-            (subject @ Subject::Param(_), None)
-                if summary.lookup != Lookup::None
-                    && Self::extract_static_string_argument(call, 0).is_some() =>
-            {
-                return Some((subject, String::new()));
-            }
-            _ => {}
+        if let (Some(source), Some(cut)) =
+            (&summary.return_without_tainted_params, &summary.return_cut)
+        {
+            let source = self.named_by_key(call, summary, source.clone());
+            return Some((subject_of_source(&source)?, cut.clone()));
+        }
+        // Taken out of the query by hand.
+        if summary.lookup != Lookup::None
+            && Self::extract_static_string_argument(call, 0).is_some()
+            && let Some(source) = self.call_taint_and_source(call).1
+            && let Some(subject @ (Subject::Param(_) | Subject::FragmentParam(_))) =
+                subject_of_source(&source)
+        {
+            return Some((subject, String::new()));
         }
         summary.param_return_cuts.iter().find_map(|(idx, cut)| {
             let argument = call.arguments.get(*idx)?.as_expression()?;
@@ -701,10 +736,13 @@ impl<'a> DomXssVisitor<'a> {
         })
     }
 
-    /// The start of the URL's text that `value` leaves out; `None` if it is not a
-    /// copy of that text.
+    /// The start of the URL's text that the tainted `value` leaves out; `None` if it
+    /// is known to be no copy of that text.
     pub(super) fn copied_text_cut(&self, value: &Expression<'a>) -> Option<String> {
-        self.url_subject(value).map(|(_, cut)| cut)
+        match self.url_subject(value) {
+            Some((_, cut)) => Some(cut),
+            None => (!self.changes_text(value)).then(String::new),
+        }
     }
 
     fn subject_of_variable(&self, name: &str) -> Option<Subject> {
@@ -726,7 +764,16 @@ impl<'a> DomXssVisitor<'a> {
             return self.url_subject(call.arguments.first()?.as_expression()?);
         }
         if let Expression::Identifier(id) = &call.callee {
-            return self.url_subject_through(call, self.summary(id.name.as_str())?);
+            let name = id.name.as_str();
+            if let Some(summary) = self.summary(name) {
+                return self.url_subject_through(call, summary);
+            }
+            // Another file's `clean(p.get('v'))` most likely leaves it as it is.
+            let source = self
+                .call_taint_and_source(call)
+                .1
+                .filter(|_| !is_base64(name));
+            return Some((subject_of_source(&source?)?, String::new()));
         }
         let receiver = self.get_callee_object_expr(&call.callee)?;
         match self.get_callee_property_name(&call.callee)?.as_str() {
@@ -886,11 +933,18 @@ fn subject_of_source(source: &str) -> Option<Subject> {
     }
 }
 
+fn is_base64(function: &str) -> bool {
+    matches!(function, "atob" | "btoa")
+}
+
 /// The part of the URL that `source` is all of, if `key` can be a parameter there.
 pub(super) fn base_of_param(source: &str, key: &str, lookup: Lookup) -> Option<&'static str> {
     match subject_of_source(source).filter(|_| is_plain_key(key))? {
-        Subject::Query if lookup >= Lookup::Query => Some("location.search"),
-        Subject::Fragment if lookup >= Lookup::QueryOrFragment => Some("location.hash"),
+        Subject::Query if lookup == Lookup::None => None,
+        // `location.href` has the fragment as well.
+        Subject::Query if lookup < Lookup::QueryOfUrl && !source.ends_with("search") => None,
+        Subject::Query => Some("location.search"),
+        Subject::Fragment if lookup != Lookup::None => Some("location.hash"),
         _ => None,
     }
 }
@@ -1153,6 +1207,14 @@ mod tests {
                 &[],
             ),
             ("return k", "atob(p.get('v'))", &[]),
+            // Not known to change it.
+            ("return k", "clean(p.get('v'))", &["v=a"]),
+            ("return k", "clean(location.hash.slice(1))", &["#a"]),
+            (
+                "const m = /^(\\w+)$/.exec(k); return m ? m[1] : ''",
+                "f(p.get('v'))",
+                &["v=a"],
+            ),
         ] {
             for test in [
                 format!("if ({call} === 'a') SINK"),
@@ -1208,6 +1270,24 @@ mod tests {
                 &["v=a", "c=*"],
             ),
             ("if (v === 'b' || p.has('c')) SINK", &["v=b"]),
+            // The tests around it leave more than one text.
+            (
+                "if (['a', 'b', 'c'].includes(v)) { if (v === 'b' || v === 'c') SINK }",
+                &["v=b"],
+            ),
+            (
+                "if (v === 'a' || v === 'b') { if (v === 'b' || window.x) SINK }",
+                &["v=b"],
+            ),
+            (
+                "(function () { if (v !== 'a' && v !== 'b') return; if (v === 'b' || v === 'c') SINK })()",
+                &["v=b"],
+            ),
+            (
+                "if (location.hash.startsWith('#/ad')) { \
+                 if (location.hash === '#/admin' || location.hash === '#/adm') SINK }",
+                &["#/admin"],
+            ),
         ] {
             let sink = "document.write(p.get('q'));";
             let code = format!("const v = p.get('v'); {}", code.replace("SINK", sink));
@@ -1248,6 +1328,15 @@ mod tests {
         let cuts = "x = x.slice(16);".repeat(100);
         let code = format!("let x = location.hash; {cuts} if (x === 'a') {sink}");
         assert_eq!(needs(&code), [""; 0]);
+
+        // Each level of a nested call is read once.
+        let nested = format!("{}p.get('v'){}", "f(".repeat(200), ")".repeat(200));
+        let tests = format!("if ({nested} === 'a') go();").repeat(50);
+        let code =
+            format!("function f(a) {{ return a.trim() }} {tests} if ({nested} === 'a') {sink}");
+        let start = std::time::Instant::now();
+        assert_eq!(needs(&code), ["v=a"]);
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
 
         let long = "k".repeat(super::MAX_NEED_LEN + 1);
         assert_eq!(needs(&format!("if (p.has('{long}')) {sink}")), [""; 0]);

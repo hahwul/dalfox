@@ -121,7 +121,11 @@ impl<'a> DomXssVisitor<'a> {
                     || self.overridden_coercions.contains(builtin));
             let helps_here = match self.sink_ctx.get() {
                 SinkCtx::Html => true,
-                SinkCtx::Url => coercion || matches!(builtin, "encodeURIComponent" | "escape"),
+                SinkCtx::Url => {
+                    coercion
+                        || builtin == "encodeURIComponent"
+                        || (builtin == "escape" && !self.html_escape)
+                }
                 SinkCtx::Request => coercion || builtin == "encodeURIComponent",
                 SinkCtx::Code => coercion,
             };
@@ -1388,13 +1392,63 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// A `new URLSearchParams(text)` for other text than the page's URL.
-fn parses_own_params(src: &str) -> bool {
-    const URL_TEXT: &[&str] = &[")", "location", "window.", "document.", "self.", "top."];
-    src.split("URLSearchParams(").skip(1).any(|rest| {
-        let argument = rest.trim_start();
-        !URL_TEXT.iter().any(|text| argument.starts_with(text))
-    })
+/// `new URLSearchParams('q=' + escape(x))`, or for a variable that was given such
+/// text: its values are decoded.
+fn parses_escaped_params(src: &str) -> bool {
+    const MAX_CALLS: usize = 8;
+    /// Read for each value; a script may have one long line of them.
+    const MAX_VALUE: usize = 256;
+    let is_escaped = |code: &str| {
+        let code = &code[..code.floor_char_boundary(MAX_VALUE)];
+        let end = code.find([';', '\n']).unwrap_or(code.len());
+        code[..end].contains("escape(")
+    };
+    src.contains("escape(")
+        && (src.split("URLSearchParams(").skip(1).take(MAX_CALLS)).any(|argument| {
+            let argument = argument.trim_start();
+            let name = &argument[..argument.find(|c| !is_ident(c)).unwrap_or(argument.len())];
+            let is_given = |(at, _): (usize, &str)| {
+                let value = src[at + name.len()..].trim_start();
+                let value = value.strip_prefix('+').unwrap_or(value).strip_prefix('=');
+                !src[..at].ends_with(is_ident)
+                    && value.is_some_and(|value| !value.starts_with('=') && is_escaped(value))
+            };
+            is_escaped(argument) || (!name.is_empty() && src.match_indices(name).any(is_given))
+        })
+}
+
+/// Whether the page's own `escape`, defined at `at`, turns markup into text.
+fn escapes_markup(src: &str, at: usize) -> bool {
+    const MAX_LEN: usize = 800;
+    const HOW: &[&str] = &[
+        "&lt;",
+        "&#60;",
+        "&#x3",
+        "createTextNode",
+        "textContent",
+        "innerText",
+    ];
+    let code = &src[at..src.floor_char_boundary(at + MAX_LEN)];
+    let mut depth = 0;
+    // Up to the brace that closes the body. Without one, up to the `;` after the
+    // expression, not the one of `&lt;`.
+    let end = code.char_indices().find(|&(at, c)| {
+        depth += i32::from(c == '{') - i32::from(c == '}');
+        let is_entity = || {
+            code[..at]
+                .trim_end_matches(char::is_alphanumeric)
+                .ends_with(['&', '#'])
+        };
+        depth <= 0 && (c == '}' || (c == ';' && !is_entity()))
+    });
+    let body = &code[..end.map_or(code.len(), |(at, _)| at)];
+    HOW.iter().any(|how| body.contains(how))
+}
+
+/// See [`DomXssVisitor::html_escape`].
+pub(super) fn defines_html_escape(src: &str) -> bool {
+    (src.match_indices("escape"))
+        .any(|(at, _)| is_defined_at(src, at, "escape") && escapes_markup(src, at))
 }
 
 /// The `m` of every `m.set(` in the script: collected once, because each
@@ -1419,43 +1473,48 @@ pub(super) fn page_defined_methods(src: &str) -> HashSet<&'static str> {
         .chain(GLOBAL_SANITIZERS)
         .copied()
         .filter(|name| {
-            // A global is also replaced by `var DOMPurify = …` and by
-            // `defineProperty(window, 'DOMPurify', …)`.
-            let global = GLOBAL_SANITIZERS.contains(name);
             // These give the text back, maybe by way of a variable. So does the
             // browser for a `javascript:` URL.
             const DECODES: &[&str] = &["unescape", "decodeURI", "fromCharCode", "javascript:"];
-            if *name == "escape"
-                && (DECODES.iter().any(|word| src.contains(word)) || parses_own_params(src))
+            let is_escape = *name == "escape";
+            if is_escape
+                && (DECODES.iter().any(|word| src.contains(word)) || parses_escaped_params(src))
             {
                 return true;
             }
-            src.match_indices(name).any(|(i, _)| {
-                let before = src[..i].chars().next_back();
-                let rest = &src[i + name.len()..];
-                if before.is_some_and(is_ident) || rest.starts_with(is_ident) {
-                    return false;
-                }
-                // `['name']`: a computed key or member assignment.
-                if matches!(before, Some('\'' | '"' | '`')) {
-                    return global || src[..i - 1].ends_with('[');
-                }
-                let head = src[..i].trim_end();
-                // `DOMPurify.sanitize = …` replaces the function itself.
-                let rest = rest.strip_prefix(".sanitize").unwrap_or(rest);
-                let rest = rest.trim_start();
-                (rest.starts_with(':') && !rest.starts_with("::"))
-                    // `.name = fn`, a class field; not `const name = …`.
-                    || (rest.starts_with('=')
-                        && !rest.starts_with("==")
-                        && (global
-                            || !["const", "let", "var"].iter().any(|k| head.ends_with(k))))
-                    // `window.DOMPurify ||= …`
-                    || (global && (rest.starts_with("||=") || rest.starts_with("??=")))
-                    || paren_group_then_brace(rest)
+            src.match_indices(name).any(|(at, _)| {
+                is_defined_at(src, at, name) && !(is_escape && escapes_markup(src, at))
             })
         })
         .collect()
+}
+
+/// Whether the script defines `name` where it is written at `i`.
+fn is_defined_at(src: &str, i: usize, name: &str) -> bool {
+    // A global is also replaced by `var DOMPurify = …` and by
+    // `defineProperty(window, 'DOMPurify', …)`.
+    let global = GLOBAL_SANITIZERS.contains(&name);
+    let before = src[..i].chars().next_back();
+    let rest = &src[i + name.len()..];
+    if before.is_some_and(is_ident) || rest.starts_with(is_ident) {
+        return false;
+    }
+    // `['name']`: a computed key or member assignment.
+    if matches!(before, Some('\'' | '"' | '`')) {
+        return global || src[..i - 1].ends_with('[');
+    }
+    let head = src[..i].trim_end();
+    // `DOMPurify.sanitize = …` replaces the function itself.
+    let rest = rest.strip_prefix(".sanitize").unwrap_or(rest);
+    let rest = rest.trim_start();
+    (rest.starts_with(':') && !rest.starts_with("::"))
+        // `.name = fn`, a class field; not `const name = …`.
+        || (rest.starts_with('=')
+            && !rest.starts_with("==")
+            && (global || !["const", "let", "var"].iter().any(|k| head.ends_with(k))))
+        // `window.DOMPurify ||= …`
+        || (global && (rest.starts_with("||=") || rest.starts_with("??=")))
+        || paren_group_then_brace(rest)
 }
 
 /// `rest` opens a balanced `(…)` followed by `{` — a method or function

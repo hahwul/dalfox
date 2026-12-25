@@ -247,11 +247,11 @@ impl<'a> DomXssVisitor<'a> {
             return false;
         }
         let global = super::sinks::strip_global_object(name);
-        // Only the browser's `escape`: a page's own may do anything.
+        // The browser's `escape`, or one that is seen to escape: another may do anything.
         if global == "escape"
             && (self.page_defined_methods.contains(global)
-                || self.is_local_name(global)
-                || self.builtin_class_name_is_shadowed(global))
+                || (!self.html_escape
+                    && (self.is_local_name(global) || self.builtin_class_name_is_shadowed(global))))
         {
             return false;
         }

@@ -809,8 +809,9 @@ impl<'a> DomXssVisitor<'a> {
         // An outer name it gave another URL holds an unknown one.
         let rebound: std::collections::BTreeSet<String> =
             self.rebound_urls.drain(scope.rebound_start..).collect();
-        for name in rebound.iter().filter(|name| !locals.contains(*name)) {
-            if self.same_urls.contains_key(name) || name.starts_with('.') {
+        for name in &rebound {
+            let is_local = name.split('.').next().is_some_and(|n| locals.contains(n));
+            if !is_local && (self.same_urls.contains_key(name) || name.contains('.')) {
                 self.note_new_url(name);
             }
         }

@@ -433,9 +433,10 @@ struct FunctionSummary {
 enum Lookup {
     #[default]
     None,
-    Query,
-    /// Or in a fragment that is written like one.
-    QueryOrFragment,
+    /// In the query or a fragment that is written like one, whichever it reads.
+    Text,
+    /// And finds the query in a whole URL.
+    QueryOfUrl,
 }
 
 impl FunctionSummary {
@@ -827,6 +828,12 @@ struct DomXssVisitor<'a> {
     /// Names given another URL since the outermost function body began (see
     /// `url_leads_exit`).
     rebound_urls: Vec<String>,
+    /// Needs that are one of several ways to pass a test.
+    need_choices: RefCell<Vec<UrlNeed>>,
+    /// The page's own `escape` that writes markup as text.
+    html_escape: bool,
+    /// `window.escape = …` ran.
+    sets_escape: bool,
     /// `XMLHttpRequest` variables opened on a URL the attacker picks.
     xhr_requests: HashMap<String, RequestedUrl>,
     /// The inputs that callers pass to a function which requests them and
@@ -1281,6 +1288,9 @@ impl<'a> DomXssVisitor<'a> {
             same_urls: Default::default(),
             urls_seen: 0,
             rebound_urls: Vec::new(),
+            need_choices: RefCell::default(),
+            html_escape: taint::defines_html_escape(source_code),
+            sets_escape: false,
             xhr_requests: HashMap::new(),
             named_requests: HashMap::new(),
             source_needs: Default::default(),

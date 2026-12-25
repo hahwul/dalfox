@@ -94,6 +94,9 @@ impl<'a> DomXssVisitor<'a> {
             AssignmentTarget::StaticMemberExpression(member) => {
                 let prop_name = member.property.name.as_str();
                 self.note_member_write(member);
+                self.sets_escape |= prop_name == "escape"
+                    && matches!(&member.object, Expression::Identifier(id)
+                        if matches!(id.name.as_str(), "window" | "self" | "globalThis" | "top"));
                 // `u.href = x` / `u.host = x` — no longer the page's own URL.
                 if !matches!(prop_name, "search" | "hash" | "searchParams")
                     && let Expression::Identifier(obj_id) = &member.object

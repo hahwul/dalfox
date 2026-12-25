@@ -1293,6 +1293,9 @@ fn modify_query_param(
     }
 
     url.query_pairs_mut().clear().extend_pairs(pairs);
+    // A page that takes its query apart by hand decodes `%20`, not `+`.
+    let query = url.query().map(|query| query.replace('+', "%20"));
+    url.set_query(query.as_deref());
     url.to_string()
 }
 

@@ -253,16 +253,10 @@ impl<'a> DomXssVisitor<'a> {
             return Some(self.url_held_by(text).into());
         }
         let mut same = text.to_string();
-        let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
-        let mut at = 0;
-        for word in text.split(|c| !is_word(c)) {
-            let is_member = text[..at].ends_with('.');
-            let key = &text[at - is_member as usize..at + word.len()];
-            if let Some(known) = self.same_urls.get(key) {
+        for path in paths_in(text) {
+            if let Some(known) = self.same_urls.get(path) {
                 same.extend([" ", known]);
             }
-            let next = at + word.len();
-            at = next + text[next..].chars().next().map_or(0, char::len_utf8);
         }
         (same.len() <= MAX_LEN).then_some(same)
     }
@@ -278,7 +272,7 @@ impl<'a> DomXssVisitor<'a> {
         self.same_url(self.bare_url(value)?)
     }
 
-    /// The variable or `.member` `name` holds another URL from here on.
+    /// The variable or path (see [`paths_in`]) `name` holds another URL from here on.
     pub(super) fn note_new_url(&mut self, name: &str) {
         self.urls_seen += 1;
         let new = format!("{name}#{}", self.urls_seen);
@@ -291,16 +285,23 @@ impl<'a> DomXssVisitor<'a> {
         if !(self.url_needs.iter()).any(|need| matches!(need, UrlNeed::OwnHost(_))) {
             return;
         }
-        let part = member.property.name.as_str();
-        self.note_new_url(&format!(".{part}"));
-        if matches!(part, "host" | "hostname" | "href") {
-            match member.object.without_parentheses() {
-                Expression::Identifier(url) => self.note_new_url(url.name.as_str()),
-                Expression::StaticMemberExpression(url) => {
-                    self.note_new_url(&format!(".{}", url.property.name));
-                }
-                _ => {}
+        let path_of = |v: &Self, member: &StaticMemberExpression<'a>| {
+            let span = member.span();
+            let text = v.source_code.get(span.start as usize..span.end as usize);
+            match text {
+                Some(text) if paths_in(text).last() == Some(&text) => text.to_string(),
+                _ => format!(".{}", member.property.name),
             }
+        };
+        let written = path_of(self, member);
+        self.note_new_url(&written);
+        if matches!(member.property.name.as_str(), "host" | "hostname" | "href") {
+            let url = match member.object.without_parentheses() {
+                Expression::Identifier(url) => url.name.to_string(),
+                Expression::StaticMemberExpression(url) => path_of(self, url),
+                _ => return,
+            };
+            self.note_new_url(&url);
         }
     }
 
@@ -630,6 +631,41 @@ impl<'a> DomXssVisitor<'a> {
             }
         }
     }
+}
+
+/// The names in `code` and the paths they lead: `c`, `c.url` for `f(c.url, 'x')`,
+/// `f`, `.url` for `f().url`.
+fn paths_in(code: &str) -> Vec<&str> {
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let mut paths = Vec::new();
+    let mut start = None;
+    let mut quote = None;
+    let mut chars = code.char_indices().chain([(code.len(), ' ')]);
+    while let Some((at, c)) = chars.next() {
+        if let Some(open) = quote {
+            match c {
+                '\\' => drop(chars.next()),
+                _ if c == open => quote = None,
+                _ => {}
+            }
+            continue;
+        }
+        if is_word(c) {
+            start.get_or_insert(at);
+            continue;
+        }
+        if let Some(from) = start
+            && !code[from..at].ends_with('.')
+        {
+            paths.push(&code[from..at]);
+        }
+        match c {
+            '.' => drop(start.get_or_insert(at)),
+            _ => start = None,
+        }
+        quote = matches!(c, '"' | '\'').then_some(c);
+    }
+    paths
 }
 
 fn is_response(source: &str) -> bool {

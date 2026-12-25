@@ -1220,16 +1220,19 @@ impl<'a> DomXssVisitor<'a> {
         self.function_summaries.insert(function_name, summary);
     }
     fn lookup_in(&self, params: &FormalParameters<'a>, body: &[Statement<'a>]) -> Lookup {
-        const BY_KEY: &[&str] = &["URLSearchParams(", "RegExp("];
-        const IN_PAIRS: &[&str] = &[".get(", "split('&')", "split(\"&\")", "split(/"];
+        const FROM_URL: &[&str] = &["searchParams", "?&", "?|&", "&?", "'?'", "\"?\""];
         const MAX_LEN: usize = 4096;
-        let takes_name = (params.items.first())
-            .is_some_and(|name| matches!(name.pattern, BindingPattern::BindingIdentifier(_)));
         let body = self.stmts_source(body);
-        let has = |any: &[&str]| any.iter().any(|text| body.contains(text));
-        match body.len() <= MAX_LEN && takes_name {
-            true if has(BY_KEY) => Lookup::QueryOrFragment,
-            true if has(IN_PAIRS) => Lookup::Query,
+        let key = params.items.first().map(|key| &key.pattern);
+        match key {
+            Some(BindingPattern::BindingIdentifier(key))
+                if body.len() <= MAX_LEN && looks_up(body, key.name.as_str()) =>
+            {
+                match FROM_URL.iter().any(|text| body.contains(text)) {
+                    true => Lookup::QueryOfUrl,
+                    false => Lookup::Text,
+                }
+            }
             _ => Lookup::None,
         }
     }
@@ -1555,4 +1558,48 @@ impl<'a> DomXssVisitor<'a> {
             }
         }
     }
+}
+
+/// Whether `code` looks something up under the name in the variable `key`:
+/// `.get(key)`, `new RegExp('[?&]' + key + …)`, `pair[0] == key`, `vars[key]`.
+fn looks_up(code: &str, key: &str) -> bool {
+    const MAX_USES: usize = 64;
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let is_in_regex = |before: &str| {
+        let pattern = before
+            .rsplit(';')
+            .next()
+            .and_then(|s| s.rsplit_once("RegExp("));
+        let mut depth = 0;
+        pattern.is_some_and(|(_, pattern)| {
+            pattern.chars().all(|c| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                depth >= 0
+            })
+        })
+    };
+    let is_literal = |text: &str| {
+        text.starts_with(['\'', '"', '`'])
+            || text.starts_with(|c: char| c.is_ascii_digit())
+            || (["null", "undefined", "void", "true", "false"].iter())
+                .any(|word| text.starts_with(word))
+    };
+    code.match_indices(key).take(MAX_USES).any(|(at, _)| {
+        let (before, after) = (&code[..at], &code[at + key.len()..]);
+        if before.ends_with(is_word) || after.starts_with(is_word) {
+            return false;
+        }
+        let (before, after) = (before.trim_end(), after.trim_start());
+        // `if (key == null)` asks for a default.
+        let is_compared = before.ends_with("==")
+            || (after.strip_prefix("=="))
+                .is_some_and(|with| !is_literal(with.trim_start_matches('=').trim_start()));
+        let is_index = (before.strip_suffix('[')).is_some_and(|of| of.ends_with(is_word));
+        is_compared
+            || is_index
+            || [".get(", ".getAll(", ".has("]
+                .iter()
+                .any(|call| before.ends_with(call))
+            || is_in_regex(before)
+    })
 }
