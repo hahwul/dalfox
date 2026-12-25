@@ -16,7 +16,7 @@
 
 A WAF seen only in headers (say `Server: cloudflare`) is reported but costs no extra requests: mutations, extra encoders and pacing start when the probe or a payload is blocked. They are on from the first request with `--force-waf`, `--skip-waf-probe`, `--waf-evasion`, `--deep-scan` or `--sxss`, or when the probe fails.
 
-Against a WAF that blocks, Dalfox probes which payload pieces are refused on their own (up to 24 requests per parameter) and leaves out payloads containing them, plus payloads in encodings the server returns undecoded. It keeps sending a sample and puts payloads back if one gets through. `target_summary[].waf.bypass.requests_skipped` counts what was left out; `--deep-scan` sends everything.
+Against a WAF that blocks, Dalfox probes which payload pieces are refused on their own (up to 24 requests per parameter) and leaves out payloads containing them, plus payloads in encodings the server returns undecoded. It keeps sending a sample and puts payloads back if one gets through. `target_summary[].waf.bypass.requests_skipped` counts what was left out; `--deep-scan` sends everything. The filter of the application itself is probed the same way, without a WAF: payloads that a length limit cuts, that cannot leave the place of the value, or that repeat others are not sent. A low request count on a parameter is therefore normal.
 
 `--waf-min-confidence 0.3` (default) drops weak signals (Google Frontend, generic "request blocked" strings). Drop to `0.0` only when you are debugging fingerprinting.
 
