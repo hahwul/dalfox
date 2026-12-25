@@ -76,6 +76,9 @@ pub(super) struct ShapeProof {
     elements: HashMap<String, bool>,
     /// Each character that leads out was refused on its own ([`Outside::is_refused`]).
     ways_refused: bool,
+    /// An answer had not all of the payload. What the filter took it out for may be a
+    /// word in it, so nothing is known of its element.
+    pub(super) removed: bool,
     seen: HashSet<u64>,
 }
 
@@ -93,7 +96,7 @@ const MIN_TOLD: usize = 4;
 /// Every way out of a text or a quoted value that the catalog has, without the code
 /// that a filter in front of the page looks for. Those that it may still refuse by
 /// their name are in values of their own.
-pub(super) fn harmless_markup() -> [String; 3] {
+pub(super) fn harmless_markup() -> [String; 4] {
     let mark = |parts: &[&str]| -> String {
         let (open, close) = (markers::open_marker(), markers::close_marker());
         parts.iter().map(|p| format!("{open}{p}{close}")).collect()
@@ -104,6 +107,7 @@ pub(super) fn harmless_markup() -> [String; 3] {
             "<a>",
             "<p>",
             "<x-a>",
+            "<xss>",
             "<math>",
             "<details>",
             "<input>",
@@ -138,7 +142,8 @@ pub(super) fn harmless_markup() -> [String; 3] {
             "<style>",
             "<object>",
         ]),
-        mark(&["<script>", "</script>", "<iframe>"]),
+        mark(&["<iframe>"]),
+        mark(&["<script>", "</script>"]),
     ]
 }
 
@@ -213,6 +218,7 @@ impl ShapeProof {
             tested: 0,
             elements: HashMap::new(),
             ways_refused: false,
+            removed: false,
             seen,
         }
     }
@@ -268,10 +274,13 @@ impl ShapeProof {
         self.holds && (self.told > 0 || sent < SILENT_PAYLOADS)
     }
 
-    /// Everything is sent and nothing got out, but too much was refused to say so of
-    /// the page: see [`harmless_markup`].
+    /// Everything is sent and nothing got out, but too much was refused or removed to say
+    /// so of the page: see [`harmless_markup`].
     pub(super) fn needs_answers(&self, sent: usize) -> bool {
-        self.holds && sent >= self.samples_end && !self.has_enough() && self.told >= MIN_TOLD
+        self.holds
+            && sent >= self.samples_end
+            && (self.removed || !self.has_enough())
+            && self.told >= MIN_TOLD
     }
 
     /// Whether no payload with a way out was answered because these are refused one by

@@ -899,7 +899,8 @@ async fn an_error_page_that_shows_the_value_does_not_speak_for_the_page() {
 #[tokio::test]
 async fn an_address_that_the_server_completes_still_takes_a_scheme() {
     fn render(value: &str) -> String {
-        let lead = if value.contains(':') { "" } else { "/list/" };
+        let has_scheme = regex::Regex::new("^[a-z]+:").unwrap().is_match(value);
+        let lead = if has_scheme { "" } else { "/list/" };
         format!("<a href=\"{lead}{}\">x</a>", escape(value))
     }
     let (_, found, _) = scan_any("@", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
@@ -932,4 +933,85 @@ async fn a_limit_of_two_markers_refuses_no_character() {
     let (param, found, _) = scan_any("@", DEFAULT_WORKERS, render, status, |_| {}).await;
     assert!(param.invalid_specials.unwrap().is_empty());
     assert!(verified(&found));
+}
+
+/// What a sanitizer makes of `value` that keeps the elements for which `keeps` holds, and
+/// escapes a `<` that is part of none.
+fn sanitize(value: &str, keeps: impl Fn(&str) -> bool) -> String {
+    let tag = regex::Regex::new(r"</?([a-zA-Z][\w:-]*)[^<>]*>").unwrap();
+    let mut out = String::new();
+    let mut at = 0;
+    for found in tag.captures_iter(value) {
+        let whole = found.get(0).unwrap();
+        out.push_str(&escape(&value[at..whole.start()]));
+        if keeps(&found[1].to_ascii_lowercase()) {
+            out.push_str(whole.as_str());
+        }
+        at = whole.end();
+    }
+    out + &escape(&value[at..])
+}
+
+/// A list of words empties the value before the sanitizer sees it. So the answers to the
+/// samples say nothing of the element that it keeps.
+#[tokio::test]
+async fn a_word_that_empties_the_value_does_not_speak_for_its_element() {
+    const CALLS: &str = r"(?i)(alert|confirm|prompt)\s*\(";
+    const HANDLERS: &str = r"(?i)on(load|error|click|mouse\w*|focus\w*|blur|key\w*)=|javascript:";
+    for (kept, words) in [
+        ("details", CALLS),
+        ("iframe", r"(?i)(alert|confirm|prompt)\s*\(|script"),
+        ("body", HANDLERS),
+        ("xss", HANDLERS),
+    ] {
+        let render = move |value: &str| match regex::Regex::new(words).unwrap().is_match(value) {
+            true => "<p></p>".to_string(),
+            false => format!("<p>{}</p>", sanitize(value, |tag| tag == kept)),
+        };
+        let (_, found, sent) = scan_any("@", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+        assert!(verified(&found), "{kept}: sent {}", sent.len());
+        assert!(sent.len() < 260, "{kept}: sent {}", sent.len());
+    }
+}
+
+/// `<<b>svg …>` loses its `<b>`, and nothing looks at the rest again.
+#[tokio::test]
+async fn tags_removed_in_one_go_leave_one_behind() {
+    fn render(value: &str) -> String {
+        let tag = regex::Regex::new(r"</?[a-zA-Z][^>]*(>|$)").unwrap();
+        tag.replace_all(value, "").into_owned()
+    }
+    let (_, found, sent) = scan_any("<p>@</p>", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+    assert!(verified(&found));
+    assert!(sent.len() < 60, "sent {}", sent.len());
+    // Until nothing changes.
+    let render = |value: &str| {
+        let mut value = value.to_string();
+        while render(&value) != value {
+            value = render(&value);
+        }
+        value
+    };
+    let (_, found, _) = scan_any("<p>@</p>", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
+    assert!(found.is_empty());
+}
+
+/// The input loses the words and the text loses the tags, but not one without a `>`.
+#[tokio::test]
+async fn two_copies_with_filters_of_their_own_are_not_taken_for_one() {
+    fn render(value: &str) -> String {
+        let without = |pattern: &str| {
+            let pattern = regex::Regex::new(pattern).unwrap();
+            pattern.replace_all(value, "").into_owned()
+        };
+        format!(
+            "<input value=\"{}\"><p>{}</p>",
+            without("(?i)<script[^>]*>|onerror|onload").replace('"', "&quot;"),
+            without("(?i)<[a-z][^>]*>"),
+        )
+    }
+    for workers in [1, DEFAULT_WORKERS] {
+        let (_, found, sent) = scan_any("@", workers, render, |_| 200, |_| {}).await;
+        assert!(verified(&found), "{workers}: sent {}", sent.len());
+    }
 }

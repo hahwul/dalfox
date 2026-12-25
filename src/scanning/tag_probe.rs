@@ -127,6 +127,35 @@ const WITH_TAGS: &[(&[&str], &str)] = &[
     (&["body"], "<body onhashchange=alert(1)>"),
 ];
 
+/// A filter that removes tags in one go leaves the `<` in front of this one, and does not
+/// look again at what follows then.
+const NESTED: &str = "<<b>";
+
+/// Payloads for such a filter, which `<` stands for [`NESTED`] in, besides [`ON_ANY`].
+const WHEN_NESTED: &[&str] = &[
+    "<svg onload=alert(1) class={CLASS}>",
+    "<img src=x onerror=alert(1) class={CLASS}>",
+];
+
+/// An element that a filter lets through, to make payloads with.
+pub(super) struct Allowed {
+    /// Its name, and what has to come before it.
+    pub(super) tag: &'static str,
+    pub(super) closer: String,
+    /// It comes through only behind [`NESTED`].
+    pub(super) is_nested: bool,
+}
+
+impl Allowed {
+    /// How `markup`, which has the element in it, is sent.
+    pub(super) fn send(&self, markup: &str) -> String {
+        match self.is_nested {
+            true => markup.replace('<', NESTED),
+            false => markup.to_string(),
+        }
+    }
+}
+
 /// What a filter answered about the elements in [`TAGS`].
 #[derive(Default)]
 pub(super) struct TagAnswer {
@@ -138,8 +167,8 @@ pub(super) struct TagAnswer {
     pub(super) sealed: Option<Sealed>,
     /// The value with all of them lost its end.
     pub(super) is_cut: bool,
-    /// One that it lets through, and what has to come before it.
-    pub(super) allowed: Option<(&'static str, String)>,
+    /// One that it lets through.
+    pub(super) allowed: Option<Allowed>,
 }
 
 /// What has to come before an element for it to run where the value of `param` is.
@@ -159,6 +188,7 @@ pub(super) fn question(tag: &str) -> String {
 fn for_handlers(allowed: &[&'static str]) -> Option<&'static str> {
     ["details", ANY, "b", "p", "div", "a", "button", "select"]
         .into_iter()
+        .chain(["svg", "img", "iframe", "body", "video", "audio", "input"])
         .find(|tag| allowed.contains(tag))
 }
 
@@ -225,7 +255,8 @@ impl ScanWorkerCtx {
         let closer = closer(param);
         let end = format!("{open}{closer}{close}");
         let mut all: String = TAGS.iter().map(|tag| question(tag)).collect();
-        let mut asked = TAGS.len();
+        all.push_str(&format!("{open}{NESTED}{close}"));
+        let mut asked = TAGS.len() + 1;
         if !closer.is_empty() {
             all.insert_str(0, &end);
             asked += 1;
@@ -238,6 +269,8 @@ impl ScanWorkerCtx {
         let is_cut = page.matches(open).count() % asked != 0;
         // Nothing left between two markers: the elements were removed, not refused.
         let removed = !is_cut && page.contains(&format!("{open}{close}"));
+        let is_nested =
+            removed && ends && allowed.is_empty() && page.contains(&format!("{open}<{close}"));
         let mut taken = removed.then(|| (page.matches(open).count() / asked, page));
         if is_cut || (allowed.is_empty() || !ends) && !removed {
             allowed.clear();
@@ -288,7 +321,26 @@ impl ScanWorkerCtx {
             allowed.clear();
         }
         let all_pass = allowed.len() == TAGS.len();
+        let handlers_on = if is_nested {
+            Some("b")
+        } else {
+            for_handlers(&allowed)
+        };
+        let handlers_on = handlers_on.map(|tag| Allowed {
+            tag,
+            closer: closer.clone(),
+            is_nested,
+        });
         let mut payloads = payloads_from(&allowed);
+        if let Some(allowed) = handlers_on.as_ref().filter(|_| is_nested) {
+            let on_b = ON_ANY.iter().map(|payload| payload.replace("{T}", "b"));
+            let all = WHEN_NESTED
+                .iter()
+                .map(|payload| payload.to_string())
+                .chain(on_b);
+            let marked = all.map(|payload| crate::scanning::markers::fill_markers(&payload));
+            payloads.extend(marked.map(|payload| allowed.send(&payload)));
+        }
         if all_pass {
             // Then it is after something else. If that is the handlers, these do without;
             // for anything else the catalog has more ways around.
@@ -297,7 +349,7 @@ impl ScanWorkerCtx {
         let payloads =
             crate::scanning::xss_common::apply_custom_alert_substitution(payloads, &self.args);
         let sealed = taken
-            .filter(|(copies, _)| allowed.is_empty() && !all_pass && *copies > 0)
+            .filter(|(copies, _)| allowed.is_empty() && !is_nested && *copies > 0)
             .zip(param.ways_out)
             .map(|((copies, page), ways)| Sealed::without_elements(&page, copies, ways));
         TagAnswer {
@@ -308,7 +360,7 @@ impl ScanWorkerCtx {
             all_pass,
             sealed,
             is_cut,
-            allowed: for_handlers(&allowed).map(|tag| (tag, closer)),
+            allowed: handlers_on,
         }
     }
 }

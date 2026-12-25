@@ -11,6 +11,7 @@ fn token(text: &str, any_case: bool) -> RefusedToken {
         any_case,
         depth: 20,
         len: 100,
+        closed: false,
     }
 }
 
@@ -404,6 +405,47 @@ fn another_case_is_no_change() {
     let check = FilterCheck::new(&param).unwrap();
     let page = "<p></title><img src=x onerror=alert(1)></p>";
     assert!(!check.is_changed("</tiTle><IMG src=x onerror=alert(1)>", page));
-    assert!(FilterCheck::is_there("</tiTle><IMG", page));
+    let answer = "<p></title><img<q7z></p>";
+    assert_eq!(check.verdict("</tiTle><IMG", answer), Verdict::Accepted);
     assert!(check.is_changed("</tiTle><IMG src=x onerror=confirm(1)>", page));
+}
+
+/// The input loses the word and the text loses the element, so no copy shows both.
+#[test]
+fn a_copy_without_the_sentinel_tells_nothing_of_the_word() {
+    use crate::parameter_analysis::{FilterFingerprint, InjectionContext, Location};
+    let check = FilterCheck::new(&Param {
+        injection_context: Some(InjectionContext::Html(None)),
+        filter: Some(FilterFingerprint::from_segment("<>", &['<', '>'])),
+        ..Param::new("q", "a", Location::Query)
+    })
+    .unwrap();
+    let verdict = |page: &str| check.verdict("a onerror= b", page);
+    let refused = "<input value=\"a  b<q7z>\">";
+    assert_eq!(verdict(refused), Verdict::Refused);
+    assert_eq!(
+        verdict(&format!("{refused}<p>a onerror= b</p>")),
+        Verdict::Unknown
+    );
+    for escaped in ["&lt;q7z&gt;", "\\u003cq7z\\u003e", "q7z"] {
+        assert_eq!(
+            verdict(&format!("<p>a onerror= b{escaped}</p>")),
+            Verdict::Refused
+        );
+    }
+}
+
+/// `<img` is taken out up to the next `>`, so without one it stays.
+#[test]
+fn a_tag_that_was_refused_closed_may_pass_open() {
+    let img = RefusedToken {
+        closed: true,
+        ..token("<img", true)
+    };
+    assert!(covers(&img, "<img src=x onerror=alert(1)>"));
+    assert!(!covers(&img, "<img src=x onerror=alert(1)//"));
+    assert!(covers(
+        &token("<img", true),
+        "<img src=x onerror=alert(1)//"
+    ));
 }

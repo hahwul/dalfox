@@ -994,7 +994,7 @@ impl ScanWorkerCtx {
         Some(!refused && (whole || nothing_out()))
     }
 
-    /// Settle a proof that lacks answers after `sent` payloads: up to three requests
+    /// Settle a proof that lacks answers after `sent` payloads: up to four requests
     /// with [`shape_proof::harmless_markup`], and one for each element that no
     /// payload got an answer for. Returns whether one of these got through.
     async fn settle_proof(
@@ -1016,6 +1016,9 @@ impl ScanWorkerCtx {
             proof.note_control(body.as_ref().is_some_and(taken));
         } else if proof.needs_answers(sent) {
             Box::pin(self.ask_for_markup(param, proof, state, waf_streak)).await;
+            if !proof.holds {
+                return true;
+            }
         }
         let elements = proof.unanswered_elements(sent);
         for names in elements.chunks(self.request_concurrency()) {
@@ -1050,6 +1053,7 @@ impl ScanWorkerCtx {
         state: &mut ParamScanState,
         waf_streak: &std::sync::atomic::AtomicU32,
     ) {
+        proof.removed = false;
         for (at, markup) in shape_proof::harmless_markup().iter().enumerate() {
             let (_, body, status, ..) = self
                 .fetch_reflection(param, markup, waf_streak, false)
@@ -1059,7 +1063,8 @@ impl ScanWorkerCtx {
                 .came_back_harmless(param, false, answer, state, waf_streak)
                 .await
             {
-                Some(inert) => proof.note_markup(inert),
+                Some(true) => proof.note_markup(true),
+                Some(false) => return proof.note_markup(false),
                 // The others have more in them that may be refused.
                 None if at == 0 => return,
                 None => {}
@@ -1710,10 +1715,10 @@ impl ScanWorkerCtx {
                 }
             }
             // A length limit may have left less of the list than that.
-            if let Some((_, (tag, closer))) = compose.take_if(|(at, _)| i >= total.min(*at))
+            if let Some((_, allowed)) = compose.take_if(|(at, _)| i >= total.min(*at))
                 && !state.dom_found_locally
             {
-                let made = Box::pin(self.compose(param, tag, &closer, waf_streak)).await;
+                let made = Box::pin(self.compose(param, allowed, waf_streak)).await;
                 self.resize_progress(0, made.len());
                 learn_from = i + made.len();
                 proof.make_room(i, made.len());
@@ -1788,9 +1793,9 @@ impl ScanWorkerCtx {
                     }
                     false => Some(false),
                 };
-                let is_cut = !whole && state.length_watch.note(reflection_payload, status, body);
-                // What was cut off might have got out.
-                let harmless = harmless.filter(|harmless| *harmless || !is_cut);
+                if !whole {
+                    state.length_watch.note(reflection_payload, status, body);
+                }
                 let proven = whole && harmless == Some(true);
                 self.observe_answer(
                     param,
@@ -1844,7 +1849,12 @@ impl ScanWorkerCtx {
                     }
                     false => harmless,
                 };
-                proof.observe_payload(reflection_payload, harmless, param.sealed.outside);
+                let outside = param.sealed.outside;
+                proof.removed |= harmless == Some(true)
+                    && !whole
+                    && !self.args.sxss
+                    && outside.is_some_and(|outside| outside.takes_elements());
+                proof.observe_payload(reflection_payload, harmless, outside);
                 let inert = ((reflected_kind.is_none() && inert_echo.is_some()) || read_back)
                     && !(400..500).contains(&status);
                 if inert && !self.args.deep_scan && !proof.is_extra(at) {

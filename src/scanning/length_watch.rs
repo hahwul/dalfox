@@ -33,18 +33,15 @@ pub(super) struct LengthWatch {
 }
 
 impl LengthWatch {
-    /// Fold in the answer to `payload`, which did not come back whole. Returns whether it
-    /// lost its end.
-    pub(super) fn note(&mut self, payload: &str, status: u16, body: Option<&str>) -> bool {
+    /// Fold in the answer to `payload`, which did not come back whole.
+    pub(super) fn note(&mut self, payload: &str, status: u16, body: Option<&str>) {
         if !self.on || self.seen == MAX_SEEN || payload.len() <= LONG {
-            return false;
+            return;
         }
         self.seen += 1;
         let is_page = (200..300).contains(&status);
-        let is_cut = is_page && body.is_some_and(|body| shape_proof::lost_its_end(body, payload));
-        self.is_cut |= is_cut;
+        self.is_cut |= is_page && body.is_some_and(|b| shape_proof::lost_its_end(b, payload));
         self.refused += u32::from(!is_page && status != 0);
-        is_cut
     }
 
     /// Another long value lost its end.
@@ -111,20 +108,19 @@ mod tests {
 
     #[test]
     fn a_payload_that_lost_its_end_points_to_a_limit() {
-        let page = |shown: &str| format!("<p>{shown}</p>");
-        let mut cut = watch();
-        assert!(cut.note(PAYLOAD, 200, Some(&page(&PAYLOAD[..48]))));
-        assert!(cut.is_due());
+        let is_due = |mut watch: LengthWatch, payload: &str, shown: &str| {
+            watch.note(payload, 200, Some(&format!("<p>{shown}</p>")));
+            watch.is_due()
+        };
+        assert!(is_due(watch(), PAYLOAD, &PAYLOAD[..48]));
         for shown in [PAYLOAD, "", &PAYLOAD[30..], &PAYLOAD.replace('<', "&lt;")] {
-            let mut other = watch();
-            assert!(!other.note(PAYLOAD, 200, Some(&page(shown))), "{shown}");
-            assert!(!other.is_due(), "{shown}");
+            assert!(!is_due(watch(), PAYLOAD, shown), "{shown}");
         }
         // As long as the probe.
-        assert!(!watch().note(&PAYLOAD[..LONG], 200, Some(&page(&PAYLOAD[..40]))));
+        assert!(!is_due(watch(), &PAYLOAD[..LONG], &PAYLOAD[..40]));
         let mut off = LengthWatch::default();
         off.suspect();
-        assert!(!off.note(PAYLOAD, 200, Some(&page(&PAYLOAD[..48]))) && !off.is_due());
+        assert!(!is_due(off, PAYLOAD, &PAYLOAD[..48]));
     }
 
     #[test]

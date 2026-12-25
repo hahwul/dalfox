@@ -54,6 +54,8 @@ const CANDIDATE_SAMPLE: usize = 1500;
 const MAX_ACCEPTED: usize = 256;
 /// Longest value probed. A payload past it is always sent.
 const MAX_PROBE_LEN: usize = 1024;
+/// How far behind a value its sentinel is, whatever it was escaped to.
+const LONGEST_ESCAPE: usize = 16;
 /// Pieces joined into one token at most.
 const MAX_TOKEN_PIECES: usize = 4;
 
@@ -133,13 +135,34 @@ impl FilterCheck {
         start > 0 && lead_passes && !body.contains(&text[..end])
     }
 
-    /// Whether `probe` is on the page, but for white space and case.
-    fn is_there(probe: &str, body: &str) -> bool {
+    /// What became of `value` with the sentinel behind it, but for white space and case.
+    fn verdict(&self, value: &str, body: &str) -> Verdict {
+        let probe = format!("{value}{}", self.sentinel);
+        if body.contains(&probe) {
+            return Verdict::Accepted;
+        }
         let squeeze = |text: &str| -> String {
             let words = text.split_ascii_whitespace();
             words.map(str::to_ascii_lowercase).collect()
         };
-        body.contains(probe) || squeeze(body).contains(&squeeze(probe))
+        let (body, value) = (squeeze(body), squeeze(value));
+        if body.contains(&squeeze(&probe)) {
+            return Verdict::Accepted;
+        }
+        // A copy that lost the sentinel alone has another filter than the one it is for.
+        let lost_it = |(at, _): (usize, &str)| {
+            let behind = body[at + value.len()..].chars().take(LONGEST_ESCAPE);
+            !behind.collect::<String>().contains("q7z")
+        };
+        match body.match_indices(&value).any(lost_it) {
+            true => Verdict::Unknown,
+            false => Verdict::Refused,
+        }
+    }
+
+    /// Whether a probe with `text` in it says nothing of a value without a `>`.
+    fn closes(&self, text: &str) -> bool {
+        self.sentinel.contains('>') && text.contains('<') && !text.contains('>')
     }
 }
 
@@ -152,6 +175,9 @@ pub(crate) struct RefusedToken {
     /// Most text in front of it, and longest value, it was refused with.
     depth: usize,
     len: usize,
+    /// It starts a tag, and was refused with a `>` behind it. A filter for whole tags
+    /// takes one that has none.
+    closed: bool,
 }
 
 impl RefusedToken {
@@ -163,9 +189,10 @@ impl RefusedToken {
         };
         // Lowercasing ASCII keeps every byte offset.
         value.len() <= self.len
-            && haystack
-                .find(&self.text)
-                .is_some_and(|at| wire_len(&value.text[..at]) <= self.depth)
+            && haystack.find(&self.text).is_some_and(|at| {
+                wire_len(&value.text[..at]) <= self.depth
+                    && (!self.closed || value.text[at + self.text.len()..].contains('>'))
+            })
     }
 }
 
@@ -1036,9 +1063,8 @@ impl ScanWorkerCtx {
         let mut out = Vec::with_capacity(values.len());
         for batch in values.chunks(self.request_concurrency()) {
             let sentinel = state.learner.filter.as_ref().map_or("", |f| f.sentinel);
-            let batch: Vec<String> = batch.iter().map(|v| format!("{v}{sentinel}")).collect();
             let answers = futures::future::join_all(batch.iter().map(|value| async move {
-                let payload = payload_for(param, value);
+                let payload = payload_for(param, &format!("{value}{sentinel}"));
                 self.fetch_reflection(param, &payload, waf_streak, false)
                     .await
             }))
@@ -1046,18 +1072,19 @@ impl ScanWorkerCtx {
             out.extend(
                 answers
                     .into_iter()
-                    .zip(&batch)
+                    .zip(batch)
                     .map(|((_, body, status, ..), value)| {
                         let body = body.as_ref().map_or("", |body| body.text.as_str());
                         let page = self.waf_active() && crate::waf::is_block_page(body);
                         let verdict =
                             self.block_verdict(param, status, page, state.harmless_status);
-                        let changed = verdict == Verdict::Accepted
-                            && state.learner.filter.is_some()
-                            && !FilterCheck::is_there(value, body);
-                        match changed {
-                            true => (Verdict::Refused, 0),
-                            false => (verdict, status),
+                        let filter = state.learner.filter.as_ref();
+                        match filter.filter(|_| verdict == Verdict::Accepted) {
+                            Some(filter) => match filter.verdict(value, body) {
+                                Verdict::Accepted => (verdict, status),
+                                changed => (changed, 0),
+                            },
+                            None => (verdict, status),
                         }
                     }),
             );
@@ -1199,6 +1226,8 @@ impl ScanWorkerCtx {
                 })
                 .collect();
             let answers = self.ask(param, &deep, state, waf_streak).await;
+            let filter = state.learner.filter.clone();
+            let closed = |text: &str| filter.as_ref().is_some_and(|f| f.closes(text));
             let mut round = Vec::new();
             for (candidate, (verdict, _)) in suspects.into_iter().zip(answers) {
                 if verdict == Verdict::Refused {
@@ -1209,6 +1238,7 @@ impl ScanWorkerCtx {
                         candidate.text
                     };
                     round.push(RefusedToken {
+                        closed: closed(&text),
                         text,
                         any_case,
                         depth,
@@ -1224,6 +1254,7 @@ impl ScanWorkerCtx {
                 let probe = [embed(&text, depth, len)];
                 if self.ask(param, &probe, state, waf_streak).await[0].0 == Verdict::Refused {
                     round.push(RefusedToken {
+                        closed: closed(&text),
                         text,
                         any_case: false,
                         depth,
