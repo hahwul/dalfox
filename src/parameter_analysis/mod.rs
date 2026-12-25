@@ -130,9 +130,15 @@ pub struct WaysOut {
     elements: u16,
     /// A `>` alone ends the comment that a copy is in, which has no other text yet.
     empty_comment: bool,
+    /// A copy is a value without quotes, which white space ends, or a `>`.
+    unquoted: bool,
 }
 
 impl WaysOut {
+    /// The characters that end a value without quotes, one bit for each.
+    const ENDS_UNQUOTED: u64 =
+        1 << b'\t' | 1 << b'\n' | 1 << b'\x0c' | 1 << b'\r' | 1 << b' ' | 1 << b'>';
+
     #[cfg(test)]
     pub(crate) fn of(page: &str) -> Option<Self> {
         copies::ways_out_of_all(page)
@@ -144,6 +150,7 @@ impl WaysOut {
         }
         self.elements |= other.elements;
         self.empty_comment |= other.empty_comment;
+        self.unquoted |= other.unquoted;
     }
 
     fn needs(&self, way: WayOut) -> bool {
@@ -162,8 +169,15 @@ impl WaysOut {
         for (way, needed) in WayOut::ALL.into_iter().zip(self.needed) {
             wanted |= u64::from(needed) << way.starts_with();
         }
-        let leads_out = |&byte: &u8| byte < 64 && wanted >> byte & 1 == 1;
-        payload.as_bytes().iter().position(leads_out)
+        if self.unquoted {
+            wanted |= Self::ENDS_UNQUOTED;
+        }
+        Self::first_of(wanted, payload)
+    }
+
+    fn first_of(wanted: u64, payload: &str) -> Option<usize> {
+        let is_wanted = |&byte: &u8| byte < 64 && wanted >> byte & 1 == 1;
+        payload.as_bytes().iter().position(is_wanted)
     }
 
     /// Where the first such character of `payload` is, if all that it takes to get out
@@ -192,7 +206,8 @@ impl WaysOut {
                     _ => payload.contains(char::from(way.starts_with())),
                 }
         };
-        WayOut::ALL.into_iter().any(gets_out).then_some(first)
+        let ends_value = || Self::first_of(Self::ENDS_UNQUOTED, payload).is_some();
+        (WayOut::ALL.into_iter().any(gets_out) || self.unquoted && ends_value()).then_some(first)
     }
 }
 
@@ -1824,7 +1839,8 @@ async fn active_probe_param_shared(
         .filter(|_| batched.markup_document)
         .or_else(|| param.filter.is_none().then_some(""))
     {
-        param.observed_payloads = observed::payloads(&param, page);
+        let harmless = harmless_page.as_ref().and_then(|page| page.text.as_deref());
+        param.observed_payloads = observed::payloads(&param, page, harmless.unwrap_or(page));
     }
 
     // No raw `<`: look for a spelling the application turns back into one. Skip

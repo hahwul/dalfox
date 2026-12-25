@@ -725,3 +725,19 @@ fn attr_echo_names_are_case_insensitive() {
         AttrEcho::Inert
     );
 }
+
+#[test]
+fn a_payload_whose_quotes_are_those_of_the_page_is_data() {
+    let page = |v: &str| {
+        format!("<h1>{v}</h1><input value=\"{v}\"><script>var q=\"{v}\"; track(q);</script>")
+    };
+    // The server removed the quotes, and the page has the same ones around the value.
+    let html = page("-alert(1)-");
+    assert_eq!(reportable_kind(&Echo::new(&html, "\"-alert(1)-\""), true), None);
+    let call = "self[`al`+`ert`](1)";
+    let html = page(call);
+    assert_eq!(reportable_kind(&Echo::new(&html, call), true), None);
+    // One of its own ends the string.
+    let html = page("\"-alert(1)-\"");
+    assert!(reportable_kind(&Echo::new(&html, "\"-alert(1)-\""), true).is_some());
+}

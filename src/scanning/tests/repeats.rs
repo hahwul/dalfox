@@ -147,6 +147,21 @@ async fn payloads_that_do_not_end_the_place_of_the_value_are_left_out() {
             vec!["<svg onload=alert(1)>"],
             vec!["\" onfocus=alert(1)"],
         ),
+        // Without quotes, any white space or `>`.
+        (
+            "<input value=@>",
+            vec![
+                "x onfocus=alert(1) autofocus",
+                "x\tonfocus=alert(1)",
+                "><svg onload=alert(1)>",
+                "x&#32;onfocus=alert(1)",
+            ],
+            vec![
+                "javascript:alert(1)",
+                "java\tscript:alert(1)",
+                "\"onfocus=alert(1)//",
+            ],
+        ),
     ] {
         for payload in out {
             assert!(leads_out(page, payload), "{page}: {payload}");

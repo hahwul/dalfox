@@ -33,8 +33,8 @@ const MAX_SYNTHESIZED: usize = 48;
 /// JavaScript execution primitives, highest-preference first. Gating happens
 /// later via [`FilterProfile::allows_str`], so e.g. the backtick form survives a
 /// filter that strips `(` / `)` while the paren forms are dropped, and the
-/// `confirm`/`print` alternates survive a denylist on the literal `alert`.
-const JS_FUNCS: &[&str] = &["alert(1)", "alert`1`", "confirm(1)"];
+/// last one survives a denylist on the names of the dialogs.
+pub(crate) const JS_FUNCS: &[&str] = &["alert(1)", "alert`1`", "self[`al`+`ert`](1)"];
 
 /// A call for a filter that takes both parentheses and backticks, in script
 /// code: the thrown error reaches the handler the statement has just set.
@@ -296,6 +296,8 @@ const ATTR_UNQUOTED_TEMPLATES: &[&str] = &[
     //    `partial-encode`/`multireflect` fixtures). Needs no angles.
     "x/onmouseover=\"{JS}\"/id=\"{ID}\"/",
     "x accesskey=x onclick={JS} class={CLASS} ",
+    // 3. No white space in front of the handler, for a filter on `\\son\\w+=`.
+    "x id=\"{ID}\"onfocus={JS} autofocus tabindex=0 ",
 ];
 
 /// URL-bearing attribute value (`href` / `src` / …): the protocol itself

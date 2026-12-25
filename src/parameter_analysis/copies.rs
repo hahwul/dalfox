@@ -288,7 +288,10 @@ fn ways_out(body: &str, html: &Segment, at: usize) -> Option<WaysOut> {
             match body.as_bytes().get(html.start.checked_sub(1)?) {
                 Some(b'"') => one(WayOut::DoubleQuote),
                 Some(b'\'') => one(WayOut::SingleQuote),
-                _ => None,
+                _ => Some(WaysOut {
+                    unquoted: true,
+                    ..WaysOut::default()
+                }),
             }
         }
         _ => None,

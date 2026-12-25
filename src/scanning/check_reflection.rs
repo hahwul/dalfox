@@ -1825,7 +1825,8 @@ const MIN_PAYLOAD_ANCHOR_LEN: usize = 3;
 fn js_calls() -> impl Iterator<Item = &'static str> {
     use crate::payload::{XSS_JAVASCRIPT_PAYLOADS, XSS_JAVASCRIPT_PAYLOADS_SMALL};
     let lists = XSS_JAVASCRIPT_PAYLOADS_SMALL.iter();
-    lists.chain(XSS_JAVASCRIPT_PAYLOADS).copied()
+    let lists = lists.chain(XSS_JAVASCRIPT_PAYLOADS);
+    lists.chain(crate::payload::synthesis::JS_FUNCS).copied()
 }
 
 /// The part of a payload an output encoder leaves alone: the scan's own
@@ -2216,7 +2217,11 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
                             && variants.iter().enumerate().all(|(index, v)| {
                                 !hits.iter().any(|h| h.2 == index)
                                     || (!v.contains('\\')
-                                        && js::echo_is_string_data(body, v, reaches_sink))
+                                        && js::echo_is_string_data(
+                                            body,
+                                            without_removed_quotes(html, v),
+                                            reaches_sink,
+                                        ))
                             })
                     } else {
                         INERT_RAW_TEXT_ELEMENTS
@@ -2263,6 +2268,19 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
         return false;
     }
     next == occurrences.len()
+}
+
+/// `payload` without the quotes at both its ends, if the server removes them: `html` has
+/// it without them too. The ones around the other copies are the page's own then.
+fn without_removed_quotes<'a>(html: &str, payload: &'a str) -> &'a str {
+    let inner = ['"', '\'']
+        .iter()
+        .find_map(|&quote| payload.strip_prefix(quote)?.strip_suffix(quote))
+        .filter(|inner| !inner.is_empty());
+    match inner {
+        Some(inner) if html.matches(inner).count() > html.matches(payload).count() => inner,
+        _ => payload,
+    }
 }
 
 /// Verdict for ONE occurrence of an escaped payload: can a browser still make
