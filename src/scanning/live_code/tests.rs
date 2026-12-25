@@ -201,7 +201,10 @@ fn load_and_error_need_something_to_load() {
         ("body", "<body>", [true, true]),
         ("iframe", "<iframe title=x></iframe>", [true, false]),
         ("img", "<img alt=x>", [false, false]),
-        ("img", "<img src=''>", [true, true]),
+        ("img", "<img src=''>", [false, true]),
+        ("img", "<img src='' srcset=x>", [true, true]),
+        ("script", "<script src=' '></script>", [false, true]),
+        ("iframe", "<iframe src=''></iframe>", [true, false]),
         ("img", "<img srcset=x>", [true, true]),
         ("img", "<img data-src=x>", [true, true]),
         ("img", "<picture><source srcset=x><img>", [true, true]),
@@ -549,6 +552,48 @@ fn an_element_that_shows_no_content_keeps_events_from_what_is_in_it() {
             });
         assert_eq!(fired, fires, "{html}");
     }
+    // The same goes for a click on a link, unless it has a key.
+    for (html, tag, fires) in [
+        ("<select><option><a href=javascript:alert(1)>x", "a", false),
+        ("<video><a href=javascript:alert(1)>x", "a", false),
+        (
+            "<video><a href=javascript:alert(1) accesskey=x>x",
+            "a",
+            true,
+        ),
+        ("<details><a href=javascript:alert(1)>x", "a", true),
+        ("<svg><title><a href=javascript:alert(1)>x", "a", false),
+        (
+            "<video><iframe src=javascript:alert(1)></iframe>",
+            "iframe",
+            true,
+        ),
+    ] {
+        let document = scraper::Html::parse_document(html);
+        let selector = scraper::Selector::parse(tag).unwrap();
+        let element = Element::html(document.select(&selector).next().unwrap());
+        let mut attrs = element.attrs.iter();
+        let runs =
+            attrs.any(|(name, value)| url_runs(&element, name, value, "javascript:alert(1)"));
+        assert_eq!(runs, fires, "{html}");
+    }
+    // In an SVG tree nothing has to be drawn for one of the events.
+    for (around, shown, styled) in [
+        ("defs", false, true),
+        ("linearGradient", false, true),
+        ("symbol", false, true),
+        ("g", true, true),
+        ("metadata", false, false),
+        ("marquee", false, false),
+        ("title", false, false),
+    ] {
+        for (handler, fires) in [(armed, styled), ("onmouseover=alert(1)", shown)] {
+            let html = format!("<svg><{around}><rect {handler}></rect></{around}></svg>");
+            let name = handler.split(' ').next_back().unwrap();
+            let name = name.split('=').next().unwrap();
+            assert_eq!(gets(&html, "rect", name), fires, "{html}");
+        }
+    }
     // Nothing in the head is shown; in the body Chrome fires it on a `<meta>`.
     for (html, fires) in [
         (format!("<head><meta {armed}></head>"), false),
@@ -705,4 +750,75 @@ fn a_nested_payload_brings_the_code_that_the_filter_leaves() {
     };
     assert!(runs("alert(1)"));
     assert!(!runs("alert1"));
+}
+
+/// Observed in Chrome 159: an element that SVG does not draw gets no mouse and no focus, and
+/// neither does what is in one.
+#[test]
+fn in_an_svg_tree_only_what_is_drawn_gets_events() {
+    let armed = "style=content-visibility:auto oncontentvisibilityautostatechange=alert(1)";
+    let armed = armed.to_string();
+    for (html, tag, expected) in [
+        ("<svg><marquee onpointerover=alert(1)>x", "marquee", false),
+        ("<marquee onpointerover=alert(1)>x", "marquee", true),
+        ("<svg><text><xss onclick=alert(1)>x", "xss", false),
+        ("<svg><xss onfocus=alert(1) tabindex=1>x", "xss", false),
+        ("<svg><text><a onclick=alert(1)>x", "a", true),
+        ("<svg><text><tspan onclick=alert(1)>x", "tspan", true),
+        (
+            "<svg><rect width=9 height=9 onclick=alert(1) />",
+            "rect",
+            true,
+        ),
+        ("<svg><foreignObject><p onclick=alert(1)>x", "p", true),
+        // This one leaves the tree.
+        ("<svg><text><b onclick=alert(1)>x", "b", true),
+        ("<svg><title><b onclick=alert(1)>x", "b", false),
+        ("<svg><title><a onfocus=alert(1) tabindex=1>x", "a", false),
+        (
+            "<svg><title><details open ontoggle=alert(1)>x",
+            "details",
+            true,
+        ),
+        ("<svg><title><img src=x onerror=alert(1)>", "img", true),
+        ("<svg><title><details ontoggle=alert(1)>x", "details", false),
+        (
+            "<datalist><details open ontoggle=alert(1)>x",
+            "details",
+            true,
+        ),
+        // An unknown element of SVG.
+        ("<svg><details open ontoggle=alert(1)>x", "details", false),
+        (&format!("<svg><xss {armed}>x"), "xss", true),
+        (&format!("<svg><title><b {armed}>x"), "b", false),
+    ] {
+        assert_eq!(fires(html, tag), expected, "{html}");
+    }
+}
+
+/// Checked in Chrome 159: they are not in it, or in no other browser.
+#[test]
+fn a_marquee_does_not_say_that_it_starts() {
+    for name in ["onstart", "onbounce", "onfinish"] {
+        assert!(!gets("<marquee>x</marquee>", "marquee", name), "{name}");
+    }
+}
+
+/// Each candidate asks for the elements around it, and a page may have many of both.
+#[test]
+fn many_attributes_around_an_element_cost_nothing() {
+    let mut html = "<video>".to_string();
+    for i in 0..300 {
+        let attributes: String = (0..100).map(|a| format!(" a{a}={i}")).collect();
+        html.push_str(&format!("<div{attributes}>"));
+    }
+    html.push_str(&"<b onclick=x>".repeat(200));
+    let page = scraper::Html::parse_fragment(&html);
+    let started = std::time::Instant::now();
+    let selector = scraper::Selector::parse("b").expect("valid selector");
+    let hidden = page
+        .select(&selector)
+        .filter(|node| Element::html(*node).is_inside_unrendered());
+    assert_eq!(hidden.count(), 200);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }

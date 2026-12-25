@@ -1,4 +1,4 @@
-use super::request_efficiency::worker;
+use super::request_efficiency::{handler, worker};
 use super::*;
 
 const LEN: usize = 200;
@@ -172,4 +172,65 @@ async fn payloads_that_do_not_end_the_place_of_the_value_are_left_out() {
             assert!(!leads_out(page, payload), "{page}: {payload}");
         }
     }
+}
+
+/// Once the filter has answered every question, one payload with a mark is enough from the
+/// first on, and there is an end to those that are new.
+#[tokio::test]
+async fn a_filter_that_has_answered_everything_gets_only_what_is_new() {
+    let (ctx, _, _, server) = worker(false).await;
+    server.abort();
+    let of = |texts: Vec<String>| -> Vec<Payload> { texts.into_iter().map(Arc::new).collect() };
+    let alike = of(catalog("<details ontoggle=prompt(1)>"));
+    let sent = |repeats: &mut crate::scanning::repeats::Repeats, payloads: &[Payload]| {
+        let is_sent = |at: &usize| repeats.leaves_out(payloads, *at, &ctx.shapes).is_none();
+        (0..payloads.len()).filter(is_sent).collect::<Vec<_>>()
+    };
+    let strict = || {
+        let mut repeats = ctx.repeats();
+        repeats.be_strict();
+        repeats
+    };
+    assert_eq!(sent(&mut ctx.repeats(), &alike).len(), 65);
+    assert_eq!(sent(&mut strict(), &alike), [0, LEN]);
+
+    let new = of((0..400)
+        .map(|i| format!("<marquee {}=", handler(i)))
+        .collect());
+    let mut repeats = strict();
+    assert!(!repeats.is_used_up());
+    let asked = sent(&mut repeats, &new).len();
+    assert!(asked > 256 && repeats.is_used_up(), "{asked}");
+    let mut patient = ctx.repeats();
+    sent(&mut patient, &new);
+    assert!(!patient.is_used_up());
+
+    // What has a shape of its own comes first, and what runs nothing by itself last.
+    let clobbering = crate::payload::get_dom_clobbering_payloads();
+    let mut unsent = of(vec![
+        clobbering[1].clone(),
+        "<marquee onstart=alert(7)>".into(),
+        "<marquee onstart=alert(8)>".into(),
+        "<x-a onfocus=prompt`1` tabindex=0>".into(),
+    ]);
+    strict().sort(&alike[..1], &mut unsent, &ctx.shapes);
+    assert!(unsent[0].starts_with("<x-a"), "{unsent:?}");
+    assert_eq!(*unsent[3], clobbering[1]);
+
+    // The next phase knows what this one sent, unless that found something.
+    for (counts, expected) in [(true, 0), (false, 1)] {
+        let mut repeats = strict();
+        sent(&mut repeats, &alike[..5]);
+        repeats.remember(&alike[..5], &ctx.shapes);
+        let mut next = repeats.next_phase(ctx.repeats(), counts);
+        assert!(next.is_strict());
+        assert_eq!(sent(&mut next, &alike[5..10]).len(), expected, "{counts}");
+    }
+
+    // Where nothing may be left out, nothing is.
+    let mut args = ctx;
+    Arc::make_mut(&mut args.args).deep_scan = true;
+    let mut repeats = args.repeats();
+    repeats.be_strict();
+    assert!(!repeats.is_strict());
 }

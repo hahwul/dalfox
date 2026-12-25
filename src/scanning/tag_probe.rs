@@ -173,7 +173,7 @@ pub(super) struct TagAnswer {
 }
 
 /// What has to come before an element for it to run where the value of `param` is.
-fn closer(param: &Param) -> String {
+pub(super) fn closer(param: &Param) -> String {
     let blocked = |_| false;
     let end = crate::payload::synthesis::context_closer(param.injection_context.as_ref(), blocked);
     let inert = param.inert_closer.as_deref().unwrap_or_default();

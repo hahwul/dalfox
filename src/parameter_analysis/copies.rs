@@ -509,12 +509,63 @@ fn runs_its_value(element: &str, name: &str) -> bool {
             .any(|e| element.eq_ignore_ascii_case(e))
 }
 
+/// Whether a copy of `marker` stands in the value of an attribute, so that references in it
+/// are decoded before anything reads it.
+pub(crate) fn is_in_attribute(body: &str, marker: &str) -> bool {
+    segments(body).any(|html| {
+        let is_value = matches!(html.kind, SegmentKind::AttrValue { .. });
+        is_value && body[html.start..html.end].contains(marker)
+    })
+}
+
 /// Whether an escaped payload does nothing wherever `body` has `marker`: it is all
 /// text, comments and attributes that are no URL and run nothing.
 pub(crate) fn are_plain_text(body: &str, marker: &str) -> bool {
-    let mut plain = 0;
+    are_plain(body, marker, false, |_, _| false)
+}
+
+/// [`are_plain_text`] for a `marker` that spells every sign another way, `as_references` or
+/// percent-encoded. Neither ends a value, and an address needs its scheme in plain text. The
+/// name of a tag or an attribute has its references as they are.
+pub(crate) fn are_undecoded(body: &str, marker: &str, as_references: bool) -> bool {
+    let is_whole = !marker.contains(|c: char| c.is_ascii_whitespace() || c == '>');
+    are_plain(
+        body,
+        marker,
+        as_references && is_whole,
+        |html, before| match &html.kind {
+            SegmentKind::RawText { .. } => as_references,
+            SegmentKind::AttrValue { element, name } => {
+                is_whole
+                    && !runs_its_value(element, name)
+                    && !mining::attribute_holds_script(name, before)
+            }
+            _ => false,
+        },
+    )
+}
+
+/// Whether every copy of `marker` is in plain text, `in_names` if that is allowed, or in a
+/// segment that `is_other_way`: it gets what stands before the first copy there.
+fn are_plain(
+    body: &str,
+    marker: &str,
+    in_names: bool,
+    is_other_way: impl Fn(&Segment, &str) -> bool,
+) -> bool {
+    let mut copies = body.match_indices(marker).map(|(at, _)| at).peekable();
+    let is_there = copies.peek().is_some();
+    // Whether one is in a tag, as the name of an attribute say.
+    let mut in_name = false;
     for html in segments(body) {
-        let copies = body[html.start..html.end].matches(marker).count();
+        while copies.next_if(|at| *at < html.start).is_some() {
+            in_name = true;
+        }
+        let is_inside = |at: &usize| at + marker.len() <= html.end;
+        let Some(first) = copies.next_if(is_inside) else {
+            continue;
+        };
+        while copies.next_if(is_inside).is_some() {}
         let is_plain = match &html.kind {
             SegmentKind::Text | SegmentKind::Comment => true,
             SegmentKind::RawText { element, .. } => !["script", "style"]
@@ -529,13 +580,12 @@ pub(crate) fn are_plain_text(body: &str, marker: &str) -> bool {
             }
             SegmentKind::Unparsed => false,
         };
-        if copies > 0 && !is_plain {
+        if !is_plain && !is_other_way(&html, &body[html.start..first]) {
             return false;
         }
-        plain += copies;
     }
-    // Any other one is in a tag, as the name of an attribute say.
-    plain > 0 && plain == body.matches(marker).count()
+    in_name |= copies.next().is_some();
+    is_there && (in_names || !in_name)
 }
 
 /// Whether the script `before` a value leaves no string open. The nearest quote may

@@ -30,7 +30,7 @@ Primary modules:
 - `src/cmd/analyze.rs`: `dalfox analyze`, the DOM-XSS analyzer run on files on disk (no requests). It shares the per-script walk with the scan (`ast_integration::walk_document_scripts`) and renders through `src/cmd/scan/file_report.rs`
 - `src/engine_options.rs`: `EngineOptions`, the subset of `ScanArgs` the engine (`scanning`, `parameter_analysis`) reads. Built with `EngineOptions::from(&ScanArgs)` where a caller enters the engine (once per run in the scan loop and the job runner); the engine takes no other options type
 - `src/config.rs`: config schema + precedence (`apply_to_scan_args_if_default`)
-- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
+- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `rewrite.rs` (writes a payload so that the filter itself makes it one that runs), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
 - `src/parameter_analysis/`: discovery + mining + parameter filtering. `discovery/` is one file per discovery surface (query/header/path/cookie/form/fragment); `copies.rs` judges every copy of the probe on a page, `length_limit.rs` measures how much of a value a server takes; `mining/` is one file per probe strategy (`probe_*.rs`) plus `collapse.rs` and the cross-module `context_detect.rs` (`detect_injection_context` family)
 - `src/payload/`: canonical payloads, dynamic payload generation, remote providers
 - `src/encoding/`: payload encoding pipeline (`apply_encoders_to_payloads`) + pre-encoding detection
@@ -211,9 +211,25 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   they are off under `--deep-scan`, for custom and remote payloads. `repeats.rs` waits for
   64 payloads, is off behind an active WAF, and what it left out is sent after all if the
   bypass strategy starts late.
-- The questions that a phase asks (`tag_probe.rs`, `composed.rs`, `block_learner.rs`)
-  change the list behind the index that is being sent. Elements come first: what refuses
-  every tag would teach the word learner nothing.
+- The questions that a phase asks (`tag_probe.rs`, `composed.rs`, `block_learner.rs`,
+  `rewrite.rs`) change the list behind the index that is being sent. Elements come first:
+  what refuses every tag would teach the word learner nothing.
+- `rewrite.rs` asks once per parameter, only after payloads without a finding and only about
+  a parameter that was probed. A page without a filter must not cost a request more for it.
+  What it finds is proven by the payload as the filter leaves it, never by the one that was
+  sent: `oonclick=nclick=` has no handler that anyone knows. One without the class marker is
+  compared with the page of a harmless value, which may have a `print()` of its own.
+- A marker hides the edge of a word from a filter for `\bonclick=`. So what arrived between
+  two is sent once more without them. A letter next to a marker makes one word with it.
+- A step of the rewriter needs a payload that shows what the filter does with its signs: a
+  link with one `>` tells nothing of a filter that changes the first one only.
+- If `rewrite.rs` ends with every question answered and nothing that runs, `repeats.rs`
+  becomes strict: one payload with a mark is enough, and a phase has a budget for new ones.
+  That costs findings wherever the rewriter was wrong. So an answer that was not understood
+  (`End::Unknown`) must not do that, nor a page whose copies of the value differ
+  (`copies_differ`), and the elements are asked for before the list is sorted.
+- The probe asks for characters in groups (`probe_groups`), and for each of a group from
+  which nothing came back. Keep the order in a group: `;(` is no call for a filter.
 - A filter may look for words, encodings or lengths, not characters. So
   `shapes_of` names what a filter can tell apart; a new kind of payload in the
   catalog needs a shape there, or it is never sent to an escaping parameter.
@@ -233,7 +249,10 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   in `NESTED` has its code behind the tag that is taken out (`PayloadCode::of`).
 - The word learner reads one answer for all copies. A copy that lost only the sentinel has
   a filter of its own, and then nothing is learned. A tag refused with a `>` behind it is
-  refused only so (`RefusedToken::closed`).
+  refused only so (`RefusedToken::closed`). One made-up handler stands for all of them
+  (`ANY_HANDLER`), but not for those with a longer name.
+- `live_code.rs` says which events fire where. Check a new rule in a browser first: in an
+  SVG tree an HTML element is none, and an empty address loads nothing.
 - `is_escaped_echo` is a way in to the DOM evidence as well as to the budgets. If it
   says no to a context that is live although it is escaped, as in a `srcdoc`,
   `verify_dom_response` must look for that context itself.

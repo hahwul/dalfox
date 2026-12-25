@@ -693,7 +693,8 @@ pub(crate) fn render_finding_block(
     output.push('\n');
 
     let context_info = if let Some(resp) = &result.response {
-        extract_context(resp, &result.payload)
+        let shown = result.shown_payload.as_ref().unwrap_or(&result.payload);
+        extract_context(resp, shown)
     } else {
         None
     };

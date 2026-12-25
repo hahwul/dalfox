@@ -1095,6 +1095,89 @@ async fn active_probe_block_page_classifies_per_char() {
     assert!(!invalid.contains(&'"'), "invalid={invalid:?}");
 }
 
+/// The characters are asked for in groups, and one by one where a group is refused.
+#[test]
+fn characters_are_asked_for_in_groups() {
+    let all: Vec<char> = SPECIAL_PROBE_CHARS.to_vec();
+    let groups = probe_groups(&all);
+    assert!(groups.len() < 9, "{groups:?}");
+    let mut grouped: Vec<char> = groups.concat();
+    grouped.sort_unstable();
+    let mut expected = all.clone();
+    expected.sort_unstable();
+    expected.dedup();
+    assert_eq!(grouped, expected, "none is left out");
+    // What a filter refuses first stands alone.
+    for sign in ['<', '>', '"', '\''] {
+        assert!(groups.contains(&vec![sign]), "{sign}: {groups:?}");
+    }
+    // `;(` is no call, so a filter that looks for one would let it through.
+    let call = groups.iter().find(|group| group.contains(&'(')).unwrap();
+    assert_eq!(call[0], '(');
+    // A filter may take out a pair in one piece, and `/` is escaped with a `;`.
+    let as_sent: Vec<String> = groups.iter().map(|group| group.iter().collect()).collect();
+    for (first, second) in [('(', ')'), ('[', ']'), ('{', '}'), ('/', ';')] {
+        let is_pair = |group: &&String| match (group.find(first), group.find(second)) {
+            (Some(first), Some(second)) => first < second,
+            _ => false,
+        };
+        assert_eq!(as_sent.iter().find(is_pair), None, "{first}{second}");
+    }
+    assert_eq!(probe_groups(&['=', '<']), [vec!['<'], vec!['=']]);
+    assert!(probe_groups(&[]).is_empty());
+}
+
+/// The requests that the probe of a page costs that answers with `page(value)`, and what it
+/// knows after them.
+async fn probe_signs(page: fn(&str) -> Option<String>) -> (usize, Vec<char>, Vec<char>) {
+    use axum::{Router, extract::Query, response::Html, routing::get};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let app = Router::new().route(
+        "/",
+        get(
+            move |Query(p): Query<std::collections::HashMap<String, String>>| {
+                count.fetch_add(1, Ordering::SeqCst);
+                let value = p.get("x").cloned().unwrap_or_default();
+                let shown = page(&value).unwrap_or_else(|| "bad input".to_string());
+                async move { Html(format!("<html><body><p>{shown}</p></body></html>")) }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let target = parse_target(&format!("http://{addr}/?x=1")).unwrap();
+    let param = probe_param("x", Location::Query);
+    let param = active_probe_param(&target, param, Arc::new(Semaphore::new(8))).await;
+    let (valid, invalid) = (param.valid_specials, param.invalid_specials);
+    let hits = hits.load(Ordering::SeqCst);
+    (hits, valid.unwrap_or_default(), invalid.unwrap_or_default())
+}
+
+#[tokio::test]
+async fn a_refused_sign_costs_few_questions() {
+    let refuses = |v: &str| (!v.contains('<')).then(|| v.to_string());
+    let (few, valid, invalid) = probe_signs(refuses).await;
+    assert_eq!(invalid, ['<']);
+    for sign in SPECIAL_PROBE_CHARS.iter().filter(|c| **c != '<') {
+        assert!(valid.contains(sign), "{sign}: {valid:?}");
+    }
+    // Of a group that is refused, each is asked for: only one of them is the reason.
+    let refuses = |v: &str| (!v.contains(['<', ';'])).then(|| v.to_string());
+    let (more, valid, invalid) = probe_signs(refuses).await;
+    assert!(
+        invalid.contains(&'<') && invalid.contains(&';'),
+        "{invalid:?}"
+    );
+    assert!(valid.contains(&'\\'), "{valid:?}");
+    assert!(
+        few < more && more < SPECIAL_PROBE_CHARS.len(),
+        "{few}, {more}"
+    );
+}
+
 /// The #1662 per-char fallback is for a param that echoes but blocked the
 /// dense probe. One that never echoes (`-p`, a `--sxss` write page) must keep
 /// the all-invalid verdict without a ~22-request fan-out.

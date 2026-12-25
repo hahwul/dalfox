@@ -295,3 +295,28 @@ fn a_payload_that_tells_nothing_is_the_last_choice() {
     }
     assert!(proof.complete(payloads.len()));
 }
+
+/// A filter that changes a sign once leaves the second one in a payload.
+#[test]
+fn a_sign_that_came_back_is_told_from_the_ones_of_the_page() {
+    let changed = [('<', false), ('"', false)];
+    let payload = "\"><svg onload=alert(1)><img src=x onerror=alert(1)>";
+    let once = |sign: char, with: &str| payload.replacen(sign, with, 1);
+    assert!(sign_came_back(&once('<', "&lt;"), payload, &changed));
+    let all = payload.replace('<', "&lt;").replace('"', "&quot;");
+    assert!(!sign_came_back(&all, payload, &changed));
+    // The page has the same signs, but not at the code of the payload.
+    let page = format!("<b title=\"x\">{all}</b><img src=x.png>");
+    assert!(!sign_came_back(&page, payload, &changed));
+    // A sign that the filter leaves alone says nothing.
+    assert!(!sign_came_back(payload, payload, &[('\'', false)]));
+    // Nor does a closing tag, which the page may have as well.
+    let closing = "<script>alert(1)</script>";
+    let page = "&lt;script&gt;alert(1)&lt;/script&gt;<script></script>";
+    assert!(!sign_came_back(page, closing, &changed));
+    let page = "&lt;script&gt;alert(1)</script>";
+    assert!(sign_came_back(page, closing, &changed));
+    // One that is sent encoded is decoded in the page.
+    let encoded = urlencoding::encode(payload).into_owned();
+    assert!(sign_came_back(&once('<', "&lt;"), &encoded, &changed));
+}

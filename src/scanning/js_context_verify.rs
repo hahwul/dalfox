@@ -162,7 +162,7 @@ fn script_blocks(html: &str) -> impl Iterator<Item = (&str, &str)> {
 }
 
 /// Whether an `<svg` is open after `html`, given whether one was before it.
-fn svg_is_open(html: &[u8], before: bool) -> bool {
+pub(crate) fn svg_is_open(html: &[u8], before: bool) -> bool {
     html.iter()
         .enumerate()
         .rev()

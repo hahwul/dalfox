@@ -99,6 +99,11 @@ fn tag_pieces(chars: usize) -> Vec<String> {
     pieces
 }
 
+/// One `<` for the filter to change, and one that it may forget.
+fn two_signs() -> String {
+    format!("<{TAG_ID}<{TAG_ID}")
+}
+
 /// All of [`tag_pieces`], or nothing where a tag in the response would not be an element.
 fn tag_list(param: &Param) -> String {
     if !matches!(
@@ -294,15 +299,23 @@ pub(super) async fn detect_filter_bypass_spelling(
     } else {
         tag_list(param)
     };
+    let two_signs = match refused || !tags.is_empty() {
+        true => String::new(),
+        false => two_signs(),
+    };
     let mut body = prober
-        .send(param, &format!("{shared}{tags}"))
+        .send(param, &format!("{shared}{tags}{two_signs}"))
         .await
         .unwrap_or_default();
     if !tags.is_empty() {
         prober.read_tags(param, &body).await;
     }
+    // A `<` without a `>` may pass, both of them.
+    param.changes_first_lt = !two_signs.is_empty()
+        && find_ascii_ci(&body, &format!("<{TAG_ID}")).is_some()
+        && find_ascii_ci(&body, &two_signs).is_none();
     // Refused, or cut: the tags may be the reason.
-    if !tags.is_empty() && !body_has_probe_marker(&body) {
+    if !(tags.is_empty() && two_signs.is_empty()) && !body_has_probe_marker(&body) {
         body = prober.send(param, &shared).await.unwrap_or_default();
     }
     if refused && !body_has_probe_marker(&body) {

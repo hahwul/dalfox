@@ -1193,6 +1193,68 @@ fn response_type_gates_require_well_formed_xhtml_and_svg() {
 }
 
 #[test]
+fn the_page_may_go_on_in_the_comment_that_ends_a_handler() {
+    let is_proven = |payload: &str, page: &str| {
+        classify_dom_evidence_for_response(payload, page, "text/html").is_some()
+    };
+    for payload in [
+        "<svg/onload=alert(1)//",
+        "<<svg/onload=self[`al`+`ert`]`1`//",
+        "<img/src/onerror=alert(1)//",
+    ] {
+        assert!(
+            is_proven(payload, &format!("<p>{payload}</p>")),
+            "{payload}"
+        );
+    }
+    let payload = "<svg/onload=alert(1)//";
+    for page in [
+        // The code is cut, or another one stands before the comment.
+        "<p><svg/onload=alert(1</p>",
+        "<p><svg/onload=init()//</p>",
+        // A line of the page behind the comment may be no code at all.
+        "<p><svg onload='alert(1)//\n} else {'></p>",
+        // Nothing fires there.
+        "<template><svg/onload=alert(1)//</template>",
+        "<textarea><svg/onload=alert(1)//</textarea>",
+    ] {
+        assert!(!is_proven(payload, page), "{page}");
+    }
+    // `//` in a string is no comment.
+    assert!(!is_proven(
+        "<svg/onload=alert('//",
+        "<p><svg/onload=alert('//</p>"
+    ));
+}
+
+/// Each case as Chrome 159 plays it.
+#[test]
+fn code_in_an_xhtml_template_is_no_evidence() {
+    let payload = "<script>alert(1)</script>";
+    for (around, runs) in [
+        (["<template>", "</template>"], false),
+        (["<template><b>", "</b></template>"], false),
+        (["<template></template>", ""], true),
+        (["<textarea>", "</textarea>"], true),
+        (["<title>", "</title>"], true),
+    ] {
+        let page = format!(
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>{}{payload}{}</body></html>",
+            around[0], around[1]
+        );
+        let found = classify_dom_evidence_for_response(payload, &page, "application/xhtml+xml");
+        assert_eq!(found.is_some(), runs, "{page}");
+    }
+    // What an entity brings stands behind the template.
+    let page = format!(
+        "<!DOCTYPE html [<!ENTITY p \"{payload}\">]>\
+         <html xmlns=\"http://www.w3.org/1999/xhtml\"><body><template/>&p;</body></html>"
+    );
+    let found = classify_dom_evidence_for_response(payload, &page, "application/xhtml+xml");
+    assert!(found.is_some());
+}
+
+#[test]
 fn xml_dtd_entities_and_malformed_tails_recover_dom_verification() {
     let marker = crate::scanning::markers::class_marker();
     let payload = format!("<script class=\"{marker}\">alert(1)</script>");
@@ -2817,4 +2879,14 @@ fn a_payload_after_the_host_of_a_javascript_url_is_evidence() {
     // A URL drops it.
     assert_eq!(evidence("javascript://example.com/\n"), None);
     assert_eq!(evidence("javascript://example.com/"), None);
+}
+
+/// A handler gets its code decoded, so a call in references is one.
+#[test]
+fn a_call_in_references_is_a_call() {
+    let encoded = "&#x61;&#x6c;&#x65;&#x72;&#x74;&#40;1&#41;";
+    assert!(carries_js_sink("<svg onload=alert(1)>"));
+    assert!(carries_js_sink(&format!("<svg onload={encoded}>")));
+    assert!(!carries_js_sink("<svg onload=&#120;>"));
+    assert!(!carries_js_sink("<b>&#60;</b>"));
 }

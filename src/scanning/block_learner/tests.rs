@@ -212,6 +212,15 @@ fn only_an_unchanged_echo_in_text_proves_an_encoding_inert() {
         &format!("<p>{}</p>", entity.replace('&', "&amp;"))
     ));
     assert!(inert(Family::Url(2), &url, &format!("<p>{url}</p>")));
+    // Neither ends the value of an attribute, and no script decodes a reference.
+    for page in ["<a title='a>b' href='@'>", "<script>x='@'</script>"] {
+        let page = page.replace('@', &entity);
+        assert!(inert(Family::Entity, &entity, &page), "{page}");
+    }
+    for form in ["&#38;", "&#x26;", "\\u0026"] {
+        let page = format!("<script>x='{}'</script>", entity.replace('&', form));
+        assert!(inert(Family::Entity, &entity, &page), "{page}");
+    }
 
     for (why, family, value, body) in [
         (
@@ -245,10 +254,16 @@ fn only_an_unchanged_echo_in_text_proves_an_encoding_inert() {
             format!("<p>{url}</p>{once}"),
         ),
         (
-            "attribute",
+            "handler",
             Family::Entity,
             &entity,
-            format!("<a title='a>b' href='{entity}'>"),
+            format!("<a title='a>b' onclick='{entity}'>"),
+        ),
+        (
+            "document",
+            Family::Entity,
+            &entity,
+            format!("<iframe srcdoc='{entity}'></iframe>"),
         ),
         (
             "script",
@@ -265,7 +280,9 @@ fn only_an_unchanged_echo_in_text_proves_an_encoding_inert() {
 #[test]
 fn a_later_echo_in_a_tag_or_script_is_seen() {
     let value = crate::encoding::html_entity_encode("<svg onload=alert(1)>");
-    let inert = |rest: &str| are_plain_text(&format!("<p>{value}</p>{rest}"), &value);
+    let inert = |rest: &str| {
+        crate::parameter_analysis::copies::are_plain_text(&format!("<p>{value}</p>{rest}"), &value)
+    };
     for text in [
         "".to_string(),
         format!("{value}{value}"),
@@ -367,9 +384,9 @@ fn tokens_are_chosen_from_what_is_still_to_be_sent() {
         chosen.into_iter().map(|c| c.text).collect()
     };
     let mut learner = engaged(Vec::new());
-    // Either is in all of them, so one is enough.
-    assert_eq!(choose(&learner, &[]).len(), 1);
-    for fine in ["<svg", "onload=", "<", ">", "(", ")"] {
+    // Either is in all of them, so one is enough: a handler, whatever its name is.
+    assert_eq!(choose(&learner, &[]), [ANY_HANDLER]);
+    for fine in [ANY_HANDLER, "<svg", "onload=", "<", ">", "(", ")"] {
         learner.not_refused(fine);
     }
     let (chosen, depth, len) = learner.choose(&q, &unsent, &[], 5);
@@ -448,4 +465,110 @@ fn a_tag_that_was_refused_closed_may_pass_open() {
         &token("<img", true),
         "<img src=x onerror=alert(1)//"
     ));
+}
+
+/// One question stands for all handlers, but for those with a longer name than it has.
+#[test]
+fn a_filter_for_any_handler_is_asked_once() {
+    let any = RefusedToken {
+        text: ANY_HANDLER.to_string(),
+        any_case: true,
+        ..token("", true)
+    };
+    assert!(any.is_any_handler());
+    for payload in ["<svg onload=x>", "<img OnError=x>", "\" onfocus=x"] {
+        assert!(covers(&any, payload), "{payload}");
+    }
+    for payload in [
+        "<svg onload =x>",
+        "<a href=javascript:x>",
+        "<b oncontentvisibilityautostatechange=x>",
+        "<b data-one=x>",
+    ] {
+        assert!(!covers(&any, payload), "{payload}");
+    }
+    // A filter that knows small letters only.
+    let lower = RefusedToken {
+        any_case: false,
+        ..any
+    };
+    assert!(covers(&lower, "<svg onload=x>"));
+    assert!(!covers(&lower, "<svg onLoad=x>"));
+    let shown = with_any_handler("<svg onload=alert(1)><b onclick=x>");
+    assert_eq!(
+        shown.text,
+        format!("<svg {ANY_HANDLER}alert(1)><b {ANY_HANDLER}x>")
+    );
+}
+
+/// `onload&#61;` is a handler only where something decodes it.
+#[test]
+fn a_handler_with_a_reference_in_its_name_is_none() {
+    let payload = "\" onfocus&#61;alert(1) autofocus x=\"";
+    let (family, decoded) = Family::of(payload).unwrap();
+    assert_eq!(family, Family::Equals);
+    assert_eq!(decoded, "\" onfocus=alert(1) autofocus x=\"");
+    let page = |shown: &str| format!("<input value=\"{shown}\">");
+    assert!(is_dead_spelling(payload, &page(payload)));
+    // The filter took something else out.
+    assert!(is_dead_spelling(payload, &page("\" onfocus&#61;(1) x=\"")));
+    assert!(!is_dead_spelling(payload, &page(&decoded)));
+    let both = format!("{}{}", page(payload), page(&decoded));
+    assert!(!is_dead_spelling(payload, &both));
+    assert!(!is_dead_spelling(payload, "<p>gone</p>"));
+    let document = format!("<iframe srcdoc='{payload}'></iframe>");
+    assert!(!is_dead_spelling(payload, &document));
+    // Something else in it may run.
+    for payload in [
+        "\" onfocus&#61;x onblur=alert(1) \"",
+        "\"><a onfocus&#61;x href=javascript:alert(1)>",
+        "<svg onload=alert(1)>",
+    ] {
+        assert!(!is_dead_spelling(payload, &page(payload)), "{payload}");
+    }
+    assert!(Family::of("\" title=a&#61;b \"").is_none());
+}
+
+/// The scheme of an address may be in references, so there a family proves nothing of it.
+#[test]
+fn a_scheme_in_references_is_not_left_out_of_an_address() {
+    let encode = crate::encoding::html_entity_encode;
+    let address = Param {
+        injection_context: Some(crate::parameter_analysis::InjectionContext::AttributeUrl(
+            None,
+        )),
+        ..query()
+    };
+    let family = |param: &Param, text: &str| {
+        let value = encode(text);
+        let value = Value::new(param, &value).unwrap();
+        BlockLearner::family_of(param, &value).is_some()
+    };
+    assert!(!family(&address, "javascript:alert(1)"));
+    assert!(family(&address, "<svg onload=alert(1)>"));
+    assert!(family(&query(), "javascript:alert(1)"));
+}
+
+/// JSON writes `\"`, which refuses nothing.
+#[test]
+fn a_backslash_in_front_of_a_quote_is_no_refusal() {
+    use crate::parameter_analysis::{DelimiterType, FilterFingerprint, InjectionContext};
+    let check = FilterCheck::new(&Param {
+        injection_context: Some(InjectionContext::AttributeUrl(Some(
+            DelimiterType::DoubleQuote,
+        ))),
+        filter: Some(FilterFingerprint::from_segment("\"", &['"'])),
+        ..query()
+    })
+    .expect("the address of an attribute");
+    let page = r#"<a href="x\" onclick=alert(1)\"q7z">"#;
+    assert_eq!(
+        check.verdict("x\" onclick=alert(1)", page),
+        Verdict::Accepted
+    );
+    let page = r#"<a href="x\" (1)\"q7z">"#;
+    assert_eq!(
+        check.verdict("x\" onclick=alert(1)", page),
+        Verdict::Refused
+    );
 }
