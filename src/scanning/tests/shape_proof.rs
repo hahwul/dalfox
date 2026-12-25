@@ -1001,19 +1001,19 @@ async fn a_word_in_every_harmless_value_does_not_end_the_phase() {
     }
 }
 
-/// The proof stands if the filter keeps no element, however many it refuses in one value.
+/// The proof stands if the filter refuses the only element that it would keep.
 #[tokio::test]
 async fn a_filter_that_keeps_no_element_costs_no_second_catalog() {
-    let words = regex::Regex::new(r"(?i)<(script|iframe|form)|(alert|confirm|prompt)\s*\(");
-    let words = words.unwrap();
+    let tags = "script|iframe|object|embed|form|input|style|svg|img|video|audio|body";
+    let handlers = r"on(load|error|click|mouse\w*|focus\w*|blur|key\w*)\s*=|javascript:";
+    let words = regex::Regex::new(&format!(r"(?i)<({tags})\b|{handlers}")).unwrap();
     let render = move |value: &str| match words.is_match(value) {
         true => String::new(),
-        false => sanitize(value, |_| false),
+        false => sanitize(value, |tag| tag == "img"),
     };
     let (_, found, sent) = scan_any("<p>@</p>", 4, render, |_| 200, |_| {}).await;
     assert!(found.is_empty());
-    println!("sent {}", sent.len());
-    assert!(sent.len() < 200, "sent {}", sent.len());
+    assert!(sent.len() < 170, "sent {}", sent.len());
 }
 
 /// `<<b>svg …>` loses its `<b>`, and nothing looks at the rest again.

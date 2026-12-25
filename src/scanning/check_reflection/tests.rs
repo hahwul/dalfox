@@ -3259,6 +3259,20 @@ mod escaped_echo {
     }
 
     #[test]
+    fn a_srcdoc_is_judged_by_the_document_in_it() {
+        let inert = |document: &str, payload: &str| {
+            let html = format!("<html><body><iframe srcdoc=\"{document}\"></iframe></body></html>");
+            reflection_is_inert(&html.replace('@', payload), payload, true)
+        };
+        // Text in there, whatever it would do in an attribute.
+        assert!(inert("<p>@</p>", "java&#9;script:prompt`1`"));
+        assert!(inert("&lt;p title='x'&gt;@&lt;/p&gt;", "alert(1)"));
+        assert!(!inert("<p>@</p>", "&lt;svg onload=alert(1)&gt;"));
+        assert!(!inert("<a href='@'>x</a>", "javascript:alert(1)"));
+        assert!(!inert("<svg onload='@'>", "alert(1)"));
+    }
+
+    #[test]
     fn marker_attribute_payload_echoed_in_text_is_demoted() {
         // `x onmouseover=alert(1) class=dlx…` rendered as a text node: it has no
         // structural character of its own, so it cannot open a tag and — with
