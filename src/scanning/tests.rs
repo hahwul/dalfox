@@ -6786,7 +6786,7 @@ async fn test_run_scanning_limit_ignores_findings_only_poc_hides() {
 /// handlers do). It stores the content under its filename, serves it back as
 /// HTML at `/files/<name>`, records the filename for `/list`, and answers
 /// with a JSON ack naming the file's URL.
-async fn spawn_upload_app() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+async fn spawn_upload_app() -> (std::net::SocketAddr, tokio::task::AbortHandle) {
     use axum::{
         Router,
         extract::Path,

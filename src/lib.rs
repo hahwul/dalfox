@@ -79,16 +79,14 @@ pub mod target_parser;
 pub mod utils;
 pub(crate) mod waf;
 
-// Reusing one spawn site keeps Tokio from generating a task harness for
-// every test's distinct async block. Each server still owns its listener.
+// Share a single Tokio spawn site across fixtures. Axum serves until
+// cancellation, so callers only need a handle to abort their own server.
 #[cfg(test)]
 fn spawn_test_server(
     listener: tokio::net::TcpListener,
     app: axum::Router,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    })
+) -> tokio::task::AbortHandle {
+    tokio::spawn(axum::serve(listener, app).into_future()).abort_handle()
 }
 
 use std::sync::atomic::{AtomicBool, AtomicU64};

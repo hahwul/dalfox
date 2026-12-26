@@ -42,7 +42,7 @@ fn default_scan_args() -> ScanArgs {
 async fn spawn_preflight_server(
     csp_header: Option<(&'static str, &'static str)>,
     body: &'static str,
-) -> (String, tokio::task::JoinHandle<()>) {
+) -> (String, tokio::task::AbortHandle) {
     let app = Router::new().route(
         "/",
         get(move || async move {
