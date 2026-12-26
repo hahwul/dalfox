@@ -8,6 +8,7 @@
 //! returns: such a value at a sink proves neither.
 
 mod builtins;
+mod props;
 mod sites;
 
 use super::ast_dom_analysis::{guarded_parse, may_parse_within};
@@ -18,7 +19,7 @@ use oxc_ast_visit::Visit;
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{GetSpan, SourceType, Span};
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Expressions and statements that are run at most. A page chooses how much there is.
@@ -198,7 +199,7 @@ struct Code<'a> {
 
 struct Object<'a> {
     kind: Kind<'a>,
-    props: BTreeMap<Rc<str>, Value>,
+    props: props::Props,
     proto: Option<Id>,
     was_called: bool,
 }
@@ -513,7 +514,7 @@ impl<'a, 'p> Run<'a, 'p> {
     fn object(&mut self, kind: Kind<'a>) -> Id {
         self.objects.push(Object {
             kind,
-            props: BTreeMap::new(),
+            props: props::Props::new(),
             proto: None,
             was_called: false,
         });
@@ -1171,9 +1172,9 @@ impl<'a, 'p> Run<'a, 'p> {
         let props = &mut self.objects[id].props;
         for name in ["textContent", "innerText", "text", "value", "content"] {
             match carries {
-                true => drop(props.insert(name.into(), Value::Unknown(true))),
+                true => props.insert(name.into(), Value::Unknown(true)),
                 // What was there before is gone.
-                false => drop(props.remove(name)),
+                false => props.remove(name),
             }
         }
     }
@@ -1877,7 +1878,13 @@ impl<'a, 'p> Run<'a, 'p> {
             Kind::List(items) => (0..items.len()).map(|at| at.to_string()).collect(),
             _ => Vec::new(),
         };
-        keys.extend(object.props.keys().map(|key| key.to_string()));
+        keys.extend(
+            object
+                .props
+                .in_order()
+                .iter()
+                .map(|(key, _)| key.to_string()),
+        );
         self.steps += keys.len();
         Ok(keys.into_iter().map(|key| self.text(key)).collect())
     }
@@ -1967,7 +1974,7 @@ impl<'a, 'p> Run<'a, 'p> {
         };
         let mut props = self.objects[*id].props.clone();
         self.steps += props.len();
-        props.retain(|key, _| !taken.iter().any(|taken| **taken == **key));
+        props.retain(|key| !taken.iter().any(|taken| **taken == *key));
         let others = self.object(Kind::Plain);
         self.objects[others].props = props;
         Value::Object(others)
@@ -2291,9 +2298,11 @@ impl<'a, 'p> Run<'a, 'p> {
     fn copy_props(&mut self, to: Id, from: &Value) {
         match from {
             Value::Object(from) => {
-                let props = self.objects[*from].props.clone();
+                let props = self.objects[*from].props.in_order();
                 self.steps += props.len();
-                self.objects[to].props.extend(props);
+                for (key, value) in props {
+                    self.objects[to].props.insert(key, value);
+                }
             }
             from => {
                 if self.carries(from) {

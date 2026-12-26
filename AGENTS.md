@@ -355,6 +355,8 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   a `ShapeProof`. The page chooses what its scripts cost, so every loop takes a `step`.
   The value is known by the place in the script where the server wrote it, not by its text:
   a script may have the same text elsewhere.
+  A built-in function that it knows gets a line in `TRUE` of its tests: an expression that
+  was seen to be true in a browser or in Node.
 - A page may show what another request sent, as the last `Referer`. So the probes of one
   marker prove nothing if the plain page shows it too: each parameter is then asked with a
   value of its own (`discovery::keep_what_shows_itself`).

@@ -1,5 +1,6 @@
 //! What the functions of the language, the browser and jQuery do with a value.
 
+use super::props::Json;
 use super::*;
 
 /// How often one text or list is gone through with a function.
@@ -302,17 +303,25 @@ impl<'a> Run<'a, '_> {
                 };
             }
             "JSON.stringify" => {
-                return match self.write_json(&first, 16) {
-                    Some(json) => self.text(json.to_string()),
-                    None => Value::Unknown(carries),
+                let mut json = String::new();
+                return match (&first, args.get(1)) {
+                    (Value::Nothing, _) => Value::Nothing,
+                    // The second one may change what is written.
+                    (_, None | Some(Value::Nothing | Value::Null))
+                        if self.write_json(&first, 16, &mut json).is_some() =>
+                    {
+                        self.text(json)
+                    }
+                    _ => Value::Unknown(carries),
                 };
             }
             "isNaN" | "Number.isNaN" => {
-                let Some(text) = self.known_text(&first) else {
-                    return Value::Unknown(false);
+                // The second one takes nothing else for a number.
+                let is_other = path != "isNaN" && !matches!(first, Value::Number(_));
+                return match self.number_of(&first) {
+                    Some(number) => Value::Bool(number.is_nan() && !is_other),
+                    None => Value::Unknown(false),
                 };
-                let is_number = text.trim().is_empty() || text.trim().parse::<f64>().is_ok();
-                return Value::Bool(!is_number && path == "isNaN");
             }
             "alert" | "confirm" | "prompt" | "btoa" | "isFinite" | "clearTimeout" => {
                 return Value::Unknown(false);
@@ -447,21 +456,20 @@ impl<'a> Run<'a, '_> {
         }
     }
 
-    fn read_json(&mut self, json: serde_json::Value) -> Value {
-        use serde_json::Value as Json;
+    fn read_json(&mut self, json: Json) -> Value {
         self.steps += 1;
         match json {
             Json::Null => Value::Null,
             Json::Bool(is_true) => Value::Bool(is_true),
-            Json::Number(number) => number.as_f64().map_or(Value::Unknown(false), Value::Number),
-            Json::String(text) => self.text(text),
-            Json::Array(items) => {
+            Json::Number(number) => Value::Number(number),
+            Json::Text(text) => self.text(text),
+            Json::List(items) => {
                 let items = items.into_iter().map(|item| self.read_json(item)).collect();
                 self.list(items)
             }
-            Json::Object(map) => {
+            Json::Object(props) => {
                 let id = self.object(Kind::Plain);
-                for (key, value) in map {
+                for (key, value) in props {
                     let value = self.read_json(value);
                     self.objects[id].props.insert(key.as_str().into(), value);
                 }
@@ -470,38 +478,49 @@ impl<'a> Run<'a, '_> {
         }
     }
 
-    fn write_json(&mut self, value: &Value, depth: usize) -> Option<serde_json::Value> {
-        use serde_json::Value as Json;
-        self.steps += 1;
-        if self.is_done() || self.steps > MAX_STEPS {
+    /// Writes `value` to `out` as JSON. `None` if there is something in it that is not known.
+    fn write_json(&mut self, value: &Value, depth: usize, out: &mut String) -> Option<()> {
+        if !self.step() || out.len() > MAX_TEXT {
             return None;
         }
-        Some(match value {
-            Value::Text(text) => Json::String(text.to_string()),
-            Value::Number(number) => serde_json::Number::from_f64(*number).map(Json::Number)?,
-            Value::Bool(is_true) => Json::Bool(*is_true),
-            Value::Nothing | Value::Null => Json::Null,
+        match value {
+            Value::Text(text) => out.push_str(&serde_json::to_string(text.as_str()).ok()?),
+            Value::Number(number) if !number.is_finite() => out.push_str("null"),
+            Value::Number(_) | Value::Bool(_) => drop(self.write(value, out)),
+            Value::Nothing | Value::Null => out.push_str("null"),
             Value::Object(id) if depth > 0 => match &self.objects[*id].kind {
                 Kind::List(items) => {
                     self.steps += items.len();
                     let items = items.clone();
-                    let items = items.iter().map(|item| self.write_json(item, depth - 1));
-                    Json::Array(items.collect::<Option<_>>()?)
+                    out.push('[');
+                    for (at, item) in items.iter().enumerate() {
+                        out.push_str(if at > 0 { "," } else { "" });
+                        self.write_json(item, depth - 1, out)?;
+                    }
+                    out.push(']');
                 }
-                Kind::Plain => {
-                    let props = self.objects[*id].props.clone();
-                    let mut map = serde_json::Map::new();
-                    for (key, value) in &props {
-                        if !matches!(value, Value::Object(id) if self.is_callable(*id)) {
-                            map.insert(key.to_string(), self.write_json(value, depth - 1)?);
+                Kind::Plain if !self.objects[*id].props.contains_key("toJSON") => {
+                    let mut between = '{';
+                    for (key, value) in self.objects[*id].props.in_order() {
+                        let is_left_out = match &value {
+                            Value::Object(id) => self.is_callable(*id),
+                            value => matches!(value, Value::Nothing),
+                        };
+                        if !is_left_out {
+                            out.push(between);
+                            out.push_str(&serde_json::to_string(&*key).ok()?);
+                            out.push(':');
+                            self.write_json(&value, depth - 1, out)?;
+                            between = ',';
                         }
                     }
-                    Json::Object(map)
+                    out.push_str(if between == '{' { "{}" } else { "}" });
                 }
                 _ => return None,
             },
             _ => return None,
-        })
+        }
+        Some(())
     }
 
     /// `Object.keys`, `values` or `entries` of `object`.
@@ -891,7 +910,7 @@ impl<'a> Run<'a, '_> {
             self.is_unclear |= marked.as_ref().is_some_and(is_part);
             match &by_text {
                 Value::Text(by) if !by.contains('$') => out.push_str(by),
-                Value::Text(by) => expand(by, &found, &mut out),
+                Value::Text(by) => expand(by, &found, text, &mut out),
                 _ if is_callback => {
                     let mut args = self.groups(&found);
                     args.push(Value::Number(whole.start() as f64));
@@ -1026,7 +1045,7 @@ impl<'a> Run<'a, '_> {
             }
             "keys" | "entries" => self.parts(key, &list),
             "toString" => self.join(&items, ","),
-            "includes" | "indexOf" | "has" | "add" if key != "add" => {
+            "includes" | "indexOf" | "has" => {
                 let is_same = items.iter().map(|item| self.equals(item, &first, true));
                 let is_same: Vec<_> = is_same.collect();
                 match is_same.iter().position(|is| *is != Some(false)) {
@@ -1205,8 +1224,8 @@ impl<'a> Run<'a, '_> {
         };
         // An element in it is looked at when it is written.
         match text {
-            Value::Unknown(_) => drop(self.objects[id].props.remove("textContent")),
-            text => drop(self.objects[id].props.insert("textContent".into(), text)),
+            Value::Unknown(_) => self.objects[id].props.remove("textContent"),
+            text => self.objects[id].props.insert("textContent".into(), text),
         }
         if carries && !self.objects[id].props.contains_key("textContent") {
             let inside = Value::Unknown(true);
@@ -1254,7 +1273,7 @@ impl<'a> Run<'a, '_> {
         if let Some(Value::Object(with)) = args.get(1)
             && matches!(self.objects[*with].kind, Kind::Plain)
         {
-            for (key, value) in self.objects[*with].props.clone() {
+            for (key, value) in self.objects[*with].props.in_order() {
                 self.wrapped_method(id, &key, vec![value], span);
             }
         }
@@ -1305,7 +1324,7 @@ impl<'a> Run<'a, '_> {
                 element
             }
             ("attr" | "prop" | "data", [Value::Object(props)]) => {
-                for (name, value) in self.objects[*props].props.clone() {
+                for (name, value) in self.objects[*props].props.in_order() {
                     let name = self.text(&*name);
                     self.wrapped_method(id, key, vec![name, value], span);
                 }
@@ -1342,7 +1361,11 @@ impl<'a> Run<'a, '_> {
                 | "siblings" | "contents" | "clone",
                 _,
             ) => Value::Wrapped(self.element("", false)),
-            ("load" | "parseHTML", _) => self.unknown_call(&Value::Nothing, &args),
+            // What is at the address becomes markup.
+            ("load", _) => {
+                self.is_unclear |= self.any_carries(&args);
+                element
+            }
             // An event, or something that shows, hides or moves it.
             _ => {
                 let is_once = matches!(key, "ready" | "load");
@@ -1447,25 +1470,32 @@ fn translated(pattern: &str) -> String {
     out
 }
 
-/// The text `by` that stands for a match, with its `$1` and `$&`.
-fn expand(by: &str, found: &regex::Captures, out: &mut String) {
-    let mut chars = by.chars().peekable();
-    while let Some(c) = chars.next() {
-        let group = match (c, chars.peek()) {
-            ('$', Some('&')) => Some(0),
-            ('$', Some(digit)) => digit.to_digit(10).map(|digit| digit as usize),
-            _ => None,
-        };
-        match group {
-            Some(group) => {
-                chars.next();
-                out.push_str(found.get(group).map_or("", |group| group.as_str()));
-            }
-            None if c == '$' && chars.peek() == Some(&'$') => {
-                chars.next();
-                out.push('$');
-            }
-            None => out.push(c),
-        }
+/// The text `by` that stands for the match `found` in `text`, with its `$1` and `$&`.
+fn expand(by: &str, found: &regex::Captures, text: &str, out: &mut String) {
+    fn group<'t>(group: Option<regex::Match<'t>>) -> &'t str {
+        group.map_or("", |group| group.as_str())
     }
+    let whole = found.get(0).map_or(0..0, |whole| whole.range());
+    let mut rest = by;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let sign = rest.chars().next().unwrap_or_default();
+        let digit = sign.to_digit(10).map(|digit| digit as usize);
+        let name = rest.strip_prefix('<').and_then(|name| name.split_once('>'));
+        let (stands_for, len) = match (sign, digit, name) {
+            ('$', ..) => ("$", 1),
+            ('&', ..) => (&text[whole.clone()], 1),
+            ('`', ..) => (&text[..whole.start], 1),
+            ('\'', ..) => (&text[whole.end..], 1),
+            (_, Some(at @ 1..), _) if at < found.len() => (group(found.get(at)), 1),
+            (_, _, Some((name, _))) if found.name(name).is_some() => {
+                (group(found.name(name)), name.len() + 2)
+            }
+            _ => ("$", 0),
+        };
+        out.push_str(stands_for);
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
 }
