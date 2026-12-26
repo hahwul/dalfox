@@ -60,7 +60,7 @@ env:
   CARGO_TERM_COLOR: always
 jobs:
   build:
-    name: Build & Test (${{ matrix.os }})
+    name: Build & Test (${{ matrix.os }}, ${{ matrix.suite }})
     runs-on: ${{ matrix.os }}
     # The default is the 6-hour job limit. A test that wedges (the windows leg
     # has done exactly that) then burns six runner-hours before anyone sees a
@@ -69,6 +69,9 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # Each test target belongs to one job. The library harness can
+        # compile and run without linking the CLI and integration binaries.
+        suite: [library, integration]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Match the toolchain and Cargo environment of the Linux ignored-tests
@@ -83,16 +86,36 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: cargo-test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Cargo links the CLI for the integration tests (CARGO_BIN_EXE_dalfox).
-      # A separate dev build also compiles Tokio without its test-util feature.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.suite == 'integration' }}
+      # rust-cache clears incremental state before saving dependencies.
+      # Keep only the library job's compiler state in a separate entry.
+      # The compiler validates cached work against the current sources.
+      - name: Identify the compiler
+        if: matrix.suite == 'library'
+        id: compiler
+        shell: bash
+        run: echo "version=$(rustc -V)" >> "$GITHUB_OUTPUT"
+      - name: Restore library test build state
+        if: matrix.suite == 'library'
+        id: library-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target/debug/incremental
+          key: libtest-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
       - name: Build and run tests
         env:
-          # On glibc, short-lived test threads can leave large fixtures in
-          # separate malloc arenas. Limit retained heaps on the Linux runner.
+          # rust-cache sets CARGO_INCREMENTAL=0 for the rest of the job.
+          CARGO_INCREMENTAL: ${{ matrix.suite == 'library' && '1' || '0' }}
+          # Limit retained heaps on the Linux runner.
           MALLOC_ARENA_MAX: "4"
         shell: bash
-        run: bash scripts/test-regular.sh
+        run: bash scripts/test-regular.sh ${{ matrix.suite }}
+      - name: Save library test build state
+        if: matrix.suite == 'library' && github.ref == 'refs/heads/main' && steps.library-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target/debug/incremental
+          key: ${{ steps.library-cache.outputs.cache-primary-key }}
   lint:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"

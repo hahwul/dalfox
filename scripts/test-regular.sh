@@ -1,9 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Several integration binaries can link while rustc compiles the large
-# library harness. Limit concurrent builds and finish them before the tests.
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
+
+# CI runs these groups on separate runners. Cargo builds just the selected
+# targets. The integration group also builds the CLI for CARGO_BIN_EXE_dalfox.
+case "${1:-all}" in
+    library)
+        exec cargo test --locked --lib -- --test-threads=4
+        ;;
+    integration)
+        cargo test --locked --bins --test '*' -- --test-threads=4
+        exec cargo test --locked --doc
+        ;;
+    all) ;;
+    *) echo "usage: $0 [library|integration|all]" >&2; exit 2 ;;
+esac
+
+# On a single runner, finish linking before launching the test processes.
 cargo test --locked --no-run
 
 # Overlap the library tests with the CLI subprocesses and loopback I/O in
