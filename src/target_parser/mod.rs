@@ -5,10 +5,12 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use url::Url;
 
+mod detect;
 mod har;
 mod openapi;
 mod postman;
 pub(crate) mod session;
+pub(crate) use detect::{DocumentKind, document_kind};
 pub use har::{is_har_content, parse_har};
 pub use openapi::parse_openapi;
 pub use postman::parse_postman;
@@ -586,15 +588,48 @@ const NON_FETCHABLE_SCHEMES: &[&str] = &[
     "zoommtg",
 ];
 
+/// Whether the host of `url` can be the name of one. The URL parser takes far
+/// more than that: the braces and quotes of a JSON file, a scope entry such as
+/// `*.example.com`, or the `.` in `./page.php`.
+fn has_usable_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(host)) => {
+            host.contains(|c: char| c.is_ascii_alphanumeric())
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        }
+        host => host.is_some(),
+    }
+}
+
 pub fn parse_target(s: &str) -> Result<Target, Box<dyn std::error::Error>> {
+    let s = s.trim();
     // RFC 3986 schemes are case-insensitive. Previously `HTTP://x` got
     // double-prefixed because the case-sensitive check missed the
     // uppercase scheme and the fallback rewrote it as
     // `http://HTTP://x`, which then DNS-failed.
     let lower = s.to_ascii_lowercase();
-    let url_str = if lower.starts_with("http://") || lower.starts_with("https://") {
-        s.to_string()
+    let url = if lower.starts_with("http://") || lower.starts_with("https://") {
+        Url::parse(s)?
     } else {
+        // `POST https://…` that the shell split into two arguments. Lowercase
+        // it may be a host: `query` and `patch` are names a service can have.
+        if KNOWN_HTTP_METHODS.contains(&s) {
+            return Err(format!(
+                "an HTTP method without a URL (quote both as one target: \"{s} https://…\")"
+            )
+            .into());
+        }
+        // The URL parser skips every slash in front of a host, so the path
+        // `/search?q=1` became the host `search`. `//host/path` does name one.
+        if s.starts_with(['/', '\\'])
+            && !s
+                .strip_prefix("//")
+                .is_some_and(|rest| !rest.starts_with(['/', '\\']))
+        {
+            return Err("a path without a host".into());
+        }
         // Reject an explicit non-http(s) authority-form scheme rather than
         // silently prepending `http://`. Without this, `ftp://127.0.0.1/x`
         // became `http://ftp//127.0.0.1/x` — the scheme token `ftp` was parsed
@@ -647,9 +682,18 @@ pub fn parse_target(s: &str) -> Result<Target, Box<dyn std::error::Error>> {
             )
             .into());
         }
-        format!("http://{}", s)
+        let url = Url::parse(&format!("http://{s}"))?;
+        // Plain HTTP on 443 only gets an error page, which reads as clean. A
+        // raw request with such a `Host` is taken the same way.
+        if url.port() == Some(443) {
+            Url::parse(&format!("https://{s}"))?
+        } else {
+            url
+        }
     };
-    let url = Url::parse(&url_str)?;
+    if !has_usable_host(&url) {
+        return Err(format!("invalid host '{}'", url.host_str().unwrap_or_default()).into());
+    }
     Ok(Target::for_url(url))
 }
 
@@ -657,14 +701,15 @@ pub fn parse_target(s: &str) -> Result<Target, Box<dyn std::error::Error>> {
 /// Returns (method, url, optional_body).
 /// If the string doesn't start with a known HTTP method, it returns ("GET", original_string, None).
 pub fn parse_method_url_body(s: &str) -> (String, String, Option<String>) {
-    if let Some((method, rest)) = s.split_once(char::is_whitespace) {
+    if let Some((method, rest)) = s.trim_start().split_once(char::is_whitespace) {
         let potential_method = method.to_uppercase();
         if KNOWN_HTTP_METHODS.contains(&potential_method.as_str()) {
             // Split only the field separators, preserving whitespace inside the body.
             let rest = rest.trim_start();
             let (url, body) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            // The version of a request line (`GET https://… HTTP/1.1`) is no body.
             let body = Some(body.trim_start())
-                .filter(|body| !body.is_empty())
+                .filter(|body| !body.is_empty() && !is_http_version(body.trim_end()))
                 .map(ToString::to_string);
             return (potential_method, url.to_string(), body);
         }
@@ -690,7 +735,6 @@ pub fn parse_target_with_method(s: &str) -> Result<Target, Box<dyn std::error::E
     Ok(target)
 }
 
-/// Detect if the provided text looks like a raw HTTP request (starts with METHOD SP URI SP HTTP/x.y)
 /// Drop a leading UTF-8 BOM.
 ///
 /// `str::trim_start` leaves U+FEFF in place — it is not `White_Space` — so
@@ -700,27 +744,67 @@ fn strip_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
 }
 
+/// `HTTP/1.1`, `http/2` and the like.
+fn is_http_version(token: &str) -> bool {
+    token
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("HTTP/"))
+        && token[5..].starts_with(|c: char| c.is_ascii_digit())
+}
+
+fn is_known_method(method: &str) -> bool {
+    KNOWN_HTTP_METHODS
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(method))
+}
+
+/// Whether `s` begins with `http://` or `https://`, in any case.
+fn is_absolute_http(s: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        s.get(..scheme.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
+    })
+}
+
+/// Method, request-target and version of a request line. The target reaches to
+/// the version, as one that was typed by hand may have a space in it
+/// (`GET /search?q=a b HTTP/1.1`).
+fn split_request_line(line: &str) -> Option<(&str, &str, Option<&str>)> {
+    let (method, rest) = line.trim().split_once(char::is_whitespace)?;
+    let rest = rest.trim_start();
+    Some(match rest.rsplit_once(char::is_whitespace) {
+        Some((target, version)) if is_http_version(version) => {
+            (method, target.trim_end(), Some(version))
+        }
+        _ => (method, rest, None),
+    })
+}
+
+/// Whether `s` is one raw HTTP request: it starts with `METHOD target HTTP/x.y`,
+/// after blank lines at most.
+///
+/// Method and version are matched without regard to case, as a request written
+/// by hand may have them in lowercase. A method that is not a known one has to
+/// be in uppercase (`PURGE`, `PROPFIND`).
 pub fn is_raw_http_request(s: &str) -> bool {
-    // Strip a UTF-8 BOM before looking at the method: `str::trim_start` does not
-    // remove U+FEFF (it is not `White_Space`), and Notepad / Excel /
-    // PowerShell's `Out-File` all write one. Without this the method reads as
-    // `\u{feff}GET`, detection fails, and the request file is handed to the
-    // URL-list path — which tries to parse `Host: example.com:8080` as a URL
-    // and aborts the run. `is_har_content` already strips it.
-    let first = strip_bom(s).lines().next().unwrap_or("").trim_start();
-    let mut it = first.split_whitespace();
-    let Some(method) = it.next() else {
+    let mut lines = strip_bom(s).lines().map(str::trim);
+    let Some((method, target, Some(_))) =
+        lines.find(|l| !l.is_empty()).and_then(split_request_line)
+    else {
         return false;
     };
-    // The version token is matched without regard to case, like the method:
-    // a hand-written `post /search http/1.1` is still a request, and the
-    // parser already accepts a lowercase version. Missing it here sends the
-    // file to the URL-list path, which scans `http://search/` instead.
-    KNOWN_HTTP_METHODS.contains(&method.to_ascii_uppercase().as_str())
-        && it.any(|tok| {
-            tok.get(..5)
-                .is_some_and(|p| p.eq_ignore_ascii_case("HTTP/"))
-        })
+    if !is_known_method(method) && !method.bytes().all(|b| b.is_ascii_uppercase() || b == b'-') {
+        return false;
+    }
+    // A log may have one `GET https://… HTTP/1.1` a line. Read as a request,
+    // only the first of them would be scanned.
+    let is_target = |line: &str| {
+        is_absolute_http(line)
+            || split_request_line(line)
+                .is_some_and(|(method, url, _)| is_known_method(method) && is_absolute_http(url))
+    };
+    let mut rest = lines.filter(|l| !l.is_empty() && !l.starts_with('#'));
+    !(is_absolute_http(target) && rest.next().is_some_and(is_target))
 }
 
 /// Request headers that must not be forwarded verbatim from an imported request
@@ -826,24 +910,21 @@ fn raw_http_body(raw: &str) -> Option<&str> {
 pub fn parse_raw_http_request(raw: &str) -> Result<Target, Box<dyn std::error::Error>> {
     // Same BOM strip as `is_raw_http_request`. Forcing `-i raw-http` on a
     // BOM-prefixed file used to parse the method as `\u{feff}GET` — accepted
-    // silently here, then rejected by every request built from it.
-    let mut lines = strip_bom(raw).lines();
+    // silently here, then rejected by every request built from it. Blank lines
+    // in front of the request line are no end of the headers (RFC 9112 §2.2).
+    let raw = strip_bom(raw).trim_start();
+    let mut lines = raw.lines();
 
-    // 1) Request line
-    let request_line = lines.next().ok_or("empty raw http request")?.trim();
-    let mut parts = request_line.split_whitespace();
+    // 1) Request line. The HTTP version is optional; for origin-form it hints
+    //    at the scheme below.
+    let request_line = lines.next().ok_or("empty raw http request")?;
+    let (method, uri, http_version) = split_request_line(request_line)
+        .ok_or("invalid request line: missing method or request-target")?;
     // Method names are case-sensitive on the wire, so a hand-written `post`
     // would be sent as an extension method. HAR import and the
     // `METHOD URL [BODY]` line parser uppercase it too.
-    let method = parts
-        .next()
-        .ok_or("invalid request line: missing method")?
-        .to_uppercase();
-    let uri = parts
-        .next()
-        .ok_or("invalid request line: missing request-target")?;
-    // HTTP version is optional; for origin-form it hints at the scheme below.
-    let http_version = parts.next().unwrap_or("");
+    let method = method.to_uppercase();
+    let http_version = http_version.unwrap_or("");
 
     // 2) Headers (until blank line)
     let mut headers_vec: Vec<(String, String)> = Vec::new();
@@ -944,13 +1025,7 @@ pub fn parse_raw_http_request(raw: &str) -> Result<Target, Box<dyn std::error::E
     let data = raw_http_body(raw).map(str::to_string);
 
     // 4) Build URL
-    let absolute_http_uri = uri
-        .get(..7)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
-        || uri
-            .get(..8)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
-    let url = if absolute_http_uri {
+    let url = if is_absolute_http(uri) {
         // absolute-form URI in request line
         Url::parse(uri)?
     } else {

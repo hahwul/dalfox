@@ -19,7 +19,27 @@ Dalfox에 URL을 넘기면 나머지는 알아서 판단합니다.
 dalfox 'https://target.app/search?q=test'
 ```
 
-이 형태는 `scan` 서브커맨드를 `--input-type auto`로 실행합니다. 인자가 URL인지, URL 목록 파일인지, raw HTTP 요청 파일인지, HAR 파일인지, `stdin`으로 들어오는 스트림인지는 알아서 판별합니다. API 명세는 자동 판별하지 않습니다. [OpenAPI / Postman 모드](#openapi-postman-모드)를 참고하세요.
+이 형태는 `scan` 서브커맨드를 `--input-type auto`로 실행합니다. 인자마다, 그리고 파이프로 들어온 `stdin`도 각각 따로 판별합니다:
+
+| 입력 | 판별 기준 | 읽는 방식 |
+|------|-----------|-----------|
+| 그 이름의 파일이 없음 | | URL 또는 `METHOD URL [BODY]` |
+| Raw HTTP 요청 | 첫 줄이 `METHOD target HTTP/x.y` | [Raw HTTP 모드](#raw-http-모드) |
+| HAR | `log`와 그 안의 `entries`가 있는 JSON 객체 | [HAR 모드](#har-모드) |
+| OpenAPI / Swagger | 최상위에 `openapi` 또는 `swagger`가 있는 JSON이나 YAML | [OpenAPI / Postman 모드](#openapi-postman-모드) |
+| Postman 컬렉션 | `info`와 `item`이 있는 JSON 객체 | [OpenAPI / Postman 모드](#openapi-postman-모드) |
+| 그 밖의 텍스트 | | [대상 목록](#file-모드) |
+
+파일 이름이 아니라 내용만 보므로 종류가 다른 입력을 섞어도 됩니다:
+
+```bash
+dalfox scan https://target.app/?q=1 capture.har openapi.yaml urls.txt
+cat request.txt | dalfox scan
+```
+
+판별한 문서는 `stderr`에 한 줄씩 알려 줍니다. 타입을 직접 정하려면 `--input-type`을 넘기세요. `file`과 `pipe`는 입력을 어디서 읽을지만 정하며, 내용은 똑같이 판별합니다.
+
+호스트와 이름이 같은 파일(`./example.com`)이 있으면 `dalfox scan example.com`은 호스트를 스캔합니다. 단, 파일에 요청이 들어 있으면 파일을 읽습니다. 어느 쪽을 골랐는지는 경고로 알려 주며, `-i file`과 `-i url`로 직접 고를 수 있습니다. 스킴이 없는 대상은 `http://`로 스캔하고, 포트가 443이면 `https://`로 스캔합니다.
 
 서브커맨드를 생략한 형태는 대상과 전역 플래그(`--config`, `--debug`, `--no-color`, `-S`)만 받습니다. 스캔 플래그를 쓰려면 서브커맨드를 명시해야 합니다. `dalfox https://target.app -p q`가 아니라 `dalfox scan https://target.app -p q`입니다.
 
@@ -46,7 +66,7 @@ dalfox scan --input-type file urls.txt
 
 주석(`#`)과 빈 줄은 무시됩니다. 각 URL은 전체 파이프라인을 거칩니다.
 
-스캔할 수 없는 줄은 경고와 함께 건너뛰므로, 5만 줄짜리 목록에 이상한 줄 하나가 섞여 있어도 실행이 멈추지 않습니다. `mailto:`, `javascript:`, `tel:` 링크, `ftp://` URL, 잘린 조각처럼 `gau` / `katana` / `waybackurls` 덤프에 흔히 섞이는 것들이 여기에 해당합니다. 건너뛴 개수는 `meta.targets_unparsable`에 담기므로, 일부를 버린 목록이 전체 커버리지처럼 읽히는 일은 없습니다. 목록의 줄이 *하나도* 파싱되지 않으면 오류로 실패합니다.
+스캔할 수 없는 줄은 경고와 함께 건너뛰므로, 5만 줄짜리 목록에 이상한 줄 하나가 섞여 있어도 실행이 멈추지 않습니다. `mailto:`, `javascript:`, `tel:` 링크, `ftp://` URL, 호스트가 없는 경로(`/search?q=1`), 와일드카드(`*.target.app`), 잘린 조각처럼 `gau` / `katana` / `waybackurls` 덤프에 흔히 섞이는 것들이 여기에 해당합니다. 건너뛴 개수는 `meta.targets_unparsable`에 담기므로, 일부를 버린 목록이 전체 커버리지처럼 읽히는 일은 없습니다. 목록의 줄이 *하나도* 파싱되지 않으면 오류로 실패합니다.
 
 파일로 지정했는데 실제로는 없는 경로(`dalfox scan ./urls.txt`, `-i har capture.har`)는 "파일 없음"(`FILE_READ_ERROR`)으로 보고됩니다. Dalfox는 이런 경로를 호스트명으로 재해석하지 않습니다.
 
@@ -154,7 +174,7 @@ Burp, Caido, ZAP에서 캡처한 요청을 파일로 저장한 뒤 Dalfox에 넘
 dalfox scan --input-type raw-http request.txt
 ```
 
-이 파일은 표준 raw HTTP 요청(메서드 + 경로 + 헤더 + 빈 줄 + 본문)입니다. Dalfox는 헤더, 쿠키, 본문 파라미터를 보존합니다. 꼭 필요한 헤더만 버리는데, URL에서 가져오는 `Host`, 주입할 본문마다 다시 계산하는 `Content-Length` / `Transfer-Encoding`, hop-by-hop 헤더와 `Accept-Encoding`, 그리고 HTTP/1.1 클라이언트가 보낼 수 없는 줄입니다. copy-as-cURL이나 HTTP/2 캡처에 흔히 섞이는 HTTP/2 가상 헤더(`:authority`, `:scheme`)는 호스트와 스킴을 정하는 데만 쓰고 전송하지 않습니다.
+`dalfox scan request.txt`나 `cat request.txt | dalfox scan`으로 넘겨도 판별합니다. 이 파일은 표준 raw HTTP 요청(메서드 + 경로 + 헤더 + 빈 줄 + 본문) 하나입니다. Dalfox는 헤더, 쿠키, 본문 파라미터를 보존합니다. 꼭 필요한 헤더만 버리는데, URL에서 가져오는 `Host`, 주입할 본문마다 다시 계산하는 `Content-Length` / `Transfer-Encoding`, hop-by-hop 헤더와 `Accept-Encoding`, 그리고 HTTP/1.1 클라이언트가 보낼 수 없는 줄입니다. copy-as-cURL이나 HTTP/2 캡처에 흔히 섞이는 HTTP/2 가상 헤더(`:authority`, `:scheme`)는 호스트와 스킴을 정하는 데만 쓰고 전송하지 않습니다.
 
 요청 라인에 경로만 있으면(`GET /search HTTP/1.1`) HTTP와 HTTPS 중 무엇으로 보낸 요청인지 알 수 없으므로, Dalfox는 캡처 내용에서 스킴을 정합니다. `:scheme` 가상 헤더가 가장 우선하고, 그다음 다른 HTTP/2 흔적(`HTTP/2` / `HTTP/3` 요청 라인이나 `:authority` 가상 헤더)이 있으면 HTTPS, 그다음 `Host`가 `:443`으로 끝나면 HTTPS이며, 그 밖에는 `http://`로 스캔합니다. 요청 라인에 절대 URL(`GET https://app/search HTTP/1.1`)이 있으면 그대로 사용합니다.
 
@@ -183,14 +203,17 @@ API 중심 애플리케이션은 보통 모든 엔드포인트, 메서드, 파�
 
 ```bash
 # OpenAPI 3.x(JSON 또는 YAML), 또는 Swagger 2.0
-dalfox scan -i openapi openapi.yaml
+dalfox scan openapi.yaml
 # Postman Collection v2.1 익스포트
+dalfox scan api.postman_collection.json
+# 또는 명시적으로:
+dalfox scan -i openapi openapi.yaml
 dalfox scan -i postman api.postman_collection.json
 # 명세를 다른 배포 환경으로 향하게 하기
 dalfox scan -i openapi openapi.yaml --base-url https://staging.example.com
 ```
 
-두 타입 모두 명시해야 합니다. `auto`는 명세를 감지하지 않으므로 `-i openapi` / `-i postman`을 넘기세요. `-i` 없이 명세를 대상 목록으로 읽으면 써야 할 플래그를 알려 주는 경고가 나옵니다. 명세를 파이프로 넘길 수도 있습니다(`cat openapi.json | dalfox scan -i openapi`).
+둘 다 파일이든 파이프든 내용으로 판별합니다(`cat openapi.json | dalfox scan`).
 
 **OpenAPI.** `get`, `post`, `put`, `patch`, `query` 오퍼레이션이 각각 대상 하나가 됩니다. `delete`, `head`, `options` 오퍼레이션은 스캔하지 않습니다. 자리표시자 ID로 DELETE에 탐색, 마이닝, 페이로드를 보내면 데이터가 지워질 수 있고, HEAD / OPTIONS 응답에는 반사될 본문이 없기 때문입니다. 건너뛴 개수는 stderr 경고로 알려 주며, Postman 요청에도 같은 규칙이 적용됩니다. 각 대상은 다음과 같이 만들어집니다:
 

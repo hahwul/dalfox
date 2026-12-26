@@ -3633,15 +3633,11 @@ mod har_input {
     }
 
     #[tokio::test]
-    async fn auto_detects_large_har_from_prefix_markers() {
-        // A HAR larger than the sniff prefix is still auto-detected because the
-        // `log`/`entries` markers sit at the very start — detection classifies
-        // it from a bounded prefix without reading the whole file.
+    async fn auto_detects_a_large_har() {
         let big_q = "A".repeat(16 * 1024);
         let har = format!(
             r#"{{"log":{{"entries":[{{"request":{{"method":"GET","url":"https://demo.test/?q={big_q}"}}}}]}}}}"#
         );
-        assert!(har.len() > 8 * 1024, "fixture must exceed the sniff prefix");
         let path = write_temp_har(&har);
         let mut args = default_scan_args();
         args.input_type = "auto".to_string();
@@ -3649,7 +3645,7 @@ mod har_input {
 
         let targets = super::resolve(&args)
             .await
-            .expect("large HAR with leading markers should auto-detect");
+            .expect("a large HAR should auto-detect");
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(targets.len(), 1);
@@ -3657,22 +3653,21 @@ mod har_input {
     }
 
     #[tokio::test]
-    async fn explicit_har_parses_when_markers_past_prefix() {
-        // The flip side of prefix sniffing: a HAR that buries `entries` past
-        // the sniff budget won't auto-detect, but `-i har` reads the file in
-        // full and parses it — the documented escape hatch.
+    async fn auto_detects_a_har_whose_entries_come_late() {
+        // Browsers write a title for every page before `entries`. Only the first
+        // 8 KiB used to be looked at, and such a capture was read as a URL list.
         let pad = " ".repeat(16 * 1024);
         let har = format!(
             r#"{{"log":{{"comment":"{pad}","entries":[{{"request":{{"method":"GET","url":"https://demo.test/?q=1"}}}}]}}}}"#
         );
         let path = write_temp_har(&har);
         let mut args = default_scan_args();
-        args.input_type = "har".to_string(); // explicit, not auto
+        args.input_type = "auto".to_string();
         args.targets = vec![path.to_string_lossy().to_string()];
 
         let targets = super::resolve(&args)
             .await
-            .expect("explicit -i har should parse regardless of marker position");
+            .expect("a HAR is detected wherever `entries` is");
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(targets.len(), 1);

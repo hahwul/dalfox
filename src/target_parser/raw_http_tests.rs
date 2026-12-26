@@ -32,7 +32,10 @@ fn is_raw_http_request_accepts_a_lowercase_method() {
         "post /search\r\nHost: example.com\r\n\r\n"
     ));
     assert!(!is_raw_http_request("post /search httpx/1.1\r\n\r\n"));
-    // The method still has to be a known one, whatever its case.
+    // One that is not a known method has to be in uppercase.
+    assert!(is_raw_http_request(
+        "PURGE /x HTTP/1.1\r\nHost: example.com\r\n\r\n"
+    ));
     assert!(!is_raw_http_request(
         "purge /x HTTP/1.1\r\nHost: example.com\r\n\r\n"
     ));
@@ -518,4 +521,45 @@ fn content_disposition_attr_returns_none_without_a_match() {
     // A key with no `=`.
     let line = "Content-Disposition: form-data; name";
     assert_eq!(content_disposition_attr(line, "name"), None);
+}
+
+#[test]
+fn a_log_with_a_request_line_per_target_is_no_request() {
+    for list in [
+        "GET https://a.test/ HTTP/1.1\nGET https://b.test/ HTTP/1.1\n",
+        "GET https://a.test/ HTTP/1.1\n\n# next\nhttps://b.test/\n",
+    ] {
+        assert!(!is_raw_http_request(list), "{list:?}");
+    }
+    for request in [
+        "GET https://a.test/ HTTP/1.1\n",
+        "GET https://a.test/ HTTP/1.1\nReferer: https://b.test/\n",
+        "POST https://a.test/ HTTP/1.1\n\nq=1",
+        // A path is no target of its own.
+        "POST /x HTTP/1.1\n\nhttps://b.test/",
+    ] {
+        assert!(is_raw_http_request(request), "{request:?}");
+    }
+    // The version has to stand at the end of the line.
+    assert!(!is_raw_http_request("POST https://a.test/ v=HTTP/1.1 x"));
+}
+
+#[test]
+fn blank_lines_before_the_request_line_are_skipped() {
+    let raw = "\r\n\n  POST /x HTTP/1.1\r\nHost: a.test\r\n\r\nq=1\r\n";
+    assert!(is_raw_http_request(raw));
+    let t = parse_raw_http_request(raw).expect("should parse");
+    assert_eq!(t.url.as_str(), "http://a.test/x");
+    assert_eq!(t.data.as_deref(), Some("q=1"));
+}
+
+#[test]
+fn a_space_in_the_request_target_does_not_cut_it() {
+    // The rest was dropped, and `b&z=1` was read as the HTTP version.
+    let raw = "GET /s?q=a b&z=1 HTTP/2\nHost: a.test\n\n";
+    assert!(is_raw_http_request(raw));
+    let t = parse_raw_http_request(raw).expect("should parse");
+    assert_eq!(t.url.as_str(), "https://a.test/s?q=a%20b&z=1");
+    let t = parse_raw_http_request("GET /s?q=a b\nHost: a.test\n\n").expect("should parse");
+    assert_eq!(t.url.as_str(), "http://a.test/s?q=a%20b");
 }
