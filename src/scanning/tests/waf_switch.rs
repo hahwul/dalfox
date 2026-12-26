@@ -67,6 +67,19 @@ pub(super) async fn scan_with(
     params: &[&str],
     answer: impl Fn(&str, &str) -> Response + Clone + Send + Sync + 'static,
 ) -> Run {
+    run_fixture(workers, waf, args, params, Arc::new(answer)).await
+}
+
+// Keep the router and its task independent of each test's closure type.
+type Answer = dyn Fn(&str, &str) -> Response + Send + Sync;
+
+async fn run_fixture(
+    workers: usize,
+    waf: Waf,
+    args: crate::engine_options::EngineOptions,
+    params: &[&str],
+    answer: Arc<Answer>,
+) -> Run {
     let sent = Arc::new(std::sync::Mutex::new(Sent::new()));
     let log = sent.clone();
     let app = Router::new().route(
@@ -89,7 +102,7 @@ pub(super) async fn scan_with(
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = crate::spawn_test_server(listener, app);
 
     let query: Vec<String> = params.iter().map(|p| format!("{p}=seed")).collect();
     let mut target = parse_target(&format!("http://{addr}/?{}", query.join("&"))).unwrap();

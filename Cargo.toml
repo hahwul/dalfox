@@ -94,20 +94,35 @@ tempfile = "3.27.0"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Keep file and line numbers in test backtraces without linking full debug
-# information into every integration test. Use CARGO_PROFILE_TEST_DEBUG=2
-# for a debugger session.
+# Keep test artifacts small even with a separate executable per integration
+# test. Use CARGO_PROFILE_TEST_DEBUG=2 for a debugger session.
 [profile.test]
-debug = "line-tables-only"
-
-[profile.test.package."*"]
 debug = 0
+incremental = false
 
-# Large fixture tests spend much of their CPU budget matching patterns.
-# Optimize just the regex engine, keeping debug assertions in the tests.
+# Keep the large test harness in smaller codegen units and optimize the
+# dependencies that dominate CPU time in the loopback fixtures. Debug
+# assertions and overflow checks stay enabled.
+[profile.test.package.dalfox]
+codegen-units = 64
+
 [profile.test.package.regex-automata]
+opt-level = 2
+
+[profile.test.package.url]
+opt-level = 2
+
+[profile.test.package.http]
 opt-level = 1
-debug = 0
+
+[profile.test.package.tokio]
+opt-level = 1
+
+[profile.test.package.hyper]
+opt-level = 1
+
+[profile.test.package.reqwest]
+opt-level = 1
 
 [profile.release]
 lto = true

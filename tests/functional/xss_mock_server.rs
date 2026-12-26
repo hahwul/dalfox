@@ -1796,16 +1796,21 @@ async fn test_cookie_reflection_v2() {
     );
 }
 
+// These groups use the same server and settings as the path smoke test.
+// Run each fixture once, keeping the stricter checks on the named subsets.
+// Newly added cases automatically fall into the smoke test.
+const DIVERSE_PATH_CASES: [u32; 10] = [1, 9, 11, 12, 15, 17, 18, 22, 24, 28];
+const ADVANCED_PATH_CASES: [u32; 8] = [25, 26, 27, 29, 30, 31, 32, 33];
+
 #[tokio::test]
 #[ignore]
 async fn test_path_reflection_v2() {
     let (addr, state) = start_mock_server_v2().await;
-
-    let total_cases = state.path_cases.len();
-    println!("Testing {} path reflection cases", total_cases);
-
     let mut detected = 0usize;
-    for (case_id, case) in state.path_cases.iter() {
+    for (case_id, case) in &state.path_cases {
+        if DIVERSE_PATH_CASES.contains(case_id) || ADVANCED_PATH_CASES.contains(case_id) {
+            continue;
+        }
         println!(
             "Testing case {}: {} - {}",
             case_id, case.name, case.description
@@ -2076,10 +2081,9 @@ async fn test_cookie_reflection_advanced_xss_coverage_v2() {
 async fn test_path_reflection_diverse_xss_contexts_v2() {
     let (addr, state) = start_mock_server_v2().await;
 
-    let case_ids = vec![1, 9, 11, 12, 15, 17, 18, 22, 24, 28];
     let mut failed = Vec::new();
 
-    for case_id in case_ids {
+    for case_id in DIVERSE_PATH_CASES {
         let case = state
             .path_cases
             .get(&case_id)
@@ -2119,14 +2123,13 @@ async fn test_path_reflection_diverse_xss_contexts_v2() {
 async fn test_path_reflection_advanced_xss_coverage_v2() {
     let (addr, state) = start_mock_server_v2().await;
 
-    let case_ids = vec![25, 26, 27, 29, 30, 31, 32, 33];
     // Counted over the cases labelled exploitable only: the list also holds
     // safe encoded echoes, which a correct scan leaves undetected.
     let mut detected = 0usize;
     let mut expected_total = 0usize;
     let mut mismatches = Vec::new();
 
-    for case_id in case_ids {
+    for case_id in ADVANCED_PATH_CASES {
         let case = state
             .path_cases
             .get(&case_id)

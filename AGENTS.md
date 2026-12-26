@@ -496,7 +496,7 @@ Targeted suites:
 - standalone harnesses: `tests/remote_payload_builder_test.rs`, `tests/remote_wordlist_builder_test.rs`, `tests/request_count_probe.rs`, `tests/scan_run_paths_test.rs`
 
 Common tasks (just 1.45+ and Bash)
-- `just test` (alias `just t`) — `cargo test`
+- `just test` (alias `just t`) — `bash scripts/test-regular.sh` (regular CI tests)
 - `just test all` — `cargo test -- --include-ignored`
 - `just build debug` — debug build
 - `just build` (alias `just b`) — release build

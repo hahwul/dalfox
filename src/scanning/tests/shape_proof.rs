@@ -83,6 +83,28 @@ async fn scan_param_with(
     change: impl Fn(&mut Param),
     args: crate::engine_options::EngineOptions,
 ) -> (Param, Vec<crate::scanning::result::Result>, Vec<String>) {
+    // Compile the router and the full async fixture once for all callbacks.
+    run_fixture(
+        param,
+        page,
+        workers,
+        Arc::new(render),
+        Arc::new(status),
+        &change,
+        args,
+    )
+    .await
+}
+
+async fn run_fixture(
+    param: &Param,
+    page: &'static str,
+    workers: usize,
+    render: Arc<dyn Fn(&str) -> String + Send + Sync>,
+    status: Arc<dyn Fn(&str) -> u16 + Send + Sync>,
+    change: &dyn Fn(&mut Param),
+    args: crate::engine_options::EngineOptions,
+) -> (Param, Vec<crate::scanning::result::Result>, Vec<String>) {
     let marker = markers::bracketed_marker();
     let marked = page.replace(
         '@',
@@ -114,7 +136,7 @@ async fn scan_param_with(
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = crate::spawn_test_server(listener, app);
 
     let mut target = parse_target(&format!("http://{addr}/?q=a")).unwrap();
     target.workers = workers;

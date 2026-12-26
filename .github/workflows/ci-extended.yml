@@ -91,7 +91,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run tests at MSRV (locked deps)
-        run: cargo +${{ steps.msrv.outputs.version }} test --locked
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.msrv.outputs.version }}
+        run: bash scripts/test-regular.sh
   ignored-tests:
     name: Ignored / functional tests
     runs-on: ubuntu-latest
@@ -105,30 +108,16 @@ jobs:
         with:
           shared-key: cargo-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run normally-ignored tests
-        # --ignored filters at runtime, after Cargo has linked every test.
-        # On pushes and PRs build only the two targets with ignored tests.
-        # Keep this list in sync when adding an ignored test in a new target.
-        # Weekly and manual runs still build and run the entire suite.
-        # Four detection-coverage *benchmark* tests are excluded by name:
-        # they assert detection-rate targets the scanner does not yet meet
-        # (see their `#[ignore = "benchmark: ..."]` reasons) and are tracked
-        # separately, so they must not gate CI. Match the two realworld
-        # benchmarks by prefix since regular test names also contain "realworld".
-        # No --all-targets: it would try to run the bench-shaped probe files
-        # as benchmarks, which fails.
+      - name: Run regular tests on standalone runs
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           MALLOC_ARENA_MAX: "4"
-          SELECTION: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '--include-ignored' || '--ignored' }}
-        run: |
-          targets=()
-          if [[ "$SELECTION" == --ignored ]]; then
-            targets=(--test unit_tests --test request_count_probe)
-          fi
-          cargo test --locked "${targets[@]}" -- "$SELECTION" \
-            --skip test_realworld_xss_ \
-            --skip test_query_reflection_category_baselines_v2 \
-            --skip test_query_reflection_v2
+        run: bash scripts/test-regular.sh
+      - name: Run normally-ignored tests
+        env:
+          MALLOC_ARENA_MAX: "4"
+          ALL_TARGETS: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        run: bash scripts/test-ignored.sh
   harness-binary:
     name: Release binary for the harnesses
     runs-on: ubuntu-latest

@@ -19,6 +19,7 @@ on:
       - Cargo.lock
       - "src/**"
       - "tests/**"
+      - scripts/test-regular.sh
       - "skills/dalfox/**"
       - "docs/static/.well-known/agent-skills/**"
       - ".cargo/**"
@@ -36,6 +37,7 @@ on:
       - Cargo.lock
       - "src/**"
       - "tests/**"
+      - scripts/test-regular.sh
       - "skills/dalfox/**"
       - "docs/static/.well-known/agent-skills/**"
       - ".cargo/**"
@@ -89,7 +91,8 @@ jobs:
           # On glibc, short-lived test threads can leave large fixtures in
           # separate malloc arenas. Limit retained heaps on the Linux runner.
           MALLOC_ARENA_MAX: "4"
-        run: cargo test --locked
+        shell: bash
+        run: bash scripts/test-regular.sh
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 20

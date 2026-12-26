@@ -102,9 +102,7 @@ async fn start_target_server() -> SocketAddr {
         .await
         .expect("bind target listener");
     let addr = listener.local_addr().expect("target local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     addr
 }
@@ -129,9 +127,7 @@ async fn start_slow_target_server() -> SocketAddr {
         .await
         .expect("bind slow target listener");
     let addr = listener.local_addr().expect("slow target local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     addr
 }
@@ -178,9 +174,7 @@ async fn start_reflecting_target_server() -> SocketAddr {
         .await
         .expect("bind reflecting target listener");
     let addr = listener.local_addr().expect("reflecting target local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     addr
 }
@@ -220,9 +214,7 @@ async fn start_slow_reflecting_target_server() -> SocketAddr {
     let addr = listener
         .local_addr()
         .expect("slow reflecting target local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     addr
 }
@@ -260,9 +252,7 @@ async fn start_inert_reflecting_target_server() -> SocketAddr {
     let addr = listener
         .local_addr()
         .expect("inert reflecting target local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     addr
 }
@@ -1456,9 +1446,7 @@ async fn start_expiring_target_server(healthy_hits: usize) -> SocketAddr {
         .await
         .expect("bind expiring target listener");
     let addr = listener.local_addr().expect("expiring target local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     addr
 }
@@ -1641,9 +1629,7 @@ async fn start_stored_xss_target_server() -> SocketAddr {
         .await
         .expect("bind stored-xss target listener");
     let addr = listener.local_addr().expect("stored-xss target local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     addr
 }
@@ -1975,9 +1961,7 @@ async fn test_run_scan_job_webhook_reports_cancelled_status() {
         .await
         .expect("bind webhook listener");
     let webhook_addr = webhook_listener.local_addr().expect("webhook local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(webhook_listener, webhook_app).await;
-    });
+    crate::spawn_test_server(webhook_listener, webhook_app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     let state = make_state(None, None, false, false, "callback");
@@ -2065,9 +2049,7 @@ async fn test_run_scan_job_webhook_reports_done_status() {
         .await
         .expect("bind webhook listener");
     let webhook_addr = webhook_listener.local_addr().expect("webhook local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(webhook_listener, webhook_app).await;
-    });
+    crate::spawn_test_server(webhook_listener, webhook_app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     let state = make_state(None, None, false, false, "callback");
@@ -2140,9 +2122,7 @@ async fn test_run_scan_job_webhook_carries_job_warnings() {
         .await
         .expect("bind webhook listener");
     let webhook_addr = webhook_listener.local_addr().expect("webhook local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(webhook_listener, webhook_app).await;
-    });
+    crate::spawn_test_server(webhook_listener, webhook_app);
 
     let state = make_state(None, None, false, false, "callback");
     let id = "warnings-webhook-test".to_string();
@@ -2231,9 +2211,7 @@ async fn test_run_scan_job_unreachable_target_fires_error_webhook() {
         .await
         .expect("bind webhook listener");
     let webhook_addr = webhook_listener.local_addr().expect("webhook local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(webhook_listener, webhook_app).await;
-    });
+    crate::spawn_test_server(webhook_listener, webhook_app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     // Reserve then immediately drop a port so a connection there is refused —
@@ -3822,9 +3800,7 @@ async fn test_run_scan_job_webhook_fires_on_pre_start_cancellation() {
         .await
         .expect("bind webhook listener");
     let webhook_addr = webhook_listener.local_addr().expect("webhook local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(webhook_listener, webhook_app).await;
-    });
+    crate::spawn_test_server(webhook_listener, webhook_app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     let state = make_state(None, None, false, false, "callback");
@@ -3897,9 +3873,7 @@ async fn test_run_scan_job_pre_cancel_webhook_falls_back_when_url_unparseable() 
         .await
         .expect("bind webhook listener");
     let webhook_addr = webhook_listener.local_addr().expect("webhook local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(webhook_listener, webhook_app).await;
-    });
+    crate::spawn_test_server(webhook_listener, webhook_app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     let state = make_state(None, None, false, false, "callback");
@@ -3953,9 +3927,7 @@ async fn spawn_webhook_capture() -> (String, Arc<Mutex<Option<serde_json::Value>
         .await
         .expect("bind webhook listener");
     let addr = listener.local_addr().expect("webhook addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     (format!("http://{addr}/hook"), captured)
 }
 
@@ -4331,7 +4303,7 @@ async fn test_webhook_uses_configured_proxy_and_redirects_after_target_error() {
         .await
         .unwrap();
     let proxy_url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, proxy).await.unwrap() });
+    crate::spawn_test_server(listener, proxy);
 
     let state = make_state(None, None, false, false, "cb");
     let target = "http://[";
@@ -4586,9 +4558,7 @@ async fn test_mark_job_error_fires_webhook_with_error_status() {
         .await
         .expect("bind webhook listener");
     let webhook_addr = webhook_listener.local_addr().expect("webhook local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(webhook_listener, webhook_app).await;
-    });
+    crate::spawn_test_server(webhook_listener, webhook_app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     let state = make_state(None, None, false, false, "cb");
@@ -4695,9 +4665,7 @@ async fn test_mark_job_error_does_not_double_fire_webhook_on_terminal_job() {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, webhook_app).await;
-    });
+    crate::spawn_test_server(listener, webhook_app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     let state = make_state(None, None, false, false, "cb");
@@ -5146,9 +5114,7 @@ async fn test_run_scan_job_analyze_external_js_produces_external_js_findings() {
         .await
         .expect("bind ext-js test server");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     let state = make_state(None, None, false, false, "callback");
@@ -5228,9 +5194,7 @@ async fn test_run_scan_job_mines_bundle_names_without_refetch() {
         .await
         .expect("bind bundle-names test server");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     let state = make_state(None, None, false, false, "callback");
@@ -5855,9 +5819,7 @@ async fn start_counting_reflecting_target_server()
         .await
         .expect("bind counting target listener");
     let addr = listener.local_addr().expect("counting target local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     // These two tests assert on *timing*, so a target that is not accepting yet
     // would both zero the request count and shorten the measured window. Wait
     // for a real connection instead of a fixed sleep. Connecting sends no
@@ -7625,9 +7587,7 @@ async fn test_run_scan_job_reads_the_page_past_a_honoured_range() {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
 
     let state = make_state(None, None, false, false, "callback");
     let id = "range-206".to_string();
