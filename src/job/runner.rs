@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 
 use super::{AbortOnDrop, JobProgress, JobStatus, run_within_scan_budget};
 use crate::cmd::scan::ScanArgs;
-use crate::parameter_analysis::{MAX_DISCOVERED_PARAMS, analyze_parameters, cap_reflection_params};
+use crate::parameter_analysis::{analyze_parameters, cap_reflection_params};
 use crate::scanning::result::{Result as ScanResult, SanitizedResult};
 use crate::target_parser::{Target, parse_target};
 
@@ -385,13 +385,16 @@ fn oob_drain_wait_counts_against_scan_timeout() {
 /// Report a bounded parameter list through the interface's warning channel.
 /// Kept separate so the stable application code and dropped-count format are
 /// covered without running hundreds of scan workers in a unit test.
-pub(crate) fn warn_if_param_cap_reached(dropped: usize, warn: &(dyn Fn(&str) + Send + Sync)) {
+pub(crate) fn warn_if_param_cap_reached(
+    target: &Target,
+    dropped: usize,
+    warn: &(dyn Fn(&str) + Send + Sync),
+) {
     if dropped > 0 {
         warn(&format!(
-            "{}: discovered params capped to {} (dropped {})",
+            "{}: {}",
             crate::cmd::error_codes::TRUNCATED_PARAM_CAP,
-            MAX_DISCOVERED_PARAMS,
-            dropped
+            crate::parameter_analysis::cap_notice(target, dropped)
         ));
     }
 }
@@ -899,7 +902,7 @@ pub(crate) async fn execute_scan(
                     // expose thousands of params, and scanning spawns O(params ×
                     // payloads) workers. Truncate with a warning past the cap.
                     let dropped = cap_reflection_params(target);
-                    warn_if_param_cap_reached(dropped, &warn);
+                    warn_if_param_cap_reached(target, dropped, &warn);
                     let refused = target.session.refused_submissions();
                     if !refused.is_empty() {
                         warn(&format!(

@@ -29,7 +29,8 @@ use tokio::time::{Duration, sleep};
 use super::check_reflection::{Echo, in_sent_case, is_escaped_echo, is_in_srcdoc};
 use super::decode_html_entities;
 use super::live_code::{
-    Element, PayloadCode, is_executable_url, is_handler_name, url_runs, url_runs_breakout,
+    Element, PayloadCode, is_executable_url, is_handler_name, is_one_line, url_runs,
+    url_runs_breakout,
 };
 use super::selectors;
 
@@ -243,11 +244,6 @@ fn has_unmarked_handler_evidence_in_doc(payload: &str, document: &scraper::Html)
 /// Shorter code than this that names no sink (`x`, `init()`) may be the page's
 /// own and share its few bytes with the payload by accident.
 const MIN_UNNAMED_CODE_LEN: usize = 12;
-
-/// Whether a `//` comment that `text` goes on with holds all of it.
-fn is_one_line(text: &str) -> bool {
-    !text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
-}
 
 /// Whether `element` got a handler or a script body from the payload: the value
 /// appears in it verbatim, parses, and can fire there.

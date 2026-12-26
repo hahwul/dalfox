@@ -2403,7 +2403,7 @@ pub(super) fn is_in_srcdoc(echo: &Echo) -> bool {
 /// (`\u003csvg`, `<\/script>`), in the value of a variable that a script of the page
 /// writes as HTML: `var term = "…"; el.innerHTML = "Results for " + term;`.
 fn is_in_written_string(echo: &Echo) -> bool {
-    use crate::scanning::{js_context_verify as js, markers};
+    use crate::scanning::{js_context_verify as js, markers, written_string};
 
     let mut own = [markers::class_marker(), markers::id_marker()].into_iter();
     let Some(marker) = own.find(|marker| echo.payload.contains(marker)) else {
@@ -2424,6 +2424,8 @@ fn is_in_written_string(echo: &Echo) -> bool {
                     .write_as_markup(variable)
             })
         })
+        // The names alone do not say what comes between the string and the sink.
+        && written_string::follow(echo.body, &scripts, echo.payload) != written_string::Outcome::Harmless
 }
 
 /// Shortest payload [`is_escaped_echo`] trusts [`escaped_echo_is_inert`] on. A

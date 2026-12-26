@@ -30,13 +30,13 @@ Primary modules:
 - `src/cmd/analyze.rs`: `dalfox analyze`, the DOM-XSS analyzer run on files on disk (no requests). It shares the per-script walk with the scan (`ast_integration::walk_document_scripts`) and renders through `src/cmd/scan/file_report.rs`
 - `src/engine_options.rs`: `EngineOptions`, the subset of `ScanArgs` the engine (`scanning`, `parameter_analysis`) reads. Built with `EngineOptions::from(&ScanArgs)` where a caller enters the engine (once per run in the scan loop and the job runner); the engine takes no other options type
 - `src/config.rs`: config schema + precedence (`apply_to_scan_args_if_default`)
-- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `rewrite.rs` (writes a payload so that the filter itself makes it one that runs), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
+- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `rewrite.rs` (writes a payload so that the filter itself makes it one that runs), `sheets.rs` (sends the samples of a proof many at a time), `lone_ways.rs` (asks with harmless values what a page does with each way out of a value's place), `written_string.rs` (runs the scripts of a page over a value that the server wrote into a string), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
 - `src/parameter_analysis/`: discovery + mining + parameter filtering. `discovery/` is one file per discovery surface (query/header/path/cookie/form/fragment); `copies.rs` judges every copy of the probe on a page, `length_limit.rs` measures how much of a value a server takes; `mining/` is one file per probe strategy (`probe_*.rs`) plus `collapse.rs` and the cross-module `context_detect.rs` (`detect_injection_context` family)
 - `src/payload/`: canonical payloads, dynamic payload generation, remote providers
 - `src/encoding/`: payload encoding pipeline (`apply_encoders_to_payloads`) + pre-encoding detection
 - `src/target_parser/`: URL/file/raw-HTTP target normalization
 - `src/waf/`: WAF fingerprinting + bypass strategies. `bypass/` splits into `types.rs`, `strategy.rs`, and per-family mutators in `mutate.rs`
-- `src/utils/`: shared CLI helpers (banner, color, logging)
+- `src/utils/`: shared helpers (banner, color, logging; `json.rs` names the fields of a JSON body by their path)
 - `src/server/`: async scan API server, split into focused submodules — `mod.rs` (router + `ServerArgs`), `types.rs` (`ScanOptions` + request/response bodies), `handlers.rs` (route handlers), `job_runner.rs` (`run_scan_job`), `auth.rs` (API key), `cors.rs`, `response.rs` (JSON/JSONP rendering), `serve.rs` (accept loop: connection timeouts + connection cap), `util.rs` (option validation + logging)
 - `src/job/`: shared job model — `JobStatus` enum, `Job` record, progress counters, retention/cap purging, and bounds helpers (`effective_rate_limit`, `effective_scan_timeout`) used by server + MCP. `runtime.rs` holds `JobRuntime`, the tokio runtime each job and preflight runs on
 - `src/mcp/`: MCP stdio tool server — `mod.rs` keeps the `#[tool_router]` impl with the six tool handlers (`scan_with_dalfox`, `get_results_dalfox`, `list_scans_dalfox`, `cancel_scan_dalfox`, `delete_scan_dalfox`, `preflight_dalfox`); `params.rs` holds the `*Params` input structs + serde defaults, `outputs.rs` the published `outputSchema` mirror types, `job_runtime.rs` / `pagination.rs` the helpers
@@ -221,6 +221,12 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   compared with the page of a harmless value, which may have a `print()` of its own.
 - A marker hides the edge of a word from a filter for `\bonclick=`. So what arrived between
   two is sent once more without them. A letter next to a marker makes one word with it.
+- A copy that arrived whole and does not run stands where it does nothing. If another copy
+  lost some of the payload, that one tells what the filter does.
+- If a filter refuses every tag that has a `>` behind it, the rewriter starts without one
+  (`Draft::unclosed`). If one looks at the first or the last sign of a value only, what ran
+  between markers does not run alone, and is sent with a letter on each side
+  (`Draft::padded`).
 - A step of the rewriter needs a payload that shows what the filter does with its signs: a
   link with one `>` tells nothing of a filter that changes the first one only.
 - If `rewrite.rs` ends with every question answered and nothing that runs, `repeats.rs`
@@ -229,12 +235,68 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   (`End::Unknown`) must not do that, nor a page whose copies of the value differ
   (`copies_differ`), and the elements are asked for before the list is sorted.
 - The probe asks for characters in groups (`probe_groups`), and for each of a group from
-  which nothing came back. Keep the order in a group: `;(` is no call for a filter.
+  which nothing came back. Keep the order in a group: `;(` is no call for a filter. `</` and
+  `-></` stand together, as they lead out of a `<title>` and a comment only so. A quote that
+  is refused is asked for as a pair (`pair_of`): a page may refuse an odd number only.
 - A filter may look for words, encodings or lengths, not characters. So
   `shapes_of` names what a filter can tell apart; a new kind of payload in the
   catalog needs a shape there, or it is never sent to an escaping parameter.
 - One harmless copy says nothing about the others: count them
   (`whole_copies` against `Sealed::copies`).
+- That a page escaped some payloads says little of the others: it may escape a value only
+  for a digit, a word or a pair of quotes. So `lone_ways.rs` sends each way out that the
+  samples take with nothing around it but letters (`<x`, `"`), and the plainest one of every
+  place (`all_ways`). If all are harmless, the page escapes them for something that every
+  payload has, and the samples may go into sheets. If one gets through, the filter looks at
+  something else (`ShapeProof::is_conditional`): the samples are sent one by one and may find
+  something, but prove nothing. What has a way out that is refused is refused as well.
+- A question has the way out as a payload has it: `-->` alone leads nowhere, two quotes are
+  not one twice, and `<<x` is for a filter that changes the first sign only (`<></title>` where a `>` is
+  needed too). A payload with
+  something that the letters cannot stand for has none (`ways_in` gives `None`).
+- An allow list may take an element that no payload has. So closed tags that a list is likely
+  to hold are asked for as well (`lone_ways::LISTED`), one of them with its end tag, as a
+  filter for XML refuses the others. If one of them gets through and `<x` does not, the
+  elements are asked for before more samples (`has_list_of_elements`). Under a length limit
+  that is done with short values (`shape_proof::short_markup`): the limit may count the
+  escaped text.
+- The elements are asked for many at a time, and a value that is refused is split in halves
+  (`none_gets_through`). One that passes only without attributes (`<b>`) is no way to run
+  code: `composed.rs` asks once whether any attribute passes (`takes_plain_tags_only`).
+- An element that a list lets through may still lose every handler. What `Param::allowed_tag`
+  found goes on to the tag probe and to `composed.rs`, after a few payloads of its own.
+- Harmless markup is judged tag by tag, by where each tag stands (`markup_came_back_whole`,
+  `copies::Shown::Value`). The rules for a probe with every sign are too strict for a value
+  that is known: a `-->` leads out only of a comment, and a quote only of its own string.
+- An answer without either bound of a harmless question is the page of a refusal, whatever
+  its status. Its hash is kept, and the same page is no harmless answer to a payload
+  (`ParamScanState::unless_refused`).
+- What was known of the elements in the first phase is not asked again in the second
+  (`shape_proof::Answered`). If some payloads are refused, an element counts as answered only
+  if it was asked for on its own.
+- A page may show more copies of a value than it did of the probe. A way out of one that the
+  probe did not show is no harmless one (`Outside::counts_all`).
+- A sheet (`sheets.rs`) is judged as a whole, so a filter that changes the value for one
+  thing in it hides what it does to the rest. A payload goes into one only if its ways out
+  are known to be harmless, or if another was sent on its own that has no sign or word that
+  it has not, is no longer, and leads out of the same places (`Traits`). A new thing that a
+  filter may look at belongs there.
+- A page may turn a quote only if it is alone (`escaped_alone`), or a raw `<` in one copy and
+  not in another. The spellings that a server decodes are asked for in both cases, but not
+  where the value begins an address: a scheme needs no `<`.
+- An error page may show the value that was refused. That is no answer to a question
+  (`Rewriter::page_that_takes`, `Prober::send`).
+- Judge a payload as the filter gets it (`block_learner::as_it_arrives`): a query keeps the
+  `%XX` of a payload, so the filter sees it decoded.
+- A page may refuse the probe with an error page that shows the value in another, safe
+  place (`own_page` in the active probe), or with one that is the same for every value
+  (`Outside::is_refusal`). Then the page of a plain value counts. An error page that lets
+  the value out is judged as it is.
+- A raw `<` got further than the probe only where a `<` leads out (`stays_in_place`).
+- A sample that has something of which a harmless value showed that it is refused needs no
+  answer of its own (`ShapeProof::note_explained`), but some others have to have one.
+- Fullwidth payloads are left out only if every copy shows the sign as it was sent
+  (`Param::keeps_fullwidth`).
 - The samples of a `ShapeProof` are sent before the rest of the catalog, so they
   never count toward a budget or a streak (`ShapeProof::is_extra`), and a sample
   that got further than the probe ends the proof (`got_further`).
@@ -252,7 +314,8 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   refused only so (`RefusedToken::closed`). One made-up handler stands for all of them
   (`ANY_HANDLER`), but not for those with a longer name.
 - `live_code.rs` says which events fire where. Check a new rule in a browser first: in an
-  SVG tree an HTML element is none, and an empty address loads nothing.
+  SVG tree an HTML element is none, an empty address loads nothing, and no browser runs
+  `javascript:` in an `<embed>` or an `<object>`.
 - `is_escaped_echo` is a way in to the DOM evidence as well as to the budgets. If it
   says no to a context that is live although it is escaped, as in a `srcdoc`,
   `verify_dom_response` must look for that context itself.
@@ -262,6 +325,44 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
 - A reflection is judged by where every copy of it stands
   (`reflection_inert_at_every_occurrence`). A copy the gate cannot place keeps
   the finding.
+- If two unlike payloads get the same page without the value, that page is a refusal
+  (`unless_same_for_others`), and a question for attributes needs the plain tag in it to tell
+  a refusal of the attribute from one of the tag.
+- Lists that judge the whole value say nothing to a question with many tags. So the elements
+  that stand in lists alone (`<img>`, `<iframe>` in `LISTED`) are asked for one by one. More of
+  them cost a request each on every page that escapes.
+- A spelling that the server decodes is taken only if every copy decodes it, unless the quote
+  of an attribute is enough (`spelling_probe.rs`). A NUL in front is tried only if `<` is refused.
+- The rewriter learns from the copy with the fewest changes that tells it something. A sign that
+  was changed once and stays as it is elsewhere in the same copy is no refusal of the value
+  (`Draft::is_refused`). It is asked for the end of one raw text element at a time: another one
+  on the page gets a run of its own, and so does an end that `lone_ways.rs` finds
+  (`ParamScanState::other_end`).
+- If `\` comes back escaped, a `\"` ends no string (`copies::with_escaped_slash`).
+- On a page that shows what other requests sent (`TargetSession::shows_others`), a payload that
+  runs may be of another parameter. `is_of_another` sends it once more with a marker, or a
+  number in its call, that only this one has. A harmless value in its place proves nothing.
+  Do not blank out more of that second page than the markers of the others: a history often
+  stands in the same tag or script as the value. The rewriter puts marks of its own around
+  each question there (`rewrite::marks`), or it learns from the answers to earlier ones.
+- Items of a JSON list that the page shows alike are one parameter (`discovery::fold_items`).
+  Only what the probes saw may fold them, never the name alone, and only after the active
+  probe: a harmless marker looks the same in an item that is escaped and in one that is not.
+- A string of a script that holds the markup that was sent is followed to a sink by
+  `written_string.rs`, whatever escapes the server wrote it with. It runs the scripts over
+  what is known. A value that went through something that the scripts do not define, or an
+  operation it does not know in full, has to come out `Unclear`, never `Harmless`: that ends
+  a `ShapeProof`. The page chooses what its scripts cost, so every loop takes a `step`.
+  The value is known by the place in the script where the server wrote it, not by its text:
+  a script may have the same text elsewhere.
+  A built-in function that it knows gets a line in `TRUE` of its tests: an expression that
+  was seen to be true in a browser or in Node.
+  Code behind an `if (…) return` with an unknown condition, or in a branch that may not be
+  taken, changes a value only maybe (`may_leave`, `note_change_in`), and what something
+  unknown got may have changed (`was_lent`): a new way to change or read an object asks both.
+- A page may show what another request sent, as the last `Referer`. So the probes of one
+  marker prove nothing if the plain page shows it too: each parameter is then asked with a
+  value of its own (`discovery::keep_what_shows_itself`).
 - A string in a script is data unless a sink of the page gets its variable
   (`PageSinks`) and can do something with the value (`Harm`): text without a tag
   does nothing in `innerHTML`, a tag does although the server wrote `\u003c`

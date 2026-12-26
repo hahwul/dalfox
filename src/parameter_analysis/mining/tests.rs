@@ -1257,6 +1257,50 @@ async fn test_probe_json_body_params_discovers_reflected_top_level_key() {
     );
 }
 
+/// What a page shows of an API request is often not at its top level.
+#[tokio::test]
+async fn fields_below_the_top_level_of_a_json_body_are_probed() {
+    fn shown(value: &serde_json::Value) -> String {
+        let of = |path: &str| value.pointer(path).and_then(|v| v.as_str()).unwrap_or("");
+        format!(
+            "<p>{}</p><p>{}</p><p>{}</p>",
+            of("/user/name"),
+            of("/user/tags/1"),
+            of("/0/q")
+        )
+    }
+    async fn handler(axum::Json(body): axum::Json<serde_json::Value>) -> Html<String> {
+        Html(shown(&body))
+    }
+    let app = Router::new().route("/j", axum::routing::post(handler));
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind listener");
+    let addr = listener.local_addr().expect("listener addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    for (data, expected) in [
+        (
+            r#"{"id":1,"user":{"name":"a","age":3,"tags":["x","y"]}}"#,
+            &["user.name", "user.tags.1"][..],
+        ),
+        (r#"[{"q":1,"r":2},"x"]"#, &["0.q"]),
+    ] {
+        let target = parse_target(&format!("http://{addr}/j")).expect("parse target");
+        let mut args = default_scan_args();
+        args.data = Some(data.to_string());
+        let found = Arc::new(Mutex::new(Vec::<Param>::new()));
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
+        probe_json_body_params(&target, &args, found.clone(), semaphore, None).await;
+        let found = found.lock().await;
+        assert!(found.iter().all(|p| p.location == Location::JsonBody));
+        let mut names: Vec<&str> = found.iter().map(|p| p.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, expected);
+    }
+}
+
 /// The user's own `-d` keys are never folded into a synthetic `any`, however
 /// many of them an echoing page reflects (the EWMA fires at 15 attempts).
 #[tokio::test]

@@ -106,9 +106,10 @@ fn two_signs() -> String {
 
 /// All of [`tag_pieces`], or nothing where a tag in the response would not be an element.
 fn tag_list(param: &Param) -> String {
+    // What is in a comment gets out of it by a `-->` that needs no list.
     if !matches!(
         param.injection_context,
-        None | Some(InjectionContext::Html(None))
+        None | Some(InjectionContext::Html(None | Some(DelimiterType::Comment)))
     ) {
         return String::new();
     }
@@ -137,6 +138,7 @@ pub(super) async fn detect_allowed_tag(
     target: &Target,
     param: &mut Param,
     semaphore: &Arc<Semaphore>,
+    usual_status: u16,
 ) {
     let tags = tag_list(param);
     if tags.is_empty() {
@@ -146,6 +148,7 @@ pub(super) async fn detect_allowed_tag(
         client,
         target,
         semaphore,
+        usual_status,
     };
     let open = crate::scanning::markers::open_marker();
     let body = prober.send(param, &format!("{open}{tags}")).await;
@@ -158,11 +161,14 @@ struct Prober<'a> {
     client: &'a reqwest::Client,
     target: &'a Target,
     semaphore: &'a Arc<Semaphore>,
+    /// What a harmless value gets.
+    usual_status: u16,
 }
 
 impl Prober<'_> {
     /// The body `value` comes back in. `None` for a failed request, and for a
-    /// redirect: a `<` in `Location:` is not markup.
+    /// redirect: a `<` in `Location:` is not markup. Nor for an error page, which may show
+    /// the value that was refused.
     async fn send(&self, param: &Param, value: &str) -> Option<String> {
         let _permit = self
             .semaphore
@@ -170,7 +176,8 @@ impl Prober<'_> {
             .await
             .expect("acquire semaphore permit");
         let resp = send_probe_request_detailed(self.client, self.target, param, value).await;
-        resp.text.filter(|_| !resp.redirect)
+        let is_refused = resp.status >= 400 && resp.status != self.usual_status;
+        resp.text.filter(|_| !resp.redirect && !is_refused)
     }
 
     /// Read [`Param::allowed_tag`] off `body`, the answer to [`tag_list`] behind a marker. If
@@ -258,12 +265,14 @@ pub(super) async fn detect_filter_bypass_spelling(
     target: &Target,
     param: &mut Param,
     semaphore: &Arc<Semaphore>,
-    refused: bool,
+    usual_status: u16,
+    (refused, escaped_alone): (bool, &[char]),
 ) {
     let prober = Prober {
         client,
         target,
         semaphore,
+        usual_status,
     };
     let with_url = |param: &Param, enc: PreEncodingType| Param {
         pre_encoding: Some(enc.as_str().to_string()),
@@ -318,7 +327,7 @@ pub(super) async fn detect_filter_bypass_spelling(
     if !(tags.is_empty() && two_signs.is_empty()) && !body_has_probe_marker(&body) {
         body = prober.send(param, &shared).await.unwrap_or_default();
     }
-    if refused && !body_has_probe_marker(&body) {
+    if !body_has_probe_marker(&body) {
         for (text, ends) in spelled.iter().zip(bounds.windows(2)) {
             let alone = format!("{}{text}{}", ends[0], ends[1]);
             body.push_str(&prober.send(param, &alone).await.unwrap_or_default());
@@ -326,16 +335,42 @@ pub(super) async fn detect_filter_bypass_spelling(
     }
     let reads =
         |i: usize, text: &str| find_ascii_ci(&body, &[bounds[i], text, bounds[i + 1]].concat());
+    param.keeps_fullwidth = is_kept(&body, &spelled[1]);
 
-    let url = if reads(0, "<").is_some() {
-        Some(PreEncodingType::QuadUrl)
-    } else if reads(0, "%3C").is_some() {
-        Some(PreEncodingType::TripleUrl)
-    } else if reads(0, "%253C").is_some() {
-        Some(PreEncodingType::DoubleUrl)
-    } else {
-        None
+    let lower = body.to_ascii_lowercase();
+    let copies_with = |text: &str| {
+        let copy = [bounds[0], text, bounds[1]].concat().to_ascii_lowercase();
+        lower.matches(copy.as_str()).count()
     };
+    let decoded = [
+        ("<", PreEncodingType::QuadUrl),
+        ("%3C", PreEncodingType::TripleUrl),
+        ("%253C", PreEncodingType::DoubleUrl),
+    ];
+    let mut decoded = decoded
+        .map(|(text, enc)| (copies_with(text), enc))
+        .into_iter();
+    let url = decoded.find(|(copies, _)| *copies > 0);
+    // Encoded, a quote gets out of no copy that is not decoded.
+    let quote = match &param.injection_context {
+        Some(InjectionContext::Attribute(quote) | InjectionContext::AttributeUrl(quote)) => quote,
+        _ => &None,
+    };
+    let quote = match quote {
+        Some(DelimiterType::DoubleQuote) => Some('"'),
+        Some(DelimiterType::SingleQuote) => Some('\''),
+        _ => None,
+    };
+    let quote_is_enough = quote.is_some_and(|quote| {
+        let is_raw = |filter: &FilterFingerprint| filter.allowed.contains(&quote);
+        let refused = invalid.contains(&quote) || escaped_alone.contains(&quote);
+        // One that is raw in some copy only may be another than the one it leads out of.
+        let gets_out = param.sealed.copies == 0;
+        !refused && gets_out && param.filter.as_ref().is_none_or(is_raw)
+    });
+    let url = url
+        .filter(|(copies, _)| !quote_is_enough || *copies >= lower.matches(bounds[0]).count())
+        .map(|(_, enc)| enc);
     if let Some(enc) = url
         // The last decode may itself be followed by a filter.
         && (enc == PreEncodingType::QuadUrl || prober.confirms(&with_url(param, enc)).await)
@@ -348,6 +383,7 @@ pub(super) async fn detect_filter_bypass_spelling(
     // What the filter does not let through raw; only these need the spelling.
     let mut blocked = invalid.clone();
     blocked.extend(param.filter.iter().flat_map(|f| &f.encoded));
+    blocked.extend(escaped_alone);
     for (i, spelling) in [(1, Spelling::Fullwidth), (2, Spelling::Entity)] {
         if reads(i, "<").is_none() {
             continue;
@@ -363,6 +399,7 @@ pub(super) async fn detect_filter_bypass_spelling(
             valid.extend(chars.iter().filter(|c| invalid.contains(c)));
         }
         param.filter = None;
+        param.sealed = Sealed::default();
         param.pre_encoding_pipeline = Some(EncodingPipeline::new(vec![EncodingStep::Respell {
             spelling,
             chars,
@@ -372,8 +409,10 @@ pub(super) async fn detect_filter_bypass_spelling(
 
     // A filter that stops at a NUL can only have let the value through whole if
     // it checks and refuses. One that rewrites the value would cut it there. In
-    // a path, servers refuse the NUL themselves.
-    if refused && param.location == Location::Query {
+    // a path, servers refuse the NUL themselves. If the `<` came back, whatever was made of
+    // it, a NUL is not what lets it through.
+    let is_lt_refused = refused && invalid.contains(&'<') && !escaped_alone.contains(&'<');
+    if is_lt_refused && param.location == Location::Query {
         let nul = Param {
             pre_encoding_pipeline: Some(EncodingPipeline::new(vec![EncodingStep::Splice {
                 prefix: "\0".to_string(),
@@ -388,12 +427,26 @@ pub(super) async fn detect_filter_bypass_spelling(
     }
 }
 
+/// Whether every copy in `body` has the fullwidth `sign` as it was sent. A page may escape
+/// what is not ASCII.
+fn is_kept(body: &str, sign: &str) -> bool {
+    let body = body.to_ascii_lowercase();
+    let mut copies = body.split(SEP_A).skip(1).peekable();
+    copies.peek().is_some()
+        && copies.all(|copy| {
+            [sign, "&#65308;", "&#xff1c;", "%ef%bc%9c", "\\uff1c"]
+                .iter()
+                .any(|form| (copy.strip_prefix(form)).is_some_and(|rest| rest.starts_with(SEP_B)))
+        })
+}
+
 /// The encoding carries every character past the filter, so nothing the bulk
 /// probe learned about single characters applies any more.
 fn forget_filter(param: &mut Param) {
     param.valid_specials = None;
     param.invalid_specials = None;
     param.filter = None;
+    param.sealed = Sealed::default();
 }
 
 #[cfg(test)]

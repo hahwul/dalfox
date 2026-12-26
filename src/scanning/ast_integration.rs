@@ -1923,7 +1923,7 @@ pub(crate) struct ScriptFinding {
 }
 
 impl ScriptFinding {
-    fn new(vuln: crate::scanning::ast_dom_analysis::DomXssVulnerability) -> Self {
+    pub(crate) fn new(vuln: crate::scanning::ast_dom_analysis::DomXssVulnerability) -> Self {
         let (payload, description) = match &vuln.request {
             Some(request) => generate_request_poc(&vuln.source, &vuln.sink, request),
             None => generate_dom_xss_poc(&vuln.source, &vuln.sink),

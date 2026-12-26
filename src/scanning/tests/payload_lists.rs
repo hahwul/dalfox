@@ -95,6 +95,35 @@ fn every_field_the_generators_read_reaches_them() {
     assert!(lists(&profiled) != plain, "js_breakout");
 }
 
+/// Nothing makes markup of a fullwidth `＜` that the page shows as it was sent.
+#[test]
+fn a_page_that_keeps_fullwidth_signs_gets_no_payload_of_them() {
+    let is_fullwidth = |payload: &Payload| payload.contains('\u{ff08}');
+    let count = |keeps_fullwidth: bool, deep_scan: bool, waf: bool| {
+        let param = Param {
+            invalid_specials: Some(vec!['<', '>', '"']),
+            keeps_fullwidth,
+            ..html_param("a")
+        };
+        let args = crate::engine_options::EngineOptions {
+            deep_scan,
+            ..integration_scan_args(false)
+        };
+        let strategy = crate::waf::bypass::merge_strategies(&[&crate::waf::WafType::Cloudflare]);
+        let target = target_with_params(vec![param]);
+        let (jobs, _) = generate_param_jobs(&target, &args, waf.then_some(&strategy), &[]);
+        let lists = jobs[0].1.iter().chain(jobs[0].2.iter());
+        assert!(!jobs[0].2.is_empty());
+        lists.filter(|payload| is_fullwidth(payload)).count()
+    };
+    for waf in [false, true] {
+        assert!(count(false, false, waf) > 0, "{waf}");
+        assert_eq!(count(true, false, waf), 0, "{waf}");
+    }
+    // Asked for all payloads, the scan sends them all.
+    assert!(count(true, true, false) > 0);
+}
+
 #[test]
 fn bypass_variants_are_counted_for_every_parameter() {
     let strategy = crate::waf::bypass::merge_strategies(&[&crate::waf::WafType::Cloudflare]);

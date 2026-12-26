@@ -1042,6 +1042,58 @@ fn xml_content_type_defaults_when_non_xml_or_absent() {
 }
 
 #[test]
+fn a_json_body_keeps_a_json_type_that_the_request_declares() {
+    for (declared, expected) in [
+        ("application/vnd.api+json", "application/vnd.api+json"),
+        (
+            "Application/JSON; charset=utf-8",
+            "Application/JSON; charset=utf-8",
+        ),
+        ("text/plain", "application/json"),
+        ("application/x-www-form-urlencoded", "application/json"),
+        ("application/xml", "application/json"),
+    ] {
+        let target = Target {
+            headers: vec![("content-type".to_string(), declared.to_string())],
+            ..Target::for_url(Url::parse("http://x/").unwrap())
+        };
+        assert_eq!(json_request_content_type(&target), expected);
+    }
+    let bare = Target::for_url(Url::parse("http://x/").unwrap());
+    assert_eq!(json_request_content_type(&bare), "application/json");
+}
+
+#[test]
+fn a_nested_field_of_a_json_body_is_replaced_in_its_place() {
+    let data = r#"{"user":{"name":"a","tags":["x","y"]},"csrf":"t"}"#;
+    for (name, expected) in [
+        (
+            "user.name",
+            r#"{"user":{"name":"PAY","tags":["x","y"]},"csrf":"t"}"#,
+        ),
+        (
+            "user.tags.1",
+            r#"{"user":{"name":"a","tags":["x","PAY"]},"csrf":"t"}"#,
+        ),
+        // Not a path in this body, so a key as before.
+        (
+            "user.age",
+            r#"{"user":{"name":"a","tags":["x","y"]},"csrf":"t","user.age":"PAY"}"#,
+        ),
+    ] {
+        let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(
+            parse(&json_body(Some(data), name, "", "PAY")),
+            parse(expected)
+        );
+    }
+    assert_eq!(
+        json_body(Some(r#"[{"q":1}]"#), "0.q", "", "PAY"),
+        r#"[{"q":"PAY"}]"#
+    );
+}
+
+#[test]
 fn multipart_fields_replace_preserve_append() {
     // Named field's value replaced, siblings kept in order.
     let f = field_pairs(Some("a=1&q=seed&b=2"), "q", "PAY");

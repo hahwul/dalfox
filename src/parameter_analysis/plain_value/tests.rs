@@ -218,6 +218,45 @@ async fn a_server_that_decodes_after_its_filter_is_not_plain() {
     assert!(param.plain_only, "{param:?}");
 }
 
+/// Digits are no code, whichever way the others are refused. One bracket may be.
+#[tokio::test]
+async fn code_needs_more_than_digits() {
+    let script = || InjectionContext::Javascript(None);
+    let handlers: [(Handler, bool); 5] = [
+        (|q, _| shown_if(q, |c| c.is_ascii_digit()), true),
+        // A cast.
+        (
+            |q, _| {
+                let end = q.find(|c: char| !c.is_ascii_digit()).unwrap_or(q.len());
+                (200, format!("<script>go({})</script>", &q[..end]))
+            },
+            true,
+        ),
+        (
+            |q, _| shown_if(q, |c| c.is_ascii_digit() || c == '['),
+            false,
+        ),
+        (
+            |q, _| shown_if(q, |c| c.is_ascii_digit() || c == '\''),
+            false,
+        ),
+        (|q, _| shown_if(q, |c| !c.is_alphabetic()), false),
+    ];
+    for (nth, (handler, is_plain)) in handlers.into_iter().enumerate() {
+        let (param, requests) = probe(script(), handler).await;
+        assert_eq!(param.plain_only, is_plain, "{nth}: {param:?}");
+        assert!(!is_plain || requests <= 16, "{nth}: {requests} requests");
+    }
+}
+
+/// A page that shows `q` if it takes all of its characters.
+fn shown_if(q: &str, takes: fn(char) -> bool) -> (u16, String) {
+    match q.chars().all(takes) {
+        true => (200, format!("<script>go('{q}')</script>")),
+        false => (400, "<p>Bad request</p>".to_string()),
+    }
+}
+
 /// The bulk probe and each character are refused for their length.
 #[tokio::test]
 async fn a_length_limit_is_not_a_check_of_the_characters() {

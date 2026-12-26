@@ -670,7 +670,9 @@ A second signal skips the wait and exits at once.
 A single scan tests at most 512 parameters. On a target that exposes more, the
 discovered set is truncated and the scan still ends `done`, with a
 `discovered params capped to 512 (dropped N)` entry in `warnings` and in the
-server log. Split such a target with `param` if every parameter matters. A
+server log. Split such a target with `param` if every parameter matters. If only
+fields of a large JSON body were left out, the entry reads
+`N fields of the JSON body are left out`. A
 `param` list longer than 512 names is refused with `400`.
 
 `/scan` and `/preflight` also refuse a request with more than 10,000 body

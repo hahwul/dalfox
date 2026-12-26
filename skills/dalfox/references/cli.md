@@ -60,7 +60,7 @@ Every format except `plain` auto-silences the banner.
 | `-X, --method` | HTTP method override: `GET`, `POST`, `PUT`, `DELETE`, `HEAD`, `OPTIONS`, `PATCH`, `QUERY` (RFC 10008; body-capable, safe/idempotent). Body params preserve the target method (e.g. `-X QUERY -d '…'`) |
 | `-d, --data` | Request body (form or JSON) |
 | `--user-agent` | Set a custom `User-Agent` header (e.g. `--user-agent 'Mozilla/5.0'`); unset uses the built-in default |
-| `-p, --param` | Restrict to specific params. Prefer `name:location` (`query`, `body`, `json`, `multipart`, `header`, `cookie`, `graphql`, `xml`; `path` / `fragment` only filter discovered params — they cannot be synthesized). Bare `-p name` still works: if discovery did not seed it, dalfox synthesizes it (infers location from the request, defaults to `query`) so `--skip-discovery -p q` is not a silent no-op |
+| `-p, --param` | Restrict to specific params. Prefer `name:location` (`query`, `body`, `json`, `multipart`, `header`, `cookie`, `graphql`, `xml`; `path` / `fragment` only filter discovered params — they cannot be synthesized). A nested JSON field is named by its path (`user.name:json`, `items.0.title:json`). Bare `-p name` still works: if discovery did not seed it, dalfox synthesizes it (infers location from the request, defaults to `query`) so `--skip-discovery -p q` is not a silent no-op |
 | `--include-url` | Regex whitelist (multiple); also gates discovered form actions and external scripts |
 | `--exclude-url` | Regex blacklist (multiple); also gates discovered form actions, external scripts and uploaded-file URLs, but not redirects followed with `-F` |
 | `--ignore-param` | Skip these parameter names entirely |
@@ -104,7 +104,7 @@ Mining packs candidate names into bounded canary buckets (~96 names per request)
 | `--max-concurrent-targets` | 50 | For file/pipe input |
 | `--max-targets-per-host` | 100 | Safety cap per host |
 
-A single target scans at most 512 discovered parameters. If Dalfox drops excess parameters, it emits `TRUNCATED_PARAM_CAP` and marks CLI output incomplete; the CLI exit code is `2` when no findings were found.
+A single target scans at most 512 discovered parameters, and looks at no more than 512 nested fields of a JSON body (of the items of a list: one of those that the page shows alike, and the first 8 under `--sxss`; `-p` and `--deep-scan` take all). If Dalfox drops excess parameters, it emits `TRUNCATED_PARAM_CAP` and marks CLI output incomplete; the CLI exit code is `2` when no findings were found.
 
 A `POST` form is submitted whole. Its anti-CSRF token is renewed before each submission (one extra `GET` each) unless the page shows it stays valid, and cookies the target sets are sent back with it. For a body given with `-d` or a raw request, Dalfox reads the token from the page named by the `Referer` header, else from the target URL, so pass `-H 'Referer: <form page>'` when they differ. A form or body that answers every harmless submission with 401/403/419 is reported as `SUBMISSION_REJECTED` (incomplete; exit code `2` with no findings). Forms that log out (by address, hidden field or button) are not submitted.
 

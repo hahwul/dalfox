@@ -192,11 +192,15 @@ impl<'a> Element<'a> {
     ///   standard refuses the scheme there), nor in `srcdoc` (markup, no URL).
     /// - `data:text/html` runs only as a frame's document. Browsers refuse to
     ///   take the page itself to one.
+    /// - An `<embed>` or `<object>` loads such a document, but does not run
+    ///   `javascript:` in any browser of today.
     fn follows_url(&self, attr: &str, scheme: UrlScheme) -> bool {
         let attr = |name: &str| attr.eq_ignore_ascii_case(name);
+        let takes_document =
+            (attr("src") && self.tag_is(&["embed"])) || (attr("data") && self.tag_is(&["object"]));
         let is_frame = !self.svg
-            && ((attr("src") && self.tag_is(&["iframe", "embed", "frame"]))
-                || (attr("data") && self.tag_is(&["object"])));
+            && ((attr("src") && self.tag_is(&["iframe", "frame"]))
+                || (scheme != UrlScheme::JavaScript && takes_document));
         // No one gets to a link that is not shown, but for one with a key of its own.
         if !is_frame && self.attr("accesskey").is_none() && self.is_inside_unrendered() {
             return false;
@@ -631,6 +635,11 @@ pub(crate) struct PayloadCode {
     tags: Vec<String>,
 }
 
+/// Whether a `//` comment that `text` goes on with holds all of it.
+pub(super) fn is_one_line(text: &str) -> bool {
+    !text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+}
+
 impl PayloadCode {
     /// Read the code on the payload's marker elements, or, for a payload that
     /// forms none on its own (`" onfocus=alert(1) autofocus x="`,
@@ -774,13 +783,17 @@ impl PayloadCode {
 
     /// Whether `element` got a handler of an attribute fragment as it was sent.
     /// For when the marker could not land; a payload that opens its own tag
-    /// always brings its marker along.
+    /// always brings its marker along. The page may go on in a comment at its end.
     pub(crate) fn arrived_on(&self, element: &Element) -> bool {
+        let is_sent = |sent: &str, value: &str| {
+            let rest = value.strip_prefix(sent);
+            rest.is_some_and(|rest| rest.is_empty() || sent.ends_with("//") && is_one_line(rest))
+        };
         self.tags.is_empty()
             && element.attrs.iter().any(|&(name, value)| {
                 self.handlers
                     .iter()
-                    .any(|(n, v)| n.eq_ignore_ascii_case(name) && v == value.trim())
+                    .any(|(n, v)| n.eq_ignore_ascii_case(name) && is_sent(v, value.trim()))
                     && element.can_fire(name)
                     && handler_runs(value, [value])
             })

@@ -4,9 +4,10 @@
 use super::*;
 use crate::cmd::scan::DEFAULT_WORKERS;
 use axum::{Router, extract::Query, http::StatusCode, response::Html, routing::get};
+use base64::Engine;
 use std::collections::HashMap;
 
-pub(super) fn escape(v: &str) -> String {
+pub(in crate::scanning) fn escape(v: &str) -> String {
     v.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -41,14 +42,55 @@ async fn scan_with(
 }
 
 /// [`scan_with`], whatever the probe says of the parameter, after `change`.
-pub(super) async fn scan_any(
+pub(in crate::scanning) async fn scan_any(
     page: &'static str,
     workers: usize,
     render: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
     status: impl Fn(&str) -> u16 + Clone + Send + Sync + 'static,
     change: impl Fn(&mut Param),
 ) -> (Param, Vec<crate::scanning::result::Result>, Vec<String>) {
-    let marked = page.replace('@', &render(markers::bracketed_marker()));
+    let param = Param::new("q", "a", Location::Query);
+    scan_param(&param, page, workers, render, status, change).await
+}
+
+fn scan_args() -> crate::engine_options::EngineOptions {
+    crate::engine_options::EngineOptions {
+        // The default encoders: their variants push late shapes further back.
+        encoders: crate::engine_options::EngineOptions::default().encoders,
+        ..integration_scan_args(false)
+    }
+}
+
+/// [`scan_any`] for a parameter that is `param` before the probe.
+async fn scan_param(
+    param: &Param,
+    page: &'static str,
+    workers: usize,
+    render: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
+    status: impl Fn(&str) -> u16 + Clone + Send + Sync + 'static,
+    change: impl Fn(&mut Param),
+) -> (Param, Vec<crate::scanning::result::Result>, Vec<String>) {
+    let args = scan_args();
+    scan_param_with(param, page, workers, render, status, change, args).await
+}
+
+async fn scan_param_with(
+    param: &Param,
+    page: &'static str,
+    workers: usize,
+    render: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
+    status: impl Fn(&str) -> u16 + Clone + Send + Sync + 'static,
+    change: impl Fn(&mut Param),
+    args: crate::engine_options::EngineOptions,
+) -> (Param, Vec<crate::scanning::result::Result>, Vec<String>) {
+    let marker = markers::bracketed_marker();
+    let marked = page.replace(
+        '@',
+        &render(&crate::encoding::pre_encoding::apply_pre_encoding(
+            marker,
+            &param.pre_encoding,
+        )),
+    );
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
     let app = Router::new().route(
@@ -78,7 +120,7 @@ pub(super) async fn scan_any(
     target.workers = workers;
     let mut param = crate::parameter_analysis::active_probe_param(
         &target,
-        Param::new("q", "a", Location::Query)
+        (param.clone())
             .with_reflection_analysis(&marked)
             .with_framework_sink(&marked),
         Arc::new(Semaphore::new(4)),
@@ -89,11 +131,6 @@ pub(super) async fn scan_any(
     seen.lock().unwrap().clear();
 
     let results = Arc::new(Mutex::new(Vec::new()));
-    let args = crate::engine_options::EngineOptions {
-        // The default encoders: their variants push late shapes further back.
-        encoders: crate::engine_options::EngineOptions::default().encoders,
-        ..integration_scan_args(false)
-    };
     run_scanning(
         &target,
         Arc::new(args),
@@ -155,15 +192,18 @@ async fn an_address_that_a_frame_can_read_is_reported_without_the_catalog() {
 async fn a_tag_the_escaper_lets_through_is_still_found() {
     // Small batches too: a full window of 50 rounds the budget up.
     for workers in [DEFAULT_WORKERS, 4] {
-        for tag in ["<math>", "<dialog ", "<x-a "] {
-            let (found, sent) = scan("<h1>@</h1>", workers, move |q| {
-                if q.starts_with(tag) {
-                    q.to_string()
-                } else {
-                    escape(q)
+        for tag in ["math|mi", "dialog|form|button", "x-a"] {
+            let one_tag = move |q: &str| {
+                let allowed = regex::Regex::new(&format!("</?(?:{tag})\\b[^<>]*>?")).unwrap();
+                let mut shown = String::new();
+                let mut rest = 0;
+                for tag in allowed.find_iter(q) {
+                    shown += &(escape(&q[rest..tag.start()]) + tag.as_str());
+                    rest = tag.end();
                 }
-            })
-            .await;
+                shown + &escape(&q[rest..])
+            };
+            let (found, sent) = scan("<h1>@</h1>", workers, one_tag).await;
             assert!(verified(&found), "{tag}: {} sent, {found:?}", sent.len());
         }
     }
@@ -448,6 +488,11 @@ async fn only_plain_fully_encoded_params_are_candidates() {
         ))),
         ..plain.clone()
     }));
+    // The probe asked in the encoding that the payloads go out in.
+    assert!(ctx.shape_proof_applies(&Param {
+        pre_encoding: Some("1base64".into()),
+        ..plain.clone()
+    }));
 
     let refused = [
         Param {
@@ -480,10 +525,6 @@ async fn only_plain_fully_encoded_params_are_candidates() {
         },
         Param {
             in_js_exec_sink: true,
-            ..plain.clone()
-        },
-        Param {
-            pre_encoding: Some("2url".into()),
             ..plain.clone()
         },
         Param {
@@ -565,8 +606,10 @@ async fn samples_are_not_counted_when_the_proof_fails() {
     let (_, _, without) = scan(true).await;
     let (_, found, sent) = scan(false).await;
     assert!(found.is_empty(), "{found:?}");
-    // Without a proof, the scan asks which elements get through.
-    let of_catalog = |p: &&String| !p.contains(markers::open_marker());
+    // Without a proof, the scan asks which elements get through, and then sends many
+    // payloads in one value.
+    let of_catalog =
+        |p: &&String| !p.contains(markers::open_marker()) && p.matches("> <").count() < 2;
     let missing = without[..256]
         .iter()
         .filter(of_catalog)
@@ -585,9 +628,11 @@ async fn samples_are_not_counted_when_the_proof_fails() {
     let (_, _, without) = scan_any("<h1>@</h1>", 6, render, status, forget).await;
     let unasked = |param: &mut Param| param.valid_specials = None;
     let (_, _, sent) = scan_any("<h1>@</h1>", 6, render, status, unasked).await;
-    let missing = without.iter().filter(of_catalog);
-    let missing = missing.filter(|p| !sent.contains(p)).count();
-    assert!(missing < 10, "{missing} missing");
+    // Those with a handler are left out once it is known that all of them are refused.
+    let taken = |p: &&String| of_catalog(p) && !p.contains("on");
+    let missing = without.iter().filter(taken).filter(|p| !sent.contains(p));
+    let missing: Vec<_> = missing.collect();
+    assert!(missing.is_empty(), "{missing:?}");
 }
 
 /// The probe gets through, so there is no proof to try, and most of the catalog has
@@ -638,7 +683,8 @@ async fn samples_are_no_streak_of_redirects_or_errors() {
     }
     for refused in [302, 500] {
         let status = move |q: &str| if q.contains('(') { refused } else { 200 };
-        let (found, _) = scan_with("<input value=\"@\">", 6, escape_first, status).await;
+        let page = "<input value=\"@\">";
+        let (_, found, _) = scan_any(page, 6, escape_first, status, |_| ()).await;
         assert!(verified(&found), "{refused}: {found:?}");
     }
 }
@@ -658,7 +704,7 @@ async fn a_sample_does_not_keep_the_scan_from_asking_for_elements() {
     static USUAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)on(load|error|click|focus|toggle|mouse\w+)\s*=").unwrap()
     });
-    let render = |q: &str| match only_elements(q, "details") {
+    let render = |q: &str| match only_elements(q, "p") {
         _ if USUAL.is_match(q) => String::new(),
         true => q.to_string(),
         false => escape(q),
@@ -1088,4 +1134,313 @@ async fn a_script_that_lost_its_call_is_not_verified() {
     }
     let (_, found, _) = scan_any("<p>@</p>", DEFAULT_WORKERS, render, |_| 200, |_| {}).await;
     assert!(!verified(&found), "{:?}", found.first().map(|f| &f.payload));
+}
+
+/// How many of `sent` have more than one payload in them.
+fn sheets_in(sent: &[String]) -> usize {
+    let classes = |value: &str| value.matches("dlx").count();
+    let is_sheet = |value: &&String| !value.contains(markers::open_marker()) && classes(value) > 3;
+    sent.iter().filter(is_sheet).count()
+}
+
+/// What an escaper does to one payload it does to many at a time.
+#[tokio::test]
+async fn an_escaper_gets_most_samples_in_a_few_values() {
+    for (page, at_most) in [
+        ("<h1>Results for @</h1>", 60),
+        (r#"<input name="q" value="@">"#, 60),
+        ("<script>var q = \"@\";</script>", 60),
+    ] {
+        let (found, sent) = scan(page, DEFAULT_WORKERS, escape).await;
+        assert!(found.is_empty(), "{page}: {found:?}");
+        assert!(sheets_in(&sent) > 0, "{page}");
+        assert!(sent.len() < at_most, "{page}: sent {}", sent.len());
+        let longest = sent.iter().map(|q| urlencoding::encode(q).len()).max();
+        assert!(longest < Some(2000), "{page}: {longest:?}");
+    }
+}
+
+/// These change a value as a whole for something in it, so that a value with many payloads
+/// tells nothing of one that is alone.
+#[tokio::test]
+async fn a_filter_for_whole_values_is_still_found() {
+    type Escapes = fn(&str) -> bool;
+    let filters: [(&str, Escapes); 5] = [
+        ("a block list", |q| {
+            let q = q.to_ascii_lowercase();
+            ["<script", "<svg", "<img", "onload", "onerror", "javascript"]
+                .iter()
+                .any(|word| q.contains(word))
+        }),
+        ("a list of calls", |q| {
+            q.contains("alert(") || q.contains("confirm(")
+        }),
+        ("a sign", |q| q.contains('"') || q.contains('\'')),
+        ("another sign", |q| q.contains('=') && q.contains(' ')),
+        ("the length", |q| q.len() > 40),
+    ];
+    for (name, escapes) in filters {
+        let render = move |q: &str| match escapes(q) {
+            true => escape(q),
+            false => q.to_string(),
+        };
+        let (_, found, sent) = scan_any("<h1>@</h1>", 4, render, |_| 200, |_| ()).await;
+        assert!(verified(&found), "{name}: {} sent, {found:?}", sent.len());
+    }
+}
+
+/// The start of a value is all that this one looks at.
+#[tokio::test]
+async fn an_address_is_not_judged_in_the_middle_of_a_value() {
+    let is_script = |q: &str| {
+        let name = q.chars().filter(|c| !c.is_control() && *c != ' ');
+        String::from_iter(name.take(11)).eq_ignore_ascii_case("javascript:")
+    };
+    let render = move |q: &str| match is_script(q) {
+        true => "about:blank".to_string(),
+        false => escape(q),
+    };
+    let page = "<a href=\"@\">next</a>";
+    let (_, found, _) = scan_any(page, 4, render, |_| 200, |_| ()).await;
+    assert!(!verified(&found), "{found:?}");
+    let (_, found, sent) = scan_any(page, 4, escape, |_| 200, |_| ()).await;
+    assert!(!found.is_empty(), "{} sent", sent.len());
+}
+
+/// A server that decodes the value first: the probe asked in the same encoding.
+#[tokio::test]
+async fn an_encoded_value_that_is_escaped_is_retired_as_well() {
+    let decoded = |q: &str| {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(q);
+        String::from_utf8(bytes.unwrap_or_default()).unwrap_or_default()
+    };
+    let param = Param {
+        pre_encoding: Some("base64".into()),
+        ..Param::new("q", "a", Location::Query)
+    };
+    let page = "<h1>Results for @</h1>";
+    let escaped = move |q: &str| escape(&decoded(q));
+    let (_, found, sent) = scan_param(&param, page, 4, escaped, |_| 200, |_| ()).await;
+    assert!(found.is_empty(), "{found:?}");
+    assert!(sent.len() < 60, "sent {}", sent.len());
+    let one_tag = move |q: &str| match decoded(q) {
+        q if only_elements(&q, "a") => q,
+        q => escape(&q),
+    };
+    let (_, found, sent) = scan_param(&param, page, 4, one_tag, |_| 200, |_| ()).await;
+    assert!(verified(&found), "sent {}", sent.len());
+}
+
+/// Nothing with a `<` or a quote is taken, whatever stands behind it.
+#[tokio::test]
+async fn a_page_that_refuses_every_way_out_is_asked_a_few_questions() {
+    let refused = |q: &str| q.contains(['<', '"']);
+    let empty = move |q: &str| {
+        if refused(q) {
+            String::new()
+        } else {
+            q.to_string()
+        }
+    };
+    let cut = |q: &str| q.split(['<', '"']).next().unwrap_or_default().to_string();
+    let status = move |q: &str| if refused(q) { 403 } else { 200 };
+    for page in ["<h1>@</h1>", "<input value=\"@\">"] {
+        let (_, found, sent) = scan_any(page, 4, empty, |_| 200, |_| ()).await;
+        assert!(found.is_empty(), "{page}: {found:?}");
+        assert!(sent.len() < 64, "{page}: {} for empty values", sent.len());
+        let (_, found, sent) = scan_any(page, 4, empty, status, |_| ()).await;
+        assert!(found.is_empty(), "{page}: {found:?}");
+        assert!(sent.len() < 64, "{page}: {} for errors", sent.len());
+        let (_, found, sent) = scan_any(page, 4, cut, |_| 200, |_| ()).await;
+        assert!(found.is_empty(), "{page}: {found:?}");
+        assert!(sent.len() < 64, "{page}: {} for cut values", sent.len());
+    }
+}
+
+/// It knows some elements, or some signs behind the way out, and refuses all others.
+#[tokio::test]
+async fn a_page_that_refuses_all_but_a_few_values_is_still_found() {
+    for allowed in ["b", "a", "svg", "img", "details"] {
+        let is_refused = move |q: &str| q.contains('<') && !only_elements(q, allowed);
+        let render = move |q: &str| match is_refused(q) {
+            true => String::new(),
+            false => q.to_string(),
+        };
+        let status = move |q: &str| if is_refused(q) { 403 } else { 200 };
+        let (_, found, sent) = scan_any("<h1>@</h1>", 4, render, status, |_| ()).await;
+        assert!(verified(&found), "{allowed}: {} sent", sent.len());
+    }
+    let refused = regex::Regex::new(r#""\w|<"#).unwrap();
+    let render = move |q: &str| match refused.is_match(q) {
+        true => String::new(),
+        false => q.to_string(),
+    };
+    let page = "<input value=\"@\">";
+    let (_, found, sent) = scan_any(page, 4, render, |_| 200, |_| ()).await;
+    assert!(verified(&found), "{} sent", sent.len());
+}
+
+/// `<` as an escape of the string, like `json_encode()` with `JSON_HEX_TAG` and Go do.
+fn in_a_string(q: &str) -> String {
+    q.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+}
+
+async fn scan_script(
+    page: &'static str,
+    skip_ast_analysis: bool,
+) -> (Vec<crate::scanning::result::Result>, Vec<String>) {
+    let param = Param::new("q", "a", Location::Query);
+    let args = crate::engine_options::EngineOptions {
+        skip_ast_analysis,
+        ..scan_args()
+    };
+    let (_, found, sent) =
+        scan_param_with(&param, page, 8, in_a_string, |_| 200, |_| (), args).await;
+    (found, sent)
+}
+
+/// Nothing leads out of the string, but the page writes what is in it as markup.
+#[tokio::test]
+async fn a_string_that_a_script_writes_is_found_and_ends_the_scan() {
+    for page in [
+        r#"<body><script>var q = "@"; document.body.innerHTML = q;</script></body>"#,
+        r#"<body><script>document.body.innerHTML = "<b>" + "@" + "</b>";</script></body>"#,
+        "<body><script>const s = {q: \"@\"}; document.body.innerHTML = `<p>${s.q}</p>`;</script></body>",
+    ] {
+        let (found, sent) = scan_script(page, false).await;
+        let types: Vec<_> = found.iter().map(|f| f.result_type.short()).collect();
+        assert_eq!(types, ["A"], "{page} {found:?}");
+        assert!(found[0].payload.starts_with("<img "), "{:?}", found[0]);
+        assert!(sent.contains(&found[0].payload), "{sent:?}");
+        assert!(sent.len() < 90, "{page} {}", sent.len());
+    }
+}
+
+/// The names in the script say the same when it is not analyzed.
+#[tokio::test]
+async fn a_string_that_a_script_writes_is_reported_without_the_analyzer() {
+    let page = r#"<body><script>var q = "@"; document.body.innerHTML = q;</script></body>"#;
+    let (found, sent) = scan_script(page, true).await;
+    let types: Vec<_> = found.iter().map(|f| f.result_type.short()).collect();
+    assert_eq!(types, ["R"], "{found:?}");
+    assert!(sent.len() < 90, "{}", sent.len());
+}
+
+#[tokio::test]
+async fn a_string_that_is_defused_before_the_sink_is_not_reported() {
+    for page in [
+        r#"<body><script>function e(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;") } var q = "@"; document.body.innerHTML = e(q);</script></body>"#,
+        r#"<body><script>var q = "@"; document.body.innerHTML = q.replace(/[<>"]/g, "");</script></body>"#,
+        r#"<body><script>var q = "@"; document.body.innerHTML = q.length + " letters";</script></body>"#,
+        r#"<body><script>var q = "@"; document.body.textContent = q;</script></body>"#,
+    ] {
+        let (found, sent) = scan_script(page, false).await;
+        assert!(found.is_empty(), "{page} {found:?}");
+        assert!(sent.len() < 90, "{page} {}", sent.len());
+    }
+}
+
+/// How a check of the whole value may answer: with the value on an error page, or with a
+/// page that is the same for all.
+#[derive(Clone, Copy, Debug)]
+enum Refusal {
+    Shown(u16),
+    Fixed(u16),
+}
+
+/// Scan `place` with `@` for the value, of a server that refuses what `is_refused` says.
+async fn scan_validated(
+    place: &'static str,
+    is_refused: fn(&str) -> bool,
+    refusal: Refusal,
+) -> (Vec<crate::scanning::result::Result>, Vec<String>) {
+    let (Refusal::Shown(code) | Refusal::Fixed(code)) = refusal;
+    let render = move |q: &str| match (is_refused(q), refusal) {
+        (false, _) => place.replace('@', q),
+        (_, Refusal::Shown(_)) => format!("<p>Invalid value: {}</p>", escape(q)),
+        (_, Refusal::Fixed(_)) => "<p>Invalid value, isn't it?</p>".to_string(),
+    };
+    let status = move |q: &str| if is_refused(q) { code } else { 200 };
+    let (_, found, sent) = scan_any("@", 8, render, status, |_| ()).await;
+    (found, sent)
+}
+
+const REFUSALS: [Refusal; 4] = [
+    Refusal::Shown(200),
+    Refusal::Shown(400),
+    Refusal::Fixed(200),
+    Refusal::Fixed(422),
+];
+
+/// The error page has the value in another place than the page, where a `<` does nothing.
+#[tokio::test]
+async fn a_check_that_refuses_the_only_way_out_ends_the_scan() {
+    let quote = |q: &str| q.contains(['"', '\'']);
+    for refusal in REFUSALS {
+        for (place, is_refused) in [
+            ("<input value='@'>", quote as fn(&str) -> bool),
+            ("<a href='/search?q=@'>x</a>", quote),
+            ("<p>@</p>", |q| q.contains('<')),
+        ] {
+            let (found, sent) = scan_validated(place, is_refused, refusal).await;
+            assert!(found.is_empty(), "{place} {refusal:?} {found:?}");
+            assert!(sent.len() < 70, "{place} {refusal:?} {}", sent.len());
+        }
+    }
+}
+
+/// Each of these refuses the probe, and most of the samples.
+#[tokio::test]
+async fn a_check_that_refuses_some_values_does_not_hide_the_others() {
+    type Check = fn(&str) -> bool;
+    let checks: [(&str, Check); 6] = [
+        ("<input value='@'>", |q| q.contains('\'') && q.contains('<')),
+        ("<input value='@'>", |q| q.contains('"')),
+        ("<input value='@'>", |q| q.contains('(')),
+        ("<p>@</p>", |q| q.contains('"') || q.contains('\'')),
+        ("<p>@</p>", |q| {
+            let lower = q.to_lowercase();
+            ["<script", "<svg", "<img", "<iframe"]
+                .iter()
+                .any(|tag| lower.contains(tag))
+        }),
+        ("<p>@</p>", |q| {
+            q.contains(' ') || q.contains('=') && q.contains('(')
+        }),
+    ];
+    for refusal in REFUSALS {
+        for (at, (place, is_refused)) in checks.into_iter().enumerate() {
+            let (found, _) = scan_validated(place, is_refused, refusal).await;
+            assert!(verified(&found), "{at} {place} {refusal:?} {found:?}");
+        }
+    }
+}
+
+/// The page is safe and the error page is not.
+#[tokio::test]
+async fn an_error_page_that_lets_the_value_out_is_still_found() {
+    let is_error = |q: &str| q.contains('<');
+    let render = move |q: &str| match is_error(q) {
+        true => format!("<p>Unknown: {q}</p>"),
+        false => format!("<p>{}</p>", escape(q)),
+    };
+    let status = move |q: &str| if is_error(q) { 404 } else { 200 };
+    let (_, found, _) = scan_any("@", 8, render, status, |_| ()).await;
+    assert!(verified(&found), "{found:?}");
+}
+
+/// CSS runs no code, so only the quote leads out of it. `;alert(1)//` stays in there too.
+#[tokio::test]
+async fn an_escaped_style_attribute_ends_the_scan() {
+    for page in [
+        r#"<div style="color:@">t</div>"#,
+        r#"<div style='color:@'>t</div>"#,
+    ] {
+        let (found, sent) = scan(page, DEFAULT_WORKERS, escape).await;
+        assert!(found.is_empty(), "{page}: {found:?}");
+        assert!(sent.len() < 70, "{page}: sent {}", sent.len());
+    }
 }

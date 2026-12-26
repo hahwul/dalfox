@@ -59,9 +59,7 @@ fn javascript_urls_run_only_where_a_browser_follows_them() {
         ("a", "href"),
         ("area", "href"),
         ("iframe", "src"),
-        ("embed", "src"),
         ("frame", "src"),
-        ("object", "data"),
         ("form", "action"),
         ("input", "formaction"),
         ("button", "formaction"),
@@ -83,6 +81,9 @@ fn javascript_urls_run_only_where_a_browser_follows_them() {
         ("source", "src"),
         ("script", "src"),
         ("track", "src"),
+        // No browser runs one here (Chrome 159, Firefox 162, WebKit)
+        ("embed", "src"),
+        ("object", "data"),
         // The standard refuses the scheme here, or the value is no URL
         ("base", "href"),
         ("link", "href"),

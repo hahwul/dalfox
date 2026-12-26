@@ -196,6 +196,22 @@ fn quote_around_marker(text: &str, marker: &str) -> Option<DelimiterType> {
     quote_around(before, after)
 }
 
+/// The string that JS source leaves open.
+fn open_string(before: &str) -> Option<(char, DelimiterType)> {
+    let quote = crate::payload::js_breakout::enclosing_js_quote(before)?;
+    let delimiter = match quote {
+        '\'' => DelimiterType::SingleQuote,
+        '"' => DelimiterType::DoubleQuote,
+        _ => DelimiterType::Backtick,
+    };
+    Some((quote, delimiter))
+}
+
+/// The quote of the string that JS source leaves open.
+pub(crate) fn open_quote(before: &str) -> Option<DelimiterType> {
+    open_string(before).map(|(_, delimiter)| delimiter)
+}
+
 /// Infer the quote delimiter around a place in JS source. The string/template
 /// literal actually enclosing it comes from a lexical scan
 /// (`enclosing_js_quote`): in `` foo(`a 'MARKER' b`) `` the `'` is template text
@@ -205,14 +221,10 @@ fn quote_around_marker(text: &str, marker: &str) -> Option<DelimiterType> {
 /// so a marker reflected inside `` `…` `` is reported as Backtick rather than
 /// falling back to None.
 pub(crate) fn quote_around(before: &str, after: &str) -> Option<DelimiterType> {
-    if let Some(q) = crate::payload::js_breakout::enclosing_js_quote(before)
-        && after.contains(q)
+    if let Some((quote, delimiter)) = open_string(before)
+        && after.contains(quote)
     {
-        return Some(match q {
-            '\'' => DelimiterType::SingleQuote,
-            '"' => DelimiterType::DoubleQuote,
-            _ => DelimiterType::Backtick,
-        });
+        return Some(delimiter);
     }
 
     let candidates: [(char, DelimiterType); 3] = [

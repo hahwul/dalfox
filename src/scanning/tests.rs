@@ -3,6 +3,7 @@ use crate::parameter_analysis::{InjectionContext, Location, Param};
 use crate::target_parser::parse_target;
 
 mod allowed_tags;
+mod mixed_filters;
 mod payload_lists;
 mod plain_value;
 mod repeats;
@@ -7174,7 +7175,7 @@ async fn test_fetch_ext_js_caps_stored_bundle_names() {
 }
 
 mod confidence_model;
-mod shape_proof;
+pub(super) mod shape_proof;
 
 /// A REST/MCP job copies the submitter's body into every finding, so the copy
 /// is capped there, around the payload as the body encodes it. The CLI keeps it

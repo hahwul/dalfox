@@ -624,7 +624,8 @@ pub(crate) fn urlencoded_body(data: Option<&str>, name: &str, value: &str) -> St
 
 /// Build a JSON body that carries `value` for `name`.
 ///
-/// - Valid JSON object body → insert/overwrite the `name` key.
+/// - Valid JSON body → overwrite what `name` leads to (see [`crate::utils::json`]), or add
+///   it as a key of the object.
 /// - Non-JSON body with an empty `param_value` → re-serialize as `{name: value}`
 ///   (an empty `str::replace` pattern would splice the payload between every
 ///   byte of the body).
@@ -638,11 +639,11 @@ pub(crate) fn json_body(data: Option<&str>, name: &str, param_value: &str, value
     match data {
         Some(data) => {
             if let Ok(mut json_val) = serde_json::from_str::<serde_json::Value>(data) {
-                if let Some(obj) = json_val.as_object_mut() {
-                    obj.insert(
-                        name.to_string(),
-                        serde_json::Value::String(value.to_string()),
-                    );
+                let value = serde_json::Value::String(value.to_string());
+                if let Some(field) = crate::utils::json::field_mut(&mut json_val, name) {
+                    *field = value;
+                } else if let Some(obj) = json_val.as_object_mut() {
+                    obj.insert(name.to_string(), value);
                 }
                 serde_json::to_string(&json_val).unwrap_or_else(|_| data.to_string())
             } else if param_value.is_empty() {
@@ -905,14 +906,30 @@ pub(crate) fn resolve_form_action_url(param: &Param, target: &Target) -> url::Ur
 /// endpoint routes on it — while a stray non-XML captured type (or none) must
 /// not override the XML body we are actually sending.
 pub(crate) fn xml_request_content_type(target: &Target) -> String {
-    target
-        .headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-        .map(|(_, v)| v.trim())
+    declared_content_type(target)
         .filter(|v| crate::utils::is_xml_content_type(v))
-        .map(str::to_string)
-        .unwrap_or_else(|| "application/xml".to_string())
+        .unwrap_or("application/xml")
+        .to_string()
+}
+
+/// The same for [`Location::JsonBody`]: JSON:API refuses a body that is not declared as
+/// `application/vnd.api+json`.
+pub(crate) fn json_request_content_type(target: &Target) -> String {
+    let is_json = |declared: &&str| {
+        let name = crate::utils::content_type_primary(declared).unwrap_or_default();
+        name == "application/json" || name.ends_with("+json")
+    };
+    declared_content_type(target)
+        .filter(is_json)
+        .unwrap_or("application/json")
+        .to_string()
+}
+
+/// The `Content-Type` that the target's own request has.
+fn declared_content_type(target: &Target) -> Option<&str> {
+    let mut headers = target.headers.iter();
+    let declared = headers.find(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+    declared.map(|(_, value)| value.trim())
 }
 
 /// Shared tail of the typed body builders: send `body` to the form-action (or
@@ -944,7 +961,8 @@ pub(crate) fn build_json_body_request(
         &param.value,
         value,
     );
-    typed_body_request(client, target, param, body, "application/json".to_string())
+    let content_type = json_request_content_type(target);
+    typed_body_request(client, target, param, body, content_type)
 }
 
 /// `multipart/form-data` body injection. No explicit `Content-Type` override:

@@ -18,6 +18,7 @@ fn without(pattern: &str) -> impl Fn(&str) -> String + Clone + Send + Sync + 'st
     move |v: &str| pattern.replace_all(v, "").into_owned()
 }
 
+type Refuses = fn(&str) -> bool;
 type Render = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 #[tokio::test]
@@ -337,6 +338,58 @@ async fn the_evidence_shows_what_the_filter_left() {
     assert!(proven.payload.contains("oonload=nload=") && !shown.contains("oonload="));
     let evidence = proven.response.as_ref().expect("a response");
     assert!(evidence.contains(shown.as_str()));
+}
+
+/// It looks for tags with an end, and for the usual handlers.
+#[tokio::test]
+async fn a_tag_without_an_end_gets_past_a_filter_for_whole_tags() {
+    let refused = regex::Regex::new(r"(?i)<[^>]*>|onerror|onload").unwrap();
+    for is_escaped in [false, true] {
+        let is_match = refused.clone();
+        let render = move |v: &str| match is_match.is_match(v) {
+            true if is_escaped => escape(v),
+            true => String::new(),
+            false => v.to_string(),
+        };
+        let (_, found, sent) = scan_any("<h1>@</h1>", 4, render, |_| 200, |_| ()).await;
+        let sent = sent.len();
+        assert!(verified(&found), "{is_escaped}: {sent} requests, {found:?}");
+        assert!(sent < 130, "{is_escaped}: {sent} requests");
+    }
+}
+
+/// One looks at the first sign of a value, one at the last, and one counts the quotes.
+#[tokio::test]
+async fn a_filter_that_looks_at_a_place_or_a_number_is_got_past() {
+    let first = |v: &str| v.starts_with(['"', '\'', '<']) || v.contains('\\');
+    let last = |v: &str| v.ends_with(['"', '\'', '>']) || v.contains('\\');
+    let count = |v: &str| v.matches('"').count() > 1 || v.contains('<');
+    let cases: [(&str, Refuses); 3] = [("first", first), ("last", last), ("count", count)];
+    for (what, is_match) in cases {
+        let render = move |v: &str| {
+            if is_match(v) {
+                escape(v)
+            } else {
+                v.to_string()
+            }
+        };
+        let page = "<input name=q value=\"@\">";
+        let (_, found, sent) = scan_any(page, 4, render, |_| 200, |_| ()).await;
+        let sent = sent.len();
+        assert!(verified(&found), "{what}: {sent} requests, {found:?}");
+        assert!(sent < 130, "{what}: {sent} requests");
+    }
+}
+
+/// The end tag that one copy needs is taken out, and another copy does without it.
+#[tokio::test]
+async fn an_end_tag_that_is_taken_out_is_not_missed_by_every_copy() {
+    let tags = without("<[^>]*>");
+    let render = move |v: &str| tags(v).replace('"', "&quot;");
+    let page = "<h1>@</h1><input value=\"@\"><script>var q=\"@\";</script>";
+    let (_, found, sent) = scan_any(page, 4, render, |_| 200, |_| ()).await;
+    assert!(verified(&found), "{} requests: {found:?}", sent.len());
+    assert!(sent.len() < 90, "{} requests", sent.len());
 }
 
 /// A filter that looks for whole words sees none behind a marker.

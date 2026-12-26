@@ -94,7 +94,7 @@ pub(super) fn is_verdict(resp: &ProbeResponse) -> bool {
 }
 
 /// Whether `param`, of which only its digits-only marker came back, takes digits
-/// and nothing else. Costs up to a dozen requests.
+/// and nothing else. Costs 7 to 16 requests.
 pub(super) async fn takes_only_digits(
     client: &reqwest::Client,
     target: &Arc<Target>,
@@ -108,8 +108,11 @@ pub(super) async fn takes_only_digits(
     // a lone `%`, which looks as if it took none. What is left of them without
     // their special characters is [`ENCODED`].
     let needed: &[&str] = match param.injection_context {
-        // Code can as well: `[][(![]+[])[+[]]…`.
-        Some(InjectionContext::Javascript(_)) => return false,
+        // Code can as well (`[][(![]+[])[+[]]…`), but not without a bracket, and a
+        // string has to end first.
+        Some(InjectionContext::Javascript(_)) => &[
+            "a", "A", "%2560", "&#60;", "\\", "<", "/", ":", "'", "\"", "`", "[", "(", "{", "$",
+        ],
         Some(InjectionContext::Html(_) | InjectionContext::Attribute(_)) => {
             &["a", "A", "%2560", "&#60;", "\\", "<"]
         }

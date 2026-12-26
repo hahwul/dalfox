@@ -925,7 +925,7 @@ fn signature_mode_counts_body_param_names() {
         sig("https://ex.example/p", "POST", Some("user=a&pw=1"), &[]),
         "an extra body param is an extra injection point"
     );
-    // JSON: top-level keys, matching what the JSON body miner probes.
+    // JSON: the fields that the JSON body miner probes.
     assert_eq!(
         sig("https://ex.example/p", "POST", Some(r#"{"q":"a"}"#), &[]),
         sig("https://ex.example/p", "POST", Some(r#"{"q":"zzz"}"#), &[]),
@@ -933,6 +933,14 @@ fn signature_mode_counts_body_param_names() {
     assert_ne!(
         sig("https://ex.example/p", "POST", Some(r#"{"q":"a"}"#), &[]),
         sig("https://ex.example/p", "POST", Some(r#"{"r":"a"}"#), &[]),
+    );
+    let json = |body| sig("https://ex.example/p", "POST", Some(body), &[]);
+    let one = json(r#"{"user":{"name":"a","tags":["b"]}}"#);
+    assert_eq!(one, json(r#"{"user":{"name":"c","tags":["d","e","f"]}}"#));
+    assert_ne!(one, json(r#"{"user":{"mail":"a","tags":["b"]}}"#));
+    assert_ne!(
+        json(r#"{"fields":{"101":"a"}}"#),
+        json(r#"{"fields":{"202":"a"}}"#)
     );
     // multipart: field names off the Content-Disposition lines.
     let multipart = |v: &str| {

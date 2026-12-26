@@ -222,6 +222,7 @@ fn payload_shape(param: &Param) -> Param {
         length_limited: param.length_limited,
         length_limit: param.length_limit,
         ways_out: param.ways_out,
+        keeps_fullwidth: param.keeps_fullwidth,
         allowed_tag: param.allowed_tag,
         inert_closer: param.inert_closer.clone(),
         observed_payloads: param.observed_payloads.clone(),
@@ -322,7 +323,10 @@ impl PayloadLists {
         let is_judged = !xml_namespace_probe_only && useless_is_left_out(param, args);
         let ways = param.ways_out.filter(|_| is_judged);
         let limit = param.length_limit.filter(|_| is_judged);
-        let leads_out = |p: &str| ways.is_none_or(|ways| shape_proof::leads_out(p, ways));
+        let is_undecoded =
+            |p: &str| is_judged && param.keeps_fullwidth && block_learner::is_fullwidth(p);
+        let leads_out =
+            |p: &str| ways.is_none_or(|ways| shape_proof::leads_out(p, ways)) && !is_undecoded(p);
         // A length limit drops most of what is made.
         let enough = if limit.is_some() { 0 } else { cap };
         let [for_reflection, for_dom] = [0, 1].map(|_| Selection::of(Some(&leads_out), enough));
@@ -421,6 +425,9 @@ impl PayloadLists {
             limit.retain(&mut dom_payloads);
         }
 
+        reflection_payloads.retain(|p| !is_undecoded(p));
+        dom_payloads.retain(|p| !is_undecoded(p));
+
         // Cap the *base* reflection and DOM catalogs independently (each to
         // `cap`) BEFORE WAF-bypass expansion and the shared-payload append below.
         // An explicit --max-payloads-per-param wins; otherwise a built-in safety
@@ -506,13 +513,13 @@ impl PayloadLists {
 
         // These have a `<` although the prune above removes it: in the one tag the
         // filter leaves, or where a framework undoes the escaping.
+        let mut for_this_place = Vec::new();
         if !args.only_custom_payload {
             let mut first = param.observed_payloads.clone();
             if let Some(tag) = param.allowed_tag {
-                first.extend(crate::payload::synthesis::allowed_tag_payloads(
-                    tag,
-                    param.inert_closer.as_deref().unwrap_or_default(),
-                ));
+                let closer = param.inert_closer.as_deref();
+                let closer = closer.unwrap_or_else(|| super::comment_end(param));
+                first.extend(crate::payload::synthesis::allowed_tag_payloads(tag, closer));
             }
             if param.framework_sink.is_some() {
                 first.push(crate::payload::synthesis::inner_html_payload());
@@ -562,7 +569,8 @@ impl PayloadLists {
                 first.extend(cdata_payloads());
             }
             reflection_payloads.splice(0..0, first.iter().cloned());
-            dom_payloads.splice(0..0, first);
+            dom_payloads.splice(0..0, first.iter().cloned());
+            for_this_place = first;
         }
 
         // Append shared payloads (CSP bypass + tech-specific) AFTER the cap so
@@ -601,9 +609,10 @@ impl PayloadLists {
         if waf_strategy.is_some() || !shared_payloads.is_empty() {
             reflection_payloads = dedup_wire_identical(reflection_payloads, param, 0).0;
             dom_payloads = dedup_wire_identical(dom_payloads, param, 0).0;
-            if ways.is_some() {
-                reflection_payloads.retain(|p| leads_out(p));
-                dom_payloads.retain(|p| leads_out(p));
+            if is_judged {
+                let is_of_use = |p: &String| leads_out(p) || for_this_place.contains(p);
+                reflection_payloads.retain(is_of_use);
+                dom_payloads.retain(is_of_use);
             }
         }
         if let Some(limit) = limit {

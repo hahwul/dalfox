@@ -588,10 +588,9 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
                         crate::parameter_analysis::cap_reflection_params(&mut target);
                     if dropped_params > 0 && !args_clone.silence {
                         crate::ceprintln!(
-                            "{}: discovered params capped to {} (dropped {})",
+                            "{}: {}",
                             crate::utils::log::log_prefix("33", "WARN"),
-                            crate::parameter_analysis::MAX_DISCOVERED_PARAMS,
-                            dropped_params
+                            crate::parameter_analysis::cap_notice(&target, dropped_params)
                         );
                     }
                     let refused = target.session.refused_submissions();

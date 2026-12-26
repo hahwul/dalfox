@@ -1,4 +1,5 @@
 use super::*;
+use crate::parameter_analysis::Location;
 use std::sync::Arc;
 
 fn list(payloads: &[&str]) -> Vec<Payload> {
@@ -33,7 +34,7 @@ fn one_payload_of_each_shape_goes_first_and_the_rest_keeps_its_order() {
     let mut payloads = list(&all);
     let mut proof = ShapeProof::plan(
         &mut payloads,
-        HashSet::new(),
+        Seen::default(),
         &ShapeCache::default(),
         NONE,
         false,
@@ -63,9 +64,69 @@ fn one_payload_of_each_shape_goes_first_and_the_rest_keeps_its_order() {
     );
     let end = FIRST_PAYLOADS + 9;
     (0..end).for_each(|_| proof.observe(Some(true)));
-    assert_eq!(proof.batch_limit(payloads.len()), end);
+    assert_eq!(proof.batch_limit(0, payloads.len()), end);
     assert!(!proof.complete(end - 1));
     assert!(proof.complete(end));
+}
+
+#[test]
+fn a_batch_ends_where_the_rest_may_go_into_sheets() {
+    let mut payloads = list(&["<svg onload=alert(1)>"; FIRST_PAYLOADS]);
+    let more = [
+        "<b x=1>",
+        "<i y=1>",
+        "<p>",
+        "<img src=x onerror=alert(1) class=dlx1>",
+        "<a href=\"x\" onfocus='alert(1)'>",
+        "<video src=x onerror=alert(1) class=dlx1>",
+    ];
+    payloads.extend(list(&more));
+    let samples = payloads.len();
+    payloads.extend(list(&["<img src=x onerror=alert(1) class=dlx2>"]));
+    let mut proof = ShapeProof::plan(
+        &mut payloads,
+        Seen::default(),
+        &ShapeCache::default(),
+        NONE,
+        false,
+    );
+    let before = payloads.clone();
+    proof.split(&Param::new("q", "a", Location::Query), &mut payloads);
+    // The shortest one, and those with a sign or a word that the others do not have.
+    let alone = samples - 3;
+    let sorted = [more[2], more[4], more[5], more[0], more[1], more[3]];
+    assert_eq!(payloads[FIRST_PAYLOADS..samples], list(&sorted));
+    assert_eq!(payloads[samples..], before[samples..]);
+    assert_eq!(proof.batch_limit(0, payloads.len()), alone);
+    assert_eq!(proof.take_for_sheets(alone - 1), None);
+    proof.note_answer(true, true);
+    assert_eq!(proof.take_for_sheets(alone), Some((alone..samples, true)));
+    assert_eq!(proof.take_for_sheets(alone), None, "given once");
+    assert_eq!(proof.batch_limit(alone, payloads.len()), samples);
+
+    // Where something is taken out, the sheets need marks, and one that was refused speaks
+    // for no other: then all of them are sent.
+    for (took, limit, sheets) in [
+        (true, alone, Some((alone..samples, false))),
+        (false, samples, None),
+    ] {
+        let mut payloads = before.clone();
+        let mut proof = ShapeProof::plan(
+            &mut payloads,
+            Seen::default(),
+            &ShapeCache::default(),
+            NONE,
+            false,
+        );
+        proof.split(&Param::new("q", "a", Location::Query), &mut payloads);
+        proof.note_answer(true, true);
+        proof.note_answer(false, took);
+        proof.note_answer(true, true);
+        assert_eq!(proof.batch_limit(0, payloads.len()), limit);
+        assert_eq!(proof.take_for_sheets(alone), sheets);
+        assert_eq!(proof.take_for_questions(alone), None);
+        assert_eq!(proof.batch_limit(alone, payloads.len()), samples);
+    }
 }
 
 #[test]
@@ -73,7 +134,7 @@ fn one_live_answer_ends_the_proof_for_good() {
     let mut payloads = list(&["<svg onload=alert(1)>", "<img src=x>"]);
     let mut proof = ShapeProof::plan(
         &mut payloads,
-        HashSet::new(),
+        Seen::default(),
         &ShapeCache::default(),
         NONE,
         false,
@@ -83,7 +144,7 @@ fn one_live_answer_ends_the_proof_for_good() {
     proof.observe(Some(false));
     proof.observe(Some(true));
     assert!(!proof.complete(2));
-    assert_eq!(proof.batch_limit(9), 9);
+    assert_eq!(proof.batch_limit(0, 9), 9);
     assert!(!ShapeProof::default().complete(9));
 }
 
@@ -92,7 +153,7 @@ fn the_next_phase_sends_only_what_is_new() {
     let mut payloads = list(&["<svg onload=alert(1)>", "<img src=x>"]);
     let mut seen = ShapeProof::plan(
         &mut payloads,
-        HashSet::new(),
+        Seen::default(),
         &ShapeCache::default(),
         NONE,
         false,
@@ -100,12 +161,13 @@ fn the_next_phase_sends_only_what_is_new() {
     assert!(
         ShapeProof::plan(
             &mut payloads,
-            HashSet::new(),
+            Seen::default(),
             &ShapeCache::default(),
             NONE,
             false,
         )
         .into_seen(1)
+        .shapes
         .is_empty()
     );
     (0..2).for_each(|_| seen.observe(Some(true)));
@@ -176,6 +238,13 @@ fn escapes_at_the_end_or_broken_are_kept_as_they_are() {
         let _ = decode_escapes(text);
     }
     assert_eq!(decode_escapes("a\\u003cb\\nc%3Dd"), "a<b c=d");
+    // A letter that is not ASCII takes more than one byte.
+    assert_eq!(
+        decode_escapes("%ED%95%98%e3%82%a6%F0%9F%98%80%3c"),
+        "하ウ😀<"
+    );
+    // Bytes that are no UTF-8 stand for themselves.
+    assert_eq!(decode_escapes("%E9t%C3%A9%ED%95x%f"), "étéí\u{95}x f");
 }
 
 #[test]
@@ -220,7 +289,7 @@ fn a_payload_without_any_usual_word_is_a_sample() {
     ]));
     let proof = ShapeProof::plan(
         &mut payloads,
-        HashSet::new(),
+        Seen::default(),
         &ShapeCache::default(),
         NONE,
         false,
@@ -248,7 +317,7 @@ fn payloads_put_in_are_extra_and_end_the_proof() {
     all.push("<b onclick=confirm`1`>");
     let mut payloads = list(&all);
     let shapes = ShapeCache::default();
-    let mut proof = ShapeProof::plan(&mut payloads, HashSet::new(), &shapes, NONE, false);
+    let mut proof = ShapeProof::plan(&mut payloads, Seen::default(), &shapes, NONE, false);
     assert!(proof.holds);
     let extra = |proof: &ShapeProof| -> Vec<usize> {
         (0..all.len()).filter(|&at| proof.is_extra(at)).collect()
@@ -268,7 +337,13 @@ fn payloads_put_in_are_extra_and_end_the_proof() {
 fn a_payload_that_tells_nothing_is_the_last_choice() {
     fn plan_with(payloads: &mut Vec<Payload>, stale: fn(&Payload) -> bool) -> ShapeProof {
         let shapes = ShapeCache::default();
-        ShapeProof::plan(payloads, HashSet::new(), &shapes, (|_| false, stale), false)
+        ShapeProof::plan(
+            payloads,
+            Seen::default(),
+            &shapes,
+            (|_| false, stale),
+            false,
+        )
     }
     let plan = |payloads: &mut Vec<Payload>| plan_with(payloads, |_| false);
     let filler: Vec<String> = (0..FIRST_PAYLOADS)
@@ -319,4 +394,79 @@ fn a_sign_that_came_back_is_told_from_the_ones_of_the_page() {
     // One that is sent encoded is decoded in the page.
     let encoded = urlencoding::encode(payload).into_owned();
     assert!(sign_came_back(&once('<', "&lt;"), &encoded, &changed));
+}
+
+#[test]
+fn a_raw_angle_got_out_only_where_an_angle_leads_out() {
+    let payload = "<svg onload=alert(1)>";
+    let sealed = Sealed::of(&format!("<p>{}</p>", markers::open_marker()));
+    for (page, is_out) in [
+        ("<p>@</p>", true),
+        ("<input value='@'>", false),
+        ("<input value=\"a @ b\">", false),
+        ("<input value='@'><p>@</p>", true),
+        ("<input value=@>", true),
+        ("<!-- @ -->", false),
+        ("<iframe srcdoc='@'></iframe>", true),
+        ("<script>var a = \"@\";</script>", false),
+        ("<title>@</title>", false),
+    ] {
+        let body = page.replace('@', payload);
+        assert_eq!(!stays_in_place(&body, payload), is_out, "{page}");
+        if !is_out {
+            assert!(!got_further(&body, payload, sealed), "{page}");
+        }
+    }
+    let quoted = "'><svg onload=alert(1)>";
+    assert!(!stays_in_place(
+        &format!("<input value='{quoted}'>"),
+        quoted
+    ));
+    // Nothing is known of a page without the payload.
+    assert!(!stays_in_place("<p>a</p>", payload));
+}
+
+#[test]
+fn samples_that_are_refused_for_a_known_reason_need_no_answer() {
+    let proof = |answered: usize, explained: usize| {
+        let mut payloads = list(&["<svg onload=alert(1)>"; 40]);
+        let mut proof = ShapeProof::plan(
+            &mut payloads,
+            Seen::default(),
+            &ShapeCache::default(),
+            NONE,
+            false,
+        );
+        proof.samples_end = 20;
+        proof.told = answered;
+        proof.note_explained(explained);
+        proof.has_enough()
+    };
+    assert!(proof(10, 0));
+    assert!(!proof(9, 0));
+    assert!(proof(4, 12));
+    assert!(!proof(4, 11));
+    // Whether the parameter takes anything at all is open.
+    assert!(!proof(MIN_TOLD - 1, 20));
+}
+
+#[test]
+fn usual_tags_fit_into_a_short_value() {
+    for limit in [30, 40, 200] {
+        let (values, [before, behind]) = short_markup(limit);
+        let written = |value: &String| value.replace('<', "&lt;").len();
+        assert!(values.iter().all(|value| written(value) <= limit));
+        assert!(
+            values
+                .iter()
+                .all(|v| v.starts_with(before) && v.ends_with(behind))
+        );
+        for name in USUALLY_ALLOWED {
+            let tag = format!("<{name}>");
+            let found = values.iter().filter(|value| value.contains(&tag)).count();
+            assert_eq!(found, 1, "{tag} {limit}");
+        }
+    }
+    assert_eq!(short_markup(200).0.len(), 1);
+    assert!(short_markup(8).0.is_empty());
 }

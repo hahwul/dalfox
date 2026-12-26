@@ -122,8 +122,13 @@ struct Draft {
     print: bool,
     /// An element with an address instead of a handler.
     link: bool,
+    /// The filter looks at the first or the last sign of a value, so one that is sent has a
+    /// letter in front and behind. `None` as long as that is not known.
+    padded: Option<bool>,
     /// It has a `"` around each value, and so needs no white space.
     quotes: bool,
+    /// The filter lets no tag with a `>` behind it through. What needs one is of no use.
+    unclosed: bool,
     /// How it is spelled for the server to decode.
     spelled: Option<Decodes>,
     /// How many of [`STEPS`] are done.
@@ -156,6 +161,32 @@ struct Asking<'a> {
     is_done: AtomicBool,
     /// The page does not make the same of the value everywhere.
     copies_differ: AtomicBool,
+    /// The status of a harmless value.
+    harmless_status: tokio::sync::OnceCell<u16>,
+}
+
+/// What a question stands between: `""` if there are only `room` characters for it. A page
+/// that shows earlier questions as well needs marks that no other one has (`is_unique`), or
+/// what the filter made of those is taken for the answer.
+fn marks(room: Option<usize>, is_unique: bool) -> (String, String) {
+    let id = |len: usize| {
+        let id = crate::utils::make_scan_id("question");
+        (id[..len].to_string(), id[len..2 * len].to_string())
+    };
+    match room {
+        None if is_unique => {
+            let (open, close) = id(8);
+            (format!("dlx{open}"), format!("xld{close}"))
+        }
+        None => (open_marker().to_string(), close_marker().to_string()),
+        // The usual ones would not leave room for much.
+        Some(6..) if is_unique => {
+            let (open, close) = id(2);
+            (format!("z{open}"), format!("{close}z"))
+        }
+        Some(6..) => ("zq7".to_string(), "7qz".to_string()),
+        Some(_) => Default::default(),
+    }
 }
 
 impl Draft {
@@ -172,7 +203,9 @@ impl Draft {
             bare: false,
             print: false,
             link: false,
+            padded: None,
             quotes: true,
+            unclosed: false,
             spelled: None,
             steps: 0,
             dialog: ["alert(1)", "alert`1`"].map(String::from),
@@ -213,6 +246,10 @@ impl Draft {
                 format!("{}{tag}x.", self.closer)
             }
             Way::Element if handler => format!("{}<script>{{JS}}</script>", self.closer),
+            // The usual handlers may be refused as well.
+            Way::Element if self.event == Event::Rare => {
+                format!("{}<details/open/ontoggle={{JS}}//", self.closer)
+            }
             Way::Element => {
                 let element = match (svg, space) {
                     (true, true) => "<img/src/onerror={JS}",
@@ -240,6 +277,8 @@ impl Draft {
                 let attributes = match (space, quote, self.event) {
                     // For the place of a name in a tag.
                     (true, ' ', _) => "{N}={JS}",
+                    // The filter may count the quotes. That of the page is in the comment.
+                    (true, ..) if self.limit.is_none() && self.bare => "{Q}/{N}={JS}//",
                     // The quote behind the value ends it.
                     (true, ..) if is_short => "{Q}/{N}={Q}{JS}",
                     (true, _, Event::Loaded) => {
@@ -312,6 +351,16 @@ impl Draft {
             _ => has(&copy.replace('\\', "")),
         };
         copies.iter().find(is_same).map(|copy| copy.to_string())
+    }
+
+    /// What arrived if the filter took out no more than the end tag that `wanted` starts with.
+    /// One copy of the value may need none.
+    fn arrived_without_end_tag(&self, wanted: &str, copies: &[&str]) -> Option<String> {
+        let behind = wanted.strip_prefix("</")?.split_once('>')?.1;
+        let is_same = |copy: &&&str| copy.trim_start_matches('<') == &behind[1..];
+        let is_tag = matches!(self.way, Way::Element) && behind.starts_with('<');
+        let found = copies.iter().filter(|_| is_tag).find(is_same);
+        found.map(|copy| copy.to_string())
     }
 
     /// What to send for `wanted`.
@@ -430,7 +479,8 @@ impl Draft {
                 let was = &wanted[at];
                 was.len() == 1
                     && !now.is_empty()
-                    && !now.contains(was)
+                    // A page that escapes a value for a word leaves none as it is.
+                    && !shown.contains(was)
                     && matches!(was, "<" | "\"" | "'")
                     && was.chars().all(|sign| filter.allowed.contains(&sign))
             })
@@ -466,28 +516,43 @@ impl Draft {
                 self.without.space = true;
             }
             Step::Script => {
-                self.without.handler = self.way == Way::Element;
-                if matches!(self.way, Way::Handler(_)) {
+                self.without.handler = self.way == Way::Element && !self.unclosed;
+                if matches!(self.way, Way::Handler(_)) || self.unclosed {
                     self.event = Event::Rare;
                 }
             }
             // It is long, and names nothing but an element that many filters let through.
             Step::Link => {
-                self.link = self.way == Way::Element && self.limit.is_none();
+                self.link = self.way == Way::Element && self.limit.is_none() && !self.unclosed;
             }
             Step::Name => {
                 self.link = false;
                 self.cloak = self.cloak.map(|sign| if sign == ' ' { '\t' } else { sign });
                 self.without.handler = false;
                 self.without.name = true;
+                // Twice the same handler would tell nothing new. This one is longer.
+                self.without.svg |=
+                    self.way == Way::Element && !self.unclosed && self.limit.is_none();
             }
             Step::Rest => (self.without.parens, self.without.end) = (true, true),
             Step::Short => {
                 (self.bare, self.print, self.without.name) = (true, true, true);
+                self.without.svg = false;
                 self.cloak = None;
             }
         }
         before != self.question() || self.refuse(removed, decodes)
+    }
+
+    /// Go on with a link, if none was tried. It needs no handler and other names.
+    fn take_link(&mut self) -> bool {
+        let link = STEPS.iter().position(|step| matches!(step, Step::Link));
+        let Some(link) = link.filter(|link| self.steps <= *link) else {
+            return false;
+        };
+        self.steps = link + 1;
+        self.link = self.way == Way::Element && self.limit.is_none() && !self.unclosed;
+        self.link
     }
 
     /// `sign` did not come through where the payload needs it.
@@ -511,7 +576,7 @@ impl Draft {
 }
 
 /// `text` with the markers in it as they were sent. A filter may have changed their case.
-fn with_own_markers(text: &str) -> String {
+pub(super) fn with_own_markers(text: &str) -> String {
     let mut text = text.to_string();
     for marker in [class_marker(), id_marker()] {
         // This changes no length.
@@ -675,7 +740,7 @@ fn ways(param: &Param) -> Vec<Way> {
 impl ScanWorkerCtx {
     /// Whether the filter of `param` can be asked what it makes of a payload.
     fn may_rewrite(&self, param: &Param, state: &ParamScanState) -> bool {
-        !state.rewritten
+        (!state.rewritten || state.other_end.is_some())
             && !self.args.sxss
             && !self.args.only_custom_payload
             && !self.args.deep_scan
@@ -685,7 +750,8 @@ impl ScanWorkerCtx {
     }
 
     /// Look for a payload that the filter of `param` turns into one that runs. `true` if
-    /// there is one: the DOM phase starts with it. Tried once.
+    /// there is one: the DOM phase starts with it. Tried once, and again if another way out
+    /// is found than the one that was tried.
     pub(super) async fn rewrite(
         &self,
         param: &Param,
@@ -695,8 +761,14 @@ impl ScanWorkerCtx {
         if !self.may_rewrite(param, state) {
             return false;
         }
-        state.rewritten = true;
-        let closer = tag_probe::closer(param);
+        let other_end = state.other_end.take();
+        let ways = match &other_end {
+            Some(_) => vec![Way::Element],
+            None => ways(param),
+        };
+        let first_sign = if param.changes_first_lt { "<" } else { "" };
+        let own = || (first_sign.to_string(), tag_probe::closer(param));
+        let (bait, closer) = other_end.unwrap_or_else(own);
         let limit = state.length_watch.limit.or(param.length_limit);
         // Longer than all that is asked, but for a link.
         let limit = limit.map(|limit| limit.chars).filter(|&chars| chars < 160);
@@ -706,20 +778,38 @@ impl ScanWorkerCtx {
             decodes: tokio::sync::OnceCell::new(),
             is_done: AtomicBool::new(false),
             copies_differ: AtomicBool::new(false),
+            harmless_status: tokio::sync::OnceCell::new_with(state.harmless_status),
         };
         let dialog = ["alert(1)", "alert`1`"].map(|call| {
             let calls = vec![call.to_string()];
             apply_custom_alert_substitution(calls, &self.args).concat()
         });
-        let drafts = ways(param).into_iter().map(|way| {
+        let drafts = ways.into_iter().map(|way| {
+            let unclosed = state.refuses_closed_tags && way == Way::Element;
+            let without = Without {
+                space: unclosed,
+                end: unclosed,
+                ..Without::default()
+            };
             let draft = Draft {
+                without,
+                unclosed,
                 limit,
                 dialog: dialog.clone(),
-                bait: String::from(if param.changes_first_lt { "<" } else { "" }),
+                bait: bait.clone(),
                 ..Draft::new(way, closer.clone())
             };
             self.draft(&asking, draft)
         });
+        // Another copy may be in an element that this does not end.
+        let is_first = !std::mem::replace(&mut state.rewritten, true);
+        let raw_text = param
+            .ways_out
+            .iter()
+            .flat_map(|ways| ways.raw_text_elements());
+        let mut ends = raw_text.map(|name| format!("</{name}>"));
+        let own_end = closer.to_ascii_lowercase();
+        let one_more = ends.find(|end| is_first && !own_end.contains(end.as_str()));
         let mut all_asked = true;
         let drafts = futures::stream::iter(drafts).buffered(self.request_concurrency());
         for end in drafts.collect::<Vec<_>>().await {
@@ -739,6 +829,10 @@ impl ScanWorkerCtx {
             }
         }
         crate::dbg_log!("param {}: no rewritten payload runs", param.name);
+        if let Some(end) = one_more {
+            state.other_end = Some((first_sign.to_string(), end));
+            return Box::pin(self.rewrite(param, state, waf_streak)).await;
+        }
         // One of several copies may have a filter and a place of its own.
         if all_asked && !asking.copies_differ.load(Ordering::Relaxed) {
             state.repeats.be_strict();
@@ -778,6 +872,32 @@ impl ScanWorkerCtx {
         }
     }
 
+    /// [`Self::prove`] for `draft`, of which the filter may take `sent` only between letters.
+    /// With what was sent.
+    async fn prove_draft(
+        &self,
+        asking: &Asking<'_>,
+        draft: &mut Draft,
+        sent: &str,
+        left: &str,
+    ) -> (String, Result<DomVerifyEvidenceOutcome, bool>) {
+        let padded = format!("x{sent}x");
+        let fits = draft.limit.is_none_or(|chars| padded.len() <= chars);
+        // The letter would make one word with another.
+        let starts_with_sign = !sent.starts_with(|c: char| c.is_ascii_alphanumeric());
+        let may_pad = fits && !draft.bare && starts_with_sign;
+        if !may_pad || draft.padded != Some(true) {
+            let verdict = self.prove(asking, sent, left).await;
+            if !may_pad || draft.padded.is_some() || !matches!(verdict, Err(false)) {
+                return (sent.to_string(), verdict);
+            }
+        }
+        let verdict = self.prove(asking, &padded, left).await;
+        let arrived = !matches!(verdict, Err(false));
+        draft.padded.get_or_insert(arrived);
+        (padded, verdict)
+    }
+
     /// Whether the page of a harmless value has something that `left` would be taken for, or
     /// there is no such page to tell.
     async fn has_its_own(&self, asking: &Asking<'_>, left: &str) -> bool {
@@ -789,16 +909,45 @@ impl ScanWorkerCtx {
                 .verified
     }
 
+    /// The page of `value`, empty if it is refused. An error page that shows the value says
+    /// nothing of the filter that the page itself has.
+    async fn page_that_takes(&self, asking: &Asking<'_>, value: &str) -> String {
+        let (param, waf_streak) = (asking.param, asking.waf_streak);
+        let answer = self.fetch_reflection(param, value, waf_streak, false).await;
+        let (_, body, status, ..) = answer;
+        let harmless_status = || async {
+            let marker = crate::scanning::markers::bracketed_marker();
+            let answer = self.fetch_reflection(param, marker, waf_streak, false);
+            answer.await.2
+        };
+        let is_refused = status >= 400 && {
+            let status_of = &asking.harmless_status;
+            status != *status_of.get_or_init(harmless_status).await
+        };
+        let body = body.filter(|_| !is_refused);
+        body.map_or_else(String::new, |body| body.text)
+    }
+
     /// What the server decodes in a harmless value. `None` if that does not come back.
-    async fn ask_for_decoding(&self, param: &Param, waf_streak: &AtomicU32) -> Option<Decodes> {
+    async fn ask_for_decoding(&self, asking: &Asking<'_>) -> Option<Decodes> {
+        let param = asking.param;
         // A query keeps the escapes of a payload.
         let percent = match block_learner::percent_passes_through(param) {
             true => "%25",
             false => "%",
         };
-        let question = format!("{}{percent}5A.&#90;{}", open_marker(), close_marker());
-        let page = self.page_for(param, question, waf_streak).await;
-        let copies = shown_in(&page, (open_marker(), close_marker()));
+        // A filter that refuses a `&` takes no reference, whatever it would make of one. One
+        // that refuses escapes takes neither, but maybe a letter.
+        let mut page = String::new();
+        let (open, close) = marks(None, self.target.session.shows_others());
+        for (percent, spelled) in [(percent, "5A.&#90;"), (percent, "5A"), ("", "5A.")] {
+            let question = format!("{open}{percent}{spelled}{close}");
+            page = self.page_that_takes(asking, &question).await;
+            if !shown_in(&page, (&open, &close)).is_empty() {
+                break;
+            }
+        }
+        let copies = shown_in(&page, (&open, &close));
         crate::dbg_log!("param {}: the server makes {copies:?} of it", param.name);
         let is_decoded = |i: usize| {
             let mut parts = copies.iter().filter_map(|copy| copy.split('.').nth(i));
@@ -815,7 +964,7 @@ impl ScanWorkerCtx {
 
     /// `draft`, rewritten until the page has what is wanted.
     async fn draft(&self, asking: &Asking<'_>, mut draft: Draft) -> End {
-        let (param, waf_streak) = (asking.param, asking.waf_streak);
+        let param = asking.param;
         for _ in 0..ROUNDS {
             if self.cancelled() || asking.is_done.load(Ordering::Relaxed) {
                 return End::Unknown;
@@ -823,15 +972,14 @@ impl ScanWorkerCtx {
             let Some((left, sent)) = draft.write() else {
                 return End::NoWay;
             };
-            let marks = match draft.limit {
-                _ if draft.bare => ("", ""),
-                None => (open_marker(), close_marker()),
-                // The usual ones would not leave room for much.
-                Some(chars) if sent.len() + 6 <= chars => ("zq7", "7qz"),
-                Some(_) => ("", ""),
+            let room = match draft.bare {
+                true => Some(0),
+                false => draft.limit.map(|chars| chars.saturating_sub(sent.len())),
             };
+            let (open, close) = marks(room, self.target.session.shows_others());
+            let marks = (open.as_str(), close.as_str());
             let question = format!("{}{sent}{}", marks.0, marks.1);
-            let page = self.page_for(param, question, waf_streak).await;
+            let page = self.page_that_takes(asking, &question).await;
             let is_marked = !marks.0.is_empty();
             let copies = match is_marked {
                 true => shown_in(&page, marks),
@@ -849,9 +997,24 @@ impl ScanWorkerCtx {
             {
                 return End::Unknown;
             }
+            if let Some(left) = draft.arrived_without_end_tag(&left, &copies)
+                && let Ok(verdict) = Box::pin(self.prove(asking, &sent, &left)).await
+                && (left.contains(class_marker()) || !self.has_its_own(asking, &left).await)
+            {
+                crate::dbg_log!("param {}: {sent:?} runs as {left:?}", param.name);
+                asking.is_done.store(true, Ordering::Relaxed);
+                return End::Runs {
+                    sent: Payload::new(sent),
+                    left,
+                    verdict: Box::new(verdict),
+                };
+            }
+            let wanted = format!("{}{left}", draft.bait);
             let in_attribute = is_marked && is_in_attribute(&page, marks.0);
             if let Some(left) = draft.arrived(&left, &copies, in_attribute) {
-                match Box::pin(self.prove(asking, &sent, &left)).await {
+                let (sent, verdict) =
+                    Box::pin(self.prove_draft(asking, &mut draft, &sent, &left)).await;
+                match verdict {
                     // One without a mark of its own may have been in the page before.
                     Ok(_)
                         if !left.contains(class_marker())
@@ -869,7 +1032,16 @@ impl ScanWorkerCtx {
                         };
                     }
                     Err(true) if draft.link => {}
-                    Err(true) if draft.change() => continue,
+                    // It is whole where it does nothing. The place that it is for lost some.
+                    Err(true)
+                        if copies
+                            .iter()
+                            .find(|copy| copy.len() < wanted.len())
+                            .is_some_and(|copy| draft.learn(&left, copy)) =>
+                    {
+                        continue;
+                    }
+                    Err(true) if draft.change() || draft.take_link() => continue,
                     Err(true) => {
                         return match draft.way {
                             // Other code may.
@@ -880,19 +1052,20 @@ impl ScanWorkerCtx {
                     Err(false) => {}
                 }
             }
-            let wanted = format!("{}{left}", draft.bait);
-            let closest = copies
-                .into_iter()
-                .min_by_key(|copy| changes(&wanted, copy).len());
-            if let Some(copy) = closest
-                && !draft.is_refused(&left, copy, param)
-                && draft.learn(&left, copy)
-            {
+            // One that is whole stands where it does nothing, and tells nothing of the filter.
+            let mut copies = copies;
+            copies.sort_by_cached_key(|copy| match changes(&wanted, copy).len() {
+                0 => usize::MAX,
+                changes => changes,
+            });
+            let mut learns =
+                |copy: &str| !draft.is_refused(&left, copy, param) && draft.learn(&left, copy);
+            if copies.iter().any(|copy| learns(copy)) {
                 continue;
             }
             let decodes = match is_marked {
                 true => {
-                    let ask = || self.ask_for_decoding(param, waf_streak);
+                    let ask = || self.ask_for_decoding(asking);
                     *asking.decodes.get_or_init(ask).await
                 }
                 false => Some(Decodes::Nothing),

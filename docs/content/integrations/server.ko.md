@@ -627,7 +627,8 @@ queued → cancelled
 
 스캔 하나가 테스트하는 파라미터는 최대 512개입니다. 그보다 많은 파라미터를 드러내는
 대상에서는 발견한 목록이 잘리고 스캔은 그대로 `done`으로 끝납니다. 이때 `warnings`와 서버
-로그에 `discovered params capped to 512 (dropped N)` 항목이 남습니다. 모든 파라미터가
+로그에 `discovered params capped to 512 (dropped N)` 항목이 남습니다. 큰 JSON 본문의 필드만
+빠졌다면 `N fields of the JSON body are left out`이라고 나옵니다. 모든 파라미터가
 중요하다면 `param`으로 나눠서 스캔하세요. 512개를 넘는 `param` 목록은 `400`으로
 거부됩니다.
 

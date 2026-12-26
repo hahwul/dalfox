@@ -3,7 +3,7 @@
 //! Extracted from the scanning hub; see `mod.rs` for the pipeline overview.
 
 use super::*;
-use crate::scanning::ast_dom_analysis::{MAX_ANALYZE_SOURCE_BYTES, Unparsed};
+use crate::scanning::ast_dom_analysis::{DomXssVulnerability, MAX_ANALYZE_SOURCE_BYTES, Unparsed};
 use std::collections::HashMap;
 
 /// Maximum number of distinct same-origin external JS files fetched per target page fetch.
@@ -21,6 +21,40 @@ const MAX_AST_EVIDENCE_BODIES: usize = 64;
 /// Ceiling on parameter-carrying `<script src>` fetches per call (one call
 /// per parameter).
 const MAX_REFLECTED_SCRIPTS: usize = 4;
+
+/// The source of a finding whose value the server wrote into a string of a script.
+const WRITTEN_STRING: &str = "markup:<reflected string>";
+
+/// Whether `finding` is a string that the server wrote the value into, and a script of
+/// the page writes as markup.
+pub(super) fn is_written_string(finding: &crate::scanning::result::Result) -> bool {
+    finding.evidence.contains(WRITTEN_STRING)
+}
+
+/// The place where a script of the page makes markup of the value `injected`, which the
+/// server wrote into one of its strings, with the index of the script.
+fn written_string_flow(
+    page: &str,
+    blocks: &[crate::scanning::ast_integration::JsBlock],
+    injected: &str,
+) -> Option<(usize, DomXssVulnerability)> {
+    let scripts: Vec<&str> = blocks.iter().map(|block| block.code.as_str()).collect();
+    match written_string::follow(page, &scripts, injected) {
+        written_string::Outcome::Runs(hit) => Some((
+            hit.block,
+            DomXssVulnerability {
+                line: hit.line,
+                column: hit.column,
+                source: WRITTEN_STRING.to_string(),
+                sink: hit.sink.to_string(),
+                guarded: hit.guarded,
+                url_needs: Vec::new(),
+                request: None,
+            },
+        )),
+        _ => None,
+    }
+}
 
 /// Run AST-based DOM XSS static analysis on the given response HTML.
 ///
@@ -68,6 +102,7 @@ pub(crate) async fn run_ast_dom_analysis(
         reflected_markup.merge(probed);
     }
     reflected_markup.sent_value = Some(injected.to_string());
+    let mut written = written_string_flow(response_text, &js_blocks, injected);
     let posture = crate::scanning::ast_integration::PageSecurityPosture::from_target(target);
     // A same-origin `<script src>` whose URL carries the parameter hands it to
     // that script as `document.currentScript.src`.
@@ -114,7 +149,7 @@ pub(crate) async fn run_ast_dom_analysis(
     }
     // The response's classic scripts share one global scope, in this order.
     let mut page_globals = crate::scanning::ast_dom_analysis::CarriedGlobals::new();
-    for (block, markup, script_url) in blocks {
+    for (at, (block, markup, script_url)) in blocks.into_iter().enumerate() {
         let mut own_globals = Default::default();
         let globals = if script_url.is_some() {
             &mut own_globals
@@ -126,7 +161,7 @@ pub(crate) async fn run_ast_dom_analysis(
         };
         let repeat = block.is_repeat();
         let js_code = block.code;
-        let findings =
+        let mut findings =
             crate::scanning::ast_integration::analyze_javascript_for_dom_xss_with_html_context(
                 &js_code,
                 &script_element_ids,
@@ -136,6 +171,10 @@ pub(crate) async fn run_ast_dom_analysis(
             );
         if repeat {
             continue;
+        }
+        if let Some((_, vuln)) = written.take_if(|(block, _)| *block == at) {
+            let found = crate::scanning::ast_integration::ScriptFinding::new(vuln);
+            findings.push((found.vuln, found.payload, found.description));
         }
         // Normalized once per block (not per finding), and only once a
         // finding survives the dedup below — the bootstrap check is pure, so

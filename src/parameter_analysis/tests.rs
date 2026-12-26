@@ -13,6 +13,9 @@ fn cap_reflection_params_bounds_scan_inputs() {
 
     assert_eq!(cap_reflection_params(&mut target), 1);
     assert_eq!(target.reflection_params.len(), MAX_DISCOVERED_PARAMS);
+    // Fields of a JSON body that were too many to be looked at count as well.
+    target.session.note_fields_left_out(7);
+    assert_eq!(cap_reflection_params(&mut target), 7);
 }
 
 // Mock mining function for testing
@@ -383,6 +386,15 @@ fn test_infer_location_for_bare_param_json_body_takes_precedence() {
 }
 
 #[test]
+fn a_bare_name_may_be_the_path_to_a_json_field() {
+    let mut target = parse_target("https://example.com/api").unwrap();
+    target.data = Some(r#"{"user":{"name":"a"}}"#.to_string());
+    let location = |name| infer_location_for_bare_param(name, &target);
+    assert_eq!(location("user.name"), Location::JsonBody);
+    assert_eq!(location("user.mail"), Location::Query);
+}
+
+#[test]
 fn test_infer_location_for_bare_param_cookie_uses_header_location() {
     let mut target = parse_target("https://example.com/").unwrap();
     target
@@ -626,6 +638,52 @@ fn test_ensure_sxss_candidate_params_seeds_json_body_keys() {
             .iter()
             .any(|p| p.name == "author" && p.location == Location::JsonBody)
     );
+}
+
+/// Each item costs a scan of its own.
+#[test]
+fn a_few_items_of_a_list_are_stored_candidates() {
+    let mut args = default_scan_args();
+    args.sxss = true;
+    let item = r#"{"a":"x","b":"y"}"#;
+    args.data = Some(format!(r#"{{"items":[{}],"c":"z"}}"#, [item; 20].join(",")));
+    let candidates = |args: &EngineOptions| {
+        let target = parse_target("https://example.com/api/comment").unwrap();
+        let mut params: Vec<Param> = vec![];
+        ensure_sxss_candidate_params(&mut params, &target, args);
+        (params.len(), target.session.fields_left_out())
+    };
+    assert_eq!(candidates(&args), (17, 24));
+    args.param = vec!["items.12.a:json".to_string()];
+    assert_eq!(candidates(&args), (41, 0));
+    args = EngineOptions {
+        param: vec![],
+        deep_scan: true,
+        ..args
+    };
+    assert_eq!(candidates(&args), (41, 0));
+}
+
+#[test]
+fn stored_candidates_of_a_json_body_are_its_fields_and_not_what_holds_them() {
+    let mut args = default_scan_args();
+    args.sxss = true;
+    let target = parse_target("https://example.com/api/comment").unwrap();
+    for (data, expected) in [
+        (
+            r#"{"post":{"text":"hi","tags":["a"],"meta":{}},"id":1,"none":[]}"#,
+            &["id", "none", "post.tags.0", "post.text"][..],
+        ),
+        (r#"[{"text":"hi"}]"#, &["0.text"]),
+        ("[text]=hi", &["[text]"]),
+    ] {
+        args.data = Some(data.to_string());
+        let mut params: Vec<Param> = vec![];
+        ensure_sxss_candidate_params(&mut params, &target, &args);
+        let mut names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, expected);
+    }
 }
 
 fn default_scan_args() -> EngineOptions {
@@ -1099,7 +1157,7 @@ async fn active_probe_block_page_classifies_per_char() {
 #[test]
 fn characters_are_asked_for_in_groups() {
     let all: Vec<char> = SPECIAL_PROBE_CHARS.to_vec();
-    let groups = probe_groups(&all);
+    let groups = probe_groups(&all, false);
     assert!(groups.len() < 9, "{groups:?}");
     let mut grouped: Vec<char> = groups.concat();
     grouped.sort_unstable();
@@ -1108,9 +1166,10 @@ fn characters_are_asked_for_in_groups() {
     expected.dedup();
     assert_eq!(grouped, expected, "none is left out");
     // What a filter refuses first stands alone.
-    for sign in ['<', '>', '"', '\''] {
+    for sign in ['>', '"', '\''] {
         assert!(groups.contains(&vec![sign]), "{sign}: {groups:?}");
     }
+    assert!(groups.contains(&vec!['<', '/']), "{groups:?}");
     // `;(` is no call, so a filter that looks for one would let it through.
     let call = groups.iter().find(|group| group.contains(&'(')).unwrap();
     assert_eq!(call[0], '(');
@@ -1123,8 +1182,14 @@ fn characters_are_asked_for_in_groups() {
         };
         assert_eq!(as_sent.iter().find(is_pair), None, "{first}{second}");
     }
-    assert_eq!(probe_groups(&['=', '<']), [vec!['<'], vec!['=']]);
-    assert!(probe_groups(&[]).is_empty());
+    assert_eq!(probe_groups(&['=', '<'], false), [vec!['<'], vec!['=']]);
+    assert!(probe_groups(&[], false).is_empty());
+    // It takes all of the end to get out of a comment.
+    let groups = probe_groups(&all, true);
+    assert_eq!(groups[0], ['-', '>', '<', '/']);
+    let mut grouped = groups.concat();
+    grouped.sort_unstable();
+    assert_eq!(grouped, expected);
 }
 
 /// The requests that the probe of a page costs that answers with `page(value)`, and what it
