@@ -90,17 +90,10 @@ struct HarPostParam {
     value: Option<String>,
 }
 
-/// Cheap, allocation-free heuristic for the `auto` input-type detector: does
-/// this text look like a HAR document? A real parse happens later in
-/// [`parse_har`]; this only needs to be specific enough to distinguish a HAR
-/// from a URL list or a raw HTTP request without paying for a full JSON parse
-/// of a file that may be hundreds of megabytes. Requires a leading `{` (after
-/// an optional UTF-8 BOM / whitespace) plus the two structural keys every HAR
-/// has: `"log"` and `"entries"`. Explicit `--input-type har` bypasses this for
-/// the rare ambiguous case.
+/// Whether `s` is a HAR document: a JSON object with a `log` that has
+/// `entries`. See [`super::document_kind`] for how the kinds are told apart.
 pub fn is_har_content(s: &str) -> bool {
-    let trimmed = s.trim_start_matches('\u{feff}').trim_start();
-    trimmed.starts_with('{') && trimmed.contains("\"log\"") && trimmed.contains("\"entries\"")
+    super::document_kind(s) == Some(super::DocumentKind::Har)
 }
 
 /// Parse a HAR document into one [`Target`] per usable request.

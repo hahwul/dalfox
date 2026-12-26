@@ -64,7 +64,7 @@ dalfox scan [TARGETS]... [FLAGS]
 
 | 플래그 | 기본값 | 설명 |
 |------|---------|-------------|
-| `-i`, `--input-type` | `auto` | `auto`, `url`, `file`, `pipe`, `raw-http`, `har`, `openapi`(OpenAPI 3.x / Swagger 2.0, JSON 또는 YAML), `postman`(Postman Collection v2.1) |
+| `-i`, `--input-type` | `auto` | `auto`(입력마다 내용으로 판별), `url`, `file`, `pipe`, `raw-http`, `har`, `openapi`(OpenAPI 3.x / Swagger 2.0, JSON 또는 YAML), `postman`(Postman Collection v2.1) |
 | `--base-url` |  | `openapi` / `postman` 전용: 모든 요청의 스킴, 호스트, 포트를 정하고 경로 접두어가 됩니다. 명세 서버의 경로(상대든 절대든 `/api/v3` 부분)나 Postman 요청마다의 경로가 그 뒤에 붙습니다. 절대 `http(s)` URL이어야 합니다 |
 | `--dedup-urls` | `exact` | 대상 중복 제거: `exact`(URL+메서드+요청 내용이 완전히 같은 것만 제거), `signature`(파라미터 *값*만 다른 URL도 하나로 병합), `off`(입력의 모든 줄을 그대로 스캔) |
 | `--state-file` |  | 끝난 대상을 파일에 기록해 두고 같은 스캔을 다시 돌릴 때 건너뜁니다. 중단된 대량 스캔을 처음부터가 아니라 이어서 진행합니다. raw HTTP/HAR 요청 데이터는 지문으로 기록되므로 바뀐 캡처는 다시 스캔합니다. `-H` / `--cookies` / `--cookie-from-raw`로 준 자격 증명 값은 식별자에서 제외되므로 세션을 갱신해도 이어서 진행합니다. 캡처 안의 자격 증명은 그대로 포함됩니다 |
@@ -364,7 +364,7 @@ stdout에는 스크립트만 출력되므로 그대로 파일로 리다이렉트
 | `dalfox pipe [FLAGS]` | `dalfox scan -i pipe [FLAGS]` (stdin에서 대상 읽기) |
 | `dalfox man` | roff 형식 man 페이지를 stdout으로 출력 (패키징용) |
 
-`url`, `file`, `pipe`는 v2 시절 스크립트를 위해 남아 있으며 `dalfox scan` 플래그를 모두 받습니다. `-i`를 명시하면 그 값이 우선하므로 `dalfox pipe -i har`는 stdin에서 HAR 파일을 읽습니다. 새로 작성하는 스크립트에서는 `dalfox scan`을 쓰세요.
+`url`, `file`, `pipe`는 v2 시절 스크립트를 위해 남아 있으며 `dalfox scan` 플래그를 모두 받습니다. 내용은 `scan`과 똑같이 판별하므로 `dalfox pipe`로도 stdin에서 HAR을 읽습니다. 새로 작성하는 스크립트에서는 `dalfox scan`을 쓰세요.
 
 ---
 

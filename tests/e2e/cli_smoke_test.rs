@@ -300,7 +300,7 @@ fn test_scan_writes_preview_when_skipped_input_warnings_cannot_be_delivered() {
             "openapi",
             spec,
             &[
-                "skipped 1 openapi operation",
+                "skipped 1 API spec operation",
                 "not scanning 1 DELETE/HEAD/OPTIONS",
             ][..],
         ),
@@ -624,6 +624,75 @@ fn test_e2e_stdin_and_positional_targets_merged() {
         "stderr should inform about merging stdin, got:\n{}",
         stderr
     );
+}
+
+/// Run `dalfox` on `input` from a pipe; its exit code, stdout and stderr.
+fn run_with_stdin(args: &[&str], input: &str) -> (Option<i32>, String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+        .args(args)
+        .args(["--dry-run", "--format", "json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn dalfox");
+    let mut stdin = child.stdin.take().expect("child stdin should be piped");
+    stdin.write_all(input.as_bytes()).expect("write to stdin");
+    drop(stdin);
+    let output = child.wait_with_output().expect("wait for dalfox");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// A document on a pipe was read line by line as a target list unless it was a
+/// HAR and nothing else was given: `GET /piped HTTP/1.1` scanned a host `piped`.
+#[test]
+fn test_e2e_a_document_on_stdin_is_detected() {
+    // Port 1 refuses at once.
+    let raw = "GET /piped?q=1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n";
+    let har = r#"{"log":{"entries":[{"request":{"method":"GET","url":"http://127.0.0.1:1/piped?q=1"}}]}}"#;
+    let spec =
+        "openapi: 3.0.0\nservers: [{url: 'http://127.0.0.1:1'}]\npaths:\n  /piped:\n    get: {}\n";
+    let list = "http://127.0.0.1:1/piped?q=1\n";
+    let mut cases = vec![(&["scan"][..], har), (&["scan"][..], spec)];
+    for input in [raw, list] {
+        cases.push((&["scan"], input));
+        cases.push((&["scan", "http://127.0.0.1:1/arg"], input));
+    }
+    cases.push((&["scan", "-"], raw));
+    cases.push((&["file", "-"], raw));
+    cases.push((&["pipe"], raw));
+    for (args, input) in cases {
+        let (_, stdout, stderr) = run_with_stdin(args, input);
+        let report: serde_json::Value =
+            serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}{stderr}"));
+        let wanted = 1 + usize::from(args.contains(&"http://127.0.0.1:1/arg"));
+        assert_eq!(
+            report["meta"]["targets_input"], wanted,
+            "{args:?} {input:?}\n{stdout}{stderr}"
+        );
+        assert!(
+            stdout.contains("http://127.0.0.1:1/piped"),
+            "{args:?} {input:?}\n{stdout}{stderr}"
+        );
+    }
+    let (_, stdout, stderr) = run_with_stdin(&["scan", "-i", "raw-http"], raw);
+    assert!(
+        stdout.contains("http://127.0.0.1:1/piped"),
+        "{stdout}{stderr}"
+    );
+    // Two requests in one stream: the second is not scanned, so say so.
+    let (_, _, stderr) = run_with_stdin(&["scan", "-S"], &raw.repeat(2));
+    assert!(
+        stderr.contains("more than one raw HTTP request"),
+        "{stderr}"
+    );
+    // `-S` keeps the note about the detection away.
+    let (_, _, stderr) = run_with_stdin(&["scan", "-S"], raw);
+    assert!(!stderr.contains("detected from its content"), "{stderr}");
 }
 
 /// Run `dalfox` with an idle (open but silent) pipe on stdin, holding the write

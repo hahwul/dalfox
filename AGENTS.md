@@ -34,7 +34,7 @@ Primary modules:
 - `src/parameter_analysis/`: discovery + mining + parameter filtering. `discovery/` is one file per discovery surface (query/header/path/cookie/form/fragment); `copies.rs` judges every copy of the probe on a page, `length_limit.rs` measures how much of a value a server takes; `mining/` is one file per probe strategy (`probe_*.rs`) plus `collapse.rs` and the cross-module `context_detect.rs` (`detect_injection_context` family)
 - `src/payload/`: canonical payloads, dynamic payload generation, remote providers
 - `src/encoding/`: payload encoding pipeline (`apply_encoders_to_payloads`) + pre-encoding detection
-- `src/target_parser/`: URL/file/raw-HTTP target normalization
+- `src/target_parser/`: URL/file/raw-HTTP target normalization. `detect.rs` tells what an input holds (`document_kind`); `src/cmd/scan/input.rs` asks it for every argument, file and stream by itself, never for a run as a whole, and what it does not know is a target list. `parse_target` refuses what names no host (`{`, `/path`, `*.x`), or a misread document becomes requests to hosts such as `paths`
 - `src/waf/`: WAF fingerprinting + bypass strategies. `bypass/` splits into `types.rs`, `strategy.rs`, and per-family mutators in `mutate.rs`
 - `src/utils/`: shared helpers (banner, color, logging; `json.rs` names the fields of a JSON body by their path)
 - `src/server/`: async scan API server, split into focused submodules — `mod.rs` (router + `ServerArgs`), `types.rs` (`ScanOptions` + request/response bodies), `handlers.rs` (route handlers), `job_runner.rs` (`run_scan_job`), `auth.rs` (API key), `cors.rs`, `response.rs` (JSON/JSONP rendering), `serve.rs` (accept loop: connection timeouts + connection cap), `util.rs` (option validation + logging)

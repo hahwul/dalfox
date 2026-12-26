@@ -357,13 +357,13 @@ pub(crate) fn parse_http_method_arg(s: &str) -> std::result::Result<String, Stri
 #[derive(Clone, Debug, PartialEq, Args)]
 pub struct ScanArgs {
     #[clap(help_heading = "INPUT")]
-    /// Input type (auto detects a URL, a file of targets, or piped stdin)
+    /// Input type (auto tells each argument and piped stdin by its content)
     #[arg(short = 'i', long, default_value = "auto", value_parser = clap::builder::PossibleValuesParser::new(INPUT_TYPE_VALUES.iter().copied()))]
     pub input_type: String,
 
     #[clap(help_heading = "INPUT")]
-    /// Base URL (scheme, host, port, path prefix) for `-i openapi` / `-i postman`
-    /// requests
+    /// Base URL (scheme, host, port, path prefix) for the requests of an OpenAPI
+    /// spec or a Postman collection
     #[arg(long, value_name = "URL", value_parser = parse_base_url_arg)]
     pub base_url: Option<String>,
 

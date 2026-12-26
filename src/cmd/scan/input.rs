@@ -61,10 +61,6 @@ pub(crate) struct ResolvedTargets {
 /// shape of what was dropped.
 const UNPARSABLE_SAMPLE_LIMIT: usize = 3;
 
-/// `parse_openapi` / `parse_postman`: document text + `--base-url` → targets.
-type SpecParser =
-    fn(&str, Option<&url::Url>) -> std::result::Result<SpecImport, Box<dyn std::error::Error>>;
-
 /// Where a target string came from, which decides what a parse failure means.
 ///
 /// A target typed on the command line is a direct instruction: if it does not
@@ -93,13 +89,8 @@ enum TargetOrigin {
 // metadata) is still stopped.
 const MAX_TARGET_LIST_BYTES: u64 = crate::utils::fs::MAX_FILE_READ_BYTES;
 
-// Prefix budget for content sniffing during auto-detection. A raw HTTP
-// request is identified by its first line and a HAR by its leading
-// `{ … "log" … "entries"` preamble, so 8 KiB is enough to classify the
-// input without reading a (possibly huge) file in full — only the
-// committed input mode reads the whole file. Real HARs place `entries`
-// within the first few hundred bytes; the rare capture that buries it past
-// the budget can still be forced with `--input-type har`.
+/// How much of a file that cannot be read as text is looked at to tell what it
+/// is. The request line of a capture with a binary body is at its start.
 const SNIFF_PREFIX_BYTES: u64 = 8 * 1024;
 
 /// The target lines of a URL list, in the shape every input path shares: a
@@ -115,50 +106,12 @@ const SNIFF_PREFIX_BYTES: u64 = 8 * 1024;
 /// bogus host, a DNS failure recorded as `skipped`, and — as long as any later
 /// line resolved — exit code 0. The one target the operator put first was
 /// silently never scanned.
-///
-/// A list that is really an API spec gets a `-i openapi` / `-i postman` hint
-/// on stderr (unless `silence`): `auto` never detects one, and its `{` /
-/// `"paths": {}` lines otherwise fail as bogus hosts with no clue why.
-pub(crate) fn target_list_lines(content: &str, silence: bool) -> impl Iterator<Item = &str> {
-    if let Some(hint) = spec_document_hint(content, silence) {
-        eprintln!("{hint}");
-    }
+fn target_list_lines(content: &str) -> impl Iterator<Item = &str> {
     content
         .trim_start_matches('\u{feff}')
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-}
-
-/// The [`target_list_lines`] warning for a list that is really an API spec;
-/// `None` under `--silence`.
-fn spec_document_hint(content: &str, silence: bool) -> Option<String> {
-    if silence {
-        return None;
-    }
-    let kind = spec_document_kind(content)?;
-    Some(format!(
-        "[warn] the target list looks like {}, not URLs; pass `-i {kind}` to scan it",
-        if kind == "postman" {
-            "a Postman collection"
-        } else {
-            "an OpenAPI/Swagger spec"
-        }
-    ))
-}
-
-/// `Some("openapi" | "postman")` when `content` is that kind of document.
-fn spec_document_kind(content: &str) -> Option<&'static str> {
-    let t = content.trim_start_matches('\u{feff}').trim_start();
-    if t.starts_with('{') {
-        if t.contains("\"_postman_id\"") || t.contains("schema.getpostman.com") {
-            return Some("postman");
-        }
-        return (t.contains("\"openapi\"") || t.contains("\"swagger\"")).then_some("openapi");
-    }
-    t.lines()
-        .any(|l| l.starts_with("openapi:") || l.starts_with("swagger:"))
-        .then_some("openapi")
 }
 
 /// True for a test binary where cargo puts it: `target/<profile>/deps/`, or
@@ -184,14 +137,477 @@ fn is_test_harness_exe(exe: Option<&std::path::Path>) -> bool {
         .is_some_and(|n| n.ends_with('-'))
 }
 
+/// Collects the targets of a run. Every argument, file and stream is judged by
+/// itself, so a HAR next to a URL list, or a raw request on a pipe, is read as
+/// what it is.
+struct Collector<'a> {
+    args: &'a ScanArgs,
+    stdin_is_piped: bool,
+    targets: Vec<Target>,
+    /// Local files that supplied targets.
+    files: Vec<PathBuf>,
+    /// Target-list lines that failed to parse, with the first few to quote.
+    unparsable_lines: usize,
+    unparsable_sample: Vec<String>,
+    /// Spec operations and collection requests that could not become a target.
+    spec_skipped: usize,
+    spec_unscanned_methods: usize,
+    spec_skip_sample: Vec<String>,
+    saw_spec: bool,
+}
+
+impl<'a> Collector<'a> {
+    fn new(args: &'a ScanArgs, stdin_is_piped: bool) -> Self {
+        Self {
+            args,
+            stdin_is_piped,
+            targets: Vec::new(),
+            files: Vec::new(),
+            unparsable_lines: 0,
+            unparsable_sample: Vec::new(),
+            spec_skipped: 0,
+            spec_unscanned_methods: 0,
+            spec_skip_sample: Vec::new(),
+            saw_spec: false,
+        }
+    }
+
+    fn fail(&self, code: &str, message: &str) -> ScanOutcome {
+        emit_error(&self.args.format, code, message);
+        ScanOutcome::Error
+    }
+
+    fn read_failed(&self, what: &str, path: &str, e: &std::io::Error) -> ScanOutcome {
+        self.fail(
+            file_read_error_code(e),
+            &format!("Error reading {what} {path}: {e}"),
+        )
+    }
+
+    /// All of stdin, however long it takes. `asked_by` is what named it.
+    fn read_stdin(&self, asked_by: &str) -> std::result::Result<String, ScanOutcome> {
+        // On a terminal this would hang until Ctrl-D.
+        if !self.stdin_is_piped {
+            return Err(self.fail(
+                crate::cmd::error_codes::STDIN_NOT_PIPED,
+                &format!("`{asked_by}` requires data on stdin (no pipe detected)"),
+            ));
+        }
+        crate::utils::fs::read_stdin_bounded(MAX_TARGET_LIST_BYTES, "stdin pipe")
+            .map_err(|e| self.stdin_failed(&e))
+    }
+
+    fn stdin_failed(&self, e: &std::io::Error) -> ScanOutcome {
+        self.fail(
+            crate::cmd::error_codes::STDIN_ERROR,
+            &format!("Error reading from stdin: {e}"),
+        )
+    }
+
+    /// Stdin next to targets that were named already. Reading it to its end
+    /// would hang `dalfox scan <URL>` whenever the parent process leaves an idle
+    /// pipe there, which `is_terminal()` cannot tell from one that is about to
+    /// deliver a list (#1239). So only its first byte is waited for, and not for
+    /// long: a real producer has bytes in the pipe before we look. `-i pipe` and
+    /// `-` say that stdin *is* the input.
+    fn add_stdin_if_it_has_data(&mut self) -> std::result::Result<(), ScanOutcome> {
+        let wait_ms = stdin_merge_wait_ms();
+        match crate::utils::fs::read_stdin_bounded_within(
+            MAX_TARGET_LIST_BYTES,
+            "stdin pipe",
+            std::time::Duration::from_millis(wait_ms),
+        ) {
+            Ok(crate::utils::fs::StdinRead::Data(text)) => self.add_stdin(&text),
+            Ok(crate::utils::fs::StdinRead::Idle) => {
+                // Say so: if the pipe was meant to carry targets, its producer
+                // is just slow and the operator has to know they were skipped.
+                if !self.args.silence {
+                    crate::ceprintln!(
+                        "[warn] stdin is an open pipe but sent no data within {}ms; \
+                         scanning the {} target(s) from arguments only. Use `-i pipe` to \
+                         wait for stdin, or set DALFOX_STDIN_WAIT_MS to adjust the wait.",
+                        wait_ms,
+                        self.args.targets.len()
+                    );
+                }
+                Ok(())
+            }
+            Err(e) => Err(self.stdin_failed(&e)),
+        }
+    }
+
+    fn add_stdin(&mut self, text: &str) -> std::result::Result<(), ScanOutcome> {
+        let seen = |c: &Self| c.targets.len() + c.unparsable_lines + c.spec_skipped;
+        let before = seen(self);
+        self.add_text("stdin", text, document_kind(text))?;
+        let added = seen(self) - before;
+        let arguments = self.args.targets.iter().filter(|t| *t != STDIN_ARG).count();
+        if added > 0 && arguments > 0 && !self.args.silence {
+            crate::ceprintln!(
+                "[info] Merged {added} target(s) from stdin and {arguments} target(s) from arguments"
+            );
+        }
+        Ok(())
+    }
+
+    /// The text of a file or of stdin: a document, or a list of targets.
+    fn add_text(
+        &mut self,
+        name: &str,
+        text: &str,
+        kind: Option<DocumentKind>,
+    ) -> std::result::Result<(), ScanOutcome> {
+        let Some(kind) = kind else {
+            for line in target_list_lines(text) {
+                self.add_target(line, TargetOrigin::List)?;
+            }
+            return Ok(());
+        };
+        if !self.args.silence {
+            crate::ceprintln!(
+                "[info] reading '{}' as `-i {}` (detected from its content)",
+                crate::utils::log::sanitize_log_message(name),
+                kind.input_type()
+            );
+        }
+        self.add_document(name, text, kind)
+    }
+
+    /// A file named by `-i file`.
+    fn add_file(&mut self, path: &str) -> std::result::Result<(), ScanOutcome> {
+        let text =
+            crate::utils::fs::read_bounded(Path::new(path), MAX_TARGET_LIST_BYTES, "target list")
+                .map_err(|e| self.read_failed("target list", path, &e))?;
+        register_target_input_file(self.args, Path::new(path), &mut self.files)?;
+        self.add_text(path, &text, document_kind(&text))
+    }
+
+    /// An argument under `-i auto`: a target, a file, or a document itself.
+    fn add_argument(&mut self, arg: &str) -> std::result::Result<(), ScanOutcome> {
+        if let Some(kind) = document_kind(arg) {
+            return self.add_document(arg, arg, kind);
+        }
+        let path = Path::new(arg);
+        // A directory named like a host (`example.com/` from a recon dump or
+        // `wget -r`) is not a target list: keep it a host literal. A
+        // path-shaped one (`./out`, `/tmp`, `C:\out`) still reports "not a
+        // regular file".
+        let path_shaped = path.is_absolute() || names_a_missing_file(arg);
+        if arg.contains("://") || !path.exists() || (path.is_dir() && !path_shaped) {
+            // An argument that was clearly meant as a path must not become a
+            // *hostname*. With another target next to it, the run would exit 0
+            // and read as a clean scan of a list that was never opened.
+            if !arg.contains("://") && path_shaped {
+                return Err(self.fail(
+                    crate::cmd::error_codes::FILE_READ_ERROR,
+                    &format!(
+                        "Target list '{arg}' does not exist (pass `-i url {arg}` to scan it as a URL instead)"
+                    ),
+                ));
+            }
+            return self.add_target(arg, TargetOrigin::Argument);
+        }
+
+        let text = crate::utils::fs::read_bounded(path, MAX_TARGET_LIST_BYTES, "target list");
+        let kind = match &text {
+            Ok(text) => document_kind(text),
+            // A capture with a binary body is no text, but still no host.
+            Err(_) => crate::utils::fs::read_prefix_lossy(path, SNIFF_PREFIX_BYTES)
+                .ok()
+                .and_then(|prefix| document_kind(&prefix)),
+        };
+        // Both a file and a host: `dalfox scan example.com` next to a file
+        // `./example.com`. The host wins, or whatever is in the file would be
+        // scanned instead of it, unless the extension is one of a list
+        // (`urls.txt`) or the file holds requests.
+        if looks_like_url_input(arg) && !looks_like_target_list_filename(arg) {
+            if !self.args.silence {
+                match kind {
+                    None => crate::ceprintln!(
+                        "[warn] '{arg}' matches both a URL and a local file; \
+                         treating as URL. Use `-i file {arg}` to scan the file instead."
+                    ),
+                    Some(_) => crate::ceprintln!(
+                        "[warn] '{arg}' matches both a URL and a local file; \
+                         treating as a file, as it holds requests. Use `-i url {arg}` to scan the URL instead."
+                    ),
+                }
+            }
+            if kind.is_none() {
+                return self.add_target(arg, TargetOrigin::Argument);
+            }
+        }
+        let text = text.map_err(|e| self.read_failed("target list", arg, &e))?;
+        register_target_input_file(self.args, path, &mut self.files)?;
+        self.add_text(arg, &text, kind)
+    }
+
+    /// A HAR, a raw request or a spec. `source` is its path, or the document
+    /// itself.
+    fn add_document(
+        &mut self,
+        source: &str,
+        text: &str,
+        kind: DocumentKind,
+    ) -> std::result::Result<(), ScanOutcome> {
+        let base = self
+            .args
+            .base_url
+            .as_deref()
+            .and_then(|u| url::Url::parse(u).ok());
+        let parsed = match kind {
+            DocumentKind::RawHttp => parse_raw_http_request(text).map(|target| vec![target]),
+            DocumentKind::Har => parse_har(text),
+            DocumentKind::OpenApi => {
+                parse_openapi(text, base.as_ref()).map(|import| self.take_import(import))
+            }
+            DocumentKind::Postman => {
+                parse_postman(text, base.as_ref()).map(|import| self.take_import(import))
+            }
+        };
+        let targets = parsed.map_err(|e| {
+            self.fail(
+                crate::cmd::error_codes::PARSE_ERROR,
+                &crate::utils::log::sanitize_log_message(&format!(
+                    "Error parsing {} '{}': {e}",
+                    kind.label(),
+                    source_name(source)
+                )),
+            )
+        })?;
+        // Even with `--silence`: what was left out is not covered by the scan.
+        if kind == DocumentKind::RawHttp && targets.iter().any(|t| has_another_request(text, t)) {
+            crate::ceprintln!(
+                "[warn] '{}' seems to hold more than one raw HTTP request; only the first is \
+                 scanned, with the rest as a part of it. Pass one file per request.",
+                crate::utils::log::sanitize_log_message(source_name(source))
+            );
+        }
+        for mut target in targets {
+            apply_request_cli_overrides(&mut target, self.args);
+            self.targets.push(target);
+        }
+        Ok(())
+    }
+
+    /// Count what a spec import skipped and return its targets.
+    fn take_import(&mut self, import: SpecImport) -> Vec<Target> {
+        self.saw_spec = true;
+        self.spec_skipped += import.skipped_total;
+        self.spec_unscanned_methods += import.unscanned_methods;
+        let free = UNPARSABLE_SAMPLE_LIMIT.saturating_sub(self.spec_skip_sample.len());
+        self.spec_skip_sample.extend(
+            import
+                .skipped
+                .iter()
+                .take(free)
+                .map(|why| crate::utils::log::sanitize_log_message(why).into_owned()),
+        );
+        import.targets
+    }
+
+    /// One target: `URL` or `METHOD URL [BODY]`.
+    fn add_target(
+        &mut self,
+        s: &str,
+        origin: TargetOrigin,
+    ) -> std::result::Result<(), ScanOutcome> {
+        let mut target = match parse_target_with_method(s) {
+            Ok(target) => target,
+            // A line from a list is skipped; a target the operator typed is
+            // fatal. See [`TargetOrigin`].
+            Err(e) if origin == TargetOrigin::List => {
+                self.unparsable_lines += 1;
+                if self.unparsable_sample.len() < UNPARSABLE_SAMPLE_LIMIT {
+                    self.unparsable_sample.push(format!(
+                        "{} ({})",
+                        crate::utils::log::sanitize_log_message(s),
+                        e
+                    ));
+                }
+                return Ok(());
+            }
+            Err(e) => {
+                return Err(self.fail(
+                    crate::cmd::error_codes::PARSE_ERROR,
+                    &format!("Error parsing target '{s}': {e}"),
+                ));
+            }
+        };
+        let args = self.args;
+        // Only override data if explicitly provided via CLI
+        if let Some(d) = &args.data {
+            target.data = Some(d.clone());
+            target.multipart = crate::target_parser::is_raw_multipart(d);
+        }
+        target.headers = args
+            .headers
+            .iter()
+            .filter_map(|h| {
+                let mut parts = h.splitn(2, ':');
+                let name = parts.next()?.trim();
+                let value = parts.next()?.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                Some((name.to_string(), value.to_string()))
+            })
+            .collect();
+        // Only override the method the target carries when the
+        // operator actually asked for one. See `method_override`.
+        if let Some(m) = method_override(args) {
+            target.method = m.to_string();
+        }
+        // An empty `--user-agent ""` must not become a literal
+        // `User-Agent:` header on every request (the server/MCP path
+        // already guards this); it means "no override".
+        if let Some(ua) = args.user_agent.as_ref().filter(|ua| !ua.is_empty()) {
+            target.headers.push(("User-Agent".to_string(), ua.clone()));
+            target.user_agent = Some(ua.clone());
+        } else {
+            target.user_agent = Some("".to_string());
+        }
+        // `--cookies "a=1; b=2"` is one flag carrying a whole Cookie
+        // header value, which a bare `split_once('=')` folded into
+        // a single cookie named `a` with value `1; b=2`. Requests
+        // still went out byte-identical, but cookie-parameter
+        // coverage silently lost every cookie after the first: the
+        // discovery stage iterates `target.cookies`, so `b` was
+        // never enumerated or probed. Server and MCP have always
+        // used this shared splitter.
+        target.cookies = args
+            .cookies
+            .iter()
+            .flat_map(|c| crate::job::split_cookie_pairs(c))
+            .collect();
+        // `-H 'Cookie: …'` is a credential too: lift it into
+        // `target.cookies` so each cookie is probed.
+        crate::job::lift_cookie_headers(&mut target.headers, &mut target.cookies);
+        target.timeout = args.timeout;
+        target.delay = args.delay;
+        target.proxy = args.proxy.clone();
+        target.insecure = args.insecure.unwrap_or(true);
+        target.follow_redirects = args.follow_redirects;
+        target.ignore_return = args.ignore_return.clone();
+        target.workers = args.workers;
+        self.targets.push(target);
+        Ok(())
+    }
+
+    /// Tell what was left out. Always on stderr, for every format: a run that
+    /// left out part of its input is not full coverage of it, and a `--silence`d
+    /// JSON consumer has no other way to learn it. (The counts also ride in the
+    /// scan-meta envelope as `targets_unparsable`.)
+    fn report_skipped(&self) {
+        if self.args.base_url.is_some() && !self.saw_spec {
+            crate::ceprintln!(
+                "[warn] base_url (--base-url or config `scan.base_url`) only applies to an OpenAPI spec or a Postman collection; ignoring it"
+            );
+        }
+        if self.spec_skipped > 0 {
+            crate::ceprintln!(
+                "[warn] skipped {} API spec operation(s) — e.g. {}",
+                self.spec_skipped,
+                self.spec_skip_sample.join("; ")
+            );
+        }
+        if self.spec_unscanned_methods > 0 {
+            crate::ceprintln!(
+                "[warn] not scanning {} DELETE/HEAD/OPTIONS API spec operation(s) (destructive or no body to reflect)",
+                self.spec_unscanned_methods
+            );
+        }
+        if self.unparsable_lines > 0 {
+            crate::ceprintln!(
+                "[warn] skipped {} unparsable target-list line(s) — e.g. {}",
+                self.unparsable_lines,
+                self.unparsable_sample.join("; ")
+            );
+        }
+    }
+}
+
+/// The argument that names stdin.
+const STDIN_ARG: &str = "-";
+
+/// Read every input the arguments name. Only the type `auto` and the two that
+/// say where a list comes from (`file`, `pipe`) look at the content; the others
+/// are taken at their word.
+fn collect_inputs(c: &mut Collector) -> std::result::Result<(), ScanOutcome> {
+    let args = c.args;
+    let names_stdin = args.targets.iter().any(|t| t == STDIN_ARG);
+    let arguments = || args.targets.iter().filter(|t| *t != STDIN_ARG);
+    let input_type = args.input_type.as_str();
+    if let Some(kind) = DocumentKind::from_input_type(input_type) {
+        if args.targets.is_empty() || names_stdin {
+            if args.targets.is_empty() && !c.stdin_is_piped {
+                return Err(c.fail(
+                    crate::cmd::error_codes::NO_FILE,
+                    &format!(
+                        "No file specified for input-type={input_type} (pass the path of a {} or pipe it on stdin)",
+                        kind.label()
+                    ),
+                ));
+            }
+            let text = c.read_stdin(STDIN_ARG)?;
+            // A name for errors: stdin can be huge and hold credentials.
+            c.add_document("stdin", &text, kind)?;
+        }
+        for source in arguments() {
+            let text = load_request_source(source, args, &mut c.files, kind)?;
+            c.add_document(source, &text, kind)?;
+        }
+        return Ok(());
+    }
+    match input_type {
+        "auto" => {
+            if names_stdin || (args.targets.is_empty() && c.stdin_is_piped) {
+                let text = c.read_stdin(STDIN_ARG)?;
+                c.add_stdin(&text)?;
+            } else if c.stdin_is_piped {
+                c.add_stdin_if_it_has_data()?;
+            }
+            arguments().try_for_each(|arg| c.add_argument(arg))
+        }
+        "url" => args
+            .targets
+            .iter()
+            .try_for_each(|t| c.add_target(t, TargetOrigin::Argument)),
+        "file" => {
+            if args.targets.is_empty() {
+                return Err(c.fail(
+                    crate::cmd::error_codes::NO_FILE,
+                    "No file specified for input-type=file",
+                ));
+            }
+            if names_stdin {
+                let text = c.read_stdin(STDIN_ARG)?;
+                c.add_stdin(&text)?;
+            }
+            arguments().try_for_each(|path| c.add_file(path))
+        }
+        "pipe" => {
+            let text = c.read_stdin("-i pipe")?;
+            c.add_stdin(&text)?;
+            arguments().try_for_each(|t| c.add_target(t, TargetOrigin::Argument))
+        }
+        _ => {
+            let allowed = crate::cmd::scan::INPUT_TYPE_VALUES
+                .iter()
+                .map(|value| format!("'{value}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(c.fail(
+                crate::cmd::error_codes::INVALID_INPUT_TYPE,
+                &format!("Invalid input-type '{input_type}'. Use one of: {allowed}"),
+            ))
+        }
+    }
+}
+
 pub(crate) async fn resolve_targets(
     args: &ScanArgs,
 ) -> std::result::Result<ResolvedTargets, ScanOutcome> {
-    // stdin can only be read once. When auto-detection needs to peek at a
-    // piped stream (to tell a HAR document apart from a line-based URL list),
-    // it buffers the whole stream here so the parsing phase reuses the same
-    // bytes instead of reading an already-drained stdin.
-    let mut buffered_stdin: Option<String> = None;
     // Skip stdin inside cargo's own test binaries: an idle inherited pipe
     // would block `-i pipe` / the no-target path forever. Keyed on the binary's
     // *location*, not its name, so a renamed or symlinked `dalfox` still reads
@@ -199,605 +615,34 @@ pub(crate) async fn resolve_targets(
     let stdin_is_piped = !is_test_harness_exe(std::env::current_exe().ok().as_deref())
         && !std::io::IsTerminal::is_terminal(&std::io::stdin());
 
-    let input_type = detect_input_type(args, stdin_is_piped, &mut buffered_stdin)?;
-    if args.base_url.is_some() && !matches!(input_type.as_str(), "openapi" | "postman") {
-        eprintln!(
-            "[warn] base_url (--base-url or config `scan.base_url`) only applies to `-i openapi` / `-i postman`; ignoring it"
-        );
-    }
+    let mut collector = Collector::new(args, stdin_is_piped);
+    collect_inputs(&mut collector)?;
+    collector.report_skipped();
+    let Collector {
+        targets: mut parsed_targets,
+        files: target_files,
+        unparsable_lines,
+        spec_skipped,
+        ..
+    } = collector;
 
-    // Each string is tagged with where it came from: a parse failure is fatal
-    // for a command-line argument and skipped for a target-list line. See
-    // [`TargetOrigin`].
-    let mut target_strings: Vec<(String, TargetOrigin)> = Vec::new();
-    let mut target_files = Vec::new();
-
-    if input_type == "auto" {
-        // If stdin is piped under auto, read it and merge targets!
-        //
-        // Reaching here means the user already named targets on the command
-        // line (the empty case above resolved to `pipe`/`har` or errored), so
-        // stdin is a bonus source rather than the input they asked for.
-        // Reading it to EOF unconditionally hangs `dalfox scan <URL>` whenever
-        // the parent process leaves an idle pipe on stdin — `is_terminal()`
-        // can't tell that apart from a pipe about to deliver a URL list
-        // (#1239). So wait only a short grace window for stdin's first byte:
-        // a real producer has bytes buffered long before we look, an idle pipe
-        // stays silent and we scan the CLI targets instead. `-i pipe` remains
-        // the way to say "stdin *is* the input, wait for it".
-        if stdin_is_piped {
-            let wait_ms = stdin_merge_wait_ms();
-            match crate::utils::fs::read_stdin_bounded_within(
-                MAX_TARGET_LIST_BYTES,
-                "stdin pipe",
-                std::time::Duration::from_millis(wait_ms),
-            ) {
-                Ok(crate::utils::fs::StdinRead::Data(buffer)) => {
-                    let mut stdin_count = 0;
-                    for line in target_list_lines(&buffer, args.silence) {
-                        target_strings.push((line.to_string(), TargetOrigin::List));
-                        stdin_count += 1;
-                    }
-                    if stdin_count > 0 && !args.targets.is_empty() && !args.silence {
-                        eprintln!(
-                            "[info] Merged {} target(s) from stdin and {} target(s) from arguments",
-                            stdin_count,
-                            args.targets.len()
-                        );
-                    }
-                }
-                Ok(crate::utils::fs::StdinRead::Idle) => {
-                    // Say so rather than dropping the stream silently: if the
-                    // pipe *was* meant to carry targets, its producer is just
-                    // slow and the operator needs to know they were skipped.
-                    if !args.silence {
-                        eprintln!(
-                            "[warn] stdin is an open pipe but sent no data within {}ms; \
-                             scanning the {} target(s) from arguments only. Use `-i pipe` to \
-                             wait for stdin, or set DALFOX_STDIN_WAIT_MS to adjust the wait.",
-                            wait_ms,
-                            args.targets.len()
-                        );
-                    }
-                }
-                Err(e) => {
-                    emit_error(
-                        &args.format,
-                        crate::cmd::error_codes::STDIN_ERROR,
-                        &format!("Error reading from stdin: {}", e),
-                    );
-                    return Err(ScanOutcome::Error);
-                }
-            }
-        }
-
-        for target in &args.targets {
-            if target.contains("://") {
-                target_strings.push((target.clone(), TargetOrigin::Argument));
-                continue;
-            }
-            // Detection only sniffed a prefix, so read the file in full now
-            // (None when the arg isn't a file on disk — treated as a URL).
-            let p = std::path::Path::new(target);
-            // A directory named like a host (`example.com/` from a recon dump or
-            // `wget -r`) is not a target list: keep it a host literal. A
-            // path-shaped one (`./out`, `/tmp`, `C:\out`) still reports "not a
-            // regular file".
-            let path_shaped = p.is_absolute() || names_a_missing_file(target);
-            let file_read: Option<std::result::Result<String, std::io::Error>> =
-                if p.exists() && !(p.is_dir() && !path_shaped) {
-                    Some(crate::utils::fs::read_bounded(
-                        p,
-                        MAX_TARGET_LIST_BYTES,
-                        "target list",
-                    ))
-                } else {
-                    None
-                };
-            match file_read {
-                Some(Ok(content)) => {
-                    // Ambiguity: input is both a readable file *and*
-                    // looks like a host/URL. Previously the file won
-                    // silently, so `dalfox scan example.com` against
-                    // a cwd that happens to contain `./example.com`
-                    // attacked whatever was inside the file instead
-                    // of the public host. Prefer the URL interpretation
-                    // when the input has a domain shape that doesn't
-                    // match a known target-list file extension (.txt,
-                    // .csv, …), and emit a one-line warning so the
-                    // user can switch to `-i file` if they really did
-                    // mean the file.
-                    if looks_like_url_input(target) && !looks_like_target_list_filename(target) {
-                        if !args.silence {
-                            eprintln!(
-                                "[warn] '{}' matches both a URL and a local file; \
-                                 treating as URL. Use `-i file {}` to scan the file instead.",
-                                target, target
-                            );
-                        }
-                        target_strings.push((target.clone(), TargetOrigin::Argument));
-                        continue;
-                    }
-                    register_target_input_file(args, p, &mut target_files)?;
-                    // Industry-standard target-list shape (blank lines and
-                    // `#` comments skipped, leading BOM dropped) — see
-                    // `target_list_lines`.
-                    target_strings.extend(
-                        target_list_lines(&content, args.silence)
-                            .map(|l| (l.to_string(), TargetOrigin::List)),
-                    );
-                }
-                Some(Err(e)) => {
-                    // The file exists but `read_bounded` refused it
-                    // (over the cap, non-regular, non-UTF-8). Surface
-                    // the specific reason — silently falling through
-                    // to URL would hide a real misconfiguration — and
-                    // the code that matches it (see `file_read_error_code`;
-                    // this arm used to report every one of them as
-                    // `INPUT_TOO_LARGE`).
-                    emit_error(
-                        &args.format,
-                        file_read_error_code(&e),
-                        &format!("Error reading target list {}: {}", target, e),
-                    );
-                    return Err(ScanOutcome::Error);
-                }
-                None => {
-                    // Not a file on disk. An argument the operator clearly
-                    // meant as a path (`./list.txt`, `/tmp/urls`, `out.har`)
-                    // must not silently become a *hostname*: `parse_target`
-                    // happily turns `./urls.txt` into `http://./urls.txt/`,
-                    // the scan records one DNS failure as `skipped`, and — as
-                    // long as any other target resolved — the run exits 0 and
-                    // reads as a clean scan of a list that was never opened.
-                    if names_a_missing_file(target) {
-                        emit_error(
-                            &args.format,
-                            crate::cmd::error_codes::FILE_READ_ERROR,
-                            &format!(
-                                "Target list '{}' does not exist (pass `-i url {}` to scan it as a URL instead)",
-                                target, target
-                            ),
-                        );
-                        return Err(ScanOutcome::Error);
-                    }
-                    // Otherwise it is a bare host/URL literal.
-                    target_strings.push((target.clone(), TargetOrigin::Argument));
-                }
-            }
-        }
-    } else {
-        target_strings = match input_type.as_str() {
-            "url" => args
-                .targets
-                .iter()
-                .map(|t| (t.clone(), TargetOrigin::Argument))
-                .collect(),
-            "file" => {
-                if args.targets.is_empty() {
-                    emit_error(
-                        &args.format,
-                        crate::cmd::error_codes::NO_FILE,
-                        "No file specified for input-type=file",
-                    );
-                    return Err(ScanOutcome::Error);
-                }
-                // Read every path given, not just `targets[0]`. `-i file a b`
-                // used to silently drop `b`, diverging from the `raw-http` and
-                // `har` branches (which honor all of `args.targets`) and giving
-                // no hint that the extra files were ignored. Each file is
-                // individually size-bounded and its lines concatenated.
-                let mut collected: Vec<(String, TargetOrigin)> = Vec::new();
-                for file_path in &args.targets {
-                    let path = Path::new(file_path);
-                    match crate::utils::fs::read_bounded(path, MAX_TARGET_LIST_BYTES, "target list")
-                    {
-                        Ok(content) => {
-                            register_target_input_file(args, path, &mut target_files)?;
-                            collected.extend(
-                                target_list_lines(&content, args.silence)
-                                    .map(|l| (l.to_string(), TargetOrigin::List)),
-                            );
-                        }
-                        Err(e) => {
-                            emit_error(
-                                &args.format,
-                                file_read_error_code(&e),
-                                &format!("Error reading file {}: {}", file_path, e),
-                            );
-                            return Err(ScanOutcome::Error);
-                        }
-                    }
-                }
-                collected
-            }
-            "pipe" => {
-                // `-i pipe` with a TTY stdin would otherwise hang
-                // waiting for Ctrl-D. Fail fast with a clear message —
-                // the operator either forgot the pipe or meant `-i
-                // auto`.
-                if !stdin_is_piped {
-                    emit_error(
-                        &args.format,
-                        crate::cmd::error_codes::STDIN_NOT_PIPED,
-                        "`-i pipe` requires data on stdin (no pipe detected)",
-                    );
-                    return Err(ScanOutcome::Error);
-                }
-                let mut piped_targets: Vec<(String, TargetOrigin)> = Vec::new();
-                // Reuse the stream buffered during auto-detection when present
-                // (auto fell through to pipe); otherwise read stdin now.
-                let buffer = match buffered_stdin.take() {
-                    Some(buf) => buf,
-                    None => {
-                        match crate::utils::fs::read_stdin_bounded(
-                            MAX_TARGET_LIST_BYTES,
-                            "stdin pipe",
-                        ) {
-                            Ok(buf) => buf,
-                            Err(e) => {
-                                emit_error(
-                                    &args.format,
-                                    crate::cmd::error_codes::STDIN_ERROR,
-                                    &format!("Error reading from stdin: {}", e),
-                                );
-                                return Err(ScanOutcome::Error);
-                            }
-                        }
-                    }
-                };
-                // Same line shape as the auto/file paths above (shared helper)
-                // so `cat targets.txt | dalfox` and `dalfox scan targets.txt`
-                // behave identically.
-                piped_targets.extend(
-                    target_list_lines(&buffer, args.silence)
-                        .map(|l| (l.to_string(), TargetOrigin::List)),
-                );
-                if !args.targets.is_empty() {
-                    let before_merge = piped_targets.len();
-                    for target in &args.targets {
-                        piped_targets.push((target.clone(), TargetOrigin::Argument));
-                    }
-                    if !args.silence {
-                        eprintln!(
-                            "[info] Merged {} target(s) from stdin and {} target(s) from arguments",
-                            before_merge,
-                            args.targets.len()
-                        );
-                    }
-                }
-                piped_targets
-            }
-            "raw-http" => {
-                // Treat targets as raw HTTP request files or literals; actual parsing happens later
-                args.targets
-                    .iter()
-                    .map(|t| (t.clone(), TargetOrigin::Argument))
-                    .collect()
-            }
-            "har" | "openapi" | "postman" => {
-                // Each string is a whole document (a stdin buffer or a file
-                // path / literal), expanded to many Targets by its parser later.
-                if let Some(buf) = buffered_stdin.take() {
-                    // Auto-detected HAR on stdin.
-                    vec![(buf, TargetOrigin::Argument)]
-                } else if !args.targets.is_empty() {
-                    // Explicit `-i har file1.har file2.har …` (or HAR literals).
-                    args.targets
-                        .iter()
-                        .map(|t| (t.clone(), TargetOrigin::Argument))
-                        .collect()
-                } else if stdin_is_piped {
-                    // Explicit `-i har` reading HAR from a pipe.
-                    match crate::utils::fs::read_stdin_bounded(MAX_TARGET_LIST_BYTES, "stdin pipe")
-                    {
-                        Ok(buf) => vec![(buf, TargetOrigin::Argument)],
-                        Err(e) => {
-                            emit_error(
-                                &args.format,
-                                crate::cmd::error_codes::STDIN_ERROR,
-                                &format!("Error reading from stdin: {}", e),
-                            );
-                            return Err(ScanOutcome::Error);
-                        }
-                    }
-                } else {
-                    let what = match input_type.as_str() {
-                        "openapi" => "an OpenAPI/Swagger spec path",
-                        "postman" => "a Postman collection path",
-                        _ => "a .har path",
-                    };
-                    emit_error(
-                        &args.format,
-                        crate::cmd::error_codes::NO_FILE,
-                        &format!(
-                            "No file specified for input-type={input_type} (pass {what} or pipe it on stdin)"
-                        ),
-                    );
-                    return Err(ScanOutcome::Error);
-                }
-            }
-
-            _ => {
-                let allowed = crate::cmd::scan::INPUT_TYPE_VALUES
-                    .iter()
-                    .map(|value| format!("'{value}'"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                emit_error(
-                    &args.format,
-                    crate::cmd::error_codes::INVALID_INPUT_TYPE,
-                    &format!("Invalid input-type '{input_type}'. Use one of: {allowed}"),
-                );
-                return Err(ScanOutcome::Error);
-            }
-        };
-    }
-
-    if target_strings.is_empty() {
-        emit_error(
-            &args.format,
-            crate::cmd::error_codes::NO_TARGETS,
-            "No targets specified",
-        );
-        return Err(ScanOutcome::Error);
-    }
-
-    let mut parsed_targets = Vec::new();
-    // Target-list lines that failed to parse: counted for the meta envelope,
-    // with the first few quoted in the warning. See [`TargetOrigin`].
-    let mut unparsable_lines = 0usize;
-    let mut unparsable_sample: Vec<String> = Vec::new();
-    // Spec operations / collection requests that could not become a target,
-    // across every document; reported once below.
-    let mut spec_skipped = 0usize;
-    let mut spec_unscanned_methods = 0usize;
-    let mut spec_skip_sample: Vec<String> = Vec::new();
-    for (s, origin) in target_strings {
-        if input_type == "openapi" || input_type == "postman" {
-            let (label, parse): (&str, SpecParser) = if input_type == "openapi" {
-                ("OpenAPI spec", crate::target_parser::parse_openapi)
-            } else {
-                ("Postman collection", crate::target_parser::parse_postman)
-            };
-            // A spec named on the command line is a path; the stdin buffer
-            // (or a literal) is the document itself. JSON specs open with `{`,
-            // YAML ones span lines — `load_request_source` accepts both.
-            let content = load_request_source(&s, args, &mut target_files, label, |c| {
-                c.trim_start_matches('\u{feff}')
-                    .trim_start()
-                    .starts_with('{')
-            })?;
-            let base = args
-                .base_url
-                .as_deref()
-                .and_then(|u| url::Url::parse(u).ok());
-            match parse(&content, base.as_ref()) {
-                Ok(import) => {
-                    for mut target in import.targets {
-                        apply_request_cli_overrides(&mut target, args);
-                        parsed_targets.push(target);
-                    }
-                    spec_skipped += import.skipped_total;
-                    spec_unscanned_methods += import.unscanned_methods;
-                    for why in import.skipped {
-                        if spec_skip_sample.len() >= UNPARSABLE_SAMPLE_LIMIT {
-                            break;
-                        }
-                        spec_skip_sample
-                            .push(crate::utils::log::sanitize_log_message(&why).into_owned());
-                    }
-                }
-                Err(e) => {
-                    let msg = format!("Error parsing {label} '{}': {e}", source_name(&s));
-                    emit_error(
-                        &args.format,
-                        crate::cmd::error_codes::PARSE_ERROR,
-                        &crate::utils::log::sanitize_log_message(&msg),
-                    );
-                    return Err(ScanOutcome::Error);
-                }
-            }
-        } else if input_type == "har" {
-            // A single HAR document expands to many Targets. Load it from the
-            // detection cache, a file on disk, or treat the string itself as
-            // the document (the stdin buffer / a literal).
-            let content = match load_request_source(
-                &s,
-                args,
-                &mut target_files,
-                "HAR file",
-                crate::target_parser::is_har_content,
-            ) {
-                Ok(c) => c,
-                Err(outcome) => return Err(outcome),
-            };
-            match crate::target_parser::parse_har(&content) {
-                Ok(har_targets) => {
-                    for mut target in har_targets {
-                        apply_request_cli_overrides(&mut target, args);
-                        parsed_targets.push(target);
-                    }
-                }
-                Err(e) => {
-                    emit_error(
-                        &args.format,
-                        crate::cmd::error_codes::PARSE_ERROR,
-                        &crate::utils::log::sanitize_log_message(&format!(
-                            "Error parsing HAR '{}': {e}",
-                            source_name(&s)
-                        )),
-                    );
-                    return Err(ScanOutcome::Error);
-                }
-            }
-        } else if input_type == "raw-http" {
-            // Parse raw HTTP from the detection cache, a file, or a literal.
-            let content = match load_request_source(
-                &s,
-                args,
-                &mut target_files,
-                "raw HTTP request",
-                crate::target_parser::is_raw_http_request,
-            ) {
-                Ok(c) => c,
-                Err(outcome) => return Err(outcome),
-            };
-            match crate::target_parser::parse_raw_http_request(&content) {
-                Ok(mut target) => {
-                    apply_request_cli_overrides(&mut target, args);
-                    parsed_targets.push(target);
-                }
-                Err(e) => {
-                    emit_error(
-                        &args.format,
-                        crate::cmd::error_codes::PARSE_ERROR,
-                        &crate::utils::log::sanitize_log_message(&format!(
-                            "Error parsing raw HTTP request '{}': {e}",
-                            source_name(&s)
-                        )),
-                    );
-                    return Err(ScanOutcome::Error);
-                }
-            }
+    if parsed_targets.is_empty() {
+        // Junk in every line is a malformed input list, not an empty one, and
+        // `NO_TARGETS` would send the operator looking in the wrong place.
+        // `--silence` does not hide this: it is no log noise, and `emit_error`
+        // writes to stderr, so a payload piped from stdout stays clean.
+        let (code, message) = if unparsable_lines > 0 {
+            (
+                crate::cmd::error_codes::PARSE_ERROR,
+                format!("No target in the input list parsed ({unparsable_lines} line(s) skipped)"),
+            )
         } else {
-            match crate::target_parser::parse_target_with_method(&s) {
-                Ok(mut target) => {
-                    // Only override data if explicitly provided via CLI
-                    if let Some(d) = &args.data {
-                        target.data = Some(d.clone());
-                        target.multipart = crate::target_parser::is_raw_multipart(d);
-                    }
-                    target.headers = args
-                        .headers
-                        .iter()
-                        .filter_map(|h| {
-                            let mut parts = h.splitn(2, ':');
-                            let name = parts.next()?.trim();
-                            let value = parts.next()?.trim();
-                            if name.is_empty() {
-                                return None;
-                            }
-                            Some((name.to_string(), value.to_string()))
-                        })
-                        .collect();
-                    // Only override the method the target carries when the
-                    // operator actually asked for one. See `method_override`.
-                    if let Some(m) = method_override(args) {
-                        target.method = m.to_string();
-                    }
-                    // An empty `--user-agent ""` must not become a literal
-                    // `User-Agent:` header on every request (the server/MCP path
-                    // already guards this); it means "no override".
-                    if let Some(ua) = args.user_agent.as_ref().filter(|ua| !ua.is_empty()) {
-                        target.headers.push(("User-Agent".to_string(), ua.clone()));
-                        target.user_agent = Some(ua.clone());
-                    } else {
-                        target.user_agent = Some("".to_string());
-                    }
-                    // `--cookies "a=1; b=2"` is one flag carrying a whole Cookie
-                    // header value, which a bare `split_once('=')` folded into
-                    // a single cookie named `a` with value `1; b=2`. Requests
-                    // still went out byte-identical, but cookie-parameter
-                    // coverage silently lost every cookie after the first: the
-                    // discovery stage iterates `target.cookies`, so `b` was
-                    // never enumerated or probed. Server and MCP have always
-                    // used this shared splitter.
-                    target.cookies = args
-                        .cookies
-                        .iter()
-                        .flat_map(|c| crate::job::split_cookie_pairs(c))
-                        .collect();
-                    // `-H 'Cookie: …'` is a credential too: lift it into
-                    // `target.cookies` so each cookie is probed.
-                    crate::job::lift_cookie_headers(&mut target.headers, &mut target.cookies);
-                    target.timeout = args.timeout;
-                    target.delay = args.delay;
-                    target.proxy = args.proxy.clone();
-                    target.insecure = args.insecure.unwrap_or(true);
-                    target.follow_redirects = args.follow_redirects;
-                    target.ignore_return = args.ignore_return.clone();
-                    target.workers = args.workers;
-                    parsed_targets.push(target);
-                }
-                Err(e) => {
-                    // A line from a list is skipped; a target the operator
-                    // typed is fatal. See [`TargetOrigin`].
-                    if origin == TargetOrigin::List {
-                        unparsable_lines += 1;
-                        if unparsable_sample.len() < UNPARSABLE_SAMPLE_LIMIT {
-                            unparsable_sample.push(format!(
-                                "{} ({})",
-                                crate::utils::log::sanitize_log_message(&s),
-                                e
-                            ));
-                        }
-                        continue;
-                    }
-                    emit_error(
-                        &args.format,
-                        crate::cmd::error_codes::PARSE_ERROR,
-                        &format!("Error parsing target '{}': {}", s, e),
-                    );
-                    return Err(ScanOutcome::Error);
-                }
-            }
-        }
-    }
-
-    if spec_skipped > 0 {
-        // Same contract as the skipped-list-lines warning below: always on
-        // stderr, so a run that left part of the spec untested never reads as
-        // full coverage of it. The count also rides in the scan-meta envelope
-        // as `targets_unparsable` (added to the return value below).
-        crate::ceprintln!(
-            "[warn] skipped {} {} operation(s) — e.g. {}",
-            spec_skipped,
-            input_type,
-            spec_skip_sample.join("; ")
-        );
-    }
-    if spec_unscanned_methods > 0 {
-        crate::ceprintln!(
-            "[warn] not scanning {} DELETE/HEAD/OPTIONS {} operation(s) (destructive or no body to reflect)",
-            spec_unscanned_methods,
-            input_type
-        );
-    }
-
-    if unparsable_lines > 0 {
-        // Always on stderr, for every format: a list whose lines were dropped
-        // is not full coverage of that list, and a `--silence`d JSON consumer
-        // has no other way to learn it. (The count also rides in the scan-meta
-        // envelope as `targets_unparsable`.)
-        crate::ceprintln!(
-            "[warn] skipped {} unparsable target-list line(s){}",
-            unparsable_lines,
-            if unparsable_sample.is_empty() {
-                String::new()
-            } else {
-                format!(" — e.g. {}", unparsable_sample.join("; "))
-            }
-        );
-    }
-
-    if parsed_targets.is_empty() && unparsable_lines > 0 {
-        // Every line was junk: this is a malformed input list, not an empty
-        // one, and `NO_TARGETS` would send the operator looking in the wrong
-        // place.
-        //
-        // Deliberately not gated on `!args.silence`, matching the
-        // "all targets filtered out" emit below: `--silence` suppresses scan
-        // log noise, not input-validation errors, and `emit_error` writes to
-        // stderr so the stdout payload a caller is piping stays clean.
-        emit_error(
-            &args.format,
-            crate::cmd::error_codes::PARSE_ERROR,
-            &format!(
-                "No target in the input list parsed ({} line(s) skipped)",
-                unparsable_lines
-            ),
-        );
+            (
+                crate::cmd::error_codes::NO_TARGETS,
+                "No targets specified".to_string(),
+            )
+        };
+        emit_error(&args.format, code, &message);
         return Err(ScanOutcome::Error);
     }
 
@@ -854,14 +699,9 @@ pub(crate) async fn resolve_targets(
         // `--silence` callers are typically piping into another tool.
         // Targets were given, the scope filters removed every one: say so,
         // or the operator goes looking for a missing input.
-        let msg = if before_scope > 0 {
-            format!(
-                "All {} target(s) were excluded by --include-url / --exclude-url / --out-of-scope",
-                before_scope
-            )
-        } else {
-            "No targets specified".to_string()
-        };
+        let msg = format!(
+            "All {before_scope} target(s) were excluded by --include-url / --exclude-url / --out-of-scope"
+        );
         emit_error(&args.format, crate::cmd::error_codes::NO_TARGETS, &msg);
         return Err(ScanOutcome::Error);
     }
@@ -1138,7 +978,7 @@ pub(crate) fn file_read_error_code(e: &std::io::Error) -> &'static str {
 /// Whether a positional argument that is *not* a file on disk was nevertheless
 /// meant as one — a typo'd or moved target list, rather than a bare hostname.
 ///
-/// Two signals, neither of which an ordinary target can carry:
+/// Two signals that an ordinary target does not carry:
 ///
 /// * an explicit path prefix the operator typed to mean "this is a file"
 ///   (`./`, `../`, `/`, `~`), which [`looks_like_url_input`] already treats as
@@ -1148,10 +988,9 @@ pub(crate) fn file_read_error_code(e: &std::io::Error) -> &'static str {
 ///   extensions is a real TLD, and this is the same rule that already decides
 ///   the ambiguity when the file *does* exist.
 ///
-/// Deliberately not applied to a name that carries a path separator without a
-/// prefix: `example.com/robots.txt` and `localhost/admin` are targets, not
-/// paths, and there is no way to tell `lists/urls.txt` from them without
-/// guessing. Those keep the historical URL reading.
+/// A name with a path separator but no prefix is a path only if there is a
+/// directory `lists` for `lists/urls.txt` and no host looks like that:
+/// `example.com/robots.txt` and `localhost/admin` are targets, not paths.
 fn names_a_missing_file(s: &str) -> bool {
     if s.starts_with("./")
         || s.starts_with("../")
@@ -1163,7 +1002,10 @@ fn names_a_missing_file(s: &str) -> bool {
     }
     let has_separator = s.contains('/') || (cfg!(windows) && s.contains('\\'));
     if has_separator {
-        return false;
+        let first = s.split(['/', '\\']).next().unwrap_or_default();
+        return looks_like_target_list_filename(s)
+            && !first.contains(['.', ':'])
+            && Path::new(s).parent().is_some_and(Path::is_dir);
     }
     // `.log` is the one entry in that list that is also a delegated gTLD, so
     // `status.log` is a legitimate host. Erroring on it would be a behaviour
@@ -1221,17 +1063,22 @@ fn register_target_input_file(
 
 /// Load the source text for a request-bearing input: read and register the
 /// file at `s` (bounded), else treat `s` itself as the document (a
-/// stdin buffer or a CLI literal). Detection only sniffs a prefix, so the full
-/// read happens here, once we've committed to the input type. Emits the
-/// structured error and returns `Err(ScanOutcome::Error)` when an existing file
+/// CLI literal). Emits the structured error and returns `Err(ScanOutcome::Error)` when an existing file
 /// can't be read within the byte cap.
 fn load_request_source(
     s: &str,
     args: &ScanArgs,
     target_files: &mut Vec<PathBuf>,
-    label: &str,
-    is_literal: fn(&str) -> bool,
+    kind: DocumentKind,
 ) -> std::result::Result<String, ScanOutcome> {
+    let label = kind.label();
+    let is_literal = match kind {
+        DocumentKind::RawHttp => is_raw_http_request(s),
+        _ => s
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with('{'),
+    };
     let p = Path::new(s);
     if p.exists() {
         match crate::utils::fs::read_bounded(p, crate::utils::fs::MAX_FILE_READ_BYTES, label) {
@@ -1248,7 +1095,7 @@ fn load_request_source(
                 Err(ScanOutcome::Error)
             }
         }
-    } else if is_literal(s) || s.contains(['\n', '\r']) {
+    } else if is_literal || s.contains(['\n', '\r']) {
         // `is_literal` is the *detector* (`is_raw_http_request` demands a
         // `HTTP/x.y` token and one of eight known methods), while the parser
         // behind it is deliberately looser — `parse_raw_http_request`
@@ -1576,104 +1423,4 @@ fn load_cookies_from_raw_http(
         target.cookies.extend(cookies_from_raw.iter().cloned());
     }
     Ok(())
-}
-
-/// Decide which input mode a bare `dalfox scan …` is really asking for.
-///
-/// `--input-type` other than `auto` is taken at its word. Otherwise the shape
-/// of the arguments and of stdin decides: no positional targets plus a piped
-/// stdin means a list (or a HAR) is arriving on the pipe; a single argument
-/// that looks like a path is sniffed to tell a raw HTTP request and a HAR
-/// document apart from a line-based URL list.
-///
-/// `buffered_stdin` is an out-parameter on purpose: stdin can be read only
-/// once, so when detection has to peek at the stream it hands the bytes back
-/// for the parsing phase to reuse rather than reading an already-drained fd.
-fn detect_input_type(
-    args: &ScanArgs,
-    stdin_is_piped: bool,
-    buffered_stdin: &mut Option<String>,
-) -> Result<String, ScanOutcome> {
-    let input_type = if args.input_type == "auto" {
-        if args.targets.is_empty() {
-            // No positional targets: only honour stdin if it's actually
-            // piped — never block waiting for terminal input.
-            if stdin_is_piped {
-                // Buffer stdin once, then auto-detect: a HAR document piped in
-                // (`cat capture.har | dalfox scan`) parses as `har`; anything
-                // else is treated as a line-based pipe from the same bytes.
-                match crate::utils::fs::read_stdin_bounded(MAX_TARGET_LIST_BYTES, "stdin pipe") {
-                    Ok(buf) => {
-                        let detected = if crate::target_parser::is_har_content(&buf) {
-                            "har"
-                        } else {
-                            "pipe"
-                        };
-                        *buffered_stdin = Some(buf);
-                        detected.to_string()
-                    }
-                    Err(e) => {
-                        emit_error(
-                            &args.format,
-                            crate::cmd::error_codes::STDIN_ERROR,
-                            &format!("Error reading from stdin: {}", e),
-                        );
-                        return Err(ScanOutcome::Error);
-                    }
-                }
-            } else {
-                emit_error(
-                    &args.format,
-                    crate::cmd::error_codes::NO_TARGETS,
-                    "No targets specified",
-                );
-                return Err(ScanOutcome::Error);
-            }
-        } else {
-            // Classify the positional file args by sniffing a bounded *prefix*
-            // of each rather than slurping it in full: `is_raw_http_request`
-            // only inspects the first line and `is_har_content` only the
-            // leading `{ … "log" … "entries"` markers, so the first few KiB
-            // decide it. The committed input mode reads each file completely
-            // later. Raw HTTP pasted directly on the CLI is matched as a
-            // literal (it is not a path on disk). Both flags accumulate with
-            // AND, so a single non-match rules a type out.
-            let mut all_raw_http = true;
-            let mut all_har = true;
-            for t in &args.targets {
-                if crate::target_parser::is_raw_http_request(t) {
-                    all_har = false; // a raw-http literal is never a HAR
-                    continue;
-                }
-                match crate::utils::fs::read_prefix_lossy(
-                    std::path::Path::new(t),
-                    SNIFF_PREFIX_BYTES,
-                ) {
-                    Ok(prefix) => {
-                        all_raw_http &= crate::target_parser::is_raw_http_request(&prefix);
-                        all_har &= crate::target_parser::is_har_content(&prefix);
-                    }
-                    // Not a readable file (a bare URL/host literal, or an
-                    // unreadable path): neither a raw-http nor a HAR file.
-                    Err(_) => {
-                        all_raw_http = false;
-                        all_har = false;
-                    }
-                }
-                if !all_raw_http && !all_har {
-                    break; // neither type is still possible — stop sniffing
-                }
-            }
-            if all_raw_http {
-                "raw-http".to_string()
-            } else if all_har {
-                "har".to_string()
-            } else {
-                "auto".to_string()
-            }
-        }
-    } else {
-        args.input_type.clone()
-    };
-    Ok(input_type)
 }

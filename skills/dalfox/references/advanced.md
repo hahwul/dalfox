@@ -94,7 +94,7 @@ dalfox scan -i raw-http captured.req --blind https://collab/
 dalfox scan -i raw-http $'POST /login HTTP/1.1\r\nHost: ...\r\n...'
 ```
 
-dalfox parses the method, path, headers (including Cookie), and body. Extremely effective when the interesting parameters are in cookies, custom headers, or a non-standard JSON structure that normal URL discovery would miss.
+Auto-detected too, from a file or a pipe (`cat captured.req | dalfox scan`). dalfox parses the method, path, headers (including Cookie), and body. Extremely effective when the interesting parameters are in cookies, custom headers, or a non-standard JSON structure that normal URL discovery would miss.
 
 ## When to Use --deep-scan
 
