@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# Use the four test slots on a typical CI runner across both test suites.
 set -euo pipefail
 
 # Finish linking before starting the tests so rustc and memory-intensive
 # fixtures do not compete for the same memory.
 cargo test --locked --no-run
 
-# Cargo normally waits for the library harness to exit before starting
-# integration tests. The latter include CLI subprocesses and loopback I/O.
-cargo test --locked --lib --bins -- --test-threads=3 &
-unit=$!
-cargo test --locked --test '*' -- --test-threads=1 &
+# Overlap the library tests with the CLI subprocesses and loopback I/O in
+# the integration tests. Bound both pools even on hosts with many cores.
+# Buffer the shorter log so diagnostic lines from the two suites stay intact.
+integration_log=$(mktemp)
+trap 'rm -f "$integration_log"' EXIT
+cargo test --locked --test '*' -- --test-threads=3 >"$integration_log" 2>&1 &
 integration=$!
 
 status=0
-cargo test --locked --doc || status=1
-wait "$unit" || status=1
+cargo test --locked --lib --bins -- --test-threads=4 || status=1
 wait "$integration" || status=1
+cat "$integration_log"
+cargo test --locked --doc || status=1
 exit "$status"

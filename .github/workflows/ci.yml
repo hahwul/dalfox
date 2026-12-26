@@ -94,6 +94,8 @@ jobs:
         shell: bash
         run: bash scripts/test-regular.sh
   lint:
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
