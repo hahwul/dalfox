@@ -563,3 +563,24 @@ fn a_space_in_the_request_target_does_not_cut_it() {
     let t = parse_raw_http_request("GET /s?q=a b\nHost: a.test\n\n").expect("should parse");
     assert_eq!(t.url.as_str(), "http://a.test/s?q=a%20b");
 }
+
+#[test]
+fn a_second_request_behind_the_first_is_noticed() {
+    let more = |raw: &str| has_another_request(raw, &parse_raw_http_request(raw).unwrap());
+    for raw in [
+        "GET /a HTTP/1.1\nHost: a.test\n\nGET /b HTTP/1.1\nHost: b.test\n\n",
+        "POST /a HTTP/1.1\r\nHost: a.test\r\n\r\nq=1\r\nPURGE http://b.test/ HTTP/1.1\r\n\r\n",
+        // The first file has no blank line at its end.
+        "GET /a HTTP/1.1\nHost: a.test\nGET /b HTTP/1.1\nHost: b.test\n\n",
+    ] {
+        assert!(more(raw), "{raw:?}");
+    }
+    for raw in [
+        "\n\nGET /a HTTP/1.1\nHost: a.test\n\n",
+        "POST /a HTTP/1.1\nHost: a.test\nX-Line: GET /b HTTP/1.1\n\nq=GET /b HTTP/1.1",
+        "POST /a HTTP/1.1\nHost: a.test\n\nGET is a method of HTTP/1.1",
+        "POST /$batch HTTP/1.1\nHost: a.test\n\n--b\nContent-Type: application/http\n\nGET /b HTTP/1.1\n--b--",
+    ] {
+        assert!(!more(raw), "{raw:?}");
+    }
+}

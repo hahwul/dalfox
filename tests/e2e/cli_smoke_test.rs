@@ -684,6 +684,12 @@ fn test_e2e_a_document_on_stdin_is_detected() {
         stdout.contains("http://127.0.0.1:1/piped"),
         "{stdout}{stderr}"
     );
+    // Two requests in one stream: the second is not scanned, so say so.
+    let (_, _, stderr) = run_with_stdin(&["scan", "-S"], &raw.repeat(2));
+    assert!(
+        stderr.contains("more than one raw HTTP request"),
+        "{stderr}"
+    );
     // `-S` keeps the note about the detection away.
     let (_, _, stderr) = run_with_stdin(&["scan", "-S"], raw);
     assert!(!stderr.contains("detected from its content"), "{stderr}");

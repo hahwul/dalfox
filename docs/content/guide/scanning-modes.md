@@ -95,6 +95,12 @@ Here the command-line target is already enough to scan, so Dalfox waits only ~50
 
 Two knobs adjust that. `DALFOX_STDIN_WAIT_MS` raises the wait, or disables the merge with `0` (see [Environment](../../reference/environment/)); `--input-type pipe` says `stdin` *is* the input, so Dalfox waits for it however long it takes.
 
+In a shell loop, `stdin` is the list of the loop, and the first scan would take the rest of it. Keep it out with `< /dev/null`:
+
+```bash
+while read -r f; do dalfox scan "$f" < /dev/null; done < requests.txt
+```
+
 ### Collapsing near-duplicate URLs
 
 By default Dalfox only drops targets that are byte-identical (`--dedup-urls exact`): the full URL with its query values, the method, and the request body. A `gau` / `katana` / `waybackurls` dump rarely has exact duplicates. It is usually the same handful of endpoints with thousands of harvested values, and `?id=1` … `?id=9999` become 9999 separate full scans of one injection point.
@@ -174,7 +180,7 @@ Save a request you captured in Burp, Caido, or ZAP to a file and hand it to Dalf
 dalfox scan --input-type raw-http request.txt
 ```
 
-`dalfox scan request.txt` and `cat request.txt | dalfox scan` detect it too. The file is one standard raw HTTP request (method + path + headers + blank line + body). Dalfox preserves the headers, cookies, and body parameters. It drops only the headers it has to: `Host` (taken from the URL), `Content-Length` / `Transfer-Encoding` (recomputed for each injected body), hop-by-hop and `Accept-Encoding` headers, and lines an HTTP/1.1 client cannot send. HTTP/2 pseudo-headers (`:authority`, `:scheme`), which copy-as-cURL and HTTP/2 captures often include, are read for the host and scheme but never sent.
+`dalfox scan request.txt` and `cat request.txt | dalfox scan` detect it too. The file is one standard raw HTTP request (method + path + headers + blank line + body). If it holds several, only the first is scanned, and a warning says so. Dalfox preserves the headers, cookies, and body parameters. It drops only the headers it has to: `Host` (taken from the URL), `Content-Length` / `Transfer-Encoding` (recomputed for each injected body), hop-by-hop and `Accept-Encoding` headers, and lines an HTTP/1.1 client cannot send. HTTP/2 pseudo-headers (`:authority`, `:scheme`), which copy-as-cURL and HTTP/2 captures often include, are read for the host and scheme but never sent.
 
 A request line with a bare path (`GET /search HTTP/1.1`) does not say whether the request went over HTTP or HTTPS, so Dalfox takes the scheme from the capture: a `:scheme` pseudo-header wins, then any other HTTP/2 sign (an `HTTP/2` / `HTTP/3` request line or an `:authority` pseudo-header) means HTTPS, then a `Host` ending in `:443`; anything else is scanned over `http://`. An absolute URL in the request line (`GET https://app/search HTTP/1.1`) is used as is.
 

@@ -375,6 +375,14 @@ impl<'a> Collector<'a> {
                 )),
             )
         })?;
+        // Even with `--silence`: what was left out is not covered by the scan.
+        if kind == DocumentKind::RawHttp && targets.iter().any(|t| has_another_request(text, t)) {
+            crate::ceprintln!(
+                "[warn] '{}' seems to hold more than one raw HTTP request; only the first is \
+                 scanned, with the rest as a part of it. Pass one file per request.",
+                crate::utils::log::sanitize_log_message(source_name(source))
+            );
+        }
         for mut target in targets {
             apply_request_cli_overrides(&mut target, self.args);
             self.targets.push(target);

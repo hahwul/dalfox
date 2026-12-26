@@ -95,6 +95,12 @@ cat urls.txt | dalfox scan https://target.app/one
 
 이 동작을 조정하려면 `DALFOX_STDIN_WAIT_MS`로 대기 시간을 늘리거나 `0`으로 병합을 끌 수 있습니다([환경 변수](../../reference/environment/) 참고). `stdin`이 곧 입력이며 얼마가 걸리든 기다려야 한다면 `--input-type pipe`를 사용하세요.
 
+셸 반복문 안에서는 반복문이 읽는 목록이 곧 `stdin`이라, 첫 스캔이 남은 목록까지 가져갑니다. `< /dev/null`로 막으세요:
+
+```bash
+while read -r f; do dalfox scan "$f" < /dev/null; done < requests.txt
+```
+
 ### 거의 같은 URL 묶기
 
 기본값(`--dedup-urls exact`)에서 Dalfox는 완전히 같은 대상만 버립니다. 쿼리 값까지 포함한 전체 URL, 메서드, 요청 본문이 모두 일치해야 합니다. 그런데 `gau` / `katana` / `waybackurls` 결과는 그런 모양이 아닙니다. 보통은 엔드포인트 몇 개에 값만 수천 개가 붙어 있고, 결국 `?id=1` … `?id=9999`가 주입 지점 하나를 9999번 풀스캔하게 됩니다.
@@ -174,7 +180,7 @@ Burp, Caido, ZAP에서 캡처한 요청을 파일로 저장한 뒤 Dalfox에 넘
 dalfox scan --input-type raw-http request.txt
 ```
 
-`dalfox scan request.txt`나 `cat request.txt | dalfox scan`으로 넘겨도 판별합니다. 이 파일은 표준 raw HTTP 요청(메서드 + 경로 + 헤더 + 빈 줄 + 본문) 하나입니다. Dalfox는 헤더, 쿠키, 본문 파라미터를 보존합니다. 꼭 필요한 헤더만 버리는데, URL에서 가져오는 `Host`, 주입할 본문마다 다시 계산하는 `Content-Length` / `Transfer-Encoding`, hop-by-hop 헤더와 `Accept-Encoding`, 그리고 HTTP/1.1 클라이언트가 보낼 수 없는 줄입니다. copy-as-cURL이나 HTTP/2 캡처에 흔히 섞이는 HTTP/2 가상 헤더(`:authority`, `:scheme`)는 호스트와 스킴을 정하는 데만 쓰고 전송하지 않습니다.
+`dalfox scan request.txt`나 `cat request.txt | dalfox scan`으로 넘겨도 판별합니다. 이 파일은 표준 raw HTTP 요청(메서드 + 경로 + 헤더 + 빈 줄 + 본문) 하나입니다. 여러 개가 들어 있으면 첫 요청만 스캔하고 경고를 냅니다. Dalfox는 헤더, 쿠키, 본문 파라미터를 보존합니다. 꼭 필요한 헤더만 버리는데, URL에서 가져오는 `Host`, 주입할 본문마다 다시 계산하는 `Content-Length` / `Transfer-Encoding`, hop-by-hop 헤더와 `Accept-Encoding`, 그리고 HTTP/1.1 클라이언트가 보낼 수 없는 줄입니다. copy-as-cURL이나 HTTP/2 캡처에 흔히 섞이는 HTTP/2 가상 헤더(`:authority`, `:scheme`)는 호스트와 스킴을 정하는 데만 쓰고 전송하지 않습니다.
 
 요청 라인에 경로만 있으면(`GET /search HTTP/1.1`) HTTP와 HTTPS 중 무엇으로 보낸 요청인지 알 수 없으므로, Dalfox는 캡처 내용에서 스킴을 정합니다. `:scheme` 가상 헤더가 가장 우선하고, 그다음 다른 HTTP/2 흔적(`HTTP/2` / `HTTP/3` 요청 라인이나 `:authority` 가상 헤더)이 있으면 HTTPS, 그다음 `Host`가 `:443`으로 끝나면 HTTPS이며, 그 밖에는 `http://`로 스캔합니다. 요청 라인에 절대 URL(`GET https://app/search HTTP/1.1`)이 있으면 그대로 사용합니다.
 

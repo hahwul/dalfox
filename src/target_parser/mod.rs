@@ -758,6 +758,12 @@ fn is_known_method(method: &str) -> bool {
         .any(|m| m.eq_ignore_ascii_case(method))
 }
 
+/// A method that a request line may start with: a known one in any case, or any
+/// other in uppercase.
+fn is_request_method(method: &str) -> bool {
+    is_known_method(method) || method.bytes().all(|b| b.is_ascii_uppercase() || b == b'-')
+}
+
 /// Whether `s` begins with `http://` or `https://`, in any case.
 fn is_absolute_http(s: &str) -> bool {
     ["http://", "https://"].iter().any(|scheme| {
@@ -793,7 +799,7 @@ pub fn is_raw_http_request(s: &str) -> bool {
     else {
         return false;
     };
-    if !is_known_method(method) && !method.bytes().all(|b| b.is_ascii_uppercase() || b == b'-') {
+    if !is_request_method(method) {
         return false;
     }
     // A log may have one `GET https://… HTTP/1.1` a line. Read as a request,
@@ -805,6 +811,22 @@ pub fn is_raw_http_request(s: &str) -> bool {
     };
     let mut rest = lines.filter(|l| !l.is_empty() && !l.starts_with('#'));
     !(is_absolute_http(target) && rest.next().is_some_and(is_target))
+}
+
+/// Whether a raw request has the request line of another one behind its own, as
+/// `cat *.req` writes them. The parser takes that for a part of the first
+/// request. A multipart body may hold requests (OData `$batch`).
+pub(crate) fn has_another_request(raw: &str, request: &Target) -> bool {
+    let multipart = request
+        .data
+        .as_deref()
+        .is_some_and(|body| body.starts_with("--"));
+    !multipart
+        && strip_bom(raw).trim_start().lines().skip(1).any(|line| {
+            matches!(split_request_line(line), Some((method, target, Some(_)))
+                if is_request_method(method)
+                    && (target.starts_with('/') || is_absolute_http(target)))
+        })
 }
 
 /// Request headers that must not be forwarded verbatim from an imported request
