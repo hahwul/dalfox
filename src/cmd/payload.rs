@@ -22,6 +22,24 @@ const KNOWN_SELECTORS: &[&str] = &[
     "all",
 ];
 
+/// The selector list under `payload --help`. A test pins it to
+/// [`KNOWN_SELECTORS`].
+const SELECTOR_HELP: &str = "\
+Selectors:
+  javascript      JavaScript payloads for script contexts
+  event-handlers  Event handler attribute names
+  useful-tags     HTML tags useful for XSS
+  uri-scheme      Payloads with a scheme (javascript:, data:, ...)
+  special-chars   Characters and encodings for context probing
+  functions       alert, prompt, ... and variants that pass filters
+  awesome-alert   Alert PoCs for screenshots
+  dom-clobbering  DOM clobbering payloads
+  mxss            Mutation XSS payloads
+  blind           Blind XSS payloads ({} = your callback URL)
+  payloadbox      PayloadBox list (network fetch)
+  portswigger     PortSwigger list (network fetch)
+  all             Every local set";
+
 fn levenshtein_distance(left: &str, right: &str) -> usize {
     let right_chars: Vec<_> = right.chars().collect();
     let mut previous: Vec<_> = (0..=right_chars.len()).collect();
@@ -67,16 +85,14 @@ fn closest_selector(input: &str) -> Option<&'static str> {
 /// and usage tips. Payload selection and application during a scan is handled
 /// by the scanning engine.
 #[derive(Args, Debug, Clone)]
+#[command(after_help = SELECTOR_HELP)]
 pub struct PayloadArgs {
-    #[arg(
-        value_name = "SELECTOR",
-        help = "Payload set to print (see --help for the list); omit for a summary",
-        long_help = "Payload set to print; omit for a summary of every set.\n  - javascript: JS execution payloads for script / JS-string contexts\n  - event-handlers: DOM event handler attribute names\n  - useful-tags: HTML tags useful for XSS\n  - uri-scheme: scheme payloads (javascript:, data:, ...)\n  - special-chars: special characters and encoded variants for context probing\n  - functions: visibly confirmable sinks (alert, prompt, ...) and filter-surviving variants\n  - awesome-alert: alert PoCs for screenshots and demos\n  - dom-clobbering: DOM clobbering payloads\n  - mxss: mutation-XSS / sanitizer-bypass payloads\n  - blind: blind-XSS skeletons ({} = your callback URL)\n  - payloadbox: remote payloads from PayloadBox (network fetch)\n  - portswigger: remote payloads from PortSwigger (network fetch)\n  - all: every local set, each under a '# name' header"
-    )]
+    /// Payload set to print; omit for a summary
+    #[arg(value_name = "SELECTOR")]
     pub selector: Option<String>,
 
-    /// Print payloads as a JSON array instead of one item per line.
-    #[arg(long, help = "Print as a JSON array")]
+    /// Print as a JSON array
+    #[arg(long)]
     pub json: bool,
 }
 

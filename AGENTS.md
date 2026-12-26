@@ -396,6 +396,8 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
     so these two edits are all the plumbing there is — do not re-add
     exhaustive field lists at call sites. `scanargs_default_matches_clap_defaults`
     fails if the `Default` entry disagrees with the `default_value` you declared.
+  - its help is one short line that names every accepted value (tests in
+    `src/main.rs`); details go to `docs/content/reference/cli.md`
   - behavior in `src/cmd/scan/mod.rs` (`run_scan`)
   - If `scanning/` or `parameter_analysis/` reads it: add the field to
     `EngineOptions` in `src/engine_options.rs` and to its `From<&ScanArgs>`
