@@ -1091,6 +1091,21 @@ mod tests {
         );
     }
 
+    /// The marker may stand anywhere in a JSON body, not only at its top.
+    #[test]
+    fn inject_marker_params_reads_strings_within_a_json_body() {
+        let mut target = crate::target_parser::parse_target("http://example.com/").unwrap();
+        target.data = Some(r#"{"a":"FUZZ","o":{"b":"x FUZZ","c":"no"},"l":[1,"FUZZ"]}"#.into());
+        let params = inject_marker_params(&target, "FUZZ");
+        let found: Vec<_> = params.iter().map(|p| (&*p.name, &*p.value)).collect();
+        assert_eq!(found, [("a", "FUZZ"), ("l.1", "FUZZ"), ("o.b", "x FUZZ")]);
+        assert!(
+            params
+                .iter()
+                .all(|p| p.location == crate::parameter_analysis::Location::JsonBody)
+        );
+    }
+
     #[test]
     fn inject_marker_names_the_multipart_part() {
         let mut target = crate::target_parser::parse_target("http://127.0.0.1:1/").unwrap();

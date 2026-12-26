@@ -27,7 +27,12 @@ impl<'a> Run<'a, '_> {
             _ => None,
         };
         match own {
-            Some(Value::Native(path)) => return self.call_native(&path, &args, span),
+            Some(Value::Native(path)) => {
+                if let Value::Object(id) = object {
+                    self.objects[id].was_lent = true;
+                }
+                return self.call_native(&path, &args, span);
+            }
             Some(function @ Value::Object(_)) => return self.call(function, object, args),
             Some(_) => return self.unknown_call(&object, &args),
             None => {}
@@ -513,6 +518,9 @@ impl<'a> Run<'a, '_> {
         if !self.step() || out.len() > MAX_TEXT || depth > MAX_DEPTH {
             return None;
         }
+        if let Value::Object(id) = value {
+            self.note_look(*id);
+        }
         let line = |depth: usize| match gap {
             "" => String::new(),
             gap => format!("\n{}", gap.repeat(depth)),
@@ -928,6 +936,7 @@ impl<'a> Run<'a, '_> {
             }
             _ => 0.0,
         };
+        self.note_change_in(id);
         let behind = Value::Number(behind);
         self.objects[id].props.insert("lastIndex".into(), behind);
         match (&found, key) {
@@ -948,7 +957,7 @@ impl<'a> Run<'a, '_> {
     fn replace(&mut self, text: &Rc<String>, is_all: bool, args: &[Value]) -> Value {
         let carries = self.has_marker(text) || self.any_carries(args);
         let [pattern, by, ..] = args else {
-            return Value::Text(Rc::clone(text));
+            return Value::Unknown(carries);
         };
         let regex = match self.pattern_of(pattern) {
             Some((pattern, flags)) => {
@@ -1017,6 +1026,7 @@ impl<'a> Run<'a, '_> {
     // Lists.
 
     fn list_method(&mut self, id: Id, key: &str, args: Vec<Value>) -> Value {
+        self.note_look(id);
         let Kind::List(items) = &self.objects[id].kind else {
             return Value::Unknown(true);
         };
@@ -1054,6 +1064,7 @@ impl<'a> Run<'a, '_> {
                 result
             }
             "push" | "unshift" | "pop" | "shift" => {
+                self.note_change_in(id);
                 if self.floor.is_some_and(|floor| id < floor.objects) {
                     self.has_forked |= self.floor.is_some_and(|floor| !floor.is_once);
                     self.has_forked |= self.any_carries(&args);
@@ -1107,6 +1118,7 @@ impl<'a> Run<'a, '_> {
                 _ => Value::Unknown(self.any_carries(&items)),
             },
             "reverse" => {
+                self.note_change_in(id);
                 let turned = items.into_iter().rev().collect();
                 self.objects[id].kind = Kind::List(turned);
                 list
@@ -1118,6 +1130,7 @@ impl<'a> Run<'a, '_> {
                 list
             }
             "fill" if args.len() == 1 => {
+                self.note_change_in(id);
                 let filled = vec![first; items.len()];
                 self.objects[id].kind = Kind::List(filled);
                 list
@@ -1253,8 +1266,7 @@ impl<'a> Run<'a, '_> {
                 } else if name.to_ascii_lowercase().starts_with("on") {
                     self.is_unclear |= self.carries(&value);
                 } else {
-                    let key = format!("@{name}").into();
-                    self.objects[id].props.insert(key, value);
+                    self.set_of(id, &format!("@{name}"), value, span);
                 }
                 Value::Nothing
             }
@@ -1435,14 +1447,14 @@ impl<'a> Run<'a, '_> {
                 let (name, value) = (name.clone(), value.first().cloned());
                 let name = self.known_text(&name).map(|name| name.to_string());
                 let name = name.unwrap_or_default();
-                let place: Rc<str> = format!("@{name}").into();
+                let place = format!("@{name}");
                 match value {
                     Some(value) if name == "srcdoc" => {
                         self.set_markup(id, "srcdoc", &value, span);
                         element
                     }
                     Some(value) => {
-                        self.objects[id].props.insert(place, value);
+                        self.set_of(id, &place, value, span);
                         element
                     }
                     None => self.find_prop(id, &place).unwrap_or(Value::Unknown(false)),

@@ -202,6 +202,8 @@ struct Object<'a> {
     props: props::Props,
     proto: Option<Id>,
     was_called: bool,
+    /// Something unknown may have changed what is in it.
+    was_lent: bool,
 }
 
 struct Scope<'a> {
@@ -246,6 +248,19 @@ struct Floor {
     is_once: bool,
 }
 
+/// The scopes and objects that there were at some time: those with a lower number.
+#[derive(Clone, Copy)]
+struct Mark {
+    scopes: Id,
+    objects: Id,
+}
+
+/// Ways to leave some code before its end, for [`Run::left`].
+const BY_CONTINUE: usize = 0;
+const BY_BREAK: usize = 1;
+const BY_RETURN: usize = 2;
+const BY_THROW: usize = 3;
+
 struct Run<'a, 'p> {
     page: &'p str,
     /// The tags of the page by their `id`, once they are asked for.
@@ -287,6 +302,15 @@ struct Run<'a, 'p> {
     /// many of them are outside the function that runs.
     unsure: usize,
     unsure_outside: usize,
+    /// What there was before the last of these branches.
+    unsure_since: Option<Mark>,
+    /// The code around this place may have been left before it, in each of these ways. What
+    /// there was then may keep the value that it had.
+    left: [Option<Mark>; 4],
+    /// What there was when the function began that runs.
+    began: Mark,
+    /// The last object that is a function.
+    last_function: Id,
     /// Code that may never run.
     is_dead: bool,
     has_thrown: bool,
@@ -345,6 +369,13 @@ impl<'a, 'p> Run<'a, 'p> {
             stack_base,
             unsure: 0,
             unsure_outside: 0,
+            unsure_since: None,
+            left: [None; 4],
+            began: Mark {
+                scopes: 0,
+                objects: 0,
+            },
+            last_function: 0,
             is_dead: false,
             has_thrown: false,
             has_chosen: false,
@@ -512,11 +543,15 @@ impl<'a, 'p> Run<'a, 'p> {
     }
 
     fn object(&mut self, kind: Kind<'a>) -> Id {
+        if let Kind::Function(_) = kind {
+            self.last_function = self.objects.len();
+        }
         self.objects.push(Object {
             kind,
             props: props::Props::new(),
             proto: None,
             was_called: false,
+            was_lent: false,
         });
         self.objects.len() - 1
     }
@@ -639,6 +674,7 @@ impl<'a, 'p> Run<'a, 'p> {
             Value::Nothing => out.push_str("undefined"),
             Value::Null => out.push_str("null"),
             Value::Object(id) => {
+                self.note_look(*id);
                 if let Kind::List(items) = &self.objects[*id].kind {
                     let items = items.clone();
                     return self.write_list(&items, ",", out);
@@ -813,6 +849,17 @@ impl<'a, 'p> Run<'a, 'p> {
         self.scopes[scope].vars.insert(name, value);
     }
 
+    /// What something of the page has that had `old` and is set to `value` here.
+    fn maybe_new(&mut self, old: Value, value: Value) -> Value {
+        if self.left.iter().any(Option::is_some) {
+            self.has_forked |= self.equals(&old, &value, true) != Some(true);
+        }
+        match self.unsure > 0 {
+            true => self.either(old, value),
+            false => value,
+        }
+    }
+
     fn set_global(&mut self, name: &str, value: Value) {
         self.globals.insert(name.to_string(), value);
     }
@@ -874,6 +921,10 @@ impl<'a, 'p> Run<'a, 'p> {
                     self.note_change(Some(&old), &value);
                 }
                 self.note_move(&value);
+                let has_left = |mark: &Mark| scope < mark.scopes;
+                if self.left.iter().flatten().any(has_left) {
+                    self.has_forked |= self.equals(&old, &value, true) != Some(true);
+                }
                 let value = match self.unsure > 0 {
                     true => self.either(old, value),
                     false => value,
@@ -888,10 +939,7 @@ impl<'a, 'p> Run<'a, 'p> {
         let old = self.globals.get(name).cloned();
         self.note_change(old.as_ref(), &value);
         self.note_move(&value);
-        let value = match old {
-            Some(old) if self.unsure > 0 => self.either(old, value),
-            _ => value,
-        };
+        let value = self.maybe_new(old.unwrap_or(Value::Nothing), value);
         self.set_global(name, value);
     }
 
@@ -977,7 +1025,14 @@ impl<'a, 'p> Run<'a, 'p> {
         }
     }
 
+    /// Something is read from the object `id`.
+    fn note_look(&mut self, id: Id) {
+        let object = &self.objects[id];
+        self.has_forked |= object.was_lent && matches!(object.kind, Kind::Plain | Kind::List(_));
+    }
+
     fn get_of(&mut self, id: Id, key: &str) -> Value {
+        self.note_look(id);
         if let Some(value) = self.find_prop(id, key) {
             return value;
         }
@@ -1053,6 +1108,7 @@ impl<'a, 'p> Run<'a, 'p> {
                 let old = self.globals.get(key).cloned();
                 self.note_change(old.as_ref(), &value);
                 self.note_move(&value);
+                let value = self.maybe_new(old.unwrap_or(Value::Nothing), value);
                 self.set_global(key, value);
             }
             Value::Unknown(_) | Value::Native(_) => {
@@ -1064,7 +1120,17 @@ impl<'a, 'p> Run<'a, 'p> {
                 }
                 match object {
                     Value::Native(path) => {
-                        self.natives.insert(format!("{path}.{key}"), value);
+                        let path = format!("{path}.{key}");
+                        // It may have had anything before.
+                        let is_sure = self.unsure == 0 && self.left.iter().all(Option::is_none);
+                        let value = match self.carries(&value) {
+                            false if !is_sure => Value::Unknown(false),
+                            carries => {
+                                self.has_forked |= carries && !is_sure;
+                                value
+                            }
+                        };
+                        self.natives.insert(path, value);
                     }
                     _ => self.has_leaked |= self.carries(&value),
                 }
@@ -1093,10 +1159,24 @@ impl<'a, 'p> Run<'a, 'p> {
             self.note_change(old.as_ref(), &value);
         }
         self.note_move(&value);
-        if self.unsure > 0
-            && let Some(old) = self.find_prop(id, key)
-        {
-            value = self.either(old, value);
+        let is_list = matches!(self.objects[id].kind, Kind::List(_));
+        let old = old.unwrap_or(Value::Nothing);
+        if is_list {
+            self.note_change_in(id);
+        } else {
+            // What an element has was looked at when it was written.
+            let counts = !self.is_element(id) || self.carries(&old);
+            let has_left = |mark: &Mark| id < mark.objects;
+            if counts && self.left.iter().flatten().any(has_left) {
+                self.has_forked |= self.equals(&old, &value, true) != Some(true);
+            }
+            let is_older = self.unsure_since.is_some_and(|mark| id < mark.objects);
+            if self.unsure > 0 && is_older {
+                // Its name may be there or not.
+                let is_new = !self.objects[id].props.contains_key(key);
+                self.has_forked |= is_new && matches!(self.objects[id].kind, Kind::Plain);
+                value = self.either(old, value);
+            }
         }
         match &mut self.objects[id].kind {
             Kind::List(items) => {
@@ -1105,6 +1185,8 @@ impl<'a, 'p> Run<'a, 'p> {
                     if at < items.len() {
                         items[at] = value;
                     } else if at < items.len() + MAX_ROUNDS {
+                        // What goes through a list leaves out what was never set.
+                        self.has_forked |= at > items.len();
                         items.resize(at, Value::Nothing);
                         items.push(value);
                     } else {
@@ -1210,6 +1292,13 @@ impl<'a, 'p> Run<'a, 'p> {
     /// What a function that is not known does with `args` and the functions in them.
     fn unknown_call(&mut self, this: &Value, args: &[Value]) -> Value {
         let carries = self.carries(this) || self.any_carries(args);
+        if self.tries > 0 {
+            self.may_leave(Next::Throw);
+        }
+        for arg in args.iter().chain([this]) {
+            let Value::Object(id) = arg else { continue };
+            self.objects[*id].was_lent = true;
+        }
         for arg in args {
             let Value::Object(id) = arg else { continue };
             if self.is_callable(*id) {
@@ -1274,6 +1363,8 @@ impl<'a, 'p> Run<'a, 'p> {
             class: code.class,
         };
         let args = Rc::clone(&frame.args);
+        let mark = self.mark();
+        let (left, began) = (self.left, std::mem::replace(&mut self.began, mark));
         self.scopes.push(Scope {
             vars: HashMap::new(),
             parent: Some(code.scope),
@@ -1317,6 +1408,8 @@ impl<'a, 'p> Run<'a, 'p> {
         }
         (self.scope, self.unsure_outside, self.block, self.returned) = outer;
         self.label = None;
+        self.began = began;
+        self.left[..BY_THROW].copy_from_slice(&left[..BY_THROW]);
         match code.is_async {
             true => {
                 let result = self.awaited(result);
@@ -1520,12 +1613,56 @@ impl<'a, 'p> Run<'a, 'p> {
         next
     }
 
+    fn mark(&self) -> Mark {
+        Mark {
+            scopes: self.scopes.len(),
+            objects: self.objects.len(),
+        }
+    }
+
+    fn unsurely<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
+        let mark = self.mark();
+        let outer = self.unsure_since.replace(mark);
+        self.unsure += 1;
+        let result = body(self);
+        self.unsure -= 1;
+        self.unsure_since = outer;
+        result
+    }
+
+    /// The code goes on behind something that may have left it.
+    fn may_leave(&mut self, next: Next) {
+        let mut mark = self.mark();
+        let way = match next {
+            Next::Go => return,
+            Next::Continue if self.label.is_none() => BY_CONTINUE,
+            Next::Break if self.label.is_none() => BY_BREAK,
+            Next::Throw => BY_THROW,
+            Next::Return => {
+                // Nothing but a function that was made in it sees its names then.
+                if self.last_function < self.began.objects {
+                    mark.scopes = self.began.scopes;
+                }
+                BY_RETURN
+            }
+            _ => BY_RETURN,
+        };
+        let last = self.left[way];
+        mark.scopes = last.map_or(mark.scopes, |last| last.scopes.max(mark.scopes));
+        self.left[way] = Some(mark);
+    }
+
+    /// The object `id` changes. If that may not happen, what it was counts as well.
+    fn note_change_in(&mut self, id: Id) {
+        let marks = self.left.iter().chain([&self.unsure_since]);
+        self.has_forked |= marks.flatten().any(|mark| id < mark.objects);
+    }
+
     /// Run `body` of which it is not known whether it runs.
     fn maybe(&mut self, body: impl FnOnce(&mut Self) -> Next) {
-        self.unsure += 1;
-        let next = body(self);
-        self.unsure -= 1;
+        let next = self.unsurely(body);
         self.was_vetted |= self.vetting > 0 && next != Next::Go;
+        self.may_leave(next);
         self.has_thrown = false;
         self.label = None;
     }
@@ -1636,13 +1773,18 @@ impl<'a, 'p> Run<'a, 'p> {
                     }),
                 }
             }
-            Statement::SwitchStatement(switch) => return self.switch(switch),
+            Statement::SwitchStatement(switch) => {
+                let left = self.left[BY_BREAK];
+                let next = self.switch(switch);
+                self.left[BY_BREAK] = left;
+                return next;
+            }
             Statement::TryStatement(attempt) => return self.attempt(attempt),
             Statement::WhileStatement(lap) => {
-                return self.laps(Some(&lap.test), None, &lap.body, false);
+                return self.in_loop(|run| run.laps(Some(&lap.test), None, &lap.body, false));
             }
             Statement::DoWhileStatement(lap) => {
-                return self.laps(Some(&lap.test), None, &lap.body, true);
+                return self.in_loop(|run| run.laps(Some(&lap.test), None, &lap.body, true));
             }
             Statement::ForStatement(lap) => {
                 match &lap.init {
@@ -1656,17 +1798,18 @@ impl<'a, 'p> Run<'a, 'p> {
                     }
                     None => {}
                 }
-                return self.laps(lap.test.as_ref(), lap.update.as_ref(), &lap.body, false);
+                let (test, update) = (lap.test.as_ref(), lap.update.as_ref());
+                return self.in_loop(|run| run.laps(test, update, &lap.body, false));
             }
             Statement::ForOfStatement(lap) => {
                 let items = self.eval(&lap.right);
                 let items = self.items(&items);
-                return self.each(&lap.left, items, &lap.body);
+                return self.in_loop(|run| run.each(&lap.left, items, None, &lap.body));
             }
             Statement::ForInStatement(lap) => {
                 let object = self.eval(&lap.right);
                 let keys = self.keys(&object);
-                return self.each(&lap.left, keys, &lap.body);
+                return self.in_loop(|run| run.each(&lap.left, keys, Some(object), &lap.body));
             }
             // Its names may be properties.
             Statement::WithStatement(_) => self.is_unclear = true,
@@ -1736,6 +1879,7 @@ impl<'a, 'p> Run<'a, 'p> {
     }
 
     fn attempt(&mut self, attempt: &'a TryStatement<'a>) -> Next {
+        let left = self.left[BY_THROW];
         let has_handler = usize::from(attempt.handler.is_some());
         self.tries += has_handler;
         let mut next = self.block(&attempt.block.body);
@@ -1756,6 +1900,7 @@ impl<'a, 'p> Run<'a, 'p> {
                 self.maybe(catch);
                 self.is_dead = false;
             }
+            self.left[BY_THROW] = left;
         }
         if let Some(last) = &attempt.finalizer {
             let has_thrown = std::mem::take(&mut self.has_thrown);
@@ -1767,6 +1912,15 @@ impl<'a, 'p> Run<'a, 'p> {
         next
     }
 
+    /// Run a loop, in which a `break` or `continue` ends.
+    fn in_loop(&mut self, laps: impl FnOnce(&mut Self) -> Next) -> Next {
+        let left = self.left;
+        let next = laps(self);
+        self.left[BY_CONTINUE] = left[BY_CONTINUE];
+        self.left[BY_BREAK] = left[BY_BREAK];
+        next
+    }
+
     fn laps(
         &mut self,
         test: Option<&'a Expression<'a>>,
@@ -1775,7 +1929,9 @@ impl<'a, 'p> Run<'a, 'p> {
         is_first_sure: bool,
     ) -> Next {
         let own = self.own_label.take();
+        let left = self.left[BY_CONTINUE];
         for lap in 0.. {
+            self.left[BY_CONTINUE] = left;
             if lap >= MAX_ROUNDS {
                 self.is_unclear = true;
                 break;
@@ -1802,6 +1958,7 @@ impl<'a, 'p> Run<'a, 'p> {
                 Next::Break if self.is_for(own) => break,
                 next => return next,
             }
+            self.left[BY_CONTINUE] = left;
             if let Some(update) = update {
                 self.eval(update);
             }
@@ -1809,11 +1966,13 @@ impl<'a, 'p> Run<'a, 'p> {
         Next::Go
     }
 
-    /// Run `body` for each of `items`, and of those that are not known, once.
+    /// Run `body` for each of `items`, and of those that are not known, once. They may be the
+    /// names of what is in `object`.
     fn each(
         &mut self,
         left: &'a ForStatementLeft<'a>,
         items: Result<Vec<Value>, bool>,
+        object: Option<Value>,
         body: &'a Statement<'a>,
     ) -> Next {
         let own = self.own_label.take();
@@ -1841,7 +2000,22 @@ impl<'a, 'p> Run<'a, 'p> {
                 return Next::Go;
             }
         };
+        let before = self.left[BY_CONTINUE];
         for item in items {
+            self.left[BY_CONTINUE] = before;
+            // One that is taken out before its turn does not get one.
+            if let (Some(Value::Object(id)), Value::Text(name)) = (&object, &item) {
+                let is_there = match &self.objects[*id].kind {
+                    Kind::List(items) => {
+                        name.parse::<usize>().is_ok_and(|at| at < items.len())
+                            || self.objects[*id].props.contains_key(name)
+                    }
+                    _ => self.objects[*id].props.contains_key(name),
+                };
+                if !is_there {
+                    continue;
+                }
+            }
             bind(self, item);
             match self.statement(body) {
                 Next::Go => {}
@@ -1855,6 +2029,9 @@ impl<'a, 'p> Run<'a, 'p> {
 
     /// The items of a list. If they are not known, whether the value may be in one.
     fn items(&mut self, value: &Value) -> Result<Vec<Value>, bool> {
+        if let Value::Object(id) = value {
+            self.note_look(*id);
+        }
         match value {
             Value::Object(id) => match &self.objects[*id].kind {
                 Kind::List(items) => {
@@ -1876,6 +2053,7 @@ impl<'a, 'p> Run<'a, 'p> {
         let Value::Object(id) = value else {
             return Err(self.carries(value));
         };
+        self.note_look(*id);
         let object = &self.objects[*id];
         let mut keys: Vec<String> = match &object.kind {
             Kind::List(items) => (0..items.len()).map(|at| at.to_string()).collect(),
@@ -1975,6 +2153,7 @@ impl<'a, 'p> Run<'a, 'p> {
         let Value::Object(id) = value else {
             return Value::Unknown(self.carries(value));
         };
+        self.note_look(*id);
         let mut props = self.objects[*id].props.clone();
         self.steps += props.len();
         props.retain(|key| !taken.iter().any(|taken| **taken == *key));
@@ -2054,6 +2233,8 @@ impl<'a, 'p> Run<'a, 'p> {
                 if let Value::Object(id) = object {
                     let key: Rc<str> = HOLE.to_string().into();
                     self.objects[id].props.insert(key, value);
+                    // Any of the others may be gone.
+                    self.objects[id].was_lent = true;
                 } else {
                     self.has_leaked |= self.carries(&value);
                 }
@@ -2151,13 +2332,11 @@ impl<'a, 'p> Run<'a, 'p> {
                     Some(true) => self.eval(&choice.consequent),
                     Some(false) => self.eval(&choice.alternate),
                     None => {
-                        self.unsure += 1;
                         let both = |run: &mut Self| {
                             let first = run.eval(&choice.consequent);
                             (first, run.eval(&choice.alternate))
                         };
-                        let (first, second) = self.vet(&test, both);
-                        self.unsure -= 1;
+                        let (first, second) = self.unsurely(|run| run.vet(&test, both));
                         self.has_forked |= matches!(test, Value::Unknown(true));
                         self.either(first, second)
                     }
@@ -2301,6 +2480,8 @@ impl<'a, 'p> Run<'a, 'p> {
     fn copy_props(&mut self, to: Id, from: &Value) {
         match from {
             Value::Object(from) => {
+                self.note_change_in(to);
+                self.note_look(*from);
                 let props = self.objects[*from].props.in_order();
                 self.steps += props.len();
                 for (key, value) in props {
@@ -2441,14 +2622,20 @@ impl<'a, 'p> Run<'a, 'p> {
             Some(false) => left,
             Some(true) => self.eval(&logical.right),
             None => {
-                self.unsure += 1;
-                let right = self.vet(&left, |run| run.eval(&logical.right));
-                self.unsure -= 1;
+                let right = |run: &mut Self| run.vet(&left, |run| run.eval(&logical.right));
+                let right = self.unsurely(right);
                 match logical.operator {
                     // `window.APP = window.APP || {}`
                     LogicalOperator::And => self.either(left, right),
                     _ if self.carries(&left) => left,
-                    _ => right,
+                    _ => {
+                        match &right {
+                            // It may be another one, with more in it.
+                            Value::Object(id) => self.objects[*id].was_lent = true,
+                            _ => return self.either(left, right),
+                        }
+                        right
+                    }
                 }
             }
         }
@@ -2464,6 +2651,7 @@ impl<'a, 'p> Run<'a, 'p> {
                     if let Kind::List(_) = self.objects[id].kind {
                         self.has_forked = true;
                     }
+                    self.note_change_in(id);
                     self.objects[id].props.remove(key.as_str());
                 }
                 _ => self.has_forked = true,
