@@ -634,7 +634,7 @@ impl<'a, 'p> Run<'a, 'p> {
         }
         match value {
             Value::Text(text) => out.push_str(text),
-            Value::Number(number) => out.push_str(&number.to_string()),
+            Value::Number(number) => out.push_str(&builtins::written_number(*number)),
             Value::Bool(is_true) => out.push_str(if *is_true { "true" } else { "false" }),
             Value::Nothing => out.push_str("undefined"),
             Value::Null => out.push_str("null"),
@@ -949,14 +949,17 @@ impl<'a, 'p> Run<'a, 'p> {
             Value::Text(text) => match key.parse::<usize>() {
                 Ok(at) => {
                     self.note_read(text.len());
-                    let found = text.chars().nth(at);
-                    found.map_or(Value::Nothing, |c| self.text(c))
+                    match builtins::sign_at(text, at) {
+                        Some(Some(found)) => self.text(found),
+                        Some(None) => Value::Nothing,
+                        None => Value::Unknown(false),
+                    }
                 }
                 _ if key == "length" => {
                     self.note_read(text.len());
                     match text.contains(HOLE) {
                         true => Value::Unknown(false),
-                        false => Value::Number(text.chars().count() as f64),
+                        false => Value::Number(builtins::length_of(text) as f64),
                     }
                 }
                 _ => Value::Unknown(false),

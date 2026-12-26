@@ -231,6 +231,26 @@ fn what_is_not_known_proves_nothing() {
     );
 }
 
+/// Each condition is true in a browser. One that is not known in full may not count as false.
+#[test]
+fn what_is_known_in_part_is_not_taken_for_false() {
+    for script in [
+        "var q=@;o.innerHTML=parseInt('ff',16)===255?q:'x';",
+        "var q=@;o.innerHTML=parseInt('0x1f')===31?q:'x';",
+        "var q=@;o.innerHTML=parseFloat('1e3')===1000?q:'x';",
+        "var q=@;o.innerHTML=(255).toString(16)==='ff'?q:'x';",
+        "var q=@;o.innerHTML=unescape('%u003C')==='<'?q:'x';",
+        "var q=@;o.innerHTML='abc'.split(/(b)/).length===3?q:'x';",
+        "var q=@;o.innerHTML='xa'.replace(/x*/g,'-')==='--a-'?q:'x';",
+        "var q=@;o.innerHTML='\u{1f600}'.replace(/./g,'x')==='xx'?q:'x';",
+        "var q=@;o.innerHTML='\u{1f600}'.split('').length===2?q:'x';",
+        "var q=@;o.innerHTML='\u{1f600}'.charCodeAt(0)===55357?q:'x';",
+        "var q=@;o.innerHTML=['x',[1,2]].find(function(x){return x>1})===undefined?q:'x';",
+    ] {
+        assert_ne!(outcome_of(&[script]), Outcome::Harmless, "{script}");
+    }
+}
+
 #[test]
 fn the_scripts_of_a_page_share_their_names() {
     let state = "window.STATE={q:@};";
@@ -344,7 +364,25 @@ const TRUE: &[&str] = &[
     "'abc'.split('').join('-')==='a-b-c'",
     "'a1b22c'.split(/\\d+/).join()==='a,b,c'",
     "'abc'.split().length===1",
+    "'abc'.at(9)===undefined",
+    "'\u{1f600}bc'.length===4",
+    "'\u{1f600}bc'.indexOf('b')===2",
+    "'\u{1f600}bc'.slice(2)==='bc'",
+    "'\u{1f600}bc'[3]==='c'",
+    "/b/.exec('\u{1f600}bc').index===2",
+    "'abc'.substr(1.5,1.5)==='b'",
+    "'\u{e9}a'.replace(/a/,function(m,at){return at})==='\u{e9}1'",
+    "isNaN('abc'.charCodeAt(-1))",
+    "'abc'.split(/b*/).join()==='a,c'",
+    "'a b'.split(/\\b/).join()==='a, ,b'",
+    "''.split(/x*/).length===0",
+    "'a,b,c'.split(',',2).join()==='a,b'",
+    "'a,b,c'.split(/,/,2).join()==='a,b'",
     "String(12)==='12'",
+    "String(-0)==='0'",
+    "String(1e21)==='1e+21'",
+    "String(1.5e-7)==='1.5e-7'",
+    "String(-1/0)==='-Infinity'",
     "(5).toString()==='5'",
     // Patterns.
     "/b+/.test('abbc')",
@@ -355,6 +393,7 @@ const TRUE: &[&str] = &[
     "'abc'.match(/x/)===null",
     "'abc'.match(/x/g)===null",
     "/c/.exec('abc').index===2",
+    "(function(){var r=/b/g;r.exec('abab');return r.exec('abab').index})()===3",
     "/[[&&]/.test('&')",
     "/[^]/.test('\\n')",
     "/{a}/.test('{a}')",
@@ -403,6 +442,9 @@ const TRUE: &[&str] = &[
     "[1,2,3].slice().length===3",
     "[1,2,3].at(1)===2",
     "[1,2,3].at(-1)===3",
+    "[1,2,3].at(-2)===2",
+    "[1,2,3].at(-4)===undefined",
+    "[1,2].join(undefined)==='1,2'",
     "[1,2,3].reverse().join()==='3,2,1'",
     "[1,[2,3],4].flat().join()==='1,2,3,4'",
     "[1,2].fill('x').join('')==='xx'",
@@ -432,6 +474,7 @@ const TRUE: &[&str] = &[
     "parseInt('12px')===12",
     "parseInt('1.9')===1",
     "parseFloat('1.5em')===1.5",
+    "escape('a b/<')==='a%20b/%3C'",
     "isNaN('x')",
     "!isNaN('12')",
     "isNaN(parseInt('x'))",
@@ -450,6 +493,8 @@ const TRUE: &[&str] = &[
     "JSON.stringify({a:undefined,b:1.5,c:parseInt('x'),d:-2})==='{\"b\":1.5,\"c\":null,\"d\":-2}'",
     "JSON.stringify([{},[],undefined])==='[{},[],null]'",
     "JSON.stringify(undefined)===undefined",
+    "JSON.stringify({a:[1],b:{}},null,2)==='{\\n  \"a\": [\\n    1\\n  ],\\n  \"b\": {}\\n}'",
+    "JSON.stringify([1],null,'--')==='[\\n--1\\n]'",
     "Object.keys({b:1,a:2,10:3,9:4}).join()==='9,10,b,a'",
     "Object.keys(JSON.parse('{\"b\":1,\"a\":2,\"b\":3}')).join()==='b,a'",
     "Object.keys(Object.assign({b:1},{c:1,a:2,b:3})).join()==='b,c,a'",

@@ -66,7 +66,7 @@ impl<'a> Run<'a, '_> {
                 self.call_native(&path, &args, span)
             }
             Value::Number(_) | Value::Bool(_) => match key {
-                "toString" => self.as_text(&object),
+                "toString" if is_decimal(args.first()) => self.as_text(&object),
                 _ => Value::Unknown(false),
             },
             _ => self.unknown_method(&object, key, &args, span),
@@ -244,13 +244,25 @@ impl<'a> Run<'a, '_> {
                 return number.map_or(Value::Unknown(false), Value::Number);
             }
             "parseInt" | "parseFloat" => {
-                let Some(text) = self.known_text(&first) else {
+                let text = self.known_text(&first);
+                let Some(text) = text.filter(|_| is_decimal(args.get(1))) else {
                     return Value::Unknown(false);
                 };
                 let text = text.trim();
                 let is_part = |c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+');
                 let number = &text[..text.find(|c| !is_part(c)).unwrap_or(text.len())];
+                let rest = &text[number.len()..];
+                let goes_on = match path {
+                    "parseInt" => number.ends_with('0') && rest.starts_with(['x', 'X']),
+                    _ => {
+                        let power = rest.strip_prefix(['e', 'E']);
+                        rest.starts_with('I')
+                            || power.is_some_and(|power| power.starts_with(is_part))
+                    }
+                };
                 return match number.parse::<f64>() {
+                    // `0x1f`, `1e5`
+                    _ if goes_on => Value::Unknown(false),
                     Ok(number) if path == "parseInt" => Value::Number(number.trunc()),
                     Ok(number) => Value::Number(number),
                     Err(_) if number.is_empty() => Value::Number(f64::NAN),
@@ -262,15 +274,16 @@ impl<'a> Run<'a, '_> {
                 return is_true.map_or(Value::Unknown(false), Value::Bool);
             }
             "encodeURIComponent" | "encodeURI" | "escape" => {
-                // The first one escapes more, but no sign that markup takes.
-                const KEPT: &[u8] = b"-_.!~*'();,/?:@&=+$#";
-                let Some(text) = self.known_text(&first) else {
+                let text = self.known_text(&first);
+                // It writes other signs in a way of its own.
+                let text = text.filter(|text| path != "escape" || text.is_ascii());
+                let Some(text) = text else {
                     return Value::Unknown(false);
                 };
-                let kept = if path == "encodeURI" {
-                    KEPT
-                } else {
-                    &KEPT[..9]
+                let kept: &[u8] = match path {
+                    "encodeURI" => b"-_.!~*'();,/?:@&=+$#",
+                    "escape" => b"@*_+-./",
+                    _ => b"-_.!~*'()",
                 };
                 let mut out = String::with_capacity(text.len());
                 for &byte in text.as_bytes() {
@@ -286,7 +299,11 @@ impl<'a> Run<'a, '_> {
                     return Value::Unknown(carries);
                 };
                 return match urlencoding::decode(&text) {
-                    Ok(text) => self.text(text.into_owned()),
+                    // `%u003c`, and one byte for a sign.
+                    Ok(out) if path == "unescape" && (text.contains("%u") || !out.is_ascii()) => {
+                        Value::Unknown(true)
+                    }
+                    Ok(out) => self.text(out.into_owned()),
                     Err(_) => Value::Unknown(true),
                 };
             }
@@ -303,13 +320,18 @@ impl<'a> Run<'a, '_> {
                 };
             }
             "JSON.stringify" => {
+                let gap = match args.get(2) {
+                    None | Some(Value::Nothing | Value::Null) => Some(String::new()),
+                    Some(Value::Number(count)) => Some(" ".repeat(count.clamp(0.0, 10.0) as usize)),
+                    Some(Value::Text(gap)) => Some(gap.chars().take(10).collect()),
+                    _ => None,
+                };
+                // The second one may change what is written.
+                let is_whole = matches!(args.get(1), None | Some(Value::Nothing | Value::Null));
                 let mut json = String::new();
-                return match (&first, args.get(1)) {
+                return match (&first, gap.filter(|_| is_whole)) {
                     (Value::Nothing, _) => Value::Nothing,
-                    // The second one may change what is written.
-                    (_, None | Some(Value::Nothing | Value::Null))
-                        if self.write_json(&first, 16, &mut json).is_some() =>
-                    {
+                    (_, Some(gap)) if self.write_json(&first, &gap, 0, &mut json).is_some() => {
                         self.text(json)
                     }
                     _ => Value::Unknown(carries),
@@ -478,48 +500,73 @@ impl<'a> Run<'a, '_> {
         }
     }
 
-    /// Writes `value` to `out` as JSON. `None` if there is something in it that is not known.
-    fn write_json(&mut self, value: &Value, depth: usize, out: &mut String) -> Option<()> {
-        if !self.step() || out.len() > MAX_TEXT {
+    /// Writes `value` to `out` as JSON, with `gap` in front of a line for each of the `depth`
+    /// lists and objects around it. `None` if there is something in it that is not known.
+    fn write_json(
+        &mut self,
+        value: &Value,
+        gap: &str,
+        depth: usize,
+        out: &mut String,
+    ) -> Option<()> {
+        const MAX_DEPTH: usize = 16;
+        if !self.step() || out.len() > MAX_TEXT || depth > MAX_DEPTH {
             return None;
         }
-        match value {
-            Value::Text(text) => out.push_str(&serde_json::to_string(text.as_str()).ok()?),
-            Value::Number(number) if !number.is_finite() => out.push_str("null"),
-            Value::Number(_) | Value::Bool(_) => drop(self.write(value, out)),
-            Value::Nothing | Value::Null => out.push_str("null"),
-            Value::Object(id) if depth > 0 => match &self.objects[*id].kind {
+        let line = |depth: usize| match gap {
+            "" => String::new(),
+            gap => format!("\n{}", gap.repeat(depth)),
+        };
+        let (signs, parts) = match value {
+            Value::Text(text) => {
+                out.push_str(&serde_json::to_string(text.as_str()).ok()?);
+                return Some(());
+            }
+            Value::Number(number) if number.is_finite() => {
+                out.push_str(&written_number(*number));
+                return Some(());
+            }
+            Value::Bool(is_true) => {
+                out.push_str(&is_true.to_string());
+                return Some(());
+            }
+            Value::Nothing | Value::Null | Value::Number(_) => {
+                out.push_str("null");
+                return Some(());
+            }
+            Value::Object(id) => match &self.objects[*id].kind {
                 Kind::List(items) => {
-                    self.steps += items.len();
-                    let items = items.clone();
-                    out.push('[');
-                    for (at, item) in items.iter().enumerate() {
-                        out.push_str(if at > 0 { "," } else { "" });
-                        self.write_json(item, depth - 1, out)?;
-                    }
-                    out.push(']');
+                    let items = items.iter().map(|item| (None, item.clone()));
+                    (['[', ']'], items.collect::<Vec<_>>())
                 }
                 Kind::Plain if !self.objects[*id].props.contains_key("toJSON") => {
-                    let mut between = '{';
-                    for (key, value) in self.objects[*id].props.in_order() {
-                        let is_left_out = match &value {
-                            Value::Object(id) => self.is_callable(*id),
-                            value => matches!(value, Value::Nothing),
-                        };
-                        if !is_left_out {
-                            out.push(between);
-                            out.push_str(&serde_json::to_string(&*key).ok()?);
-                            out.push(':');
-                            self.write_json(&value, depth - 1, out)?;
-                            between = ',';
-                        }
-                    }
-                    out.push_str(if between == '{' { "{}" } else { "}" });
+                    let mut props = self.objects[*id].props.in_order();
+                    props.retain(|(_, value)| match value {
+                        Value::Object(id) => !self.is_callable(*id),
+                        value => !matches!(value, Value::Nothing),
+                    });
+                    let props = props.into_iter().map(|(key, value)| (Some(key), value));
+                    (['{', '}'], props.collect())
                 }
                 _ => return None,
             },
             _ => return None,
+        };
+        self.steps += parts.len();
+        out.push(signs[0]);
+        for (at, (key, value)) in parts.iter().enumerate() {
+            out.push_str(if at > 0 { "," } else { "" });
+            out.push_str(&line(depth + 1));
+            if let Some(key) = key {
+                out.push_str(&serde_json::to_string(&**key).ok()?);
+                out.push_str(if gap.is_empty() { ":" } else { ": " });
+            }
+            self.write_json(value, gap, depth + 1, out)?;
         }
+        if !parts.is_empty() {
+            out.push_str(&line(depth));
+        }
+        out.push(signs[1]);
         Some(())
     }
 
@@ -585,7 +632,7 @@ impl<'a> Run<'a, '_> {
         let is_known = !text.contains(HOLE);
         let first = args.first().cloned();
         let count = |at: usize| match args.get(at) {
-            Some(Value::Number(number)) => Some(*number),
+            Some(Value::Number(number)) => Some(number.trunc()),
             _ => None,
         };
         let carries = self.has_marker(text) || self.any_carries(args);
@@ -602,9 +649,9 @@ impl<'a> Run<'a, '_> {
                 self.join(&all, "")
             }
             "replace" | "replaceAll" => self.replace(text, key == "replaceAll", args),
-            "split" => self.split(text, first),
+            "split" => self.split(text, first, args.get(1)),
             "substring" | "slice" | "substr" => {
-                let length = text.chars().count() as f64;
+                let length = length_of(text) as f64;
                 let start = count(0).or(first.is_none().then_some(0.0));
                 let end = match args.get(1) {
                     None | Some(Value::Nothing) => Some(length),
@@ -625,16 +672,18 @@ impl<'a> Run<'a, '_> {
                     std::mem::swap(&mut start, &mut end);
                 }
                 let (start, end) = (start.max(0.0) as usize, end.max(0.0) as usize);
-                let part = text.chars().skip(start).take(end.saturating_sub(start));
-                let part: String = part.collect();
-                self.text(part)
+                match (byte_at(text, start), byte_at(text, end.max(start))) {
+                    (Some(start), Some(end)) => self.text(&text[start..end]),
+                    _ => Value::Unknown(carries),
+                }
             }
             "charAt" | "at" => match count(0).or(first.is_none().then_some(0.0)) {
-                Some(at) if at >= 0.0 && is_known => {
-                    let found = text.chars().nth(at as usize);
-                    let found: String = found.into_iter().collect();
-                    self.text(found)
-                }
+                Some(at) if at >= 0.0 && is_known => match sign_at(text, at as usize) {
+                    Some(Some(found)) => self.text(found),
+                    Some(None) if key == "at" => Value::Nothing,
+                    Some(None) => self.text(""),
+                    None => Value::Unknown(false),
+                },
                 _ => Value::Unknown(false),
             },
             "indexOf" | "lastIndexOf" | "includes" | "startsWith" | "endsWith" => {
@@ -644,7 +693,7 @@ impl<'a> Run<'a, '_> {
                 };
                 let wanted = wanted.as_str();
                 let index = |at: Option<usize>| {
-                    Value::Number(at.map_or(-1.0, |at| text[..at].chars().count() as f64))
+                    Value::Number(at.map_or(-1.0, |at| length_of(&text[..at]) as f64))
                 };
                 match key {
                     "indexOf" => index(text.find(wanted)),
@@ -673,9 +722,15 @@ impl<'a> Run<'a, '_> {
             },
             "charCodeAt" | "codePointAt" => {
                 let at = count(0).or(first.is_none().then_some(0.0));
-                let found = at.and_then(|at| text.chars().nth(at.max(0.0) as usize));
-                let code = found.filter(|_| is_known).map(|c| f64::from(c as u32));
-                code.map_or(Value::Unknown(false), Value::Number)
+                match at.map(|at| (at >= 0.0, sign_at(text, at as usize))) {
+                    Some((true, Some(Some(found)))) if is_known => {
+                        Value::Number(f64::from(found as u32))
+                    }
+                    Some((false, _) | (_, Some(None))) if is_known && key == "charCodeAt" => {
+                        Value::Number(f64::NAN)
+                    }
+                    _ => Value::Unknown(false),
+                }
             }
             "localeCompare" => Value::Unknown(false),
             "repeat" | "padStart" | "padEnd" => Value::Unknown(carries),
@@ -683,21 +738,27 @@ impl<'a> Run<'a, '_> {
         }
     }
 
-    fn split(&mut self, text: &str, by: Option<Value>) -> Value {
-        let limit = MAX_STEPS;
+    fn split(&mut self, text: &str, by: Option<Value>, limit: Option<&Value>) -> Value {
+        let limit = match limit {
+            None | Some(Value::Nothing) => MAX_STEPS,
+            Some(Value::Number(limit)) if *limit >= 0.0 => MAX_STEPS.min(*limit as usize),
+            Some(_) => return Value::Unknown(self.has_marker(text)),
+        };
         let parts: Vec<String> = match &by {
-            None => vec![text.to_string()],
+            None => vec![text.to_string()].into_iter().take(limit).collect(),
             Some(by) => match self.pattern_of(by) {
                 Some((pattern, flags)) => {
-                    let regex = self.regex(&pattern, &flags);
-                    let Some(regex) = regex.filter(|_| self.text_for_pattern(text).is_some())
-                    else {
+                    let regex = self.regex(&pattern, &flags, text);
+                    // What its groups found would stand in the list as well.
+                    let Some(regex) = regex.filter(|regex| regex.captures_len() == 1) else {
                         return Value::Unknown(self.has_marker(text));
                     };
-                    let parts = regex.split(text).take(limit);
-                    parts.map(str::to_string).collect()
+                    parts_between(&regex, text, limit)
                 }
                 None => match self.known_text(by) {
+                    Some(by) if by.is_empty() && has_wide(text) => {
+                        return Value::Unknown(self.has_marker(text));
+                    }
                     Some(by) if by.is_empty() => {
                         text.chars().take(limit).map(String::from).collect()
                     }
@@ -735,8 +796,19 @@ impl<'a> Run<'a, '_> {
         (text.len() <= MAX_LEN && self.read.get() <= MAX_READ).then_some(text)
     }
 
-    /// The pattern of a script for the `regex` crate. `None` if it has what that does not know.
-    fn regex(&mut self, pattern: &Rc<str>, flags: &Rc<str>) -> Option<regex::Regex> {
+    /// The pattern of a script for the `regex` crate. `None` if it has what that does not know,
+    /// or if it may do something else with `text`.
+    fn regex(&mut self, pattern: &Rc<str>, flags: &Rc<str>, text: &str) -> Option<regex::Regex> {
+        self.text_for_pattern(text)?;
+        let regex = self.built(pattern, flags)?;
+        // Without the flag `u`, a script reads a wide sign as two.
+        let is_split = has_wide(text) && !flags.contains(['u', 'v']);
+        let takes_any = [".", "[^", "\\W", "\\S", "\\D"];
+        let takes_half = has_wide(pattern) || takes_any.iter().any(|any| pattern.contains(any));
+        (!is_split || !(takes_half || regex.is_match(""))).then_some(regex)
+    }
+
+    fn built(&mut self, pattern: &Rc<str>, flags: &Rc<str>) -> Option<regex::Regex> {
         const MAX_LEN: usize = 1024;
         const MAX_SIZE: usize = 1 << 16;
         let key = (Rc::clone(pattern), Rc::clone(flags));
@@ -770,8 +842,9 @@ impl<'a> Run<'a, '_> {
         let carries = self.any_carries(args);
         let text = args.first().and_then(|text| self.known_text(text));
         self.note_read(text.as_ref().map_or(0, |text| text.len()));
-        let regex = self.regex(pattern, flags);
-        let text = text.filter(|text| self.text_for_pattern(text).is_some());
+        let regex = text
+            .as_ref()
+            .and_then(|text| self.regex(pattern, flags, text));
         let (Some(text), Some(regex)) = (text, regex) else {
             return Value::Unknown(carries && key != "test");
         };
@@ -782,14 +855,18 @@ impl<'a> Run<'a, '_> {
                 if found.is_empty() {
                     return Value::Null;
                 }
-                self.is_unclear |= found.len() > MAX_CALLS;
+                let empty = found.iter().filter(|m| m.is_empty()).count();
+                if found.len() > MAX_CALLS || (empty > 0 && empty < found.len()) {
+                    // A browser finds an empty one behind each of the others.
+                    return Value::Unknown(carries);
+                }
                 let found = found.iter().map(|m| self.text(m.as_str())).collect();
                 self.list(found)
             }
             "exec" => match regex.captures(&text) {
                 Some(found) => {
                     let start = found.get(0).map_or(0, |whole| whole.start());
-                    let start = text[..start].chars().count() as f64;
+                    let start = length_of(&text[..start]) as f64;
                     let groups = self.groups(&found);
                     let id = self.object(Kind::List(groups));
                     let index = Value::Number(start);
@@ -820,10 +897,11 @@ impl<'a> Run<'a, '_> {
             return Value::Unknown(self.any_carries(args) && key != "test");
         };
         self.note_read(text.len());
-        let mut rest = text.char_indices().map(|(at, _)| at).chain([text.len()]);
-        let rest = rest
-            .nth(start)
-            .map(|at| Value::Text(Rc::new(text[at..].to_string())));
+        let Some(at) = byte_at(&text, start) else {
+            return Value::Unknown(self.any_carries(args) && key != "test");
+        };
+        let is_within = start <= length_of(&text);
+        let rest = is_within.then(|| Value::Text(Rc::new(text[at..].to_string())));
         self.text += text.len();
         // What stands before it is out of sight, which matters for `^` and `\b`.
         self.has_forked |= start > 0 && pattern.contains(['^', '\\']);
@@ -834,17 +912,19 @@ impl<'a> Run<'a, '_> {
         let behind = match &found {
             Value::Object(list) => {
                 let at = match self.objects[*list].props.get("index") {
-                    Some(Value::Number(at)) => *at,
+                    Some(Value::Number(at)) => start as f64 + *at,
                     _ => 0.0,
                 };
+                let index = Value::Number(at);
+                self.objects[*list].props.insert("index".into(), index);
                 let len = match &self.objects[*list].kind {
                     Kind::List(items) => match items.first() {
-                        Some(Value::Text(whole)) => whole.chars().count(),
+                        Some(Value::Text(whole)) => length_of(whole),
                         _ => 0,
                     },
                     _ => 0,
                 };
-                start as f64 + at + len as f64
+                at + len as f64
             }
             _ => 0.0,
         };
@@ -873,7 +953,8 @@ impl<'a> Run<'a, '_> {
         let regex = match self.pattern_of(pattern) {
             Some((pattern, flags)) => {
                 let is_all = flags.contains('g');
-                self.regex(&pattern, &flags).map(|regex| (regex, is_all))
+                self.regex(&pattern, &flags, text)
+                    .map(|regex| (regex, is_all))
             }
             None => {
                 let wanted = self.known_text(pattern);
@@ -895,10 +976,17 @@ impl<'a> Run<'a, '_> {
         let mut is_open = matches!(by_text, Value::Unknown(true));
         let mut last = 0;
         let marked = self.marker_in(text);
+        let (mut has_empty, mut has_other) = (false, false);
         for (at, found) in regex.captures_iter(text).take(limit).enumerate() {
             let Some(whole) = found.get(0) else { break };
             if !self.step() || out.len() > MAX_TEXT || (is_callback && at >= MAX_CALLS) {
                 return Value::Unknown(true);
+            }
+            has_empty |= whole.is_empty();
+            has_other |= !whole.is_empty();
+            if has_empty && has_other {
+                // A browser finds an empty one behind each of the others.
+                return Value::Unknown(carries);
             }
             out.push_str(&text[last..whole.start()]);
             last = whole.end();
@@ -913,7 +1001,8 @@ impl<'a> Run<'a, '_> {
                 Value::Text(by) => expand(by, &found, text, &mut out),
                 _ if is_callback => {
                     let mut args = self.groups(&found);
-                    args.push(Value::Number(whole.start() as f64));
+                    let at = length_of(&text[..whole.start()]);
+                    args.push(Value::Number(at as f64));
                     args.push(Value::Text(Rc::clone(text)));
                     let part = self.call(by.clone(), Value::Nothing, args);
                     is_open |= self.write(&part, &mut out);
@@ -937,9 +1026,9 @@ impl<'a> Run<'a, '_> {
         let first = args.first().cloned().unwrap_or(Value::Nothing);
         match key {
             "join" => {
-                let between = match args.first() {
-                    Some(between) => self.known_text(between),
-                    None => Some(Rc::new(",".to_string())),
+                let between = match first {
+                    Value::Nothing => Some(Rc::new(",".to_string())),
+                    between => self.known_text(&between),
                 };
                 match between {
                     Some(between) => self.join(&items, &between),
@@ -1006,10 +1095,16 @@ impl<'a> Run<'a, '_> {
                 _ => Value::Unknown(self.any_carries(&items)),
             },
             "at" => match first {
-                Value::Number(at) if at >= 0.0 => {
-                    items.get(at as usize).cloned().unwrap_or(Value::Nothing)
+                Value::Number(at) => {
+                    let at = if at < 0.0 {
+                        at + items.len() as f64
+                    } else {
+                        at
+                    };
+                    let item = items.get(at as usize).filter(|_| at >= 0.0);
+                    item.cloned().unwrap_or(Value::Nothing)
                 }
-                _ => items.last().cloned().unwrap_or(Value::Nothing),
+                _ => Value::Unknown(self.any_carries(&items)),
             },
             "reverse" => {
                 let turned = items.into_iter().rev().collect();
@@ -1100,11 +1195,17 @@ impl<'a> Run<'a, '_> {
         }
         match key {
             "forEach" => Value::Nothing,
-            "find" => kept.into_iter().next().unwrap_or(Value::Nothing),
+            "find" => {
+                self.has_forked |= !is_known;
+                kept.into_iter().next().unwrap_or(Value::Nothing)
+            }
             "some" | "every" if !is_known => Value::Unknown(false),
             "some" => Value::Bool(false),
             "every" => Value::Bool(true),
-            _ => self.list(kept),
+            _ => {
+                self.has_forked |= !is_known;
+                self.list(kept)
+            }
         }
     }
 
@@ -1410,6 +1511,84 @@ impl<'a> Run<'a, '_> {
             false => list.clone(),
         }
     }
+}
+
+/// Whether `text` has a sign that a script counts as two, as an emoji.
+fn has_wide(text: &str) -> bool {
+    text.bytes().any(|byte| byte >= 0xf0)
+}
+
+/// The `length` of `text`.
+pub(super) fn length_of(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+
+/// Where in `text` its place `at` is for a script, or its end. `None` in the middle of a sign.
+fn byte_at(text: &str, at: usize) -> Option<usize> {
+    let mut left = at;
+    for (byte, sign) in text.char_indices() {
+        if left == 0 {
+            return Some(byte);
+        }
+        left = left.checked_sub(sign.len_utf16())?;
+    }
+    Some(text.len())
+}
+
+/// `text[at]`, or `Some(None)` behind its end. `None` if that is one half of a sign.
+pub(super) fn sign_at(text: &str, at: usize) -> Option<Option<char>> {
+    let found = text[byte_at(text, at)?..].chars().next();
+    match found.map(char::len_utf16) {
+        Some(2) => None,
+        _ => Some(found),
+    }
+}
+
+/// Whether a number is written or read with the base `base`, if it has one, as everywhere.
+fn is_decimal(base: Option<&Value>) -> bool {
+    match base {
+        None | Some(Value::Nothing) => true,
+        Some(Value::Number(base)) => *base == 10.0,
+        Some(_) => false,
+    }
+}
+
+/// `number` as a script writes it.
+pub(super) fn written_number(number: f64) -> String {
+    match number.abs() {
+        size if size == f64::INFINITY => {
+            ["Infinity", "-Infinity"][usize::from(number < 0.0)].into()
+        }
+        // There is no `-0`.
+        0.0 => "0".into(),
+        1e21.. => format!("{number:e}").replace('e', "e+"),
+        size if size < 1e-6 => format!("{number:e}"),
+        _ => number.to_string(),
+    }
+}
+
+/// What stands between the matches of `regex` in `text`, `limit` parts at most.
+fn parts_between(regex: &regex::Regex, text: &str, limit: usize) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut from = 0;
+    if text.is_empty() && regex.is_match(text) {
+        return parts;
+    }
+    for found in regex.find_iter(text) {
+        // An empty one takes nothing off the ends.
+        if found.end() == from || found.start() == text.len() {
+            continue;
+        }
+        if parts.len() >= limit {
+            break;
+        }
+        parts.push(text[from..found.start()].to_string());
+        from = found.end();
+    }
+    if parts.len() < limit {
+        parts.push(text[from..].to_string());
+    }
+    parts
 }
 
 /// A pattern of a script with what the `regex` crate writes another way.
