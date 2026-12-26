@@ -14,10 +14,15 @@ use std::path::PathBuf;
 /// the `bin_name` the generated scripts key off, so the three cannot drift.
 const BIN_NAME: &str = "dalfox";
 
+/// Where the flags are described in full. `--help` has one short line for each.
+const REFERENCE: &str = "Details: https://dalfox.hahwul.com/reference/cli/";
+
 #[derive(Parser)]
 #[command(name = BIN_NAME)]
 #[command(about = "Powerful open-source XSS scanner")]
 #[command(version, short_flag = 'V')]
+// The help text of a flag names its values, so clap does not list them again.
+#[command(hide_possible_values = true)]
 #[command(
     override_usage = "dalfox [COMMAND] [TARGET] <FLAGS>\ne.g., dalfox scan https://dalfox.hahwul.com"
 )]
@@ -31,15 +36,15 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
 
-    /// Config file path (TOML or JSON); overrides the default search path
+    /// Config file (TOML or JSON)
     #[arg(long = "config", global = true, value_name = "FILE")]
     config: Option<PathBuf>,
 
-    /// Require an existing, valid --config file before running the command
+    /// Fail unless the --config file exists and is valid
     #[arg(long, global = true)]
     strict_config: bool,
 
-    /// Emit JSON Lines diagnostics to stderr (put first to cover argument errors)
+    /// Print diagnostics to stderr as JSON Lines (put it first)
     #[arg(long, global = true)]
     json_diagnostics: bool,
 
@@ -55,11 +60,11 @@ struct Cli {
     // (flag *after* the scan subcommand) keeps working — the derive
     // macro doesn't always propagate `global = true` to the parent
     // struct, so main.rs OR-merges both locations when dispatching scan.
-    /// Disable colored output (also set by NO_COLOR)
+    /// Disable colors (or set NO_COLOR)
     #[arg(long = "no-color", global = true)]
     no_color: bool,
 
-    /// Suppress logs; print only PoC lines to stdout
+    /// Print only PoC lines, no logs
     #[arg(short = 'S', long = "silence", global = true)]
     silence: bool,
 
@@ -71,10 +76,13 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Scan targets for XSS
+    #[command(after_help = REFERENCE)]
     Scan(cmd::scan::ScanArgs),
-    /// Find DOM XSS in JavaScript and HTML files, without sending a request
+    /// Find DOM XSS in local JavaScript and HTML files
+    #[command(after_help = REFERENCE)]
     Analyze(cmd::analyze::AnalyzeArgs),
     /// Run the REST API server
+    #[command(after_help = REFERENCE)]
     Server(server::ServerArgs),
     /// Print built-in or remote payload lists
     Payload(cmd::payload::PayloadArgs),
@@ -82,7 +90,7 @@ enum Commands {
     Mcp,
     /// Generate shell completion scripts
     Completion {
-        /// Shell to generate completions for
+        /// bash, elvish, fish, powershell, zsh
         shell: Shell,
     },
     /// Generate a roff man page and print it to stdout
@@ -597,5 +605,82 @@ async fn main() {
 
     if outcome != ScanOutcome::Clean {
         std::process::exit(outcome.exit_code());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `dalfox` and every subcommand, the hidden ones included.
+    fn commands() -> Vec<clap::Command> {
+        let mut root = Cli::command();
+        root.build();
+        let mut all: Vec<_> = root.get_subcommands().cloned().collect();
+        all.push(root);
+        all
+    }
+
+    /// What `dalfox <subcommand> <flag>` prints below the banner.
+    fn help_text(subcommand: Option<&str>, flag: &str) -> String {
+        let args = [Some(BIN_NAME), subcommand, Some(flag)];
+        let error = Cli::command()
+            .try_get_matches_from(args.into_iter().flatten())
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelp);
+        error.to_string()
+    }
+
+    /// One short line per flag; what does not fit belongs in the CLI reference.
+    #[test]
+    fn help_is_short_and_the_same_for_h_and_help() {
+        for cmd in commands() {
+            let name = cmd.get_name();
+            // The built-in `help` takes a command name, not `-h`.
+            if name == "help" {
+                continue;
+            }
+            let subcommand = (name != BIN_NAME).then_some(name);
+            let help = help_text(subcommand, "--help");
+            assert_eq!(help_text(subcommand, "-h"), help, "{name}: long_help set");
+            for line in help.lines() {
+                assert!(line.chars().count() <= 100, "{name}: too long: {line}");
+                // clap indents by ten when it moves the text of a whole section
+                // under its flags, because one of them does not fit.
+                let indent = line.len() - line.trim_start().len();
+                assert_ne!(indent, 10, "{name}: text under its flag: {line}");
+            }
+        }
+    }
+
+    /// clap does not list the values itself (`hide_possible_values`).
+    #[test]
+    fn help_names_every_value_of_a_flag() {
+        for cmd in commands() {
+            for arg in cmd.get_arguments() {
+                let help = arg
+                    .get_help()
+                    .map(|help| help.to_string().to_lowercase())
+                    .unwrap_or_default();
+                let words: Vec<_> = help
+                    .split(|c: char| !c.is_alphanumeric() && c != '-')
+                    .collect();
+                if !arg.get_action().takes_values() {
+                    continue;
+                }
+                for value in arg.get_possible_values() {
+                    if value.is_hide_set() {
+                        continue;
+                    }
+                    let value = value.get_name().to_lowercase();
+                    assert!(
+                        words.contains(&value.as_str()),
+                        "{} --{}: help does not name {value}",
+                        cmd.get_name(),
+                        arg.get_id()
+                    );
+                }
+            }
+        }
     }
 }

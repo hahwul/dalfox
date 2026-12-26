@@ -12,9 +12,10 @@
 #
 # Flow:
 #   1. Interrogate the built binary (`dalfox scan|server --help`) for the real
-#      clap surface — long flags, short flags, aliases, defaults, and
-#      `[possible values]` sets. Parsing `--help` beats regexing the `#[arg]`
-#      macros: it is what users actually see, and it survives macro refactors.
+#      clap surface — long flags, short flags, aliases and defaults — and ask it
+#      for the values of each flag (`--help` names them only in prose). Parsing
+#      `--help` beats regexing the `#[arg]` macros: it is what users actually
+#      see, and it survives macro refactors.
 #   2. Parse the narrow Rust structures that have no runtime representation:
 #      `ScanConfig`'s fields, the body of `apply_to_scan_args_if_default`, the
 #      body of `ScanConfig::normalize_and_validate`, the shared `*_VALUES` /
@@ -124,12 +125,6 @@ MCP_ONLY_PARAMS = %w[target wait wait_timeout_sec]
 # they configure the request/response protocol, not the scan.
 TRANSPORT_ONLY_OPTIONS = %w[target callback_url wait wait_timeout_sec]
 
-# Flags whose `[possible values]` come from a clap built-in parser rather than a
-# shared `*_VALUES` const, so there is no const for them to agree with.
-FLAGS_WITHOUT_VALUE_CONST = {
-  "insecure" => "clap BoolishValueParser (true/false), not an enum",
-}
-
 # ---------------------------------------------------------------------------
 # clap surface, read back out of the built binary.
 # ---------------------------------------------------------------------------
@@ -168,9 +163,18 @@ end
 # never mistaken for a declaration. The value placeholder has three renderings
 # depending on the arg's arity: ` <V>`, `[=<V>]` (optional value, `--insecure`)
 # and `[=<V>...]` (optional multi-value, `--blind-oob`); all three must match,
-# otherwise the flag is dropped *and* its `[possible values]` line is
-# mis-attributed to the previous flag.
-OPT_RE = /^\s{2,10}(?:-(?<short>[A-Za-z]), )?--(?<long>[a-z0-9][a-z0-9-]*)(?:\[?=?<(?<value>[A-Z0-9_]+)>\.{0,3}\]?)?(?:\s|$)/
+# otherwise the flag is dropped *and* its `[default]` is mis-attributed to the
+# previous flag.
+OPT_RE = /^\s{2,10}(?:-(?<short>[A-Za-z]), )?--(?<long>[a-z0-9][a-z0-9-]*)(?:(?: |\[=)<(?<value>[A-Z0-9_]+)>\.{0,3}\]?)?(?:\s|$)/
+
+# The values clap accepts for `flag`, from its error about one that it does not.
+# The unknown flag behind it ends the run for a flag that takes any value.
+def possible_values(sub : Array(String), flag : ClapFlag) : Array(String)
+  args = sub + ["--#{flag.long}=no-such-value", "--no-such-flag"]
+  err = Sh.run(DALFOX_BIN, args, timeout: 30.seconds).stderr
+  m = err.match(/\[possible values:\s*(.+?)\]\s*$/m)
+  m ? m[1].split(',').map(&.strip) : [] of String
+end
 
 # Run `dalfox <sub> --help` and turn it back into structured flags. The banner
 # and any warnings can land on either stream, so both are scanned.
@@ -184,19 +188,19 @@ def parse_help(sub : Array(String)) : Array(ClapFlag)
     if m = OPT_RE.match(line)
       current = ClapFlag.new(m["long"], m["short"]?, m["value"]?)
       flags << current
-      next
     end
-    # Annotations clap prints on their own line under the option's help text.
+    # Annotations clap prints behind the option's help text, which can take more
+    # than one line.
     cur = current
     next unless cur
-    if m = line.match(/\[possible values:\s*(.+?)\]\s*$/)
-      cur.possible = m[1].split(',').map(&.strip)
-    elsif m = line.match(/^\s*\[default:\s*(.*?)\]\s*$/)
+    if m = line.match(/\[default:\s*(.*?)\]/)
       cur.default = m[1].split(' ').map(&.strip).reject(&.empty?)
-    elsif m = line.match(/\[alias(?:es)?:\s*(.+?)\]\s*$/)
+    end
+    if m = line.match(/\[alias(?:es)?:\s*(.+?)\]/)
       cur.aliases = m[1].split(',').map { |a| a.strip.lchop("--") }
     end
   end
+  flags.each { |f| f.possible = possible_values(sub, f) if f.value_name }
   flags
 end
 
@@ -380,7 +384,7 @@ report.check_empty("every scan CLI flag has a config key",
 report.group("enum value sets (single source of truth)")
 
 enum_flags = scan_flags.reject { |f| f.possible.empty? }
-report.check("flags with [possible values] found", "none in --help output") { enum_flags.size >= 8 }
+report.check("flags with [possible values] found", "clap listed none in its errors") { enum_flags.size >= 8 }
 
 # clap's rendered possible-values must equal the const the config validator
 # uses; that is what makes them literally the same list.
@@ -389,7 +393,6 @@ unvalidated = [] of String
 enum_flags.each do |f|
   key = flag_config[f.long]?
   next unless key
-  next if FLAGS_WITHOUT_VALUE_CONST.has_key?(f.long)
   m = normalize_body.match(/&mut self\.#{Regex.escape(key)},\s*(?:crate::cmd::)?scan::([A-Z0-9_]+),/m)
   unless m
     unvalidated << "#{f.long} (scan.#{key})"

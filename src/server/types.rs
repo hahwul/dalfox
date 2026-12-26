@@ -14,79 +14,85 @@ pub struct ServerArgs {
     #[arg(short = 'H', long, default_value = "127.0.0.1")]
     pub host: String,
 
-    /// API key clients must send as X-API-KEY or `Authorization: Bearer` (or set
-    /// DALFOX_API_KEY); empty disables auth
+    /// Key that clients must send (or set DALFOX_API_KEY)
     #[clap(help_heading = "SERVER")]
-    #[arg(long = "api-key")]
+    #[arg(long = "api-key", value_name = "KEY")]
     pub api_key: Option<String>,
 
-    /// Also write logs to this file (plain text, created with mode 0600)
+    /// Also write logs to this file
     #[clap(help_heading = "SERVER")]
-    #[arg(long = "log-file")]
+    #[arg(long = "log-file", value_name = "FILE")]
     pub log_file: Option<String>,
 
-    /// Cap on each scan's requests per second (0 or unset = unlimited)
+    /// Max requests per second of a scan, 0 = unlimited
     #[clap(help_heading = "SERVER")]
-    #[arg(long = "rate-limit")]
+    #[arg(long = "rate-limit", value_name = "N")]
     pub rate_limit: Option<u32>,
 
-    /// Cap on each scan's runtime in seconds (0 or unset = unlimited)
+    /// Time limit of a scan, 0 = unlimited
     #[clap(help_heading = "SERVER")]
-    #[arg(long = "scan-timeout")]
+    #[arg(long = "scan-timeout", value_name = "SECS")]
     pub scan_timeout: Option<u64>,
 
-    /// Max active scans; further submissions get 503 (0 = unlimited)
+    /// Max active scans, 0 = unlimited
     #[clap(help_heading = "SERVER")]
-    #[arg(long = "max-concurrent-scans", default_value_t = 100)]
+    #[arg(long = "max-concurrent-scans", default_value_t = 100, value_name = "N")]
     pub max_concurrent_scans: usize,
 
-    /// Extra hostnames accepted in the Host header (comma-separated), e.g. behind a
-    /// reverse proxy
+    /// Extra Host header names (comma-separated), e.g. behind a proxy
     #[clap(help_heading = "SERVER")]
-    #[arg(long = "allowed-hosts")]
+    #[arg(long = "allowed-hosts", value_name = "HOSTS")]
     pub allowed_hosts: Option<String>,
 
-    /// Max finished scans kept in memory; oldest dropped first (0 = unlimited)
+    /// Max finished scans in memory, 0 = unlimited
     #[clap(help_heading = "SERVER")]
-    #[arg(long = "max-retained-scans", default_value_t = 1000)]
+    #[arg(long = "max-retained-scans", default_value_t = 1000, value_name = "N")]
     pub max_retained_scans: usize,
 
-    /// Seconds a finished scan stays readable (0 = no expiry)
+    /// Keep finished scans this long, 0 = no expiry
     #[clap(help_heading = "SERVER")]
-    #[arg(long = "retention-secs", default_value_t = crate::job::JOB_RETENTION_SECS as u32)]
+    #[arg(long = "retention-secs", default_value_t = crate::job::JOB_RETENTION_SECS as u32, value_name = "SECS")]
     pub retention_secs: u32,
 
-    /// Max request body size in bytes
+    /// Max size of a request body
     #[clap(help_heading = "SERVER")]
-    #[arg(long = "max-body-bytes", default_value_t = 1_048_576)]
+    #[arg(
+        long = "max-body-bytes",
+        default_value_t = 1_048_576,
+        value_name = "BYTES"
+    )]
     pub max_body_bytes: usize,
 
     #[clap(help_heading = "CORS")]
     #[arg(
         long = "allowed-origins",
-        help = "CORS allowed origins (comma-separated): exact origins, regex:<pattern>, or *",
-        long_help = "CORS allowed origins (comma-separated):\n  - exact origins (http://localhost:3000), compared case-insensitively\n  - regex:<pattern>, matched against the whole Origin, port included\n  - * allows every origin and turns the cross-site request check off"
+        value_name = "LIST",
+        help = "Comma-separated origins, regex:<pattern>, or *\n(* also turns the cross-site request check off)"
     )]
     pub allowed_origins: Option<String>,
 
-    /// Enable JSONP responses (turns the cross-site request check off)
+    /// JSONP responses (turns the cross-site request check off)
     #[clap(help_heading = "JSONP")]
     #[arg(long = "jsonp")]
     pub jsonp: bool,
 
-    /// JSONP callback parameter name
+    /// Callback parameter name
     #[clap(help_heading = "JSONP")]
-    #[arg(long = "callback-param-name", default_value = "callback")]
+    #[arg(
+        long = "callback-param-name",
+        default_value = "callback",
+        value_name = "NAME"
+    )]
     pub callback_param_name: String,
 
-    /// CORS allowed methods (default: GET,POST,OPTIONS,PUT,PATCH,DELETE)
+    /// Allowed methods [default: GET,POST,OPTIONS,PUT,PATCH,DELETE]
     #[clap(help_heading = "CORS")]
-    #[arg(long = "cors-allow-methods")]
+    #[arg(long = "cors-allow-methods", value_name = "LIST")]
     pub cors_allow_methods: Option<String>,
 
-    /// CORS allowed headers (default: Content-Type,X-API-KEY,Authorization)
+    /// Allowed headers [default: Content-Type,X-API-KEY,Authorization]
     #[clap(help_heading = "CORS")]
-    #[arg(long = "cors-allow-headers")]
+    #[arg(long = "cors-allow-headers", value_name = "LIST")]
     pub cors_allow_headers: Option<String>,
 }
 

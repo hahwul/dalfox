@@ -357,19 +357,17 @@ pub(crate) fn parse_http_method_arg(s: &str) -> std::result::Result<String, Stri
 #[derive(Clone, Debug, PartialEq, Args)]
 pub struct ScanArgs {
     #[clap(help_heading = "INPUT")]
-    /// Input type (auto detects a URL, a file of targets, or piped stdin)
-    #[arg(short = 'i', long, default_value = "auto", value_parser = clap::builder::PossibleValuesParser::new(INPUT_TYPE_VALUES.iter().copied()))]
+    /// auto, url, file, pipe, raw-http, har, openapi, postman
+    #[arg(short = 'i', long, default_value = "auto", value_parser = clap::builder::PossibleValuesParser::new(INPUT_TYPE_VALUES.iter().copied()), value_name = "TYPE")]
     pub input_type: String,
 
     #[clap(help_heading = "INPUT")]
-    /// Base URL (scheme, host, port, path prefix) for `-i openapi` / `-i postman`
-    /// requests
+    /// Base URL for openapi and postman requests
     #[arg(long, value_name = "URL", value_parser = parse_base_url_arg)]
     pub base_url: Option<String>,
 
     #[clap(help_heading = "INPUT")]
-    /// Deduplicate targets: exact (same URL+method+body), signature (same
-    /// method+host+path+parameter names), or off (default: exact)
+    /// Drop repeated targets: exact, signature, off [default: exact]
     //
     // Non-doc on purpose: clap renders `///` into `--help`, and the rest of
     // this is implementation rationale, not operator guidance.
@@ -384,27 +382,27 @@ pub struct ScanArgs {
     pub dedup_urls: Option<String>,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Output format
-    #[arg(short, long, default_value = "plain", value_parser = clap::builder::PossibleValuesParser::new(FORMAT_VALUES.iter().copied()))]
+    /// plain, json, jsonl, markdown, sarif, toml
+    #[arg(short, long, default_value = "plain", value_parser = clap::builder::PossibleValuesParser::new(FORMAT_VALUES.iter().copied()), value_name = "FORMAT")]
     pub format: String,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Write output to a file
-    #[arg(short = 'o', long)]
+    /// Write the report to a file
+    #[arg(short = 'o', long, value_name = "FILE")]
     pub output: Option<String>,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Include the HTTP request in output
+    /// Include HTTP requests
     #[arg(long)]
     pub include_request: bool,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Include the HTTP response in output
+    /// Include HTTP responses
     #[arg(long)]
     pub include_response: bool,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Include both the HTTP request and response in output
+    /// Include HTTP requests and responses
     #[arg(long)]
     pub include_all: bool,
 
@@ -415,73 +413,62 @@ pub struct ScanArgs {
     // flag on receives it, and `main.rs` OR-merges `cli.{no_color,
     // silence}` into these fields before invoking `run_scan`.
     #[clap(help_heading = "OUTPUT")]
-    /// Disable colored output (also set by NO_COLOR)
+    /// Disable colors (or set NO_COLOR)
     #[arg(long)]
     pub no_color: bool,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Suppress logs; print only PoC lines to stdout
+    /// Print only PoC lines, no logs
     #[arg(short = 'S', long)]
     pub silence: bool,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Discover parameters and estimate the request count without sending payloads
+    /// Find parameters and estimate requests, send no payloads
     #[arg(long)]
     pub dry_run: bool,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Print each finding as soon as it is verified instead of at the end
+    /// Print each finding as soon as it is verified
     #[arg(long = "stream-findings")]
     pub stream_findings: bool,
 
     #[clap(help_heading = "OUTPUT")]
-    /// PoC output type
-    #[arg(long, default_value = "plain", value_parser = clap::builder::PossibleValuesParser::new(POC_TYPE_VALUES.iter().copied()))]
+    /// plain, curl, httpie, html, http-request
+    #[arg(long, default_value = "plain", value_parser = clap::builder::PossibleValuesParser::new(POC_TYPE_VALUES.iter().copied()), value_name = "TYPE")]
     pub poc_type: String,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Limit the number of findings reported (>= 1)
-    #[arg(long, value_parser = parse_limit_arg)]
+    /// Max findings to report
+    #[arg(long, value_parser = parse_limit_arg, value_name = "N")]
     pub limit: Option<usize>,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Finding types that count toward --limit: all, v (vulnerable), r (reflected),
-    /// a (AST DOM XSS), i (informational)
-    #[arg(long, default_value = "all", value_parser = clap::builder::PossibleValuesParser::new(LIMIT_RESULT_TYPE_VALUES.iter().copied()))]
+    /// Finding types that --limit counts: all, v, r, a, i
+    #[arg(long, default_value = "all", value_parser = clap::builder::PossibleValuesParser::new(LIMIT_RESULT_TYPE_VALUES.iter().copied()), value_name = "TYPE")]
     pub limit_result_type: String,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Show only these finding types (comma-separated): v, r, a, i
-    #[arg(long, value_delimiter = ',', value_parser = clap::builder::PossibleValuesParser::new(ONLY_POC_VALUES.iter().copied()))]
+    /// Show only v (vulnerable), r (reflected), a (AST), i (info)
+    #[arg(long, value_delimiter = ',', value_parser = clap::builder::PossibleValuesParser::new(ONLY_POC_VALUES.iter().copied()), value_name = "TYPES")]
     pub only_poc: Vec<String>,
 
     #[clap(help_heading = "INPUT")]
-    /// Record finished targets in PATH and skip them on re-run, to resume an
-    /// interrupted scan
-    ///
-    /// Only fully completed targets are skipped; ones cut short by Ctrl-C or
-    /// --scan-timeout are retried.
-    #[arg(long, value_name = "PATH")]
+    /// Record finished targets here and skip them on re-run
+    #[arg(long, value_name = "FILE")]
     pub state_file: Option<String>,
 
     #[clap(help_heading = "INPUT")]
-    /// Scan again only what a dalfox JSON/JSONL report found, and say which
-    /// findings are still there
-    ///
-    /// Takes no other target. Reports hold no login: pass --cookies or -H again,
-    /// and -d for a request body unless the report was written with
-    /// --include-request.
+    /// Recheck only the findings of a JSON/JSONL report
     #[arg(long, value_name = "REPORT", conflicts_with_all = ["targets", "input_type", "param", "method", "baseline", "inject_marker"])]
     pub retest: Option<String>,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Report only findings that are not in a previous dalfox JSON/JSONL report
-    #[arg(long)]
+    /// Report only findings that are not in this earlier report
+    #[arg(long, value_name = "REPORT")]
     pub baseline: Option<String>,
 
     #[clap(help_heading = "OUTPUT")]
-    /// With --baseline: filter (drop known findings) or annotate (keep them, mark
-    /// new ones) (default: filter)
+    /// filter (hide known), annotate (mark new) [default: filter]
     //
     // `None` (not `Some("filter")`) — absence is meaningful: it lets a config
     // file supply the mode, while `Some(_)` is an explicit CLI choice that
@@ -490,93 +477,75 @@ pub struct ScanArgs {
     pub baseline_mode_arg: Option<String>,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Drop findings below this confidence: low keeps all, high keeps only
-    /// exploitable ones (default: low)
-    ///
-    /// Applied before output, per-target counts, --baseline and the exit code.
-    /// Informational findings carry no grade and are always kept.
+    /// Lowest confidence to report: low, high [default: low]
     //
     // `None` so an explicit `--min-confidence low` beats a config-file `high`.
     #[arg(long, value_name = "LEVEL", value_parser = clap::builder::PossibleValuesParser::new(MIN_CONFIDENCE_VALUES.iter().copied()))]
     pub min_confidence: Option<String>,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Finding tiers: legacy preserves V/A/R; confidence maps high to V and low
-    /// to R, with severity following the tier (default: legacy)
-    ///
-    /// Detection method stays unchanged. Under confidence, --only-poc a selects
-    /// all AST findings, including those mapped to V or R.
+    /// legacy, confidence (high to V, low to R) [default: legacy]
     #[arg(long, value_name = "MODEL", value_parser = clap::builder::PossibleValuesParser::new(TIER_MODEL_VALUES.iter().copied()))]
     pub tier_model: Option<String>,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Which findings make the run exit 1: any, or only high-confidence ones
-    /// (default: any)
-    ///
-    /// Changes only the exit code: every finding is still reported. Under high,
-    /// nothing graded below high (R, I, a low V or AST flow) fails the run, and
-    /// a run with only such findings that was cut short exits 2. Applied after
-    /// --only-poc, --baseline and --min-confidence.
+    /// Findings that make the exit code 1: any, high [default: any]
     //
     // `None` so an explicit `--fail-on any` beats a config-file `high`.
     #[arg(long, value_name = "LEVEL", value_parser = clap::builder::PossibleValuesParser::new(FAIL_ON_VALUES.iter().copied()))]
     pub fail_on: Option<String>,
 
     #[clap(help_heading = "TARGETS")]
-    /// Parameter to test, as name or name:type (repeatable). Types: query, body,
-    /// json, multipart, cookie, header, graphql, xml, path, fragment
-    #[arg(short = 'p', long)]
+    #[arg(
+        short = 'p',
+        long,
+        value_name = "PARAM",
+        help = "Parameter to test, as name or name:type (repeatable)\nTypes: query, body, json, multipart, cookie, header,\ngraphql, xml, path, fragment"
+    )]
     pub param: Vec<String>,
 
     #[clap(help_heading = "TARGETS")]
     /// HTTP request body
-    #[arg(short = 'd', long)]
+    #[arg(short = 'd', long, value_name = "BODY")]
     pub data: Option<String>,
 
     #[clap(help_heading = "TARGETS")]
-    /// HTTP header to send (repeatable)
-    #[arg(short = 'H', long)]
+    /// HTTP header (repeatable)
+    #[arg(short = 'H', long, value_name = "HEADER")]
     pub headers: Vec<String>,
 
     #[clap(help_heading = "TARGETS")]
-    /// Cookie to send (repeatable)
-    #[arg(long)]
+    /// Cookie (repeatable)
+    #[arg(long, value_name = "COOKIE")]
     pub cookies: Vec<String>,
 
     #[clap(help_heading = "TARGETS")]
     /// HTTP method
-    #[arg(short = 'X', long, default_value = DEFAULT_METHOD, value_parser = parse_http_method_arg)]
+    #[arg(short = 'X', long, default_value = DEFAULT_METHOD, value_parser = parse_http_method_arg, value_name = "METHOD")]
     pub method: String,
 
     #[clap(help_heading = "TARGETS")]
-    /// User-Agent header value
-    #[arg(long)]
+    /// User-Agent header
+    #[arg(long, value_name = "UA")]
     pub user_agent: Option<String>,
 
     #[clap(help_heading = "TARGETS")]
     /// Load cookies from a raw HTTP request file
-    #[arg(long)]
+    #[arg(long, value_name = "FILE")]
     pub cookie_from_raw: Option<String>,
 
     #[clap(help_heading = "SESSION")]
-    /// Regex the response must keep matching for the session to count as alive
-    /// (e.g. 'Sign out')
-    ///
-    /// Replaces the built-in heuristics (401/403, login redirect, login form).
-    /// Without it, session monitoring still runs whenever credentials are supplied.
+    /// Session is alive while responses match this, e.g. 'Sign out'
     #[arg(long, value_name = "REGEX")]
     pub session_check: Option<String>,
 
     #[clap(help_heading = "SESSION")]
-    /// URL to probe for the session check instead of the target
+    /// Check the session at this URL instead of the target
     #[arg(long, value_name = "URL")]
     pub session_check_url: Option<String>,
 
     #[clap(help_heading = "SESSION")]
-    /// On session loss: abort (stop the target and skip the rest of its host) or
-    /// continue (default: abort)
-    ///
-    /// Either way the target is reported as `incomplete` / SESSION_LOST, not clean.
+    /// abort (skip the rest of the host), continue [default: abort]
     //
     // `None` (not `Some("abort")`) — absence is meaningful: it lets a config
     // file supply the policy, while `Some(_)` is an explicit CLI choice that
@@ -587,33 +556,32 @@ pub struct ScanArgs {
     pub on_session_loss_arg: Option<String>,
 
     #[clap(help_heading = "SCOPE")]
-    /// Scan only URLs matching this regex (repeatable)
-    #[arg(long)]
+    /// Scan only matching URLs (repeatable)
+    #[arg(long, value_name = "REGEX")]
     pub include_url: Vec<String>,
 
     #[clap(help_heading = "SCOPE")]
-    /// Skip URLs matching this regex (repeatable)
-    #[arg(long)]
+    /// Skip matching URLs (repeatable)
+    #[arg(long, value_name = "REGEX")]
     pub exclude_url: Vec<String>,
 
     #[clap(help_heading = "SCOPE")]
-    /// Parameter name to leave untested (repeatable)
-    #[arg(long)]
+    /// Do not test this parameter (repeatable)
+    #[arg(long, value_name = "NAME")]
     pub ignore_param: Vec<String>,
 
     #[clap(help_heading = "SCOPE")]
-    /// Skip targets whose domain matches this pattern (wildcards allowed, e.g.
-    /// *.dev.example.com)
-    #[arg(long)]
+    /// Skip matching hosts, e.g. *.dev.example.com (repeatable)
+    #[arg(long, value_name = "PATTERN")]
     pub out_of_scope: Vec<String>,
 
     #[clap(help_heading = "SCOPE")]
-    /// File of out-of-scope domain patterns, one per line
-    #[arg(long)]
+    /// Skip hosts matching the patterns in this file, one per line
+    #[arg(long, value_name = "FILE")]
     pub out_of_scope_file: Option<String>,
 
     #[clap(help_heading = "PARAMETER DISCOVERY")]
-    /// Run parameter discovery only; skip XSS scanning
+    /// Find parameters only, no XSS scan
     #[arg(long)]
     pub only_discovery: bool,
 
@@ -638,13 +606,13 @@ pub struct ScanArgs {
     pub skip_reflection_path: bool,
 
     #[clap(help_heading = "PARAMETER MINING")]
-    /// Wordlist file for parameter mining
-    #[arg(short = 'W', long)]
+    /// Wordlist for parameter mining
+    #[arg(short = 'W', long, value_name = "FILE")]
     pub mining_dict_word: Option<String>,
 
     #[clap(help_heading = "PARAMETER MINING")]
-    /// Remote parameter wordlists to fetch (comma-separated): burp, assetnote
-    #[arg(long = "remote-wordlists", value_delimiter = ',', value_parser = parse_list_item_arg)]
+    /// Fetch wordlists: burp, assetnote
+    #[arg(long = "remote-wordlists", value_delimiter = ',', value_parser = parse_list_item_arg, value_name = "NAMES")]
     pub remote_wordlists: Vec<String>,
 
     #[clap(help_heading = "PARAMETER MINING")]
@@ -653,67 +621,52 @@ pub struct ScanArgs {
     pub skip_mining: bool,
 
     #[clap(help_heading = "PARAMETER MINING")]
-    /// Skip dictionary-based mining
+    /// Skip dictionary mining
     #[arg(long)]
     pub skip_mining_dict: bool,
 
     #[clap(help_heading = "PARAMETER MINING")]
-    /// Skip mining parameter names from HTML inputs and page scripts (does
-    /// not disable `[A]` findings; see --skip-ast-analysis)
+    /// Skip mining from page HTML and scripts (keeps [A] findings)
     #[arg(long)]
     pub skip_mining_dom: bool,
 
     #[clap(help_heading = "NETWORK")]
-    /// Per-request timeout in seconds
-    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_TIMEOUT_SECS)]
+    /// Timeout per request
+    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_TIMEOUT_SECS, value_name = "SECS")]
     pub timeout: u64,
 
     #[clap(help_heading = "NETWORK")]
-    /// Wall-clock cap per target for the payload stage, in seconds (0 = off)
-    ///
-    /// Discovery and mining are not covered: they are bounded by --timeout per
-    /// request, so a slow target can run past this budget before the payload stage
-    /// starts.
-    #[arg(long, default_value_t = 0)]
+    /// Time limit for the payload stage of a target, 0 = off
+    #[arg(long, default_value_t = 0, value_name = "SECS")]
     pub scan_timeout: u64,
 
     #[clap(help_heading = "NETWORK")]
-    /// Delay after each request of a worker, in milliseconds
-    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_DELAY_MS)]
+    /// Delay between the requests of a worker
+    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_DELAY_MS, value_name = "MS")]
     pub delay: u64,
 
     #[clap(help_heading = "NETWORK")]
-    /// Max requests per second across all workers and targets (0 = unlimited)
-    #[arg(long = "rate-limit", short = 'r', visible_alias = "rl", default_value_t = crate::cmd::scan::DEFAULT_RATE_LIMIT)]
+    /// Max requests per second, 0 = unlimited
+    #[arg(long = "rate-limit", short = 'r', visible_alias = "rl", default_value_t = crate::cmd::scan::DEFAULT_RATE_LIMIT, value_name = "N")]
     pub rate_limit: u32,
 
     #[clap(help_heading = "NETWORK")]
-    /// Retries on HTTP 5xx and transient transport errors (0 = off; 429 is always
-    /// retried)
-    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_RETRIES)]
+    /// Retries on 5xx and transport errors
+    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_RETRIES, value_name = "N")]
     pub retries: u32,
 
     #[clap(help_heading = "NETWORK")]
-    /// Base backoff between retries in milliseconds, doubled on each attempt
-    #[arg(long = "retry-delay", default_value_t = crate::cmd::scan::DEFAULT_RETRY_DELAY_MS)]
+    /// Wait before the first retry, doubled each time
+    #[arg(long = "retry-delay", default_value_t = crate::cmd::scan::DEFAULT_RETRY_DELAY_MS, value_name = "MS")]
     pub retry_delay: u64,
 
     #[clap(help_heading = "NETWORK")]
-    /// Proxy URL (e.g. http://localhost:8080, socks5h://localhost:9050)
-    #[arg(long)]
+    /// Proxy, e.g. http://localhost:8080 or socks5h://localhost:9050
+    #[arg(long, value_name = "URL")]
     pub proxy: Option<String>,
 
     #[clap(help_heading = "NETWORK")]
-    /// Skip TLS certificate verification (on by default; --insecure=false to
-    /// verify)
-    ///
-    /// Also applies to an OAST server named with --blind-oob=; the public
-    /// interactsh mesh is always verified. The config key `insecure` sets the same
-    /// thing, and the command line wins.
-    //
-    // Keep a second `///` paragraph here: it is what makes clap render
-    // `scan --help` in long layout (`[default: …]` on its own line), which
-    // scripts/surface_parity.cr parses.
+    /// Skip TLS verification (--insecure=false to verify) [default: true]
     //
     // Stored as Option so presence is distinguishable from the default:
     // `None` means the user didn't pass the flag (config may set it; the
@@ -726,6 +679,7 @@ pub struct ScanArgs {
         default_missing_value = "true",
         action = clap::ArgAction::Set,
         value_parser = clap::builder::BoolishValueParser::new(),
+        value_name = "BOOL",
     )]
     pub insecure: Option<bool>,
 
@@ -735,44 +689,45 @@ pub struct ScanArgs {
     pub follow_redirects: bool,
 
     #[clap(help_heading = "NETWORK")]
-    /// Skip responses with these HTTP status codes (comma-separated, e.g.
-    /// 302,403,404)
-    #[arg(long, value_delimiter = ',', value_parser = parse_status_code_arg)]
+    /// Ignore responses with these status codes, e.g. 302,403
+    #[arg(long, value_delimiter = ',', value_parser = parse_status_code_arg, value_name = "CODES")]
     pub ignore_return: Vec<u16>,
 
     #[clap(help_heading = "ENGINE")]
-    /// Number of concurrent workers
-    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_WORKERS)]
+    /// Concurrent workers
+    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_WORKERS, value_name = "N")]
     pub workers: usize,
 
     #[clap(help_heading = "ENGINE")]
     /// Targets scanned at the same time
-    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_MAX_CONCURRENT_TARGETS)]
+    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_MAX_CONCURRENT_TARGETS, value_name = "N")]
     pub max_concurrent_targets: usize,
 
     #[clap(help_heading = "ENGINE")]
-    /// Max targets scanned per host
-    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_MAX_TARGETS_PER_HOST)]
+    /// Max targets per host
+    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_MAX_TARGETS_PER_HOST, value_name = "N")]
     pub max_targets_per_host: usize,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Payload encoders (comma-separated)
-    #[arg(short = 'e', long, value_delimiter = ',', default_values = DEFAULT_ENCODERS, value_parser = clap::builder::PossibleValuesParser::new(ENCODER_VALUES.iter().copied()))]
+    #[arg(short = 'e', long, value_delimiter = ',', default_values = DEFAULT_ENCODERS, value_parser = clap::builder::PossibleValuesParser::new(ENCODER_VALUES.iter().copied()), value_name = "NAMES", help = "none, url, 2url, 3url, 4url, html, htmlpad, base64,\nunicode, zwsp (comma-separated)")]
     pub encoders: Vec<String>,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Remote payload lists to fetch (comma-separated): portswigger, payloadbox
-    #[arg(long = "remote-payloads", value_delimiter = ',', value_parser = parse_list_item_arg)]
+    /// Fetch payload lists: portswigger, payloadbox
+    #[arg(long = "remote-payloads", value_delimiter = ',', value_parser = parse_list_item_arg, value_name = "NAMES")]
     pub remote_payloads: Vec<String>,
 
-    #[clap(help_heading = "XSS SCANNING")]
-    /// File of custom blind XSS payloads
-    #[arg(long)]
+    #[clap(help_heading = "BLIND XSS")]
+    /// Custom payloads with {callback}, one per line
+    //
+    // Listed last by `display_order`: moving the field instead would change the
+    // `Debug` repr that `state_file::config_hash` reads.
+    #[arg(long, value_name = "FILE", display_order = 1000)]
     pub custom_blind_xss_payload: Option<String>,
 
-    #[clap(help_heading = "XSS SCANNING")]
+    #[clap(help_heading = "BLIND XSS")]
     /// Blind XSS callback URL
-    #[arg(short = 'b', long = "blind")]
+    #[arg(short = 'b', long = "blind", value_name = "URL")]
     pub blind_callback_url: Option<String>,
 
     /// OOB/OAST (interactsh) blind-XSS options: --blind-oob[=servers],
@@ -782,12 +737,12 @@ pub struct ScanArgs {
     pub oob: BlindOobArgs,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// File of custom payloads
-    #[arg(long)]
+    /// Custom payloads, one per line
+    #[arg(long, value_name = "FILE")]
     pub custom_payload: Option<String>,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Test only the payloads from --custom-payload
+    /// Send only the payloads of --custom-payload
     //
     // Deliberately NOT `requires = "custom_payload"`. The pairing is real — on
     // its own this flag yields an empty payload set and a scan that reports
@@ -801,19 +756,18 @@ pub struct ScanArgs {
     pub only_custom_payload: bool,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Value passed to alert/prompt/confirm in payloads (e.g. document.domain)
-    #[arg(long, default_value = "1")]
+    /// Value that alert() shows, e.g. document.domain
+    #[arg(long, default_value = "1", value_name = "VALUE")]
     pub custom_alert_value: String,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// How the alert value is written: none (as is) or str (quoted)
-    #[arg(long, default_value = "none", value_parser = clap::builder::PossibleValuesParser::new(CUSTOM_ALERT_TYPE_VALUES.iter().copied()))]
+    /// none (value as is), str (value in quotes)
+    #[arg(long, default_value = "none", value_parser = clap::builder::PossibleValuesParser::new(CUSTOM_ALERT_TYPE_VALUES.iter().copied()), value_name = "TYPE")]
     pub custom_alert_type: String,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Marker that payloads replace in the URL, headers or body (e.g. FUZZ in
-    /// ?q=FUZZ)
-    #[arg(long)]
+    /// Put payloads where this text is, e.g. FUZZ in ?q=FUZZ
+    #[arg(long, value_name = "TEXT")]
     pub inject_marker: Option<String>,
 
     #[clap(help_heading = "XSS SCANNING")]
@@ -822,13 +776,8 @@ pub struct ScanArgs {
     pub skip_xss_scanning: bool,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Max base payloads per parameter (0 = built-in cap of 3000; --deep-scan lifts
-    /// it)
-    ///
-    /// The reflection and DOM-verification sets are capped separately. WAF-bypass
-    /// mutations, encoder variants and a few shared payloads are added on top, so
-    /// the real per-parameter total can be higher.
-    #[arg(long, default_value_t = 0)]
+    /// Max base payloads per parameter, 0 = built-in 3000
+    #[arg(long, default_value_t = 0, value_name = "N")]
     pub max_payloads_per_param: usize,
 
     #[clap(help_heading = "XSS SCANNING")]
@@ -837,81 +786,72 @@ pub struct ScanArgs {
     pub deep_scan: bool,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Stored XSS mode: inject at the target, look for the payload on the page
-    /// that shows it (found by the scan, or see --sxss-url)
+    /// Stored XSS: look for the payload on the page that shows it
     #[arg(long)]
     pub sxss: bool,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// URL where the stored payload shows up (repeatable)
-    #[arg(long)]
+    /// Page that shows the stored payload (repeatable)
+    #[arg(long, value_name = "URL")]
     pub sxss_url: Vec<String>,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// HTTP method for the --sxss-url check
+    /// HTTP method for --sxss-url
     // Same parser as `--method`. Without it `--sxss-method post` went on the
     // wire as the literal extension verb `post` (`reqwest::Method` is
     // case-sensitive) and `--sxss-method "GET junk"` failed to parse and
     // silently degraded to GET.
-    #[arg(long, default_value = DEFAULT_SXSS_METHOD, value_parser = parse_http_method_arg)]
+    #[arg(long, default_value = DEFAULT_SXSS_METHOD, value_parser = parse_http_method_arg, value_name = "METHOD")]
     pub sxss_method: String,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Re-checks of --sxss-url, for stores that show up late
-    #[arg(long, default_value_t = DEFAULT_SXSS_RETRIES)]
+    /// Rechecks of --sxss-url
+    #[arg(long, default_value_t = DEFAULT_SXSS_RETRIES, value_name = "N")]
     pub sxss_retries: u32,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Skip AST-based DOM XSS analysis (`[A]` findings)
+    /// Skip AST-based DOM XSS analysis ([A] findings)
     #[arg(long)]
     pub skip_ast_analysis: bool,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Also AST-analyze same-origin external <script src> and modulepreload files (extra requests)
+    /// Analyze same-origin script files too (extra requests)
     #[arg(long)]
     pub analyze_external_js: bool,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// HTTP Parameter Pollution: duplicate query parameters to bypass WAFs
+    /// Duplicate query parameters to bypass WAFs
     #[arg(long)]
     pub hpp: bool,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Also report outdated / known-vulnerable JS libraries (informational, no
-    /// extra requests)
+    /// Report outdated or vulnerable JS libraries
     #[arg(long)]
     pub detect_outdated_libs: bool,
 
     #[clap(help_heading = "WAF")]
-    /// WAF handling: auto (detect and bypass), force (same as auto), off (detect
-    /// only)
-    #[arg(long, default_value = DEFAULT_WAF_BYPASS, value_parser = clap::builder::PossibleValuesParser::new(WAF_BYPASS_VALUES.iter().copied()))]
+    /// auto, force (same as auto), off (detect only)
+    #[arg(long, default_value = DEFAULT_WAF_BYPASS, value_parser = clap::builder::PossibleValuesParser::new(WAF_BYPASS_VALUES.iter().copied()), value_name = "MODE")]
     pub waf_bypass: String,
 
     #[clap(help_heading = "WAF")]
-    /// Skip the active WAF probe; detect from normal responses only
+    /// Detect WAFs from normal responses only
     #[arg(long)]
     pub skip_waf_probe: bool,
 
     #[clap(help_heading = "WAF")]
-    /// Assume this WAF for bypass strategies (e.g. cloudflare, akamai, modsecurity)
-    #[arg(long, value_parser = parse_force_waf_arg)]
+    /// Assume this WAF, e.g. cloudflare, akamai, modsecurity
+    #[arg(long, value_parser = parse_force_waf_arg, value_name = "WAF")]
     pub force_waf: Option<String>,
 
     #[clap(help_heading = "WAF")]
-    /// Slow, randomized pacing with a cooldown on 403/406 blocks
-    ///
-    /// One request at a time per parameter with a randomized pause (about 150 ms on
-    /// average), whether or not a WAF is detected. Pairs well with --rate-limit.
+    /// Send slowly at random intervals, pause when blocked
     #[arg(long)]
     pub waf_evasion: bool,
 
     #[clap(help_heading = "WAF")]
-    /// Ignore WAF fingerprints below this confidence (0.0-1.0)
-    ///
-    /// The default drops weak signals such as `Server: Google Frontend`; 0.0 keeps
-    /// every match.
-    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_WAF_MIN_CONFIDENCE)]
+    /// Ignore WAF matches below this (0.0-1.0)
+    #[arg(long, default_value_t = crate::cmd::scan::DEFAULT_WAF_MIN_CONFIDENCE, value_name = "SCORE")]
     pub waf_min_confidence: f32,
 
     #[clap(help_heading = "TARGETS")]
@@ -1091,26 +1031,25 @@ pub struct PreflightOptions {
 // note as the description of the hidden `url` / `file` / `pipe` commands.
 #[derive(Args, Clone, Debug, Default, PartialEq)]
 pub struct BlindOobArgs {
-    #[clap(help_heading = "XSS SCANNING")]
-    /// Blind XSS via interactsh (OOB); optional server list, e.g.
-    /// --blind-oob=oast.fun,oast.me
+    #[clap(help_heading = "BLIND XSS")]
+    /// Use interactsh, e.g. --blind-oob=oast.fun,oast.me
     //
     // `require_equals` is deliberate (kept out of `--help`): with a bare
     // `num_args = 0..` this option would greedily swallow the following
     // positional target (`dalfox --blind-oob https://t` would treat `https://t`
     // as a server name and leave no scan target). Forcing the `=` form keeps
     // bare `--blind-oob` (default mesh) working while never consuming the URL.
-    #[arg(long = "blind-oob", value_delimiter = ',', num_args = 0.., require_equals = true)]
+    #[arg(long = "blind-oob", value_delimiter = ',', num_args = 0.., require_equals = true, value_name = "SERVERS")]
     pub blind_oob: Option<Vec<String>>,
 
-    #[clap(help_heading = "XSS SCANNING")]
-    /// Auth token for a self-hosted interactsh server
-    #[arg(long = "blind-oob-secret")]
+    #[clap(help_heading = "BLIND XSS")]
+    /// Token of a self-hosted interactsh server
+    #[arg(long = "blind-oob-secret", value_name = "TOKEN")]
     pub blind_oob_secret: Option<String>,
 
-    #[clap(help_heading = "XSS SCANNING")]
-    /// Seconds to keep polling for OOB callbacks after the scan (default: 30)
-    #[arg(long = "blind-oob-wait")]
+    #[clap(help_heading = "BLIND XSS")]
+    /// Wait for callbacks after the scan [default: 30]
+    #[arg(long = "blind-oob-wait", value_name = "SECS")]
     pub blind_oob_wait: Option<u64>,
 }
 
