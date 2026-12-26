@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Finish linking before starting the tests so rustc and memory-intensive
-# fixtures do not compete for the same memory.
+# Several integration binaries can link while rustc compiles the large
+# library harness. Limit concurrent builds and finish them before the tests.
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
 cargo test --locked --no-run
 
 # Overlap the library tests with the CLI subprocesses and loopback I/O in

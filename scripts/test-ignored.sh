@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the extended CI suite locally with bash scripts/test-ignored.sh.
 set -euo pipefail
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
 
 # --ignored filters after linking. Keep these targets in sync with new
 # ignored tests. Scheduled and manual runs check every target.

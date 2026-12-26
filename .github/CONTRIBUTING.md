@@ -26,7 +26,8 @@ just lint          # check formatting and lints without changing files
 ```
 
 `just test` runs the same regular tests as CI using `bash scripts/test-regular.sh`.
-It runs up to four library or binary tests alongside three integration tests.
+Both CI test scripts default to three concurrent build jobs. Set `CARGO_BUILD_JOBS` to override this.
+The regular suite runs up to four library or binary tests alongside three integration tests.
 Use `cargo test` for automatic thread selection or to pass a test filter.
 For full debug information, set `CARGO_PROFILE_TEST_DEBUG=2`.
 Run `bash scripts/test-ignored.sh` for the extended CI tests, which exclude four detection benchmarks.
