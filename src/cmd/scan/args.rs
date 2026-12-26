@@ -367,7 +367,7 @@ pub struct ScanArgs {
     pub base_url: Option<String>,
 
     #[clap(help_heading = "INPUT")]
-    /// Drop repeated targets: exact, signature, off [default: exact]
+    /// exact, signature (ignores parameter values), off [default: exact]
     //
     // Non-doc on purpose: clap renders `///` into `--help`, and the rest of
     // this is implementation rationale, not operator guidance.
@@ -463,7 +463,7 @@ pub struct ScanArgs {
     pub retest: Option<String>,
 
     #[clap(help_heading = "OUTPUT")]
-    /// Report only findings that are not in this earlier report
+    /// Report only findings that are not in this JSON/JSONL report
     #[arg(long, value_name = "REPORT")]
     pub baseline: Option<String>,
 
@@ -776,7 +776,7 @@ pub struct ScanArgs {
     pub skip_xss_scanning: bool,
 
     #[clap(help_heading = "XSS SCANNING")]
-    /// Max base payloads per parameter, 0 = built-in 3000
+    /// Base payloads, 0 = 3000 (no cap with --deep-scan)
     #[arg(long, default_value_t = 0, value_name = "N")]
     pub max_payloads_per_param: usize,
 

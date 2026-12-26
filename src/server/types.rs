@@ -14,7 +14,7 @@ pub struct ServerArgs {
     #[arg(short = 'H', long, default_value = "127.0.0.1")]
     pub host: String,
 
-    /// Key that clients must send (or set DALFOX_API_KEY)
+    /// Key that clients must send (or DALFOX_API_KEY); empty = no auth
     #[clap(help_heading = "SERVER")]
     #[arg(long = "api-key", value_name = "KEY")]
     pub api_key: Option<String>,

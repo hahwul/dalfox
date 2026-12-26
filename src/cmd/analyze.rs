@@ -48,7 +48,7 @@ pub struct AnalyzeArgs {
     #[arg(short = 'o', long, value_name = "FILE")]
     pub output: Option<String>,
 
-    /// Report only findings that are not in this earlier report
+    /// Report only findings that are not in this JSON/JSONL report
     #[arg(long, value_name = "REPORT")]
     pub baseline: Option<String>,
 

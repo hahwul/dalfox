@@ -44,7 +44,7 @@ struct Cli {
     #[arg(long, global = true)]
     strict_config: bool,
 
-    /// Print diagnostics to stderr as JSON Lines (put it first)
+    /// JSON Lines diagnostics on stderr (first: argument errors too)
     #[arg(long, global = true)]
     json_diagnostics: bool,
 
