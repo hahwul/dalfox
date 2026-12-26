@@ -1,6 +1,6 @@
 ---
 name: CI
-# Everything `cargo build` / `cargo test` reads: the crate, and the non-Rust
+# Everything `cargo test` reads: the crate, and the non-Rust
 # files the tests load at run time (fixtures and the mock-case corpus under
 # tests/, and the skill bundle plus its published copy, which
 # tests/agent_skills_sync_test.rs compares). Push and pull_request use the
@@ -67,19 +67,29 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        rust: [stable]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Match the toolchain and Cargo environment of the Linux ignored-tests
+      # job so both jobs can restore the same dependency cache.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        if: runner.os == 'Linux'
+        with:
+          toolchain: stable
       # Restores compiled dependencies. Only runs on main write the cache, so a
       # PR reads main's entry and cannot fill the cache quota (10 GB by default)
       # with its own.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: cargo-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build
-        run: cargo build --verbose
-      - name: Run tests
-        run: cargo test --verbose
+      # Cargo links the CLI for the integration tests (CARGO_BIN_EXE_dalfox).
+      # A separate dev build also compiles Tokio without its test-util feature.
+      - name: Build and run tests
+        env:
+          # On glibc, short-lived test threads can leave large fixtures in
+          # separate malloc arenas. Limit retained heaps on the Linux runner.
+          MALLOC_ARENA_MAX: "4"
+        run: cargo test --locked
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -92,6 +102,9 @@ jobs:
           components: rustfmt, clippy
       - name: Run cargo fmt
         run: cargo fmt --all -- --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run cargo clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
   coverage:
@@ -115,6 +128,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Generate code coverage
+        env:
+          MALLOC_ARENA_MAX: "4"
         run: cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
       - name: Upload to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1

@@ -94,6 +94,21 @@ tempfile = "3.27.0"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Keep file and line numbers in test backtraces without linking full debug
+# information into every integration test. Use CARGO_PROFILE_TEST_DEBUG=2
+# for a debugger session.
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = 0
+
+# Large fixture tests spend much of their CPU budget matching patterns.
+# Optimize just the regex engine, keeping debug assertions in the tests.
+[profile.test.package.regex-automata]
+opt-level = 1
+debug = 0
+
 [profile.release]
 lto = true
 codegen-units = 1

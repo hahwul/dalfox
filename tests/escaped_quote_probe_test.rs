@@ -53,7 +53,6 @@ async fn active_probe_detects_escaped_quotes_against_escaping_server() {
     let _server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let url = format!("http://127.0.0.1:{}/?q=seed", addr.port());
     let target = dalfox::target_parser::parse_target(&url).expect("parse target");
@@ -84,7 +83,6 @@ async fn active_probe_no_escaped_flag_on_plain_reflection() {
     let _server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let url = format!("http://127.0.0.1:{}/?q=seed", addr.port());
     let target = dalfox::target_parser::parse_target(&url).expect("parse target");
@@ -145,7 +143,6 @@ async fn analyze_parameters_covers_discovery_constructors_and_debug_line() {
     let _server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let url = format!("http://127.0.0.1:{}/app/seed?q=seed", addr.port());
     let mut target = dalfox::target_parser::parse_target(&url).expect("parse target");
@@ -274,7 +271,6 @@ async fn run_scan_inject_marker_covers_marker_param_constructors() {
     let _server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let marker = "DLFXMARKERZ9";
     let url = format!("http://127.0.0.1:{}/?q={marker}", addr.port());

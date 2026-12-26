@@ -960,7 +960,6 @@ fn test_analyze_external_js_e2e_finds_dom_xss() {
             .expect("bind e2e test server");
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         addr
     });
 

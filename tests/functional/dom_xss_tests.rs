@@ -3,23 +3,8 @@
 //! This module tests the AST-based DOM XSS detection capabilities against
 //! structured test cases from TOML files.
 
-use crate::functional::mock_case_loader::{self, MockCase};
+use crate::functional::mock_case_loader::{MOCK_CASES, MockCase};
 use dalfox::scanning::ast_dom_analysis::AstDomAnalyzer;
-
-/// Load DOM XSS test cases from the mock_cases directory
-fn load_dom_xss_cases() -> Result<Vec<MockCase>, String> {
-    let base_dir = mock_case_loader::get_mock_cases_base_dir();
-    let dom_xss_dir = base_dir.join("dom_xss");
-
-    if !dom_xss_dir.exists() {
-        return Err(format!(
-            "DOM XSS cases directory does not exist: {}",
-            dom_xss_dir.display()
-        ));
-    }
-
-    mock_case_loader::load_mock_cases_from_dir(&dom_xss_dir)
-}
 
 /// Extract JavaScript code from HTML reflection pattern
 ///
@@ -67,7 +52,7 @@ fn extract_javascript(html: &str) -> Vec<String> {
 
 #[test]
 fn test_dom_xss_location_sources() {
-    let cases = load_dom_xss_cases().expect("Failed to load DOM XSS test cases");
+    let cases = &MOCK_CASES["dom_xss"];
     let location_cases: Vec<&MockCase> = cases
         .iter()
         .filter(|c| c.id >= 1000 && c.id < 1100)
@@ -146,7 +131,7 @@ fn test_dom_xss_location_sources() {
 
 #[test]
 fn test_dom_xss_storage_sources() {
-    let cases = load_dom_xss_cases().expect("Failed to load DOM XSS test cases");
+    let cases = &MOCK_CASES["dom_xss"];
     let storage_cases: Vec<&MockCase> = cases
         .iter()
         .filter(|c| c.id >= 1100 && c.id < 1200)
@@ -220,7 +205,7 @@ fn test_dom_xss_storage_sources() {
 
 #[test]
 fn test_dom_xss_postmessage_sources() {
-    let cases = load_dom_xss_cases().expect("Failed to load DOM XSS test cases");
+    let cases = &MOCK_CASES["dom_xss"];
     let postmessage_cases: Vec<&MockCase> = cases
         .iter()
         .filter(|c| c.id >= 1200 && c.id < 1300)
@@ -294,7 +279,7 @@ fn test_dom_xss_postmessage_sources() {
 
 #[test]
 fn test_dom_xss_complex_flows() {
-    let cases = load_dom_xss_cases().expect("Failed to load DOM XSS test cases");
+    let cases = &MOCK_CASES["dom_xss"];
     let complex_cases: Vec<&MockCase> = cases
         .iter()
         .filter(|c| c.id >= 1300 && c.id < 1400)
@@ -378,7 +363,7 @@ fn test_dom_xss_complex_flows() {
 
 #[test]
 fn test_dom_xss_sanitized_flows() {
-    let cases = load_dom_xss_cases().expect("Failed to load DOM XSS test cases");
+    let cases = &MOCK_CASES["dom_xss"];
     let sanitized_cases: Vec<&MockCase> = cases
         .iter()
         .filter(|c| c.id >= 1400 && c.id < 1500)
@@ -466,7 +451,7 @@ fn test_dom_xss_sanitized_flows() {
 
 #[test]
 fn test_dom_xss_comprehensive_coverage() {
-    let cases = load_dom_xss_cases().expect("Failed to load DOM XSS test cases");
+    let cases = &MOCK_CASES["dom_xss"];
 
     println!("\n=== Comprehensive DOM XSS Detection Coverage ===");
     println!("Total test cases: {}", cases.len());
@@ -478,7 +463,7 @@ fn test_dom_xss_comprehensive_coverage() {
     let mut sanitized_detected = 0;
     let mut category_stats = std::collections::HashMap::new();
 
-    for case in &cases {
+    for case in cases {
         let category = match case.id {
             1000..=1099 => "Location Sources",
             1100..=1199 => "Storage Sources",
