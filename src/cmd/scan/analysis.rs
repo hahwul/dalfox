@@ -103,7 +103,7 @@ pub(crate) async fn apply_per_host_cap(
 }
 
 /// `--inject-marker` targets whose marker is in no supported position (a query,
-/// form or multipart body, top-level JSON string, header or cookie value) have
+/// form or multipart body, a string in a JSON body, header or cookie value) have
 /// nothing to inject into. Drop them before any request — and before
 /// [`apply_per_host_cap`], so they cannot take the slots of targets that do
 /// carry the marker — and record `INJECT_MARKER_NOT_FOUND`, so the run reads
@@ -132,7 +132,7 @@ async fn drop_targets_without_inject_marker(
     }
     if !args.silence {
         crate::ceprintln!(
-            "{} {} target(s) skipped: --inject-marker {} is not in a supported position (query, form or multipart body, top-level JSON string, header or cookie value)",
+            "{} {} target(s) skipped: --inject-marker {} is not in a supported position (query, form or multipart body, a string in a JSON body, header or cookie value)",
             log_prefix("33", "WARN"),
             dropped.len(),
             crate::utils::term::sanitize_display(marker)
@@ -592,18 +592,14 @@ fn inject_marker_params(target: &Target, marker: &str) -> Vec<crate::parameter_a
     // Check body params
     if let Some(ref data) = target.data {
         if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(data) {
-            if let Some(obj) = json_val.as_object() {
-                for (k, v) in obj {
-                    if let Some(s) = v.as_str()
-                        && s.contains(marker)
-                    {
-                        marker_params.push(Param::new(
-                            k.clone(),
-                            s.to_string(),
-                            Location::JsonBody,
-                        ));
-                    }
-                }
+            let has_marker = |value: &serde_json::Value| {
+                value.as_str().is_some_and(|value| value.contains(marker))
+            };
+            let (fields, left_out) = crate::utils::json::fields_with(&json_val, has_marker);
+            target.session.note_fields_left_out(left_out);
+            for (name, value) in fields {
+                let value = value.as_str().unwrap_or_default().to_string();
+                marker_params.push(Param::new(name, value, Location::JsonBody));
             }
         } else {
             // An imported multipart body keeps its wire format, so its fields

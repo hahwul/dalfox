@@ -1679,6 +1679,8 @@ fn async_jobs_cap_findings_and_say_so() {
 
 #[test]
 fn parameter_cap_warning_uses_the_shared_error_code() {
+    use crate::parameter_analysis::{Location, MAX_DISCOVERED_PARAMS, Param};
+    let mut target = crate::target_parser::parse_target("http://example.test/").unwrap();
     let messages = std::sync::Mutex::new(Vec::<String>::new());
     let warn = |message: &str| {
         messages
@@ -1687,17 +1689,20 @@ fn parameter_cap_warning_uses_the_shared_error_code() {
             .push(message.to_string());
     };
 
-    super::runner::warn_if_param_cap_reached(0, &warn);
+    super::runner::warn_if_param_cap_reached(&target, 0, &warn);
     assert!(messages.lock().unwrap().is_empty());
 
-    super::runner::warn_if_param_cap_reached(7, &warn);
+    super::runner::warn_if_param_cap_reached(&target, 7, &warn);
+    target.reflection_params = (0..MAX_DISCOVERED_PARAMS)
+        .map(|i| Param::new(format!("p{i}"), "", Location::Query))
+        .collect();
+    super::runner::warn_if_param_cap_reached(&target, 7, &warn);
     assert_eq!(
         messages.lock().unwrap().as_slice(),
-        [format!(
-            "{}: discovered params capped to {} (dropped 7)",
-            crate::cmd::error_codes::TRUNCATED_PARAM_CAP,
-            crate::parameter_analysis::MAX_DISCOVERED_PARAMS
-        )]
+        [
+            "TRUNCATED_PARAM_CAP: 7 fields of the JSON body are left out (-p tests the ones named)",
+            "TRUNCATED_PARAM_CAP: discovered params capped to 512 (dropped 7)",
+        ]
     );
 }
 

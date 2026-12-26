@@ -35,21 +35,20 @@ pub(super) const COMMON_PROBE_HEADERS: &[&[&str]] = &[
 /// reflection finding with identical payloads, drowning out actual
 /// signal. We send one request with a header whose name is
 /// guaranteed-unused (so no legitimate code path looks for it): if the
-/// marker still reflects, the site echoes everything header-shaped,
+/// value still reflects, the site echoes everything header-shaped,
 /// and we should skip the default probe list. Only sent once the sweep has
-/// found something to attribute.
+/// found something to attribute. The value is one that nothing else sends: a
+/// page may show the last search, and other probes are sent at the same time.
 ///
 /// User-supplied headers (`target.headers`) are NOT suppressed — the
 /// user explicitly opted into testing those, and their findings remain
 /// useful for narrowing a stored-XSS / cookie-injection vector.
-async fn detect_blanket_header_echo(target: &Target) -> bool {
+async fn detect_blanket_header_echo(target: &Target, semaphore: &Semaphore) -> bool {
     let client = target.build_client_or_default();
     let arc_target = Arc::new(target.clone());
-    let test_value = crate::scanning::markers::bracketed_marker();
-    let guard_name = format!(
-        "X-Dalfox-Probe-{}",
-        crate::utils::short_scan_id(&crate::utils::make_scan_id(test_value))
-    );
+    let id = crate::utils::make_scan_id(crate::scanning::markers::bracketed_marker());
+    let guard_name = format!("X-Dalfox-Probe-{}", crate::utils::short_scan_id(&id));
+    let test_value: String = "dlx".chars().chain(id.chars().rev().take(16)).collect();
     let parsed_method = target.parse_method();
     let build = || {
         let base = crate::utils::build_request(
@@ -59,11 +58,14 @@ async fn detect_blanket_header_echo(target: &Target) -> bool {
             target.url.clone(),
             target.request_body(),
         );
-        crate::utils::apply_header_overrides(base, &[(guard_name.clone(), test_value.to_string())])
+        crate::utils::apply_header_overrides(base, &[(guard_name.clone(), test_value.clone())])
     };
-    crate::parameter_analysis::fetch_text_with_body(target, build)
-        .await
-        .is_some_and(|text| crate::scanning::markers::probe_reflected(&text))
+    let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
+    let text = crate::parameter_analysis::fetch_text_with_body(target, build).await;
+    if target.delay > 0 {
+        sleep(Duration::from_millis(target.delay)).await;
+    }
+    text.is_some_and(|text| text.to_ascii_lowercase().contains(&test_value))
 }
 
 /// Send each group of [`COMMON_PROBE_HEADERS`] in one request, leaving out the
@@ -146,7 +148,7 @@ async fn sweep_common_headers(
     // Not a 2xx: either the page's own status (a 404 page, a login redirect)
     // or one of the group's headers was refused and took the rest with it.
     if !unexplained.is_empty() {
-        let plain = crate::parameter_analysis::fetch_base_response(target)
+        let plain = paced_base_response(target, semaphore)
             .await
             .map(|base| base.status);
         for (names, status) in unexplained {
@@ -200,7 +202,7 @@ pub async fn check_header_discovery(
         // echoes any header name. User-supplied headers still get probed
         // because the operator explicitly asked for them.
         if !suspects.is_empty() {
-            if detect_blanket_header_echo(target).await {
+            if detect_blanket_header_echo(target, &semaphore).await {
                 crate::dbg_log!(
                     "blanket header echo detected (guard reflected); skipping {} common header probes",
                     suspects.len()

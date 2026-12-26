@@ -2,7 +2,7 @@ use super::*;
 use crate::parameter_analysis::{Location, Param, Sealed};
 use crate::target_parser::parse_target;
 use axum::Router;
-use axum::extract::Query;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Uri};
 use axum::response::Html;
 use axum::routing::any;
@@ -301,7 +301,9 @@ async fn query_discovery_sends_no_request_twice_for_a_silent_parameter() {
 
     let target = parse_target(&format!("http://{addr}/?q=1")).unwrap();
     let params = Arc::new(Mutex::new(Vec::<Param>::new()));
-    check_query_discovery(&target, params.clone(), Arc::new(Semaphore::new(1))).await;
+    let semaphore = Arc::new(Semaphore::new(1));
+    check_query_discovery(&target, params.clone(), semaphore.clone()).await;
+    query::check_query_names(&target, params.clone(), semaphore).await;
     assert!(params.lock().await.is_empty());
 
     let seen = seen.lock().unwrap();
@@ -374,6 +376,32 @@ async fn test_check_header_discovery_blanket_echo_skips_default_probes() {
         "blanket-echo guard must suppress COMMON_PROBE_HEADERS probes (got {:?})",
         names
     );
+}
+
+/// The page shows the last search, which is a probe that was sent at the same time. That
+/// is no sign that it shows every header.
+#[tokio::test]
+async fn a_probe_of_another_place_does_not_hide_a_header() {
+    use axum::{Router, http::HeaderMap, response::Html, routing::get};
+    let probe = crate::scanning::markers::bracketed_marker();
+    let app = Router::new().route(
+        "/",
+        get(move |headers: HeaderMap| async move {
+            let referer = headers.get("referer").and_then(|value| value.to_str().ok());
+            let referer = referer.unwrap_or_default();
+            Html(format!("<p>Last search: {probe}</p><p>{referer}</p>"))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let target = parse_target(&format!("http://{addr}/")).unwrap();
+    let found = Arc::new(Mutex::new(Vec::<Param>::new()));
+    let semaphore = Arc::new(Semaphore::new(1));
+    check_header_discovery(&target, &default_scan_args(), found.clone(), semaphore).await;
+    let found = found.lock().await;
+    let is_referer = |param: &Param| param.name.eq_ignore_ascii_case("referer");
+    assert!(found.iter().any(is_referer), "{found:?}");
 }
 
 #[tokio::test]
@@ -621,6 +649,76 @@ async fn a_script_gets_a_segment_after_its_name() {
     assert!(names("/list", |path| path).await.is_empty());
     let escape = |path: String| path.replace('<', "&lt;");
     assert!(names("/list.php", escape).await.is_empty());
+}
+
+/// The page shows the last `Referer` that anybody sent, so it has the marker in each answer.
+#[tokio::test]
+async fn what_the_page_shows_of_the_last_visitor_is_no_other_parameter() {
+    type Last = Arc<std::sync::Mutex<String>>;
+    async fn page(State(last): State<Last>, headers: HeaderMap, uri: Uri) -> Html<String> {
+        let referer = headers.get("referer").and_then(|v| v.to_str().ok());
+        let mut last = last.lock().unwrap();
+        if let Some(referer) = referer {
+            *last = referer.to_string();
+        }
+        let query = uri.query().unwrap_or_default();
+        let shown = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("shown="));
+        let shown = shown.unwrap_or_default();
+        Html(format!("<p>From: {last}</p><p>{shown}</p>"))
+    }
+    let app = Router::new()
+        .fallback(any(page))
+        .with_state(Last::default());
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await;
+    let listener = listener.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut target = parse_target(&format!("http://{addr}/?q=1&r=2&shown=3")).unwrap();
+    let found = Arc::new(Mutex::new(Vec::<Param>::new()));
+    let semaphore = Arc::new(Semaphore::new(8));
+    check_discovery(&mut target, &default_scan_args(), found, semaphore).await;
+    let found = target.reflection_params.iter().map(|param| &*param.name);
+    assert_eq!(found.collect::<Vec<_>>(), ["shown", "Referer"]);
+}
+
+/// The places are asked side by side. What is found has to come in one order all the same.
+#[tokio::test]
+async fn places_are_found_in_the_same_order_whichever_answers_first() {
+    async fn page(headers: HeaderMap, uri: Uri) -> Html<String> {
+        let marker = crate::scanning::markers::bracketed_marker();
+        // The query answers last, the path first.
+        let is_in_path = uri.path().contains(marker);
+        let is_in_header = headers.contains_key("cookie") as u64;
+        let delay = 60 * u64::from(!is_in_path) + 30 * is_in_header;
+        sleep(Duration::from_millis(delay)).await;
+        let cookies = headers.get("cookie").and_then(|v| v.to_str().ok());
+        Html(format!(
+            "<p>{uri}</p><p>{}</p>",
+            cookies.unwrap_or_default()
+        ))
+    }
+    let app = Router::new().fallback(any(page));
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await;
+    let listener = listener.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut target = parse_target(&format!("http://{addr}/a?q=1")).unwrap();
+    target.cookies.push(("session".into(), "abc".into()));
+    let found = Arc::new(Mutex::new(Vec::<Param>::new()));
+    let semaphore = Arc::new(Semaphore::new(8));
+    check_discovery(&mut target, &default_scan_args(), found, semaphore).await;
+    let found = target.reflection_params.iter().map(|param| &*param.name);
+    let found: Vec<&str> = found.collect();
+    let expected = [
+        "q",
+        "__dalfox_key_inject__",
+        "Cookie",
+        "session",
+        "path_segment_0",
+    ];
+    assert_eq!(found, expected);
 }
 
 #[tokio::test]

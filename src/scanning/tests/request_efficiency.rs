@@ -306,9 +306,9 @@ async fn a_filter_that_redirects_payloads_keeps_the_reflection_catalog() {
             .iter()
             .any(|r| r.result_type == FindingType::Verified)
     );
-    // Probe + whole catalog + 1 and 26 to ask which elements pass, and 1 for the page
+    // Probe + whole catalog + 1 and 27 to ask which elements pass, and 1 for the page
     // without any; the probe already told what a harmless value gets.
-    assert_eq!(requests.load(Ordering::Relaxed), 179);
+    assert_eq!(requests.load(Ordering::Relaxed), 180);
 }
 
 #[tokio::test]

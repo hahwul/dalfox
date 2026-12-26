@@ -1030,8 +1030,9 @@ fn target_signature_key(t: &Target) -> String {
 
 /// Parameter names carried by a target's request body, so POST/JSON/multipart
 /// forms collapse on the same footing as query parameters. Mirrors what the
-/// mining probes treat as body parameters: form-urlencoded pairs, the
-/// *top-level* keys of a JSON object, and `multipart/form-data` field names.
+/// mining probes treat as body parameters: form-urlencoded pairs, the fields of
+/// a JSON body with those below them, and `multipart/form-data` field names.
+/// How many items an array has makes no difference.
 ///
 /// A body matching none of those (raw XML, a protobuf blob) contributes no
 /// names, so such targets collapse by endpoint alone — one more reason
@@ -1053,10 +1054,8 @@ fn body_param_names(t: &Target) -> Vec<String> {
     if content_type.contains("multipart/form-data") || data.contains("Content-Disposition:") {
         return multipart_field_names(data);
     }
-    if data.starts_with('{')
-        && let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(data)
-    {
-        return map.keys().cloned().collect();
+    if let Some(body) = crate::utils::json::parse(data) {
+        return crate::utils::json::shape(&body).into_iter().collect();
     }
     if looks_like_form_urlencoded(data) {
         return url::form_urlencoded::parse(data.as_bytes())

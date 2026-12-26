@@ -23,9 +23,12 @@
 
 use super::check_dom_verification::payload_is_in_a_tag;
 use super::check_reflection::decode_html_entities;
+use super::lone_ways::{Answer, LEADS, LISTED};
 use super::markers;
 use super::param_jobs::Payload;
-use crate::parameter_analysis::{Outside, Sealed, WaysOut};
+use super::sheets::{self, Traits};
+use super::tag_probe;
+use crate::parameter_analysis::{Outside, Param, Sealed, WaysOut};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -66,22 +69,78 @@ pub(super) struct ShapeProof {
     samples_end: usize,
     /// Which payloads before `samples_end` are there only for their shape.
     moved: Vec<bool>,
+    /// Which of them are sent on their own in any case.
+    alone: Vec<bool>,
+    /// Where those end that need a request of their own (see [`sheets`]).
+    alone_end: usize,
+    /// Every answer so far had all letters of the payload.
+    all_whole: bool,
+    /// None of them was a refusal.
+    all_taken: bool,
+    /// One of the first payloads was refused, so the others wait for questions as well.
+    was_refused: bool,
+    /// The first payloads are followed by questions (see [`lone_ways`](super::lone_ways)).
+    asks_next: bool,
+    /// They are asked, so the ways out of the samples that may be sent in sheets are known.
+    has_asked: bool,
+    /// The page left a way out as it is. Then what became of one payload says nothing of
+    /// another: each sample needs a request of its own, and they prove nothing.
+    pub(super) is_conditional: bool,
+    /// See [`Self::has_list_of_elements`].
+    knows_list: bool,
+    /// The parameter was seen to take a harmless value after all that it refused.
+    controlled: bool,
     /// How many answers said something.
     told: usize,
+    /// How many samples have something that is refused in a harmless value. That says all
+    /// of them.
+    explained: usize,
     /// How many of them had a character that leads out of the value's place, for a
     /// parameter of which that character is known ([`Outside`]).
     tested: usize,
-    /// The elements in the payloads so far, and whether an answer to one with it said
-    /// something.
-    elements: HashMap<String, bool>,
+    /// The elements in the payloads so far.
+    elements: HashMap<String, Answered>,
+    /// There was no answer to some payloads.
+    has_gaps: bool,
     /// Each character that leads out was refused on its own ([`Outside::is_refused`]).
     ways_refused: bool,
+    /// An element came back as it was in harmless markup.
+    pub(super) element_passes: bool,
     /// An answer had not all of the payload. What the filter took it out for may be a
     /// word in it, so nothing is known of its element.
     pub(super) removed: bool,
     /// An answer had not all letters of the payload, so another way to write it may do.
     pub(super) lossy: bool,
-    seen: HashSet<u64>,
+    pub(super) seen: Seen,
+}
+
+/// What the samples were that a parameter let nothing out of.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Seen {
+    shapes: HashSet<u64>,
+    /// The traits of those that were sent on their own.
+    pub(super) alone: Vec<Traits>,
+    /// What the page does with a way out in a harmless value.
+    pub(super) ways: HashMap<String, Answer>,
+    /// How many there were, how many were answered, and how many of those had a way out.
+    samples: usize,
+    told: usize,
+    tested: usize,
+    /// It was asked for [`short_markup`].
+    short_tags: bool,
+    /// The elements that it was asked for on their own.
+    pub(super) elements: HashSet<String>,
+}
+
+/// How an element was in a value that there was an answer to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Answered {
+    #[default]
+    Never,
+    /// In a payload, with a handler or an address.
+    WithMore,
+    /// As a tag without anything.
+    Alone,
 }
 
 /// So many payloads of different shapes that a page took and let nothing out of
@@ -94,6 +153,31 @@ const SILENT_PAYLOADS: usize = 32;
 /// Payloads the page has to have taken for [`harmless_markup`] to speak for the
 /// others.
 const MIN_TOLD: usize = 4;
+
+/// What a list of allowed elements has some of.
+const USUALLY_ALLOWED: &[&str] = &[
+    "a", "b", "br", "details", "div", "em", "i", "img", "math", "p", "span", "strong", "svg",
+    "table", "u",
+];
+
+/// The tags of [`USUALLY_ALLOWED`] in as few values as possible of no more than `limit`
+/// characters, and what stands around them. The catalog has few elements in payloads that
+/// are so short. A `<` may be written as `&lt;` before the length is looked at.
+pub(super) fn short_markup(limit: usize) -> (Vec<String>, [&'static str; 2]) {
+    let bounds @ [before, behind] = ["zq7", "7qz"];
+    let room = limit.saturating_sub(before.len() + behind.len());
+    let length = |tags: &str| tags.len() + tags.matches('<').count() * "lt;".len();
+    let mut values: Vec<String> = Vec::new();
+    for tag in USUALLY_ALLOWED.iter().map(|name| format!("<{name}>")) {
+        match values.last_mut() {
+            _ if length(&tag) > room => {}
+            Some(value) if length(value) + length(&tag) <= room => value.push_str(&tag),
+            _ => values.push(tag),
+        }
+    }
+    let around = |tags: &String| format!("{before}{tags}{behind}");
+    (values.iter().map(around).collect(), bounds)
+}
 
 /// Every way out of a text or a quoted value that the catalog has, without the code
 /// that a filter in front of the page looks for. Those that it may still refuse by
@@ -150,6 +234,8 @@ pub(super) fn harmless_markup() -> [String; 5] {
 pub(super) enum Settled {
     /// Nothing that speaks against the proof.
     Stands,
+    /// Harmless markup is refused like all else.
+    Refused,
     /// An element got through, so what it came with was refused.
     GotThrough,
     /// The filter takes a harmless value as a whole for something in it, so each element
@@ -167,14 +253,14 @@ impl ShapeProof {
     /// place. Judged first, it would use up the budget of the catalog.
     pub(super) fn plan(
         payloads: &mut Vec<Payload>,
-        mut seen: HashSet<u64>,
+        mut seen: Seen,
         cache: &ShapeCache,
         (free, stale): (impl Fn(&Payload) -> bool, impl Fn(&Payload) -> bool),
         disproved: bool,
     ) -> Self {
         let mut shapes = cache.reader();
         // A phase that has all shapes behind it needs no warm-up.
-        let warm_up = seen.is_empty();
+        let warm_up = seen.shapes.is_empty();
         let first = if warm_up { FIRST_PAYLOADS } else { 0 };
         let known: Vec<bool> = payloads
             .iter()
@@ -184,7 +270,7 @@ impl ShapeProof {
         let stale: Vec<bool> = payloads.iter().map(stale).collect();
         for (at, payload) in payloads.iter().enumerate() {
             if known[at] && !stale[at] {
-                seen.extend(shapes(payload));
+                seen.shapes.extend(shapes(payload));
             }
         }
         let mut sample: Vec<bool> = known
@@ -200,15 +286,17 @@ impl ShapeProof {
             (stale[at], short, payload.len())
         });
         let mut leads = HashSet::new();
+        let mut alone = known;
         for at in by_length {
-            let before = seen.len();
-            seen.extend(shapes(&payloads[at]));
+            let before = seen.shapes.len();
+            seen.shapes.extend(shapes(&payloads[at]));
             let lead = lead(&payloads[at]);
             let short = warm_up
                 && leads.len() < SHORT_PAYLOADS
                 && lead.contains('<')
                 && leads.insert(lead.to_string());
-            sample[at] = short || seen.len() > before;
+            sample[at] = short || seen.shapes.len() > before;
+            alone[at] = short;
         }
         let sampled = sample.iter().enumerate().filter(|(_, sample)| **sample);
         let moved = sampled.map(|(at, _)| at >= first).collect();
@@ -217,6 +305,8 @@ impl ShapeProof {
             .drain(..)
             .partition(|_| is_sample.next().is_some_and(|&sample| sample));
         let samples_end = samples.len();
+        let alone = alone.into_iter().zip(&sample);
+        let alone = alone.filter_map(|(alone, sample)| sample.then_some(alone));
         payloads.extend(samples);
         payloads.extend(rest);
         Self {
@@ -224,14 +314,149 @@ impl ShapeProof {
             refuted: false,
             samples_end,
             moved,
+            alone: alone.collect(),
+            alone_end: samples_end,
+            all_whole: true,
+            all_taken: true,
+            was_refused: false,
+            asks_next: false,
+            has_asked: false,
+            is_conditional: false,
+            knows_list: false,
+            controlled: false,
             told: 0,
+            explained: 0,
             tested: 0,
             elements: HashMap::new(),
+            has_gaps: false,
             ways_refused: false,
+            element_passes: false,
             removed: false,
             lossy: false,
             seen,
         }
+    }
+
+    /// Move the samples that may be sent many at a time behind the others. `payloads` are
+    /// those of [`Self::plan`].
+    pub(super) fn split(&mut self, param: &Param, payloads: &mut [Payload]) {
+        let Some(samples) = payloads.get_mut(..self.samples_end).filter(|_| self.holds) else {
+            return;
+        };
+        let mut alone = std::mem::take(&mut self.alone);
+        let harmless = vec![false; samples.len()];
+        sheets::split(
+            param,
+            samples,
+            (&mut alone, &harmless),
+            &mut self.seen.alone,
+        );
+        self.alone_end = alone.iter().filter(|alone| **alone).count();
+        let mut is_alone = alone.iter();
+        let (mut sorted, others): (Vec<Payload>, Vec<Payload>) =
+            (samples.iter().cloned()).partition(|_| is_alone.next().is_some_and(|alone| *alone));
+        sorted.extend(others);
+        samples.clone_from_slice(&sorted);
+    }
+
+    /// Ask what becomes of the ways out after the first payloads. Those that are free to
+    /// judge are no reason to wait.
+    pub(super) fn ask_early(&mut self) {
+        self.asks_next = self.holds;
+        self.alone_end = self.moved.iter().take_while(|moved| !**moved).count();
+    }
+
+    /// The samples behind the first `sent` payloads, if it is time to ask what becomes of
+    /// their ways out. Given once.
+    pub(super) fn take_for_questions(&mut self, sent: usize) -> Option<std::ops::Range<usize>> {
+        let is_due = self.holds && self.asks_next && sent == self.alone_end;
+        self.asks_next &= !is_due;
+        self.has_asked |= is_due;
+        is_due.then_some(sent..self.samples_end)
+    }
+
+    /// What the page does with `way`.
+    pub(super) fn note_way(&mut self, way: &str, answer: Answer) {
+        match answer {
+            Answer::Harmless => {
+                self.observe(Some(true));
+                self.tested += 1;
+            }
+            Answer::GetsThrough => self.is_conditional = true,
+            Answer::Refused | Answer::Unknown => {}
+        }
+        if answer != Answer::Unknown {
+            self.seen.ways.insert(way.to_string(), answer);
+        }
+    }
+
+    /// The page takes a tag by its name, so it has a list of what it takes. Given once.
+    pub(super) fn has_list_of_elements(&mut self) -> bool {
+        let is_list = |lead: &str| {
+            let answer = |tag: &str| self.seen.ways.get(&format!("{lead}{tag}"));
+            let gets_through = |tag: &&str| answer(tag) == Some(&Answer::GetsThrough);
+            // A filter that changes the first `<` only leaves the end of a tag as it is.
+            let is_first_only = self.seen.ways.iter().any(|(way, answer)| {
+                way.starts_with('<')
+                    && way[1..].contains('<')
+                    && !way.contains("</")
+                    && *answer == Answer::GetsThrough
+            });
+            LISTED.iter().any(gets_through)
+                && !is_first_only
+                && matches!(answer("<x"), Some(Answer::Harmless | Answer::Refused))
+        };
+        let is_due = !self.knows_list && LEADS.into_iter().any(is_list);
+        self.knows_list |= is_due;
+        is_due
+    }
+
+    /// The samples before `end` need a request of their own.
+    pub(super) fn send_alone(&mut self, end: usize) {
+        self.alone_end = end;
+    }
+
+    /// The samples behind the first `sent`, if these showed that a filter refuses many of
+    /// them, and all of their ways out are known to be harmless. Given once.
+    pub(super) fn take_for_markup(&mut self, sent: usize) -> Option<std::ops::Range<usize>> {
+        let is_known = self.has_asked && !self.is_conditional && self.was_refused;
+        let is_known = is_known && sent >= self.alone_end;
+        let is_due = self.holds && is_known && sent < self.samples_end;
+        self.was_refused &= !is_due;
+        is_due.then_some(sent..self.samples_end)
+    }
+
+    /// So many of the samples have something that is refused in a harmless value.
+    pub(super) fn note_explained(&mut self, samples: usize) {
+        self.explained += samples;
+    }
+
+    /// `count` payloads were left out behind the first `sent`, for something that is known
+    /// to be refused.
+    pub(super) fn note_left_out(&mut self, sent: usize, count: usize) {
+        self.note_explained(count.min(self.samples_end.saturating_sub(sent)));
+    }
+
+    /// An answer had all letters of its payload, or not, and was a page that `took` it.
+    pub(super) fn note_answer(&mut self, whole: bool, took: bool) {
+        self.all_whole &= whole;
+        self.all_taken &= took;
+        self.was_refused |= !took;
+    }
+
+    /// The samples that may be sent many at a time, if `sent` is where they start, and
+    /// whether the page shows all letters of a value. Given once.
+    pub(super) fn take_for_sheets(
+        &mut self,
+        sent: usize,
+    ) -> Option<(std::ops::Range<usize>, bool)> {
+        let is_due = self.holds
+            && self.all_taken
+            && !self.asks_next
+            && !self.is_conditional
+            && sent == self.alone_end;
+        self.all_taken &= !is_due;
+        is_due.then_some((sent..self.samples_end, self.all_whole))
     }
 
     /// Fold in one response: whether the payload came back with nothing it could
@@ -253,17 +478,42 @@ impl ShapeProof {
             crate::dbg_log!("not every shape is harmless: {}", payload);
         }
         self.observe(inert);
+        self.has_gaps |= inert.is_none();
         let Some(outside) = outside.filter(|_| self.holds) else {
             return;
         };
-        self.ways_refused = outside.is_refused();
+        self.ways_refused |= outside.is_refused();
         self.tested += usize::from(inert.is_some() && outside.is_tested_by(payload));
-        if !outside.takes_elements() {
+        if !outside.needs_elements() {
             return;
         }
-        for tag in TAG.captures_iter(&decode(payload)) {
-            let name = tag[1].trim_start_matches(['/', '!', '?']);
-            *self.elements.entry(name.to_ascii_lowercase()).or_default() |= inert.is_some();
+        for name in elements_in(&decode(payload)) {
+            self.elements.entry(name).or_default();
+        }
+        // A tag that is encoded was not looked at as one.
+        if inert.is_some() {
+            self.note_elements(payload, Answered::WithMore);
+        }
+    }
+
+    /// [`Self::observe_payload`] for one that was not sent: harmless markup stands for all
+    /// of it but its elements.
+    pub(super) fn observe_unsent(&mut self, payload: &str, outside: Option<Outside>) {
+        let names = elements_in(&decode(payload)).collect::<Vec<_>>();
+        let known = names.into_iter().map(|name| {
+            let answered = self.elements.get(&name).copied();
+            (name, answered.unwrap_or_default())
+        });
+        let known: Vec<(String, Answered)> = known.collect();
+        self.observe_payload(payload, Some(true), outside);
+        self.elements.extend(known);
+    }
+
+    /// There was an answer to `value`, so its elements need no other.
+    pub(super) fn note_elements(&mut self, value: &str, how: Answered) {
+        for name in elements_in(value) {
+            let answered = self.elements.entry(name).or_default();
+            *answered = how.max(*answered);
         }
     }
 
@@ -273,11 +523,62 @@ impl ShapeProof {
         if !self.holds || sent < self.samples_end {
             return Vec::new();
         }
-        let elements = std::mem::take(&mut self.elements);
-        let unanswered = elements.into_iter().filter(|(_, answered)| !answered);
+        let mut elements = std::mem::take(&mut self.elements);
+        // A list may have one that no payload of the samples has. Many cost no more than a few.
+        if self.has_gaps && !elements.is_empty() && !self.refuses_tags() {
+            for name in tag_probe::names() {
+                elements.entry(name.to_string()).or_default();
+            }
+        }
+        // If some payloads were refused, those that were not may all have something that a
+        // list of allowed elements does not take with one.
+        let enough = match self.has_gaps {
+            true => Answered::Alone,
+            false => Answered::WithMore,
+        };
+        let unanswered = elements.into_iter().filter(|(_, how)| *how < enough);
+        let was_asked = |name: &str| {
+            let tags = [format!("<{name}>"), format!("<{name}></{name}>")];
+            let ways = (LEADS.iter()).flat_map(|lead| tags.iter().map(move |tag| (lead, tag)));
+            let mut ways = ways.map(|(lead, tag)| format!("{lead}{tag}"));
+            ways.any(|way| self.seen.ways.contains_key(&way))
+        };
+        let unanswered =
+            unanswered.filter(|(name, _)| !was_asked(name) && !self.seen.elements.contains(name));
+        // A page that refuses a value for a `<` may have a list of what it takes. It has at
+        // least one of these then.
+        let is_any_likely = !(self.ways_refused && self.refuses_tags());
+        let is_likely = |name: &str| is_any_likely || USUALLY_ALLOWED.contains(&name);
+        let unanswered = unanswered.filter(|(name, _)| is_likely(name));
         let mut names: Vec<String> = unanswered.map(|(name, _)| name).collect();
         names.sort_unstable();
         names
+    }
+
+    /// Whether every tag was refused that a list of allowed ones is likely to have.
+    pub(super) fn refuses_tags(&self) -> bool {
+        let answers = LEADS.iter().flat_map(|lead| {
+            let ways = LISTED.iter().map(move |tag| format!("{lead}{tag}"));
+            ways.filter_map(|way| self.seen.ways.get(&way))
+        });
+        let mut answers = answers.peekable();
+        answers.peek().is_some() && answers.all(|answer| *answer == Answer::Refused)
+    }
+
+    /// Whether to ask for [`short_markup`], with all samples sent, where a start tag leads
+    /// `outside`. Given once.
+    pub(super) fn asks_for_short_tags(&mut self, sent: usize, outside: Option<Outside>) -> bool {
+        let is_due = self.holds
+            && sent >= self.samples_end
+            && outside.is_some_and(|outside| outside.takes_elements())
+            && !self.seen.short_tags;
+        self.seen.short_tags |= is_due;
+        is_due
+    }
+
+    /// All samples are sent.
+    pub(super) fn is_at_end(&self, sent: usize) -> bool {
+        sent >= self.samples_end
     }
 
     /// The samples are still being sent, and some of them were answered.
@@ -297,13 +598,15 @@ impl ShapeProof {
     /// Whether no payload with a way out was answered because these are refused one by
     /// one, which is an answer too as long as the parameter takes other values.
     pub(super) fn is_refused(&self, sent: usize) -> bool {
-        self.holds && sent >= self.samples_end && !self.has_enough() && self.ways_refused
+        let is_due = self.ways_refused && !self.controlled;
+        self.holds && sent >= self.samples_end && is_due && !self.has_enough()
     }
 
     /// The parameter still takes a harmless value, or not.
     pub(super) fn note_control(&mut self, taken: bool) {
         self.holds &= taken;
         self.tested += ENOUGH_TESTED;
+        self.controlled = true;
     }
 
     /// The page took [`harmless_markup`] and escaped all of it, or not.
@@ -313,7 +616,11 @@ impl ShapeProof {
     }
 
     fn has_enough(&self) -> bool {
-        self.told * 2 >= self.samples_end || self.tested >= ENOUGH_TESTED
+        let samples = self.seen.samples + self.samples_end.saturating_sub(self.explained);
+        let told = self.seen.told + self.told;
+        // If all are refused, the parameter may take nothing any more.
+        let is_answered = self.explained == 0 || told >= MIN_TOLD;
+        is_answered && told * 2 >= samples || self.seen.tested + self.tested >= ENOUGH_TESTED
     }
 
     /// The payload at `at` is in the front for its shape only. It must not count
@@ -336,6 +643,7 @@ impl ShapeProof {
     /// The payloads of the plan come after `sent` others.
     pub(super) fn starts_at(&mut self, sent: usize) {
         self.samples_end += sent;
+        self.alone_end += sent;
         self.moved.splice(0..0, std::iter::repeat_n(false, sent));
     }
 
@@ -346,9 +654,12 @@ impl ShapeProof {
         self.moved.truncate(self.samples_end);
     }
 
-    /// Where the next batch must stop at the latest.
-    pub(super) fn batch_limit(&self, total: usize) -> usize {
-        if self.holds {
+    /// Where the next batch after `sent` payloads must stop at the latest.
+    pub(super) fn batch_limit(&self, sent: usize, total: usize) -> usize {
+        let stops_early = self.all_taken || self.asks_next || self.has_asked;
+        if self.holds && stops_early && sent < self.alone_end {
+            self.alone_end.min(total)
+        } else if self.holds {
             self.samples_end.min(total)
         } else {
             total
@@ -367,17 +678,20 @@ impl ShapeProof {
                 self.tested
             );
         }
-        self.holds &= !done || self.has_enough();
+        self.holds &= !done || self.has_enough() && !self.is_conditional;
         done && self.holds
     }
 
-    /// The shapes this phase has shown to be harmless with `sent` payloads: none
-    /// if it ended before the last sample.
-    pub(super) fn into_seen(mut self, sent: usize) -> HashSet<u64> {
-        match self.complete(sent) {
-            true => self.seen,
-            false => HashSet::new(),
+    /// What this phase has shown to be harmless with `sent` payloads: nothing if it
+    /// ended before the last sample.
+    pub(super) fn into_seen(mut self, sent: usize) -> Seen {
+        if !self.complete(sent) {
+            return Seen::default();
         }
+        self.seen.samples += self.samples_end.saturating_sub(self.explained);
+        self.seen.told += self.told;
+        self.seen.tested += self.tested;
+        self.seen
     }
 }
 
@@ -470,7 +784,20 @@ pub(super) fn scheme_of(payload: &str) -> Option<&str> {
     (!scheme.is_empty() && scheme.chars().all(is_word)).then_some(scheme)
 }
 
-static TAG: LazyLock<Regex> = LazyLock::new(|| regex(r"<([/!?]?[A-Za-z][\w:-]*)([\s/>]?)"));
+pub(super) static TAG: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"<([/!?]?[A-Za-z][\w:-]*)([\s/>]?)"));
+
+/// The names of the elements in `text`.
+pub(super) fn elements_in(text: &str) -> impl Iterator<Item = String> {
+    let tags = TAG.captures_iter(text);
+    tags.map(|tag| {
+        tag[1]
+            .trim_start_matches(['/', '!', '?'])
+            .to_ascii_lowercase()
+    })
+}
+
+pub(super) static HANDLER: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bon[a-z]{3,}\s*="));
 
 /// What tells `payload` from others to a filter: the tags in it, the way it
 /// leaves the context it lands in, how it is spelled, and the words in it.
@@ -547,7 +874,6 @@ pub(super) const DIALOGS: &[&str] = &["alert", "confirm", "prompt"];
 /// list has several, so a payload without any of them must be among the samples,
 /// and one for each place that can hold the last of them.
 fn words_of(raw: &str, payload: &str, has_tag: bool) -> String {
-    static HANDLER: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bon[a-z]{3,}\s*="));
     static USUAL_HANDLER: LazyLock<Regex> =
         LazyLock::new(|| regex(r"(?i)\bon(?:load|error|click|mouse\w*|focus|blur|key\w*)\s*="));
     static USUAL_TAG: LazyLock<Regex> =
@@ -618,12 +944,23 @@ pub(super) fn lost_its_end(body: &str, payload: &str) -> bool {
     is_cut(letters(&decode(body), true))
 }
 
+/// Whether `form` leads out of no place that `body` has it in: only a quote ends the value
+/// of an attribute, which may be on another page than the one that the probe got.
+pub(super) fn stays_in_place(body: &str, form: &str) -> bool {
+    let marked = body.replace(form, crate::scanning::markers::open_marker());
+    WaysOut::of(&marked).is_some_and(|ways| !leads_out(form, ways))
+}
+
 /// Whether `payload`, for which nothing is reported, got further than the active
 /// probe: a `<` came back that did not then, or it added an attribute to a tag.
 /// It is harmless there, but another one of the same shape need not be.
 pub(super) fn got_further(body: &str, payload: &str, sealed: Sealed) -> bool {
     let once = decode(payload);
-    let raw_lt = |form: &str| form.contains('<') && body.matches(form).count() > sealed.with_raw_lt;
+    let raw_lt = |form: &str| {
+        form.contains('<')
+            && body.matches(form).count() > sealed.with_raw_lt
+            && !stays_in_place(body, form)
+    };
     raw_lt(payload) || raw_lt(&once) || raw_lt(&decode(&once)) || payload_is_in_a_tag(payload, body)
 }
 
@@ -711,12 +1048,33 @@ fn is_address(payload: &str) -> bool {
 
 /// Whether an element or an event handler is in `rest`.
 fn brings_markup(rest: &str) -> bool {
-    static HANDLER: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bon[a-z]{3,}\s*="));
     TAG.is_match(rest) || HANDLER.is_match(rest)
 }
 
-fn decode(text: &str) -> String {
+pub(super) fn decode(text: &str) -> String {
     decode_escapes(&decode_html_entities(text))
+}
+
+/// The character that `escape` starts with, percent-encoded as UTF-8 or else as a byte of
+/// its own, and how much of `escape` it takes.
+fn percent_decoded(escape: &str) -> (Option<char>, usize) {
+    const PER_BYTE: usize = 3;
+    let mut bytes = Vec::with_capacity(4);
+    let mut rest = escape;
+    while bytes.len() < 4
+        && let Some(byte) = rest.strip_prefix('%').and_then(|rest| rest.get(..2))
+        && let Ok(byte) = u8::from_str_radix(byte, 16)
+    {
+        bytes.push(byte);
+        rest = &rest[PER_BYTE..];
+        if let Some(c) = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|s| s.chars().next())
+        {
+            return (Some(c), PER_BYTE * bytes.len());
+        }
+    }
+    (bytes.first().map(|&byte| char::from(byte)), PER_BYTE)
 }
 
 /// `\u003c`, `\x3c`, `\n` and `%3c` without the letters that belong to the
@@ -739,7 +1097,7 @@ fn decode_escapes(text: &str) -> String {
             Some(b'n' | b'r' | b't' | b'b' | b'f' | b'v') if escape.starts_with('\\') => {
                 (Some(' '), 2)
             }
-            _ if escape.starts_with('%') => (hex(1, 2), 3),
+            _ if escape.starts_with('%') => percent_decoded(escape),
             _ => (None, 1),
         };
         out.push(decoded.unwrap_or(' '));

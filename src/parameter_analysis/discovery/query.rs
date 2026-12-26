@@ -318,43 +318,42 @@ pub async fn check_query_discovery(
         }
     }
 
-    // Parameter key reflection: test if parameter NAMES are reflected in the
-    // response body (e.g., ?<script>=a shows key in output).  We append an
-    // extra query parameter whose key is the marker and check if the marker
-    // appears in the response.
-    {
-        let mut url = target.url.clone();
-        url.query_pairs_mut().append_pair(test_value, "1");
-        let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
-        let m = target.parse_method();
-        let build = || {
-            crate::utils::build_request(
-                &client,
-                target,
-                m.clone(),
-                url.clone(),
-                target.request_body(),
-            )
-        };
-        if let Some(text) = crate::parameter_analysis::fetch_text_with_body(target, build).await
-            && crate::scanning::markers::probe_reflected(&text)
-        {
-            batch.push(
-                Param::new(
-                    "__dalfox_key_inject__".to_string(),
-                    String::new(),
-                    crate::parameter_analysis::Location::Query,
-                )
-                .with_reflection_analysis(&text),
-            );
-        }
-        if target.delay > 0 {
-            sleep(Duration::from_millis(target.delay)).await;
-        }
-    }
-
     if !batch.is_empty() {
         let mut guard = reflection_params.lock().await;
         guard.extend(batch);
+    }
+}
+
+/// Test whether the page shows the NAMES of its parameters (`?<script>=a`): send one more
+/// whose name is the marker.
+pub(super) async fn check_query_names(
+    target: &Target,
+    reflection_params: Arc<Mutex<Vec<Param>>>,
+    semaphore: Arc<Semaphore>,
+) {
+    let client = target.build_client_or_default();
+    let mut url = target.url.clone();
+    url.query_pairs_mut()
+        .append_pair(crate::scanning::markers::bracketed_marker(), "1");
+    let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
+    let method = target.parse_method();
+    let build = || {
+        crate::utils::build_request(
+            &client,
+            target,
+            method.clone(),
+            url.clone(),
+            target.request_body(),
+        )
+    };
+    if let Some(text) = crate::parameter_analysis::fetch_text_with_body(target, build).await
+        && crate::scanning::markers::probe_reflected(&text)
+    {
+        let param = Param::new("__dalfox_key_inject__", String::new(), Location::Query);
+        let mut guard = reflection_params.lock().await;
+        guard.push(param.with_reflection_analysis(&text));
+    }
+    if target.delay > 0 {
+        sleep(Duration::from_millis(target.delay)).await;
     }
 }

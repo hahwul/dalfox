@@ -7,7 +7,7 @@
 //! made of those that came back.
 
 use super::*;
-use crate::parameter_analysis::{InjectionContext, Sealed};
+use crate::parameter_analysis::{InjectionContext, Sealed, WayOut, WaysOut};
 use crate::scanning::markers::{close_marker, open_marker};
 
 /// Payloads without a trace before the elements are asked for. By then most
@@ -37,6 +37,7 @@ const TAGS: &[&str] = &[
     "style",
     "iframe",
     "object",
+    "embed",
     "video",
     "audio",
     "input",
@@ -99,6 +100,7 @@ const WITH_TAGS: &[(&[&str], &str)] = &[
     (&["audio"], "<audio src=x onerror=alert(1)>"),
     (&["style"], "<style onload=alert(1)></style>"),
     (&["object"], "<object data=x onerror=alert(1)>"),
+    (&["embed"], "<embed src=/ onload=alert(1) class={CLASS}>"),
     (&["input"], "<input type=image src=x onerror=alert(1)>"),
     (&["iframe"], "<iframe onload=alert(1)>"),
     (
@@ -106,6 +108,7 @@ const WITH_TAGS: &[(&[&str], &str)] = &[
         "<iframe src=javascript:alert(1) class={CLASS}>",
     ),
     (&["details"], "<details open ontoggle=alert(1)>"),
+    (&["marquee"], "<marquee onstart=alert(1)>"),
     (&["a"], "<a href=javascript:alert(1) class={CLASS}>x</a>"),
     (
         &["form", "button"],
@@ -185,11 +188,52 @@ pub(super) fn question(tag: &str) -> String {
     format!("{}<{tag}>{}", open_marker(), close_marker())
 }
 
+/// The names of the elements that `page` left as they were in `value`, which has a
+/// [`question`] for each.
+pub(super) fn passing_in(page: &str, value: &str) -> Vec<String> {
+    let names = value.split(open_marker()).filter_map(|part| {
+        let name = part.strip_prefix('<')?.split_once('>')?.0;
+        name.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            .then_some(name)
+    });
+    let names = names.filter(|name| page.contains(&question(name)));
+    names.map(str::to_string).collect()
+}
+
+/// `value` without its [`question`]s for `names`, whatever follows the name in the tag.
+pub(super) fn without_questions(value: &str, names: &[String]) -> String {
+    let is_for = |part: &str| {
+        let tag = part.trim_start_matches('<').trim_start_matches('/');
+        names.iter().any(|name| {
+            let rest = tag.strip_prefix(name.as_str());
+            part.starts_with('<')
+                && rest.is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric()))
+        })
+    };
+    let mut parts = value.split(open_marker());
+    let lead = parts.next().unwrap_or_default().to_string();
+    let kept = parts.filter(|part| !is_for(part));
+    kept.fold(lead, |value, part| value + open_marker() + part)
+}
+
+/// Elements for a text, which take any handler.
+const PLAIN: &[&str] = &[
+    "span", "em", "strong", "i", "u", "table", "marquee", "mark", "small", "h1", "li", "math",
+];
+
+/// The elements that a filter is asked for.
+pub(super) fn names() -> impl Iterator<Item = &'static str> {
+    TAGS.iter().copied().chain(PLAIN.iter().copied())
+}
+
 /// The element of `allowed` to try handlers on: one that opens on its own, if there is.
-fn for_handlers(allowed: &[&'static str]) -> Option<&'static str> {
+fn for_handlers(allowed: &[&str]) -> Option<&'static str> {
     ["details", ANY, "b", "p", "div", "a", "button", "select"]
         .into_iter()
         .chain(["svg", "img", "iframe", "body", "video", "audio", "input"])
+        .chain(PLAIN.iter().copied())
+        .chain(["object"])
         .find(|tag| allowed.contains(tag))
 }
 
@@ -205,6 +249,8 @@ fn payloads_from(allowed: &[&str]) -> Vec<String> {
     let tag = [ANY, "b", "p", "div", "a", "button", "img", "svg", "input"]
         .into_iter()
         .chain(["select", "textarea", "details", "video", "form", "body"])
+        .chain(PLAIN.iter().copied())
+        .chain(["object"])
         .find(has);
     if let Some(tag) = tag {
         let on_tag =
@@ -212,6 +258,20 @@ fn payloads_from(allowed: &[&str]) -> Vec<String> {
         out.extend(ON_ANY.iter().map(on_tag));
     }
     out
+}
+
+/// Whether the page of the bulk probe left a quote that leads out as it was. Another page
+/// may have answered the questions for the elements.
+fn quote_got_out(param: &Param, ways: WaysOut) -> bool {
+    let ends = [
+        (WayOut::DoubleQuote, '"'),
+        (WayOut::StringDoubleQuote, '"'),
+        (WayOut::SingleQuote, '\''),
+        (WayOut::StringSingleQuote, '\''),
+    ];
+    let allowed = param.filter.as_ref().map(|filter| &filter.allowed);
+    let is_out = |(way, quote)| ways.needs(way) && allowed.is_some_and(|all| all.contains(&quote));
+    ends.into_iter().any(is_out)
 }
 
 impl ScanWorkerCtx {
@@ -231,6 +291,16 @@ impl ScanWorkerCtx {
             && !blocked('>')
     }
 
+    /// `payloads` behind `closer`, with the call that the operator wants.
+    fn behind(&self, closer: &str, payloads: Vec<String>) -> Vec<Payload> {
+        let payloads =
+            crate::scanning::xss_common::apply_custom_alert_substitution(payloads, &self.args);
+        let payloads = payloads.into_iter();
+        payloads
+            .map(|p| Payload::new(format!("{closer}{p}")))
+            .collect()
+    }
+
     /// The page that `value` gets, empty if there is none.
     pub(super) async fn page_for(
         &self,
@@ -246,14 +316,29 @@ impl ScanWorkerCtx {
 
     /// Ask the filter of `param` which elements it lets through. Costs one request, and
     /// one for each element if the filter refuses the value for the others in it, or the
-    /// value is too long for the server.
+    /// value is too long for the server. None if some are `known`.
     pub(super) async fn ask_for_tags(
         &self,
         param: &Param,
+        known: &[String],
         waf_streak: &std::sync::atomic::AtomicU32,
     ) -> TagAnswer {
         let (open, close) = (open_marker(), close_marker());
         let closer = closer(param);
+        if !known.is_empty() {
+            crate::dbg_log!("param {}: takes the elements {known:?}", param.name);
+            let allowed: Vec<&str> = known.iter().map(String::as_str).collect();
+            let handlers_on = for_handlers(&allowed).map(|tag| Allowed {
+                tag,
+                closer: closer.clone(),
+                is_nested: false,
+            });
+            return TagAnswer {
+                payloads: self.behind(&closer, payloads_from(&allowed)),
+                allowed: handlers_on,
+                ..TagAnswer::default()
+            };
+        }
         let end = format!("{open}{closer}{close}");
         let mut all: String = TAGS.iter().map(|tag| question(tag)).collect();
         all.push_str(&format!("{open}{NESTED}{close}"));
@@ -318,6 +403,9 @@ impl ScanWorkerCtx {
                 ", but not the way to them"
             }
         );
+        // Elements that came back behind an end tag that did not say nothing of another copy,
+        // which something else may end.
+        let none_passes = allowed.is_empty();
         if !ends {
             allowed.clear();
         }
@@ -347,17 +435,13 @@ impl ScanWorkerCtx {
             // for anything else the catalog has more ways around.
             payloads.retain(|payload| !payload.contains(" on"));
         }
-        let payloads =
-            crate::scanning::xss_common::apply_custom_alert_substitution(payloads, &self.args);
         let sealed = taken
-            .filter(|(copies, _)| allowed.is_empty() && !is_nested && *copies > 0)
+            .filter(|(copies, _)| none_passes && !is_nested && *copies > 0)
             .zip(param.ways_out)
+            .filter(|(_, ways)| !quote_got_out(param, *ways))
             .map(|((copies, page), ways)| Sealed::without_elements(&page, copies, ways));
         TagAnswer {
-            payloads: payloads
-                .into_iter()
-                .map(|p| Payload::new(format!("{closer}{p}")))
-                .collect(),
+            payloads: self.behind(&closer, payloads),
             all_pass,
             sealed,
             is_cut,

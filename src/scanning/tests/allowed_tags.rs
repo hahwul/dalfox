@@ -253,12 +253,13 @@ async fn a_filter_that_leaves_no_element_ends_the_phase() {
         ));
         assert!(param.ways_out.is_some());
     }
-    let strip = |v: &str| {
-        let tag = regex::Regex::new(r"<[^>]*>").unwrap();
+    fn strip(v: &str, tag: &str) -> Option<String> {
+        let tag = regex::Regex::new(tag).unwrap();
         Some(tag.replace_all(v, "").into_owned())
-    };
-    let (found, all) = scan(strip, as_is).await;
-    let (none, proven) = scan(strip, known).await;
+    }
+    let all_tags = |v: &str| strip(v, r"<[^>]*>?");
+    let (found, all) = scan(all_tags, as_is).await;
+    let (none, proven) = scan(all_tags, known).await;
     assert!(found.is_empty() && none.is_empty());
     assert!(all > 150 && proven < 40, "{all} {proven}");
 
@@ -266,6 +267,7 @@ async fn a_filter_that_leaves_no_element_ends_the_phase() {
         .map(|i| format!("<marquee {}=alert({i})>", handler(i)))
         .collect();
     catalog.push("<svg onload=alert(1) ".to_string());
-    let (found, _) = scan_with(catalog, strip, known).await;
+    let closed_tags = |v: &str| strip(v, r"<[^>]*>");
+    let (found, _) = scan_with(catalog, closed_tags, known).await;
     assert_eq!(found, ["<svg onload=alert(1) "]);
 }

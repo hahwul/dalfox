@@ -13,7 +13,7 @@ pub async fn probe_json_body_params(
     let silence = args.silence;
     let client = target.build_client_or_default();
 
-    // Detect JSON body from args.data; only proceed if it's a JSON object
+    // Detect JSON body from args.data
     let base_json: serde_json::Value = match &args.data {
         Some(d) => match serde_json::from_str::<serde_json::Value>(d) {
             Ok(v) => v,
@@ -21,9 +21,6 @@ pub async fn probe_json_body_params(
         },
         None => return,
     };
-    if !base_json.is_object() {
-        return;
-    }
     // A GraphQL request is JSON too, but its injection points live inside the
     // `variables` object (handled by `probe_graphql_params`, which rebuilds the
     // whole request per variable). Mining the top-level `query`/`variables`
@@ -35,11 +32,12 @@ pub async fn probe_json_body_params(
         return;
     }
 
-    // Collect top-level keys to mutate
-    let Some(obj) = base_json.as_object() else {
-        return;
-    };
-    let keys: Vec<String> = obj.keys().cloned().collect();
+    let (fields, left_out) = crate::utils::json::fields(&base_json);
+    let keys: Vec<String> = fields.into_iter().map(|(name, _)| name).collect();
+    // The operator named the ones to test.
+    if args.param.is_empty() {
+        target.session.note_fields_left_out(left_out);
+    }
 
     if let Some(ref pb) = pb {
         pb.set_length(keys.len() as u64);
@@ -92,16 +90,10 @@ pub async fn probe_json_body_params(
                     .await
                     .expect("acquire semaphore permit");
 
-                // Build mutated JSON with this key set to marker
-                // `base_json` is an object (checked above).
+                // Build mutated JSON with this field set to marker
                 let mut root = (*base_json_clone).clone();
-                if let Some(map) = root.as_object_mut() {
-                    map.insert(
-                        param_name_cloned.clone(),
-                        serde_json::Value::String(
-                            crate::scanning::markers::bracketed_marker().to_string(),
-                        ),
-                    );
+                if let Some(field) = crate::utils::json::field_mut(&mut root, &param_name_cloned) {
+                    *field = crate::scanning::markers::bracketed_marker().into();
                 }
                 let body = root.to_string();
 
@@ -112,7 +104,9 @@ pub async fn probe_json_body_params(
                     url,
                     Some(body),
                 );
-                let overrides = vec![("Content-Type".to_string(), "application/json".to_string())];
+                let content_type =
+                    crate::scanning::url_inject::json_request_content_type(&target_clone);
+                let overrides = vec![("Content-Type".to_string(), content_type)];
                 let request = crate::utils::apply_header_overrides(base, &overrides);
 
                 crate::record_outbound_request().await;
@@ -131,14 +125,16 @@ pub async fn probe_json_body_params(
                         // No EWMA fold: these names are the user's own `-d`
                         // keys (bounded by the body), not wordlist guesses, so
                         // an echoing page must not replace them with `any`.
-                        discovered = Some(
-                            Param::new(
+                        let traits = crate::parameter_analysis::copies::page_traits(&text);
+                        discovered = Some(Param {
+                            page_traits: Some(Arc::new(traits)),
+                            ..Param::new(
                                 param_name_cloned.clone(),
                                 crate::scanning::markers::bracketed_marker().to_string(),
                                 Location::JsonBody,
                             )
-                            .with_reflection_analysis(&text),
-                        );
+                            .with_reflection_analysis(&text)
+                        });
                         if !silence {
                             crate::ceprintln!(
                                 "Discovered JSON body param: {} (EWMA {:.2}, {}/{})",

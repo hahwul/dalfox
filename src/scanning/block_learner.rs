@@ -283,6 +283,11 @@ pub(super) fn percent_passes_through(param: &Param) -> bool {
         && param.pre_encoding_pipeline.is_none()
 }
 
+/// `payload` as a filter gets to see it (see [`Value::new`]).
+pub(super) fn as_it_arrives<'a>(param: &Param, payload: &'a str) -> Cow<'a, str> {
+    Value::new(param, payload).map_or(Cow::Borrowed(payload), |value| value.text)
+}
+
 /// The payload that arrives as `text`: the inverse of [`Value::new`].
 fn payload_for(param: &Param, text: &str) -> String {
     if percent_passes_through(param) {
@@ -577,6 +582,11 @@ fn with_reference(value: &str) -> impl Iterator<Item = &str> {
             let is_handler = value[start..at].to_ascii_lowercase().starts_with("on");
             is_handler.then(|| &value[start..at + reference.len()])
         })
+}
+
+/// Whether all of `payload` is in fullwidth characters.
+pub(super) fn is_fullwidth(payload: &str) -> bool {
+    !payload.is_ascii() && matches!(Family::of(payload), Some((Family::Fullwidth, _)))
 }
 
 /// Whether nothing but handlers could run in `payload`, and `body` has none of them: each is
@@ -1099,6 +1109,21 @@ pub(crate) struct Batch {
     /// phase's budget of inert echoes.
     pub(crate) skipped: usize,
     pub(crate) inert: u32,
+    /// How many were passed over because they are known to be refused.
+    pub(crate) refused: usize,
+}
+
+impl Batch {
+    /// Nothing to send, and all payloads before `end` are done.
+    pub(crate) fn done(end: usize) -> Self {
+        Self {
+            picked: Vec::new(),
+            end,
+            skipped: 0,
+            inert: 0,
+            refused: 0,
+        }
+    }
 }
 
 impl ScanWorkerCtx {
@@ -1446,6 +1471,7 @@ impl ScanWorkerCtx {
             end: from,
             skipped: 0,
             inert: 0,
+            refused: 0,
         };
         let mut repeated = 0;
         while batch.end < limit && batch.picked.len() < size {
@@ -1483,13 +1509,14 @@ impl ScanWorkerCtx {
             }
             batch.end += 1;
         }
+        batch.refused = batch.skipped - repeated;
         if batch.skipped > 0 {
             // Not sent is not tested: the bars get shorter instead of fuller.
             for bar in self.pb.iter().chain(self.overall_pb.as_deref()) {
                 bar.dec_length(batch.skipped as u64);
             }
             if let Some(stats) = &self.request_target().mutation_stats {
-                stats.record_skipped((batch.skipped - repeated) as u64);
+                stats.record_skipped(batch.refused as u64);
             }
         }
         batch

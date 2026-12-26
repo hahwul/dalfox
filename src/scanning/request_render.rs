@@ -105,7 +105,12 @@ pub(crate) fn build_request_text(target: &Target, param: &Param, payload: &str) 
                 &param.value,
                 &field_value,
             );
-            (Some(body), Some("application/json".to_string()))
+            (
+                Some(body),
+                Some(crate::scanning::url_inject::json_request_content_type(
+                    target,
+                )),
+            )
         }
         Location::MultipartBody => {
             // Mirror the multipart form actually sent (`build_multipart_request`

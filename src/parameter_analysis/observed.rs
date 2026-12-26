@@ -96,10 +96,72 @@ fn srcdoc_payloads(param: &Param, page: &str) -> Vec<String> {
     .to_vec()
 }
 
+/// What a page calls to make elements of a string.
+const MARKUP_SINKS: &[&str] = &[
+    "innerHTML",
+    "outerHTML",
+    "insertAdjacentHTML",
+    "document.write",
+    "createContextualFragment",
+    "srcdoc",
+    ".html(",
+    ".append(",
+    ".prepend(",
+    ".before(",
+    ".after(",
+];
+
+/// An element for a script string that the value cannot leave, as the server escapes it,
+/// but that a script of the page may write as markup: `"\u003cimg …\u003e"` is one again
+/// by then.
+fn written_string_payload(param: &Param, page: &str) -> Option<String> {
+    let scripts = segments(page).filter(|segment| {
+        matches!(&segment.kind, SegmentKind::RawText { element, .. }
+            if element.eq_ignore_ascii_case("script"))
+    });
+    let mut value = None;
+    let mut has_sink = false;
+    for script in scripts {
+        let text = &page[script.start..script.end];
+        has_sink |= MARKUP_SINKS.iter().any(|sink| text.contains(sink));
+        let mut copies = text.split(markers::open_marker()).skip(1);
+        value = value.or_else(|| {
+            copies.find_map(|copy| {
+                let source = copy.split_once(markers::close_marker())?.0;
+                let is_shut_in = !source.contains('<') || source.contains("\\/");
+                let value = crate::scanning::js_context_verify::js_string_value(source)?;
+                (is_shut_in && ['<', '>', '='].iter().all(|c| value.contains(*c))).then_some(value)
+            })
+        });
+    }
+    let value = value.filter(|_| has_sink)?;
+    let call = if param.case_folded {
+        crate::payload::synthesis::REFERENCE_CALL
+    } else if value.contains('(') && value.contains(')') {
+        "alert(1)"
+    } else if value.contains('`') {
+        "alert`1`"
+    } else {
+        crate::payload::synthesis::REFERENCE_CALL
+    };
+    let payload = format!("<img src=x onerror={call} class={{CLASS}}>");
+    Some(markers::fill_markers(&payload))
+}
+
 /// The payloads for `param`, whose active probe `page` answers. A page that
 /// refused the probe shows nothing of it, but `place` may, the page of a value that
 /// it does not refuse.
 pub(super) fn payloads(param: &Param, page: &str, place: &str) -> Vec<String> {
+    let mut payloads = payloads_in_place(param, page, place);
+    let written = written_string_payload(param, page);
+    payloads.splice(
+        0..0,
+        written.filter(|_| param.pre_encoding_pipeline.is_none()),
+    );
+    payloads
+}
+
+fn payloads_in_place(param: &Param, page: &str, place: &str) -> Vec<String> {
     use crate::encoding::pipeline::EncodingStep;
     // A value that the page checks, with what has to stay in front of it.
     let steps = param.pre_encoding_pipeline.iter().flat_map(|p| &p.steps);
@@ -229,7 +291,8 @@ pub(super) async fn pair_script_strings(target: &Target, params: &mut [Param]) {
                 && p.wire_name.is_none()
                 && p.pre_encoding.is_none()
                 && p.pre_encoding_pipeline.is_none()
-                && p.observed_payloads.is_empty()
+                // Markup for a sink is no way out of the string.
+                && p.observed_payloads.iter().all(|p| p.contains('<'))
                 && shut_in(p).is_some()
                 && call(p).is_some()
                 && is_raw(p, "\\/;")

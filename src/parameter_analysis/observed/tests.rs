@@ -232,3 +232,48 @@ async fn a_backslash_in_one_parameter_frees_the_next() {
     let two = found("<html><script>f('{a}',\n'{b}');</script></html>").await;
     assert_eq!(pairs(&two), []);
 }
+
+/// A script writes the string as markup, where what the server escaped for it is undone.
+#[test]
+fn a_string_that_a_script_writes_as_markup_gets_an_element() {
+    let first = |page: &str, value: &str| {
+        let value = format!(
+            "{}{value}{}",
+            markers::open_marker(),
+            markers::close_marker()
+        );
+        let page = page.replace('@', &value);
+        let param = Param::new("q", "a", Location::Query).with_reflection_analysis(&page);
+        written_string_payload(&param, &page)
+    };
+    let inner = r#"<div id=o></div><script>var q="@";o.innerHTML=q</script>"#;
+    let jquery = "<script src=/jquery.js></script><script>var q='@';$('#o').html('<i>'+q)</script>";
+    let other = r#"<script>var S={"q":"@"}</script><p>x</p><script>o.outerHTML=S.q</script>"#;
+    for page in [inner, jquery, other] {
+        for value in ["\\u003c\\u003e=()", "\\x3C\\x3e=()", "<>=()\\/"] {
+            let payload = first(page, value).unwrap_or_default();
+            assert!(
+                payload.starts_with("<img src=x onerror=alert(1) "),
+                "{page} {value}"
+            );
+        }
+        assert!(
+            first(page, "\\u003c\\u003e=`")
+                .unwrap()
+                .contains("alert`1`")
+        );
+        // An end tag of the script leads out, or nothing of a tag is left.
+        for value in ["<>=()/", "&lt;&gt;=()", "\\u003c=()", "()"] {
+            assert_eq!(first(page, value), None, "{page} {value}");
+        }
+    }
+    let text = r#"<div id=o></div><script>var q="@";o.textContent=q</script>"#;
+    assert_eq!(first(text, "\\u003c\\u003e=()"), None);
+    assert_eq!(
+        first(
+            "<p>@</p><script>o.innerHTML='a'</script>",
+            "\\u003c\\u003e=()"
+        ),
+        None
+    );
+}

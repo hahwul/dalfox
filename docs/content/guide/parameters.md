@@ -28,7 +28,7 @@ dalfox scan https://target.app/api \
   -p token:cookie
 ```
 
-Locations: `query`, `body`, `json`, `multipart`, `cookie`, `header`, `graphql`, `xml`. Prefer `name:location` when the injection point is not the query string. `graphql` and `xml` are discovered automatically from the request body (see [GraphQL and XML body injection](#graphql-and-xml-body-injection)); a hint filters an already-discovered one but cannot synthesize a fresh body from a bare name. `path` and `fragment` work the same way, as filters only: path segments are named by position (`-p path_segment_0:path`).
+Locations: `query`, `body`, `json`, `multipart`, `cookie`, `header`, `graphql`, `xml`. Prefer `name:location` when the injection point is not the query string. `graphql` and `xml` are discovered automatically from the request body (see [GraphQL and XML body injection](#graphql-and-xml-body-injection)); a hint filters an already-discovered one but cannot synthesize a fresh body from a bare name. `path` and `fragment` work the same way, as filters only: path segments are named by position (`-p path_segment_0:path`). A nested JSON field is named by its path: `-p user.name:json`, or `-p items.0.title:json` for a list. Up to 512 nested fields are looked at. Of the items of a list that the page shows in the same way, one is scanned; with `--sxss`, the first 8 of a list are. `-p` and `--deep-scan` take all of them.
 
 Without a location hint (`-p q` only):
 
@@ -163,7 +163,7 @@ dalfox scan https://target.app/api \
   -d '{"filter":"FUZZ"}'
 ```
 
-With a marker set, discovery, mining, and active probing are skipped. Every query value, form-body value, multipart field (when the body is raw multipart, as in an imported raw HTTP request), top-level JSON string value, header value, and cookie value that contains `FUZZ` becomes a parameter, and each payload replaces that whole value. A marker anywhere else (a path segment, a nested JSON field) is not picked up. A target where the marker lands in none of those positions is not requested at all: it is reported `skipped` with `INJECT_MARKER_NOT_FOUND`, and the run exits `2` if no target was scanned.
+With a marker set, discovery, mining, and active probing are skipped. Every query value, form-body value, multipart field (when the body is raw multipart, as in an imported raw HTTP request), JSON string value (nested ones included, up to 512 of them), header value, and cookie value that contains `FUZZ` becomes a parameter, and each payload replaces that whole value. A marker anywhere else (a path segment, for example) is not picked up. A target where the marker lands in none of those positions is not requested at all: it is reported `skipped` with `INJECT_MARKER_NOT_FOUND`, and the run exits `2` if no target was scanned.
 
 You can also target a query parameter or a header directly:
 

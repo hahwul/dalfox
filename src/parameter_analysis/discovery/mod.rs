@@ -23,6 +23,7 @@ use crate::parameter_analysis::{
 };
 use crate::scanning::url_inject::build_injected_url;
 use crate::target_parser::Target;
+use futures::StreamExt;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::{Mutex, Semaphore};
 use tokio::time::{Duration, sleep};
@@ -73,17 +74,41 @@ pub async fn check_discovery(
     semaphore: Arc<Semaphore>,
 ) {
     if !args.skip_discovery {
-        check_query_discovery(target, reflection_params.clone(), semaphore.clone()).await;
+        // These look at places that have nothing to do with each other, so none waits for the
+        // answers of another. What they find is put together in this order.
+        let found: [Arc<Mutex<Vec<Param>>>; 5] = Default::default();
+        let [query, names, headers, cookies, segments] = found.each_ref().map(Arc::clone);
+        let path = async {
+            // Path discovery (respects --skip-reflection-path)
+            if !args.skip_reflection_path {
+                check_path_discovery(target, segments, semaphore.clone()).await;
+            }
+        };
         // The header/cookie reflection *sweeps* are gated by
         // `--skip-reflection-header` / `--skip-reflection-cookie`, but a
         // header/cookie named explicitly via `-p name:header` / `:cookie` is an
         // explicit injection point and is probed regardless. That gating now
         // lives inside each function (see `explicit_param_names`).
-        check_header_discovery(target, args, reflection_params.clone(), semaphore.clone()).await;
-        check_cookie_discovery(target, args, reflection_params.clone(), semaphore.clone()).await;
-        // Path discovery (respects --skip-reflection-path)
-        if !args.skip_reflection_path {
-            check_path_discovery(target, reflection_params.clone(), semaphore.clone()).await;
+        tokio::join!(
+            Box::pin(check_query_discovery(target, query, semaphore.clone())),
+            Box::pin(query::check_query_names(target, names, semaphore.clone())),
+            Box::pin(check_header_discovery(
+                target,
+                args,
+                headers,
+                semaphore.clone()
+            )),
+            Box::pin(check_cookie_discovery(
+                target,
+                args,
+                cookies,
+                semaphore.clone()
+            )),
+            Box::pin(path),
+        );
+        for found in found {
+            let mut found = found.lock().await;
+            reflection_params.lock().await.append(&mut found);
         }
         // Form discovery: parse HTML forms and test POST parameters
         check_form_discovery_with(target, args, reflection_params.clone(), semaphore.clone()).await;
@@ -100,8 +125,100 @@ pub async fn check_discovery(
     {
         let mut guard = reflection_params.lock().await;
         dedupe_reflection_params(&mut guard, &target.url);
+        Box::pin(keep_what_shows_itself(target, args, &mut guard, &semaphore)).await;
     }
     target.reflection_params = reflection_params.lock().await.clone();
+}
+
+/// The page of the target's own request, under a permit of `semaphore`.
+async fn paced_base_response(
+    target: &Target,
+    semaphore: &Semaphore,
+) -> Option<Arc<crate::parameter_analysis::BaseResponse>> {
+    let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
+    let base = crate::parameter_analysis::fetch_base_response(target).await;
+    if target.delay > 0 {
+        sleep(Duration::from_millis(target.delay)).await;
+    }
+    base
+}
+
+/// Leave out of `params` what only another one of them shows. A page with the last `Referer`
+/// on it, or with the latest searches, has the marker in the answer to every request, and all
+/// probes seem to come back. Costs nothing on another page, as the mining needs the page of
+/// the plain request as well. On such a page it costs one for each, with a value that nothing
+/// else sends.
+async fn keep_what_shows_itself(
+    target: &Target,
+    args: &EngineOptions,
+    params: &mut Vec<Param>,
+    semaphore: &Arc<Semaphore>,
+) {
+    use crate::encoding::pre_encoding::apply_param_encoding;
+    const AT_ONCE: usize = 8;
+
+    if params.len() < 2 {
+        return;
+    }
+    let shows = |base: &crate::parameter_analysis::BaseResponse, value: &str| {
+        let has = |text: &str| text.to_ascii_lowercase().contains(value);
+        has(&base.body) || base.location.as_deref().is_some_and(has)
+    };
+    let marker = crate::scanning::markers::open_marker();
+    let plain = match crate::parameter_analysis::cached_base_response() {
+        Some(plain) => Some(plain),
+        None => {
+            let plain = paced_base_response(target, semaphore).await;
+            plain.inspect(crate::parameter_analysis::keep_base_response)
+        }
+    };
+    let Some(plain) = plain.filter(|plain| shows(plain, marker)) else {
+        return;
+    };
+    target.session.set_shows_others();
+    let status = plain.status;
+    let client = target.build_client_or_default();
+    let ask = |param: Param| {
+        let client = client.clone();
+        async move {
+            let id = crate::utils::make_scan_id(&format!("{}{:?}", param.name, param.location));
+            let value: String = "dlx".chars().chain(id.chars().rev().take(16)).collect();
+            let sent = apply_param_encoding(&value, &param);
+            let has_trouble = |answer: u16| matches!(answer, 0 | 429 | 500..) && answer != status;
+            let mut tries = 0;
+            let answer = loop {
+                let permit = semaphore.acquire().await.expect("acquire semaphore permit");
+                let answer = crate::parameter_analysis::send_probe_request_detailed(
+                    &client, target, &param, &sent,
+                );
+                let answer = answer.await;
+                drop(permit);
+                tries += 1;
+                if tries > 2 || !has_trouble(answer.status) {
+                    break answer;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(300 * tries)).await;
+            };
+            // The server had trouble with something else.
+            let has_trouble = has_trouble(answer.status);
+            let text = answer.text.unwrap_or_default();
+            let mut is_shown = text.to_ascii_lowercase().contains(&value);
+            // A page that stores it may show it in the next answer only.
+            if !is_shown && args.sxss {
+                let next = paced_base_response(target, semaphore).await;
+                is_shown = next.is_some_and(|next| shows(&next, &value));
+            }
+            if !is_shown && !has_trouble {
+                crate::dbg_log!("param {}: shows what another one sent", param.name);
+            }
+            (is_shown || has_trouble).then_some(param)
+        }
+    };
+    let at_once = if args.sxss { 1 } else { AT_ONCE };
+    let asked = futures::stream::iter(std::mem::take(params)).map(ask);
+    let kept: Vec<Option<Param>> = asked.buffered(at_once).collect().await;
+    params.extend(kept.into_iter().flatten());
+    crate::parameter_analysis::forget_base_response();
 }
 
 /// Collapse duplicate `Param` entries that share the same identity
@@ -305,6 +422,28 @@ pub(crate) fn fold_alike(params: &mut Vec<Param>, target_url: &url::Url) {
             alike.push(page);
         }
         is_new
+    });
+}
+
+/// Leave only one of the `params` that are the same field of several items in the JSON `body`,
+/// if they stand in the same place of the page: a list of any length has one template.
+pub(crate) fn fold_items(params: &mut Vec<Param>, body: &serde_json::Value) {
+    let mut seen = std::collections::HashSet::new();
+    params.retain(|param| {
+        let of_all_items = (param.location == Location::JsonBody)
+            .then(|| crate::utils::json::name_in_all_items(body, &param.name))
+            .flatten();
+        of_all_items.is_none_or(|name| {
+            let named = Param {
+                name,
+                ..param.clone()
+            };
+            let is_new = seen.insert((probed_as(&named), param.page_traits.clone()));
+            if !is_new {
+                crate::dbg_log!("param {}: another item is shown alike", param.name);
+            }
+            is_new
+        })
     });
 }
 

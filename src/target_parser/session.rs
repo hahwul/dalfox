@@ -16,7 +16,7 @@ use reqwest::header::{
 use reqwest::{Method, Request, RequestBuilder, Response, StatusCode};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use tokio::sync::{RwLock, RwLockReadGuard};
 use url::Url;
@@ -63,6 +63,10 @@ pub struct TargetSession {
     submissions: Mutex<BTreeMap<String, Submissions>>,
     /// See [`Self::store_unseen`].
     store_unseen: AtomicBool,
+    /// See [`Self::note_fields_left_out`].
+    fields_left_out: AtomicUsize,
+    /// See [`Self::set_shows_others`].
+    shows_others: AtomicBool,
 }
 
 /// The lock of each login in use, see [`TargetSession::visit`].
@@ -320,6 +324,24 @@ impl TargetSession {
         } else {
             entry.other += 1;
         }
+    }
+
+    /// The page shows what another request sent.
+    pub(crate) fn set_shows_others(&self) {
+        self.shows_others.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn shows_others(&self) -> bool {
+        self.shows_others.load(Ordering::Relaxed)
+    }
+
+    /// So many fields of the operator's body are not looked at.
+    pub(crate) fn note_fields_left_out(&self, count: usize) {
+        self.fields_left_out.store(count, Ordering::Relaxed);
+    }
+
+    pub(crate) fn fields_left_out(&self) -> usize {
+        self.fields_left_out.load(Ordering::Relaxed)
     }
 
     /// The endpoints that refused every harmless submission, as

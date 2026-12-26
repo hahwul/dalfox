@@ -336,6 +336,36 @@ async fn records_nothing_for_harmless_echoes() {
     }
 }
 
+/// Payloads in fullwidth characters are of no use there. One copy that shows the sign in
+/// another way is enough to send them.
+#[tokio::test]
+async fn a_page_that_keeps_fullwidth_signs_is_known() {
+    let pages: [(&str, Page, bool); 6] = [
+        ("escaped", |v| html(escape(&v)), true),
+        ("stripped", |v| html(no_angles(&v)), true),
+        (
+            "as a reference",
+            |v| html(no_angles(&v).replace('＜', "&#65308;")),
+            true,
+        ),
+        ("normalized", |v| html(escape(&nfkc(&v))), false),
+        (
+            "normalized in one copy",
+            |v| html(format!("{}</div><div>{}", escape(&v), escape(&nfkc(&v)))),
+            false,
+        ),
+        (
+            "taken out",
+            |v| html(no_angles(&v).replace('＜', "")),
+            false,
+        ),
+    ];
+    for (name, page, keeps) in pages {
+        let (param, ..) = probe(page).await;
+        assert_eq!(param.keeps_fullwidth, keeps, "{name}");
+    }
+}
+
 /// What the probe costs when nothing decodes: one request on top of the bulk
 /// probe for a parameter that echoes, none for one with a raw `<`.
 #[tokio::test]

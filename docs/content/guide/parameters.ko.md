@@ -28,7 +28,7 @@ dalfox scan https://target.app/api \
   -p token:cookie
 ```
 
-위치(Location): `query`, `body`, `json`, `multipart`, `cookie`, `header`, `graphql`, `xml`. 주입 지점이 쿼리 문자열이 아니라면 `name:location` 형식을 쓰세요. `graphql`과 `xml`은 요청 본문에서 자동으로 탐지됩니다([GraphQL 및 XML 본문 주입](#graphql-및-xml-본문-주입) 참조). 힌트는 이미 발견된 파라미터를 필터링할 수는 있지만, 이름만으로 새 본문을 합성하지는 못합니다. `path`와 `fragment`도 같은 방식으로 필터로만 동작합니다. 경로 세그먼트는 위치로 이름이 붙습니다(`-p path_segment_0:path`).
+위치(Location): `query`, `body`, `json`, `multipart`, `cookie`, `header`, `graphql`, `xml`. 주입 지점이 쿼리 문자열이 아니라면 `name:location` 형식을 쓰세요. `graphql`과 `xml`은 요청 본문에서 자동으로 탐지됩니다([GraphQL 및 XML 본문 주입](#graphql-및-xml-본문-주입) 참조). 힌트는 이미 발견된 파라미터를 필터링할 수는 있지만, 이름만으로 새 본문을 합성하지는 못합니다. `path`와 `fragment`도 같은 방식으로 필터로만 동작합니다. 경로 세그먼트는 위치로 이름이 붙습니다(`-p path_segment_0:path`). 중첩된 JSON 필드의 이름은 경로입니다. `-p user.name:json`, 목록이라면 `-p items.0.title:json`처럼 씁니다. 중첩된 필드는 512개까지 봅니다. 목록에서 페이지가 똑같은 방식으로 보여 주는 항목들은 하나만 스캔하고, `--sxss`에서는 목록마다 앞의 8개까지 스캔합니다. `-p`나 `--deep-scan`을 쓰면 모두 봅니다.
 
 위치 힌트가 없는 경우(`-p q`만 지정):
 
@@ -163,7 +163,7 @@ dalfox scan https://target.app/api \
   -d '{"filter":"FUZZ"}'
 ```
 
-마커를 지정하면 탐색, 마이닝, 능동 프로빙을 건너뜁니다. `FUZZ`를 포함한 쿼리 값, form 본문 값, multipart 필드(가져온 raw HTTP 요청처럼 본문이 raw multipart인 경우), 최상위 JSON 문자열 값, 헤더 값, 쿠키 값이 각각 파라미터가 되고, 각 페이로드는 그 값 전체를 대체합니다. 그 밖의 위치(경로 세그먼트, 중첩된 JSON 필드)에 둔 마커는 인식하지 않습니다. 마커가 이 위치 어디에도 없는 타깃은 요청을 아예 보내지 않고 `INJECT_MARKER_NOT_FOUND`와 함께 `skipped`로 보고하며, 스캔한 타깃이 하나도 없으면 exit `2`로 끝납니다.
+마커를 지정하면 탐색, 마이닝, 능동 프로빙을 건너뜁니다. `FUZZ`를 포함한 쿼리 값, form 본문 값, multipart 필드(가져온 raw HTTP 요청처럼 본문이 raw multipart인 경우), JSON 문자열 값(중첩된 값은 512개까지 포함), 헤더 값, 쿠키 값이 각각 파라미터가 되고, 각 페이로드는 그 값 전체를 대체합니다. 그 밖의 위치(예: 경로 세그먼트)에 둔 마커는 인식하지 않습니다. 마커가 이 위치 어디에도 없는 타깃은 요청을 아예 보내지 않고 `INJECT_MARKER_NOT_FOUND`와 함께 `skipped`로 보고하며, 스캔한 타깃이 하나도 없으면 exit `2`로 끝납니다.
 
 쿼리 파라미터나 헤더를 직접 지정할 수도 있습니다:
 

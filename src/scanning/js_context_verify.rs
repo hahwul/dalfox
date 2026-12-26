@@ -1444,7 +1444,7 @@ pub(crate) fn variables_with<'a>(
 
 /// The value of a string literal, given what is between its quotes. `None` for an
 /// escape that this does not read.
-fn js_string_value(source: &str) -> Option<String> {
+pub(crate) fn js_string_value(source: &str) -> Option<String> {
     let mut out = String::with_capacity(source.len());
     let mut chars = source.chars();
     while let Some(c) = chars.next() {

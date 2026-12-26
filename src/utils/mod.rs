@@ -10,6 +10,7 @@ pub mod diagnostics;
 pub mod fs;
 pub mod html;
 pub mod http;
+pub(crate) mod json;
 pub mod log;
 pub mod rate_limit;
 pub mod scan_id;

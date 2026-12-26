@@ -55,14 +55,21 @@ use tokio::sync::{Mutex, Semaphore};
 pub(crate) const MAX_DISCOVERED_PARAMS: usize = 512;
 
 /// Truncate a target's discovered parameter set to [`MAX_DISCOVERED_PARAMS`],
-/// returning how many were dropped (0 if already under the cap).
+/// returning how many were dropped (0 if already under the cap), with the fields of a
+/// JSON body that were too many to be looked at.
 pub(crate) fn cap_reflection_params(target: &mut Target) -> usize {
-    let n = target.reflection_params.len();
-    if n > MAX_DISCOVERED_PARAMS {
-        target.reflection_params.truncate(MAX_DISCOVERED_PARAMS);
-        n - MAX_DISCOVERED_PARAMS
-    } else {
-        0
+    let dropped = (target.reflection_params.len()).saturating_sub(MAX_DISCOVERED_PARAMS);
+    target.reflection_params.truncate(MAX_DISCOVERED_PARAMS);
+    dropped + target.session.fields_left_out()
+}
+
+/// What is said about the `dropped` parameters of [`cap_reflection_params`].
+pub(crate) fn cap_notice(target: &Target, dropped: usize) -> String {
+    match target.reflection_params.len() < MAX_DISCOVERED_PARAMS {
+        true => format!("{dropped} fields of the JSON body are left out (-p tests the ones named)"),
+        false => {
+            format!("discovered params capped to {MAX_DISCOVERED_PARAMS} (dropped {dropped})")
+        }
     }
 }
 
@@ -76,7 +83,7 @@ pub enum Location {
     /// the `variables` object. The whole request body (query + all variables)
     /// is rebuilt from the param's `pre_encoding_pipeline` (`JsonField` at the
     /// variable's JSON pointer) and sent as `application/json`. Distinct from
-    /// `JsonBody`, whose builder substitutes at a *top-level* key.
+    /// `JsonBody`, whose builder puts the payload where the name leads to.
     GraphqlBody,
     /// An XML / SOAP request whose payload is injected into one element text
     /// node or attribute value. The whole body is rebuilt from the param's
@@ -143,7 +150,7 @@ pub struct PlainWays {
 }
 
 impl WaysOut {
-    #[cfg(test)]
+    /// Out of all the places where `page` has the opening marker.
     pub(crate) fn of(page: &str) -> Option<Self> {
         copies::ways_out_of_all(page)
     }
@@ -167,7 +174,7 @@ impl WaysOut {
         self
     }
 
-    fn needs(&self, way: WayOut) -> bool {
+    pub(crate) fn needs(&self, way: WayOut) -> bool {
         self.needed[way as usize]
     }
 
@@ -194,11 +201,21 @@ impl WaysOut {
     /// Where the first such character of `payload` is, if all that it takes to get out
     /// of one of the copies is there.
     pub(crate) fn taken_by(&self, payload: &str) -> Option<usize> {
-        let first = self.first_in(payload)?;
+        self.first_in(payload)
+            .filter(|_| self.which_taken_by(payload) != 0)
+    }
+
+    /// The raw text elements that a copy is in.
+    pub(crate) fn raw_text_elements(self) -> impl Iterator<Item = &'static str> {
+        let elements = RAW_TEXT_ELEMENTS.iter().enumerate();
+        let elements = elements.filter(move |(bit, _)| self.elements >> bit & 1 == 1);
+        elements.map(|(_, name)| *name)
+    }
+
+    /// Which ways `payload` takes out of the copies, one bit for each.
+    pub(crate) fn which_taken_by(&self, payload: &str) -> u16 {
         let ends_element = || {
-            let bits = (0..RAW_TEXT_ELEMENTS.len()).filter(|bit| self.elements >> bit & 1 == 1);
-            let mut names = bits.map(|bit| RAW_TEXT_ELEMENTS[bit]);
-            names.any(|name| {
+            self.raw_text_elements().any(|name| {
                 let ends = |(at, _): (usize, &str)| {
                     let rest = &payload.as_bytes()[at + 2..];
                     rest.len() >= name.len()
@@ -217,7 +234,8 @@ impl WaysOut {
                     _ => payload.bytes().any(|byte| way.bytes().contains(&byte)),
                 }
         };
-        WayOut::ALL.into_iter().any(gets_out).then_some(first)
+        let ways = WayOut::ALL.into_iter().filter(|way| gets_out(*way));
+        ways.fold(0, |all, way| all | 1 << way as u16)
     }
 }
 
@@ -240,6 +258,8 @@ pub struct Outside {
     refused: bool,
     /// A `<` comes back, but no start tag: then only those count.
     names_only: bool,
+    /// The hash of the page that refuses a value and is the same for all of them.
+    refusal: Option<u64>,
 }
 
 /// A piece of syntax that ends the place a value is in.
@@ -249,7 +269,7 @@ pub(crate) enum WayOut {
     Tag,
     /// `</` and `<!`, in a script and other elements without markup.
     EndTag,
-    /// `>`, in a comment.
+    /// The `>` that ends a comment.
     Gt,
     DoubleQuote,
     SingleQuote,
@@ -290,6 +310,19 @@ impl WayOut {
 }
 
 impl Sealed {
+    /// Whether what stands between `before` and `behind` leads out of no place on `page`,
+    /// or `None` if the page has not both of them.
+    pub(crate) fn holds_between(page: &str, before: &str, behind: &str) -> Option<bool> {
+        find_ascii_ci(page, before)?;
+        find_ascii_ci(page, behind)?;
+        Some(copies::sealed_copies_of_value(page, before, behind).copies > 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(page: &str) -> Self {
+        copies::sealed_copies(page)
+    }
+
     /// For the page of a harmless value: whether the bulk probe left no more ways out
     /// on its page `own`, if it was not refused. `refused` are the characters that did
     /// not come back on their own.
@@ -323,6 +356,7 @@ impl Sealed {
                 counts: Outside::count_in(page, true),
                 refused: false,
                 names_only: true,
+                refusal: None,
             }),
         }
     }
@@ -334,6 +368,32 @@ impl Outside {
         self.refused
     }
 
+    /// The hash of `page` for [`Self::is_refusal`].
+    pub(crate) fn hash_of(page: &str) -> u64 {
+        copies::hash_of(page)
+    }
+
+    /// Whether `page` is the one that refuses any value.
+    pub(crate) fn is_refusal(&self, page: &str) -> bool {
+        self.refusal
+            .is_some_and(|hash| hash == copies::hash_of(page))
+    }
+
+    /// See [`Sealed::without_elements`].
+    pub(crate) fn counts_names(&self) -> bool {
+        self.names_only
+    }
+
+    /// Whether anything leads out: a page may have no copy of the value.
+    pub(crate) fn has_ways(&self) -> bool {
+        self.needed.needed.contains(&true)
+    }
+
+    /// Whether a payload needs an element, maybe behind the end of a comment.
+    pub(crate) fn needs_elements(&self) -> bool {
+        self.takes_elements() || self.needed.needs(WayOut::Gt)
+    }
+
     /// Whether a start tag leads out of a copy.
     pub(crate) fn takes_elements(&self) -> bool {
         self.needed.needs(WayOut::Tag)
@@ -342,6 +402,17 @@ impl Outside {
     /// Whether `payload` has a character that would lead out of a copy.
     pub(crate) fn is_tested_by(&self, payload: &str) -> bool {
         self.needed.is_tried_by(payload)
+    }
+
+    /// Whether it counts every one of `ways` that `payload` takes. The page of the probe
+    /// may have had fewer copies than others.
+    pub(crate) fn counts_all(&self, ways: WaysOut, payload: &str) -> bool {
+        // See `Sealed::without_elements`.
+        let replaced = match self.names_only {
+            true => 1 << WayOut::EndTag as u16 | 1 << WayOut::Gt as u16,
+            false => 0,
+        };
+        ways.which_taken_by(payload) & !self.needed.which_taken_by(payload) & !replaced == 0
     }
 
     /// Whether `page` has no way out that the page of the probe had not.
@@ -369,7 +440,10 @@ impl Outside {
                     }
                 }
                 b'>' => {
-                    count(WayOut::Gt);
+                    let before = &bytes[..at];
+                    if before.ends_with(b"--") || before.ends_with(b"--!") {
+                        count(WayOut::Gt);
+                    }
                     count(WayOut::ValueGt);
                 }
                 b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' => count(WayOut::White),
@@ -550,6 +624,9 @@ pub struct Param {
     /// `ALERT(1)`. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
     pub case_folded: bool,
+    /// The page shows a fullwidth `＜` as it was sent, so nothing makes markup of one.
+    #[serde(default, skip)]
+    pub keeps_fullwidth: bool,
     /// The dense probe was cut off, or refused although its bare markers pass:
     /// a limit on the length of the value explains both. Only decides whether
     /// the few shortest payloads go first. Scan-internal, like `marker_echoed`.
@@ -750,6 +827,7 @@ impl Param {
             is_cookie: None,
             filter: None,
             case_folded: false,
+            keeps_fullwidth: false,
             length_limited: false,
             length_limit: None,
             ways_out: None,
@@ -1088,6 +1166,7 @@ async fn send_probe_request_for_param(
 
 /// One probe response, plus whether the scan phases would act on a reflection
 /// found in it.
+#[derive(Clone)]
 pub(crate) struct ProbeResponse {
     /// `Location:` header and body concatenated, exactly what
     /// [`send_probe_request_for_param`] returns; `None` on a transport error or
@@ -1480,14 +1559,25 @@ fn probe_chars_for(target: &Target, param: &Param) -> Vec<char> {
 /// mostly looks for those that start markup or end a string. None that is written with a
 /// `;` or a `\` when it is escaped is in one group with these, and no two are a pair that a
 /// filter may take out in one piece.
-fn probe_groups(chars: &[char]) -> Vec<Vec<char>> {
-    let groups = ["<", ">", "\"", "'", "(`", ";\\", ")][}{|$=", ".:,+-/"];
-    // In this order: a `(` counts as a call only behind a letter.
+fn probe_groups(chars: &[char], in_comment: bool) -> Vec<Vec<char>> {
+    // `</` shows whether the value gets out of a `<title>` as well, and it takes all of
+    // `-></` to show that for a comment. A `(` counts as a call only behind a letter, so the
+    // order matters.
+    let (tag, end, rest) = match in_comment {
+        true => ("-></", "", ".:,+"),
+        false => ("</", ">", ".:,+-"),
+    };
+    let groups = [tag, end, "\"", "'", "(`", ";\\", ")][}{|$=", rest];
     let groups = groups.iter().map(|group| {
         let is_asked = |c: &char| chars.contains(c);
         group.chars().filter(is_asked).collect::<Vec<char>>()
     });
     groups.filter(|group| !group.is_empty()).collect()
+}
+
+/// A page may refuse no more than an odd number of quotes, as an SQL error does.
+fn pair_of(quote: char) -> [char; 3] {
+    [quote, 'x', quote]
 }
 
 /// What stands between the markers in the answer to `chars`, and whether every copy of the
@@ -1498,7 +1588,8 @@ async fn ask_for_chars(
     param: &Param,
     semaphore: &Semaphore,
     chars: &[char],
-) -> (Option<String>, bool) {
+    refusal: &Refusal,
+) -> CharsAnswer {
     let probe = format!(
         "{}{}{}",
         crate::scanning::markers::open_marker(),
@@ -1508,12 +1599,61 @@ async fn ask_for_chars(
     let value = crate::encoding::pre_encoding::apply_param_encoding(&probe, param);
     let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
     let answer = send_probe_request_detailed(client, target, param, &value).await;
+    let is_same_page = refusal.page.is_some() && answer.text == refusal.page;
+    if is_same_page || refusal.by_status && answer.status >= 400 {
+        return CharsAnswer {
+            segment: None,
+            only_plain: plain_value::is_verdict(&answer),
+            is_same_page,
+            page: None,
+            lost_its_end: false,
+        };
+    }
     let context = param.injection_context.as_ref();
     let text = answer.text.as_deref();
     let only_plain = plain_value::is_verdict(&answer)
         && text.is_some_and(|text| plain_value::only_plain_came_back(text, context));
-    let segment = text.and_then(extract_reflected_segment);
-    (segment.map(str::to_string), only_plain)
+    // Another copy may let through what the first one escapes.
+    let open_copy = text.zip(context).and_then(|(text, context)| {
+        let copy = copies::best_copy(text, context)?;
+        Some(copy.segment)
+    });
+    let segment = open_copy.or_else(|| text.and_then(extract_reflected_segment));
+    CharsAnswer {
+        segment: segment.map(str::to_string),
+        only_plain,
+        is_same_page,
+        lost_its_end: text.is_some_and(|text| {
+            let has = |marker| find_ascii_ci(text, marker).is_some();
+            let [open, close] = [
+                crate::scanning::markers::open_marker(),
+                crate::scanning::markers::close_marker(),
+            ];
+            has(open) && !has(close)
+        }),
+        page: answer.text.filter(|_| answer.markup_document),
+    }
+}
+
+/// How the page refused the whole probe.
+#[derive(Default)]
+struct Refusal {
+    /// With an error status, on a page that shows the value.
+    by_status: bool,
+    /// With this page, which has neither marker.
+    page: Option<String>,
+}
+
+/// The answer to a few characters between two markers.
+struct CharsAnswer {
+    /// What came back between them.
+    segment: Option<String>,
+    only_plain: bool,
+    /// The page is the one that refused the whole probe, so nothing in it is of a value.
+    is_same_page: bool,
+    /// The first marker came back without the other one.
+    lost_its_end: bool,
+    page: Option<String>,
 }
 
 /// Characters that cannot survive `param`'s transport regardless of what the
@@ -1576,8 +1716,22 @@ async fn active_probe_param_shared(
         crate::encoding::pre_encoding::apply_param_encoding(&batched_probe, &param);
 
     let permit = semaphore.acquire().await.expect("acquire semaphore permit");
-    let batched = send_probe_request_detailed(&client, target, &param, &batched_payload).await;
+    let mut batched = send_probe_request_detailed(&client, target, &param, &batched_payload).await;
     drop(permit);
+
+    // An error page that shows the value has it in another place than the page itself.
+    let mut own_page = None;
+    if batched.status >= 400
+        && param.location != Location::Path
+        && (batched.text.as_deref()).is_some_and(|page| copies::sealed_copies(page).copies > 0)
+    {
+        own_page = marker_page(&client, target, &param, &semaphore)
+            .await
+            .filter(|page| page.is_page() && (200..300).contains(&page.status));
+    }
+    if let Some(page) = &own_page {
+        batched = page.clone();
+    }
 
     // Record the echo for the scan worker's Stage-0 probe (see
     // `Param::marker_echoed`): this request already asked, with the same
@@ -1612,7 +1766,7 @@ async fn active_probe_param_shared(
         && !batched.markup_document
         && batched.text.as_deref().is_some_and(body_has_probe_marker))
     .then_some(batched.content_type);
-    let batched_response = batched.text;
+    let mut batched_response = batched.text;
     param.sealed = match &batched_response {
         Some(page) if is_page => copies::sealed_copies(page),
         _ => Sealed::default(),
@@ -1640,11 +1794,22 @@ async fn active_probe_param_shared(
         param.in_js_exec_sink = crate::scanning::js_context_verify::detect_js_exec_sink(text);
     }
 
+    // The probe itself was refused.
+    let is_error_page = own_page.is_some();
+    if is_error_page {
+        batched_response = None;
+    }
     let mut valid: Vec<char> = Vec::new();
     let mut invalid: Vec<char> = Vec::new();
+    // A `<` was taken out, with what stood behind it.
+    let mut takes_lt_out = false;
+    // What came back in another form when it was asked for on its own.
+    let mut escaped_alone: Vec<char> = Vec::new();
     let mut need_per_char_fallback = false;
     // The filter answered the bulk probe with a page of its own.
     let mut refused = false;
+    // It is the same one for other values.
+    let mut is_fixed_page = false;
     let mut echoes = true;
     // The page of a value without any of the characters.
     let mut harmless_page = None;
@@ -1733,7 +1898,7 @@ async fn active_probe_param_shared(
             let genuine_block = batched_response
                 .as_deref()
                 .is_none_or(|body| !body_has_probe_marker(body));
-            let window = if genuine_block {
+            let window = if genuine_block && own_page.is_none() {
                 // One window-overflow probe: re-send the batched probe behind a
                 // benign filler prefix. If the markers + specials now reflect,
                 // the param sits behind a size-limited inspection window.
@@ -1761,6 +1926,8 @@ async fn active_probe_param_shared(
                             .as_str()
                             .to_string(),
                     );
+                    // What the block page showed says nothing of a padded value.
+                    param.sealed = Sealed::default();
                 }
                 // A block page says only that *some* char in the dense probe
                 // tripped a rule, not which one. A blanket "all invalid" would
@@ -1771,9 +1938,12 @@ async fn active_probe_param_shared(
                 // `--sxss` seed whose write page says "saved", an empty 5xx)
                 // would pay ~22 probes, or stored writes, for the same verdict.
                 None => {
-                    let page = match genuine_block {
-                        true => marker_page(&client, target, &param, &semaphore).await,
-                        false => None,
+                    let page = match own_page {
+                        Some(page) => Some(page),
+                        None if genuine_block => {
+                            marker_page(&client, target, &param, &semaphore).await
+                        }
+                        None => None,
                     };
                     // Two markers may be too long, and then every probe is.
                     let limit = match genuine_block && page.is_none() {
@@ -1816,36 +1986,111 @@ async fn active_probe_param_shared(
         invalid.clear();
         // The page it was refused with may hold no copy of the value at all.
         plain = true;
+        let refusal = Refusal {
+            by_status: is_error_page,
+            page: (batched_response.as_ref())
+                .filter(|page| refused && !body_has_probe_marker(page))
+                .cloned(),
+        };
         let mut groups = match param.location {
             // Two of them may be a part of the path of their own.
             Location::Path => probe_chars.iter().map(|&c| vec![c]).collect(),
-            _ => probe_groups(&probe_chars),
+            _ => {
+                let comment = InjectionContext::Html(Some(DelimiterType::Comment));
+                probe_groups(
+                    &probe_chars,
+                    param.injection_context.as_ref() == Some(&comment),
+                )
+            }
         };
+        // The pages with the characters that may lead out, the most useful one first.
+        let mut open_pages: Vec<(usize, String)> = Vec::new();
+        let mut with_escaped_slash = Vec::new();
+        let is_address = matches!(
+            param.injection_context,
+            Some(InjectionContext::AttributeUrl(_))
+        );
         while !groups.is_empty() {
             let answers = groups
                 .iter()
-                .map(|group| ask_for_chars(&client, target, &param, &semaphore, group));
+                .map(|group| ask_for_chars(&client, target, &param, &semaphore, group, &refusal));
             let answers = futures::future::join_all(answers).await;
             let mut refused = Vec::new();
-            for (group, (segment, only_plain)) in
-                std::mem::take(&mut groups).into_iter().zip(answers)
-            {
+            for (group, answer) in std::mem::take(&mut groups).into_iter().zip(answers) {
+                is_fixed_page |= answer.is_same_page;
+                takes_lt_out |= group.contains(&'<') && answer.lost_its_end;
                 let came_back = |c: &char| {
-                    let segment = segment.as_deref();
+                    let segment = answer.segment.as_deref();
                     segment.is_some_and(|segment| char_reflected_in_segment(segment, *c))
                 };
+                if let [quote, _, _] = group[..]
+                    && group == pair_of(quote)
+                {
+                    let is_raw = |segment: &str| segment.contains(quote);
+                    if came_back(&quote) && !answer.segment.as_deref().is_some_and(is_raw) {
+                        escaped_alone.push(quote);
+                    }
+                    let known = if came_back(&quote) {
+                        &mut valid
+                    } else {
+                        &mut invalid
+                    };
+                    known.push(quote);
+                    continue;
+                }
                 let (passes, fails): (Vec<char>, Vec<char>) =
                     group.iter().copied().partition(came_back);
+                if let [quote @ ('"' | '\'')] = group[..]
+                    && passes.is_empty()
+                    && answer.segment.is_none()
+                {
+                    refused.push(pair_of(quote).to_vec());
+                    continue;
+                }
                 // One of them may have been too much for the filter.
                 if group.len() > 1 && passes.is_empty() {
                     refused.extend(group.into_iter().map(|c| vec![c]));
                     continue;
                 }
-                plain &= only_plain;
+                plain &= answer.only_plain;
+                // A `:` ends a scheme.
+                let leads_out = ['<', '"', '\'', '>', '`', ':'];
+                let leads_out = if is_address {
+                    &leads_out[..]
+                } else {
+                    &leads_out[..5]
+                };
+                if group.contains(&'\\')
+                    && let Some(page) = &answer.page
+                {
+                    with_escaped_slash = copies::with_escaped_slash(page);
+                }
+                let rank = leads_out.iter().position(|c| passes.contains(c));
+                let is_raw = |c: &&char| answer.segment.as_deref().is_some_and(|s| s.contains(**c));
+                escaped_alone.extend(passes.iter().filter(|c| !is_raw(c)));
+                open_pages.extend(rank.zip(answer.page));
                 valid.extend(passes);
                 invalid.extend(fails);
             }
             groups = refused;
+        }
+        // Without the probe, nothing told one copy from another before.
+        open_pages.sort_by_key(|(rank, _)| *rank);
+        if refused && let Some((_, page)) = open_pages.first() {
+            param.inert_closer = copies::inert_closer(page);
+            let context = param.injection_context.clone();
+            let copies: Vec<copies::ProbeCopy> = open_pages
+                .iter()
+                .filter_map(|(_, page)| {
+                    copies::best_copy_but(page, context.as_ref()?, &with_escaped_slash)
+                })
+                .collect();
+            // No one character leads out of all places.
+            let stays = |copy: &&copies::ProbeCopy| Some(&copy.context) == context.as_ref();
+            if let Some(copy) = copies.iter().find(stays).or(copies.first()) {
+                param.injection_context = Some(copy.context.clone());
+                param.js_breakout = copy.js_breakout.clone();
+            }
         }
     }
 
@@ -1874,9 +2119,13 @@ async fn active_probe_param_shared(
         // or it was refused.
         let own = batched_response
             .as_deref()
-            .filter(|_| (200..300).contains(&batched.status));
+            .filter(|_| (200..300).contains(&batched.status) && !is_fixed_page);
         let refused: &[char] = if refused { &invalid } else { &[] };
         param.sealed = copies::sealed_copies(page).without_probe(own, refused);
+        if let Some(outside) = &mut param.sealed.outside {
+            let fixed = batched_response.as_ref().filter(|_| is_fixed_page);
+            outside.refusal = fixed.map(copies::hash_of);
+        }
         param.ways_out = copies::ways_out_of_all(page);
     }
 
@@ -1945,11 +2194,23 @@ async fn active_probe_param_shared(
     // when a pipeline is already set — the nested encoding is fixed by structure
     // inference — and when not even the bare markers echo. An escaped `<` counts
     // only in a page a finding could come from.
-    let lt_escaped = batched.actionable
-        && param
-            .filter
-            .as_ref()
-            .is_some_and(|f| f.encoded.contains(&'<'));
+    let (is_actionable, usual_status) = match &harmless_page {
+        Some(page) if refused => (page.actionable, page.status),
+        _ => (batched.actionable, batched.status),
+    };
+    // It needs no `<`, and is not to be written in another way.
+    let takes_address = matches!(
+        param.injection_context,
+        Some(InjectionContext::AttributeUrl(_))
+    ) && valid.contains(&':')
+        && param.ways_out.is_none_or(|ways| ways.in_address);
+    // Raw in one copy, where it does not matter, and escaped in another.
+    let raw_in_some = (1..param.sealed.copies).contains(&param.sealed.with_raw_lt);
+    let lt_escaped = is_actionable
+        && match &param.filter {
+            Some(filter) => filter.encoded.contains(&'<') || raw_in_some && !takes_address,
+            None => escaped_alone.contains(&'<') && !takes_address,
+        };
     if param.pre_encoding.is_none()
         && param.pre_encoding_pipeline.is_none()
         && echoes
@@ -1957,11 +2218,34 @@ async fn active_probe_param_shared(
     {
         if matches!(param.location, Location::Query | Location::Path) {
             spelling_probe::detect_filter_bypass_spelling(
-                &client, target, &mut param, &semaphore, refused,
+                &client,
+                target,
+                &mut param,
+                &semaphore,
+                usual_status,
+                (refused, &escaped_alone),
             )
             .await;
+            let is_spelled = param.pre_encoding.is_some() || param.pre_encoding_pipeline.is_some();
+            if takes_lt_out && !is_spelled && param.allowed_tag.is_none() {
+                spelling_probe::detect_allowed_tag(
+                    &client,
+                    target,
+                    &mut param,
+                    &semaphore,
+                    usual_status,
+                )
+                .await;
+            }
         } else if !refused && batched.actionable {
-            spelling_probe::detect_allowed_tag(&client, target, &mut param, &semaphore).await;
+            spelling_probe::detect_allowed_tag(
+                &client,
+                target,
+                &mut param,
+                &semaphore,
+                usual_status,
+            )
+            .await;
         }
     }
 
@@ -2124,8 +2408,9 @@ pub async fn analyze_parameters(
             .map(|p| {
                 let target_ref = probe_target.clone();
                 let sem = probe_semaphore.clone();
-                let is_compared = p.location == Location::Query
-                    && with_name.get(p.effective_wire_name()).is_some_and(|n| *n > 1);
+                let is_compared = p.location == Location::JsonBody
+                    || p.location == Location::Query
+                        && with_name.get(p.effective_wire_name()).is_some_and(|n| *n > 1);
                 tokio::spawn(crate::with_job_scopes(
                     crate::JobScopes::capture(),
                     async move { active_probe_param_shared(&target_ref, p, sem, is_compared).await },
@@ -2159,6 +2444,12 @@ pub async fn analyze_parameters(
         }
     } else {
         discovery::fold_alike(&mut probed, &target.url);
+        if args.param.is_empty()
+            && !args.deep_scan
+            && let Some(body) = args.data.as_deref().and_then(crate::utils::json::parse)
+        {
+            discovery::fold_items(&mut probed, &body);
+        }
         if !args.only_custom_payload {
             observed::pair_script_strings(target, &mut probed).await;
         }
@@ -2319,6 +2610,9 @@ fn ensure_explicit_params(params: &mut Vec<Param>, param_specs: &[String], targe
     }
 }
 
+/// So many items of a list in a JSON body are tested for a field of theirs that is stored.
+const MAX_STORED_ITEMS: usize = 8;
+
 /// Seed stored-XSS candidates from the inputs the request actually carries.
 ///
 /// Only called under `--sxss` with no explicit `-p`. Discovery gates on
@@ -2350,13 +2644,39 @@ fn ensure_sxss_candidate_params(params: &mut Vec<Param>, target: &Target, args: 
                 }
                 candidates.push((part.name, Location::MultipartBody));
             }
-        } else if trimmed.starts_with('{') {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
-                for key in map.keys() {
-                    candidates.push((key.clone(), Location::JsonBody));
+        } else if let Some(body) = crate::utils::json::parse(data) {
+            // The fields of an object or array stand for it.
+            let is_parent = |value: &Value| match value {
+                Value::Object(map) => !map.is_empty(),
+                Value::Array(items) => !items.is_empty(),
+                _ => false,
+            };
+            let (mut fields, mut left_out) = crate::utils::json::fields(&body);
+            // Each costs a scan, and all items of a list are likely to be stored alike.
+            let takes_all = args.deep_scan || !args.param.is_empty();
+            let mut items: std::collections::HashMap<String, usize> = Default::default();
+            fields.retain(|(name, _)| {
+                if takes_all {
+                    return true;
                 }
-            }
-        } else {
+                let name = crate::utils::json::name_in_all_items(&body, name);
+                let known = name.map(|name| items.entry(name).or_default());
+                let is_one_more = known.is_some_and(|known| {
+                    *known += 1;
+                    *known > MAX_STORED_ITEMS
+                });
+                left_out += usize::from(is_one_more);
+                !is_one_more
+            });
+            target.session.note_fields_left_out(left_out);
+            // The variables of a GraphQL request have a location of their own.
+            let is_graphql =
+                !crate::encoding::pipeline::infer_graphql_variable_fields(data).is_empty();
+            let fields = fields.into_iter().filter(|(name, value)| {
+                !is_parent(value) && !(is_graphql && name.starts_with("variables."))
+            });
+            candidates.extend(fields.map(|(name, _)| (name, Location::JsonBody)));
+        } else if !trimmed.starts_with('{') {
             for (name, _) in url::form_urlencoded::parse(data.as_bytes()) {
                 candidates.push((name.to_string(), Location::Body));
             }
@@ -2412,13 +2732,13 @@ fn infer_location_for_bare_param(name: &str, target: &Target) -> Location {
     // Form / JSON body
     if let Some(data) = target.data.as_deref() {
         let trimmed = data.trim_start();
-        if trimmed.starts_with('{') {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed)
-                && map.contains_key(name)
-            {
+        if let Some(body) = crate::utils::json::parse(data) {
+            if crate::utils::json::has_field(&body, name) {
                 return Location::JsonBody;
             }
-        } else if url::form_urlencoded::parse(data.as_bytes()).any(|(k, _)| k.as_ref() == name) {
+        } else if !trimmed.starts_with('{')
+            && url::form_urlencoded::parse(data.as_bytes()).any(|(k, _)| k.as_ref() == name)
+        {
             return Location::Body;
         }
     }
@@ -2725,12 +3045,16 @@ pub(crate) async fn fetch_base_response(target: &Target) -> Option<Arc<BaseRespo
 /// it for the stages that follow (they read it with [`cached_base_response`]).
 pub(crate) async fn base_response(target: &Target) -> Option<Arc<BaseResponse>> {
     let base = fetch_base_response(target).await?;
+    keep_base_response(&base);
+    Some(base)
+}
+
+pub(crate) fn keep_base_response(base: &Arc<BaseResponse>) {
     let _ = BASE_RESPONSE.try_with(|slot| {
         if let Ok(mut slot) = slot.lock() {
             *slot = Some(base.clone());
         }
     });
-    Some(base)
 }
 
 /// The shared base response if an earlier stage already fetched it and no

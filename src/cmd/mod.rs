@@ -53,7 +53,7 @@ pub mod error_codes {
     /// `"findings"`), and as a REST / MCP job warning.
     pub(crate) const SUBMISSION_REJECTED: &str = "SUBMISSION_REJECTED";
     /// `--inject-marker` was set, but the marker is in no supported position
-    /// of this target (a query, form or multipart body, top-level JSON string,
+    /// of this target (a query, form or multipart body, a string in a JSON body,
     /// header or cookie value), so there was nothing to inject into. Carried on `target_summary` entries with
     /// `status: "skipped"`; the target is never requested. Without it the run
     /// read as `"clean"` (exit 0) after testing nothing.

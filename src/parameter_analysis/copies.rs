@@ -30,6 +30,32 @@ pub(super) struct ProbeCopy<'a> {
 /// `current` context if there is any, else the most direct one. `None` if there
 /// is none, or if the page holds a single copy.
 pub(super) fn best_copy<'a>(body: &'a str, current: &InjectionContext) -> Option<ProbeCopy<'a>> {
+    best_copy_but(body, current, &[])
+}
+
+/// Which copies of a `\\` in `body` have it escaped. A quote that comes back as `\\"` does not
+/// end the string there.
+pub(super) fn with_escaped_slash(body: &str) -> Vec<bool> {
+    let [open, close] = [
+        crate::scanning::markers::open_marker(),
+        crate::scanning::markers::close_marker(),
+    ];
+    let mut copies = Vec::new();
+    let mut rest = body;
+    while let Some(at) = find_ascii_ci(rest, open).filter(|_| copies.len() < MAX_COPIES) {
+        rest = &rest[at + open.len()..];
+        let end = find_ascii_ci(rest, close).unwrap_or(rest.len());
+        copies.push(rest[..end].contains("\\\\"));
+    }
+    copies
+}
+
+/// [`best_copy`] of an answer to a quote alone, if [`with_escaped_slash`] is known.
+pub(super) fn best_copy_but<'a>(
+    body: &'a str,
+    current: &InjectionContext,
+    with_escaped_slash: &[bool],
+) -> Option<ProbeCopy<'a>> {
     let (open, close) = (
         crate::scanning::markers::open_marker(),
         crate::scanning::markers::close_marker(),
@@ -58,9 +84,20 @@ pub(super) fn best_copy<'a>(body: &'a str, current: &InjectionContext) -> Option
                 continue;
             }
             let segment = &body[from..end];
-            let Some((rank, context)) = open_context(body, &html, at, segment) else {
+            let context = open_context(body, &html, at, segment, Shown::Probe);
+            let Some((rank, context)) = context else {
                 continue;
             };
+            let ends_string = |quote| segment.contains('<') || ends_js_string(segment, quote);
+            let is_open = match &context {
+                _ if with_escaped_slash.get(copies - 1) != Some(&true) => true,
+                InjectionContext::Javascript(Some(DelimiterType::DoubleQuote)) => ends_string('"'),
+                InjectionContext::Javascript(Some(DelimiterType::SingleQuote)) => ends_string('\''),
+                _ => true,
+            };
+            if !is_open {
+                continue;
+            }
             let rank = if context == *current { 0 } else { rank };
             if best.as_ref().is_none_or(|(r, _)| rank < *r) {
                 let js_breakout = match &html.kind {
@@ -88,18 +125,76 @@ pub(super) fn best_copy<'a>(body: &'a str, current: &InjectionContext) -> Option
 /// The number of copies of the probe in `body` if none of them lets a payload out:
 /// all are whole, and none passes [`open_context`]. Else none.
 pub(super) fn sealed_copies(body: &str) -> Sealed {
-    let none = Sealed::default();
     let open = crate::scanning::markers::open_marker();
     let close = crate::scanning::markers::close_marker();
+    sealed_copies_between(body, open, close, Shown::Probe)
+}
+
+/// [`sealed_copies`] of a value that has other words around it than the markers, and that
+/// is no probe: it is judged as it is.
+pub(super) fn sealed_copies_of_value(body: &str, before: &str, behind: &str) -> Sealed {
+    sealed_copies_between(body, before, behind, Shown::Value)
+}
+
+/// What a page shows: the active probe, of which a character that came back stands for all
+/// that it could do, or another value, judged as it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Probe,
+    Value,
+}
+
+impl Shown {
+    /// Whether `segment` ends the string of a script that stands in `quote`s.
+    fn ends_string(self, segment: &str, quote: char) -> bool {
+        match self {
+            Self::Probe => closes_js_string(segment, quote),
+            Self::Value => ends_js_string(segment, quote),
+        }
+    }
+
+    /// Whether `segment` leads out of a comment that has `before` in front of it, to a `<`.
+    fn leaves_comment(self, before: &str, segment: &str) -> bool {
+        if self == Self::Probe {
+            return ['<', '>', '-'].iter().all(|c| segment.contains(*c));
+        }
+        let ends_at = |at: usize| {
+            let head = &segment[..at];
+            let is_first = before.is_empty() && matches!(head, "" | "-");
+            is_first || head.ends_with("--") || head.ends_with("--!") || {
+                let joined = head.trim_start_matches(['-', '!']).is_empty();
+                joined && [before, head].concat().ends_with("--")
+            }
+        };
+        let mut ends = segment.match_indices('>');
+        ends.any(|(at, _)| segment[at..].contains('<') && ends_at(at))
+    }
+
+    /// Whether `segment` ends `element`, which has no markup in it.
+    fn ends_element(self, segment: &str, element: &str) -> bool {
+        match self {
+            Self::Probe => segment.contains('<') && raw_slash(segment),
+            Self::Value => find_ascii_ci(segment, &format!("</{element}")).is_some(),
+        }
+    }
+}
+
+/// How many bytes are read again for the copies of a value that a page shows more than
+/// [`MAX_COPIES`] times. One with many questions in it is there as often.
+const MAX_REREAD: usize = 32 * 1024 * 1024;
+
+fn sealed_copies_between(body: &str, open: &str, close: &str, shown: Shown) -> Sealed {
+    let none = Sealed::default();
     let find = |from: usize, to: usize, marker: &str| {
         find_ascii_ci(&body[from..to], marker).map(|at| from + at)
     };
-    let mut on_page = 0;
+    let mut on_page = 0usize;
     let mut from = 0;
     while let Some(at) = find(from, body.len(), open) {
         on_page += 1;
         from = at + open.len();
-        if on_page > MAX_COPIES {
+        let is_cheap = shown == Shown::Value && on_page.saturating_mul(body.len()) <= MAX_REREAD;
+        if on_page > MAX_COPIES && !is_cheap {
             return none;
         }
     }
@@ -109,6 +204,7 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
             counts: Outside::count_in(body, false),
             refused: false,
             names_only: false,
+            refusal: None,
         }),
         ..none
     };
@@ -142,7 +238,7 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
             let is_unquoted = ways.is_some_and(|ways| ways.needs(WayOut::White));
             let is_open = match is_unquoted {
                 true => segment.contains('>'),
-                false => open_context(body, &html, at, segment).is_some(),
+                false => open_context(body, &html, at, segment, shown).is_some(),
             };
             if find(from, end, open).is_some() || interpolates || is_open {
                 return none;
@@ -163,7 +259,7 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
     }
     // One outside every segment is in a tag, but not in a value. Of its name nothing
     // can be made without white space, for which there are `observed` payloads.
-    let in_names = tag_name_copies(body);
+    let in_names = tag_name_copies(body, open, close);
     if in_names.clone().any(|copy| copy.contains(['<', '>'])) {
         return none;
     }
@@ -181,9 +277,11 @@ pub(super) fn sealed_copies(body: &str) -> Sealed {
 }
 
 /// What is left of the probe in the names of tags: `<h{{n}}>` and `</h{{n}}>`.
-fn tag_name_copies(body: &str) -> impl Iterator<Item = &str> + Clone {
-    let open = crate::scanning::markers::open_marker();
-    let close = crate::scanning::markers::close_marker();
+fn tag_name_copies<'a>(
+    body: &'a str,
+    open: &'a str,
+    close: &'a str,
+) -> impl Iterator<Item = &'a str> + Clone {
     let mut held: Vec<(usize, usize)> = Vec::new();
     if find_ascii_ci(body, open).is_some() {
         held.extend(segments(body).map(|html| (html.start, html.end)));
@@ -210,7 +308,9 @@ fn tag_name_copies(body: &str) -> impl Iterator<Item = &str> + Clone {
 
 /// Whether the value names an element.
 pub(super) fn names_element(body: &str) -> bool {
-    tag_name_copies(body).next().is_some()
+    let open = crate::scanning::markers::open_marker();
+    let close = crate::scanning::markers::close_marker();
+    tag_name_copies(body, open, close).next().is_some()
 }
 
 /// What a payload needs a character of to get out of any copy of the probe in `body`.
@@ -384,7 +484,8 @@ fn without_shut_copies(body: &str) -> Option<String> {
             let (at, from) = (html.start + at, html.start + at + open.len());
             let is_shut = html.kind != SegmentKind::Unparsed
                 && body[from..].split_once(close).is_some_and(|(segment, _)| {
-                    !segment.contains(open) && open_context(body, &html, at, segment).is_none()
+                    let is_open = || open_context(body, &html, at, segment, Shown::Probe);
+                    !segment.contains(open) && is_open().is_none()
                 });
             if is_shut {
                 out.push_str(&body[done..at]);
@@ -397,8 +498,8 @@ fn without_shut_copies(body: &str) -> Option<String> {
 }
 
 /// What tells the page of one request from that of another with the same probe: the
-/// places that show it, and the scripts. Texts and numbers are left out, since each
-/// page of a shop has its own.
+/// places that show it, what is left of it there, and the scripts. Texts and numbers are
+/// left out, since each page of a shop has its own.
 pub(super) fn page_traits(body: &str) -> BTreeSet<u64> {
     use crate::scanning::js_context_verify::open_tag_is_javascript;
     let (open, close) = (
@@ -408,18 +509,20 @@ pub(super) fn page_traits(body: &str) -> BTreeSet<u64> {
     // The special characters between the markers may break the markup.
     let mut page = String::with_capacity(body.len());
     let mut rest = body;
+    let mut shown = BTreeSet::new();
     while let Some(at) = find_ascii_ci(rest, open) {
         page.push_str(&rest[..at]);
         page.push_str(open);
         rest = &rest[at + open.len()..];
         let near = &rest[..rest.floor_char_boundary(MAX_PROBE_ECHO)];
         if let Some(end) = find_ascii_ci(near, close) {
+            shown.insert(&rest[..end]);
             rest = &rest[end + close.len()..];
         }
     }
     page.push_str(rest);
 
-    let mut traits = BTreeSet::new();
+    let mut traits: BTreeSet<u64> = shown.iter().map(|text| hash_of(("shown", text))).collect();
     for html in segments(&page) {
         let text = &page[html.start..html.end];
         let is_shown = text.contains(open);
@@ -456,7 +559,7 @@ pub(super) fn page_traits(body: &str) -> BTreeSet<u64> {
     traits
 }
 
-fn hash_of(it: impl Hash) -> u64 {
+pub(super) fn hash_of(it: impl Hash) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
     it.hash(&mut hasher);
     hasher.finish()
@@ -503,7 +606,7 @@ fn runs_its_value(element: &str, name: &str) -> bool {
             .any(|start| name.starts_with(start));
     is_directive
         || mining::is_event_handler_attribute(&name)
-        || matches!(&*name, "srcdoc" | "style" | "innerhtml" | "data-bind")
+        || matches!(&*name, "srcdoc" | "innerhtml" | "data-bind")
         || ["set", "animate"]
             .iter()
             .any(|e| element.eq_ignore_ascii_case(e))
@@ -601,8 +704,8 @@ fn open_context(
     html: &Segment,
     at: usize,
     segment: &str,
+    shown: Shown,
 ) -> Option<(u8, InjectionContext)> {
-    let end_tag = segment.contains('<') && raw_slash(segment);
     let quote_of = |delim: &DelimiterType| match delim {
         DelimiterType::SingleQuote => '\'',
         DelimiterType::DoubleQuote => '"',
@@ -613,12 +716,13 @@ fn open_context(
         SegmentKind::Comment => (
             3,
             InjectionContext::Html(Some(DelimiterType::Comment)),
-            ['<', '>', '-'].iter().all(|c| segment.contains(*c)),
+            shown.leaves_comment(&body[html.start..at], segment),
         ),
         SegmentKind::RawText {
             element, open_tag, ..
         } => {
             let (before, after) = (&body[html.start..at], &body[at..html.end]);
+            let end_tag = shown.ends_element(segment, element);
             if element.eq_ignore_ascii_case("script")
                 && crate::scanning::js_context_verify::open_tag_is_javascript(open_tag)
             {
@@ -626,7 +730,7 @@ fn open_context(
                 let out = is_in_code(before)
                     || delim
                         .as_ref()
-                        .is_none_or(|d| closes_js_string(segment, quote_of(d)));
+                        .is_none_or(|d| shown.ends_string(segment, quote_of(d)));
                 (1, InjectionContext::Javascript(delim), out || end_tag)
             } else if element.eq_ignore_ascii_case("style") {
                 let delim = mining::quote_around(before, after);
@@ -646,11 +750,13 @@ fn open_context(
             let decode = decode_html_entities;
             let before = decode(&body[html.start..at]);
             if mining::attribute_holds_script(name, &before) {
-                let delim = mining::quote_around(&before, &decode(&body[at..html.end]));
+                // The value may have ended the attribute, and with it the string.
+                let delim = mining::quote_around(&before, &decode(&body[at..html.end]))
+                    .or_else(|| mining::open_quote(&before));
                 let out = is_in_code(&before)
                     || delim
                         .as_ref()
-                        .is_none_or(|d| closes_js_string(&decode(segment), quote_of(d)));
+                        .is_none_or(|d| shown.ends_string(&decode(segment), quote_of(d)));
                 (2, InjectionContext::Javascript(delim), out || ends_value)
             } else if mining::is_url_like_attribute(name) {
                 // Percent-encoded, a `:` ends no scheme.
@@ -694,6 +800,16 @@ pub(super) fn closes_js_string(segment: &str, quote: char) -> bool {
         // Escaped, which `\"` undoes unless the backslash is escaped as well.
         _ => slashes % 2 == 0 || !segment.contains("\\\\"),
     }
+}
+
+/// Whether `quote` is in `segment` with nothing that escapes it.
+fn ends_js_string(segment: &str, quote: char) -> bool {
+    let mut is_escaped = false;
+    segment.chars().any(|c| {
+        let ends = c == quote && !is_escaped;
+        is_escaped = c == '\\' && !is_escaped;
+        ends
+    })
 }
 
 #[cfg(test)]
