@@ -55,7 +55,7 @@ pub(super) async fn scan(
     waf: Waf,
     args: crate::engine_options::EngineOptions,
     params: &[&str],
-    answer: impl Fn(&str, &str) -> Response + Clone + Send + Sync + 'static,
+    answer: impl Fn(&str, &str) -> Response + Send + Sync + 'static,
 ) -> Run {
     scan_with(DEFAULT_WORKERS, waf, args, params, answer).await
 }
@@ -65,7 +65,7 @@ pub(super) async fn scan_with(
     waf: Waf,
     args: crate::engine_options::EngineOptions,
     params: &[&str],
-    answer: impl Fn(&str, &str) -> Response + Clone + Send + Sync + 'static,
+    answer: impl Fn(&str, &str) -> Response + Send + Sync + 'static,
 ) -> Run {
     run_fixture(workers, waf, args, params, Arc::new(answer)).await
 }
