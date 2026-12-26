@@ -615,9 +615,7 @@ async fn start_dom_mining_server() -> SocketAddr {
         .expect("bind listener");
     let addr = listener.local_addr().expect("listener addr");
 
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
 
     sleep(Duration::from_millis(20)).await;
     addr
@@ -922,9 +920,7 @@ async fn start_reflect_all_server() -> SocketAddr {
         .await
         .expect("bind listener");
     let addr = listener.local_addr().expect("listener addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
     addr
 }
@@ -969,9 +965,7 @@ async fn custom_wordlist_strips_a_leading_utf8_bom() {
         .await
         .expect("bind test listener");
     let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
     let target = parse_target(&format!("http://{addr}/r")).expect("target parses");
     let wordlist = TempWordlist::new("bom-wordlist", "\u{feff}secret\n");
@@ -1053,9 +1047,7 @@ async fn start_body_reflect_server() -> SocketAddr {
         .await
         .expect("bind listener");
     let addr = listener.local_addr().expect("listener addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
     addr
 }
@@ -1104,9 +1096,7 @@ async fn body_discovery_payload_reaches_last_duplicate_form_value() {
         .await
         .expect("bind test listener");
     let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let mut target = parse_target(&format!("http://{addr}/b")).expect("target parses");
@@ -1228,9 +1218,7 @@ async fn start_json_reflect_server() -> SocketAddr {
         .await
         .expect("bind listener");
     let addr = listener.local_addr().expect("listener addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
     addr
 }
@@ -1277,9 +1265,7 @@ async fn fields_below_the_top_level_of_a_json_body_are_probed() {
         .await
         .expect("bind listener");
     let addr = listener.local_addr().expect("listener addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     for (data, expected) in [
         (
             r#"{"id":1,"user":{"name":"a","age":3,"tags":["x","y"]}}"#,
@@ -1511,9 +1497,7 @@ async fn start_raw_body_reflect_server() -> SocketAddr {
         .await
         .expect("bind listener");
     let addr = listener.local_addr().expect("listener addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
     addr
 }
@@ -1549,9 +1533,7 @@ async fn start_multipart_timing_server() -> (SocketAddr, Arc<Mutex<Vec<tokio::ti
         .await
         .expect("bind listener");
     let addr = listener.local_addr().expect("listener addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
     (addr, timestamps)
 }
@@ -1848,9 +1830,7 @@ async fn start_reflect_everything_server() -> SocketAddr {
         .await
         .expect("bind listener");
     let addr = listener.local_addr().expect("listener addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
     addr
 }
@@ -2079,9 +2059,7 @@ async fn start_graphql_server() -> SocketAddr {
         .await
         .expect("bind listener");
     let addr = listener.local_addr().expect("listener addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
     addr
 }
@@ -2181,9 +2159,7 @@ async fn start_xml_server() -> SocketAddr {
         .await
         .expect("bind listener");
     let addr = listener.local_addr().expect("listener addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
     addr
 }
@@ -2344,9 +2320,7 @@ async fn dictionary_remote_wordlist_fetch_goes_through_proxy() {
         .await
         .expect("bind proxy");
     let proxy_addr = listener.local_addr().expect("proxy addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
 
     // `.invalid` never resolves, so only the proxy can answer this fetch.
     let provider = "dictproxytest";

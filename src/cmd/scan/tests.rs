@@ -42,7 +42,7 @@ fn default_scan_args() -> ScanArgs {
 async fn spawn_preflight_server(
     csp_header: Option<(&'static str, &'static str)>,
     body: &'static str,
-) -> (String, tokio::task::JoinHandle<()>) {
+) -> (String, tokio::task::AbortHandle) {
     let app = Router::new().route(
         "/",
         get(move || async move {
@@ -65,9 +65,7 @@ async fn spawn_preflight_server(
         .await
         .expect("bind test server");
     let addr = listener.local_addr().expect("local addr");
-    let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let handle = crate::spawn_test_server(listener, app);
 
     (format!("http://{}/", addr), handle)
 }
@@ -888,9 +886,7 @@ async fn preflight_keeps_sniffable_body_when_content_type_is_missing() {
         .await
         .expect("bind test server");
     let addr = listener.local_addr().expect("local addr");
-    let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let handle = crate::spawn_test_server(listener, app);
     let target = parse_target(&format!("http://{addr}/")).expect("valid target");
     let mut args = default_scan_args();
     args.skip_waf_probe = true;
@@ -1835,9 +1831,7 @@ async fn a_run_counts_only_the_request_failures_of_its_own_runtime() {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
     let path = temp_out_path("foreign_request_failures");
     let args = ScanArgs {
         targets: vec![format!("http://{addr}/?q=1")],
@@ -1878,9 +1872,7 @@ async fn a_later_scan_does_not_inherit_request_failures_from_an_earlier_run() {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
     let path = temp_out_path("stale_request_failures");
     let args = ScanArgs {
         input_type: "url".to_string(),
@@ -3002,9 +2994,7 @@ async fn alibaba_block_page_is_reported_without_scan_strategy() {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
     let urls = ["html", "no-type", "cdn"].map(|case| format!("http://{addr}/{case}"));
     let dir = tempfile::tempdir().expect("output dir");
     let path = dir.path().join("out.json");
@@ -3715,9 +3705,7 @@ async fn test_run_preflight_and_analysis_analyze_external_js_produces_finding() 
         .await
         .expect("bind test server");
     let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
 
     let url = format!("http://{}/", addr);
     let target = parse_target(&url).expect("valid target");
@@ -3799,9 +3787,7 @@ async fn test_run_preflight_and_analysis_mines_bundle_names_without_refetch() {
         .await
         .expect("bind test server");
     let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
 
     let target = parse_target(&format!("http://{}/", addr)).expect("valid target");
     let host = target.url.host_str().unwrap_or("127.0.0.1").to_string();
@@ -3857,9 +3843,7 @@ async fn spawn_slow_counting_server(delay_ms: u64) -> (std::net::SocketAddr, Arc
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     (addr, peak)
 }
 
@@ -3951,7 +3935,7 @@ async fn previews_report_partial_results_when_analysis_is_interrupted() {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = crate::spawn_test_server(listener, app);
     let targets = vec![
         parse_target(&format!("{base}/first?name=fixture")).unwrap(),
         parse_target(&format!("{base}/second?name=fixture")).unwrap(),
@@ -4255,9 +4239,7 @@ async fn a_worker_panic_fails_the_target_instead_of_reading_clean() {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
 
     let dir = std::env::temp_dir();
     let tag = format!(
@@ -4353,9 +4335,7 @@ async fn a_scan_timeout_cut_reports_scan_timeout() {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
     let out = std::env::temp_dir().join(format!(
         "dalfox-scan-timeout-{}-{}.json",
         std::process::id(),
@@ -4411,9 +4391,7 @@ async fn blind_dispatch_respects_per_host_cap() {
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
 
     let args = ScanArgs {
         targets: vec![
@@ -4455,9 +4433,7 @@ async fn blind_dispatch_skips_targets_preflight_dropped() {
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
 
     let args = ScanArgs {
         targets: vec![format!("http://{addr}/img?a=1")],
@@ -4515,9 +4491,7 @@ async fn a_session_marker_beyond_the_preflight_range_does_not_fail_the_scan() {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
 
     let path = temp_out_path("partial_session_marker");
     let args = ScanArgs {
@@ -4564,9 +4538,7 @@ async fn finish_waf_detection_sends_no_provocation_probe_on_a_dry_run() {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
     let target = parse_target(&format!("http://{addr}/")).expect("target");
     let client = target.build_client_or_default();
 
@@ -4636,9 +4608,7 @@ async fn finish_waf_detection_tells_a_passive_waf_from_a_blocking_one() {
             );
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let server = crate::spawn_test_server(listener, app);
         let mut target = parse_target(&format!("http://{addr}/")).expect("target");
         target.follow_redirects = false;
         let client = target.build_client_or_default();
@@ -4799,9 +4769,7 @@ async fn a_worker_panic_alongside_a_healthy_target_still_fails_the_run() {
         );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
 
     // A healthy target (a param that does not reflect → clean, 0 findings) and
     // a target whose worker panics.
@@ -4875,9 +4843,7 @@ async fn side_channel_pocs_from_a_real_scan_carry_the_wafpad_prefix() {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
 
     let mut target = parse_target(&format!("http://{addr}/")).expect("target");
     target.cookies = vec![("sid".to_string(), "abc".to_string())];
@@ -4947,9 +4913,7 @@ async fn preflight_does_not_infer_a_waf_from_a_status_the_page_always_returns() 
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let server = crate::spawn_test_server(listener, app);
 
         let target = parse_target(&format!("http://{addr}/")).expect("target");
         let args = default_scan_args();
@@ -5216,9 +5180,7 @@ async fn inject_marker_not_found_skips_the_target_without_a_request() {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
 
     let path = temp_out_path(&format!("inject_marker_missing_{}", std::process::id()));
     let args = ScanArgs {
@@ -5505,9 +5467,7 @@ async fn preflight_refetches_the_page_when_the_range_was_honoured() {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let handle = crate::spawn_test_server(listener, app);
 
     let target = parse_target(&format!("http://{addr}/")).expect("valid target");
     let mut args = default_scan_args();
@@ -5538,9 +5498,7 @@ async fn preflight_keeps_the_prefix_when_the_full_page_fetch_fails() {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let handle = crate::spawn_test_server(listener, app);
     let target = parse_target(&format!("http://{addr}/")).expect("valid target");
     let mut args = default_scan_args();
     args.skip_waf_probe = true;

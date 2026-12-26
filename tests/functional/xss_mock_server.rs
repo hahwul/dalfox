@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 // Pre-compiled regex patterns to avoid compiling inside loops (clippy::regex_creation_in_loops)
@@ -70,14 +70,13 @@ use dalfox::parameter_analysis::analyze_parameters;
 use dalfox::target_parser::parse_target;
 
 /// Application state holding all loaded mock cases
-#[derive(Clone)]
 struct AppState {
-    query_cases: Arc<HashMap<u32, MockCase>>,
-    header_cases: Arc<HashMap<u32, MockCase>>,
-    cookie_cases: Arc<HashMap<u32, MockCase>>,
-    path_cases: Arc<HashMap<u32, MockCase>>,
-    body_cases: Arc<HashMap<u32, MockCase>>,
-    realworld_cases: Arc<HashMap<u32, MockCase>>,
+    query_cases: HashMap<u32, &'static MockCase>,
+    header_cases: HashMap<u32, &'static MockCase>,
+    cookie_cases: HashMap<u32, &'static MockCase>,
+    path_cases: HashMap<u32, &'static MockCase>,
+    body_cases: HashMap<u32, &'static MockCase>,
+    realworld_cases: HashMap<u32, &'static MockCase>,
 }
 
 /// An alphanumeric stand-in for the discovery probe marker, used to ask
@@ -686,7 +685,7 @@ fn get_page_template(template_key: &str, reflected: &str) -> String {
 async fn realworld_handler(
     Path(case_id): Path<u32>,
     Query(params): Query<HashMap<String, String>>,
-    State(state): State<AppState>,
+    State(state): State<&'static AppState>,
 ) -> impl IntoResponse {
     let q = params.get("query").cloned().unwrap_or_default();
 
@@ -765,7 +764,7 @@ async fn realworld_handler(
 async fn query_handler_v2(
     Path(case_id): Path<u32>,
     Query(params): Query<HashMap<String, String>>,
-    State(state): State<AppState>,
+    State(state): State<&'static AppState>,
 ) -> impl IntoResponse {
     let q = params.get("query").cloned().unwrap_or_default();
 
@@ -785,7 +784,7 @@ async fn query_handler_v2(
 async fn header_handler_v2(
     Path(case_id): Path<u32>,
     headers: HeaderMap,
-    State(state): State<AppState>,
+    State(state): State<&'static AppState>,
 ) -> impl IntoResponse {
     let case = state.header_cases.get(&case_id);
 
@@ -816,7 +815,7 @@ async fn header_handler_v2(
 async fn cookie_handler_v2(
     Path(case_id): Path<u32>,
     headers: HeaderMap,
-    State(state): State<AppState>,
+    State(state): State<&'static AppState>,
 ) -> impl IntoResponse {
     let case = state.cookie_cases.get(&case_id);
 
@@ -858,7 +857,7 @@ async fn cookie_handler_v2(
 
 async fn path_handler_v2(
     Path((case_id, param)): Path<(u32, String)>,
-    State(state): State<AppState>,
+    State(state): State<&'static AppState>,
 ) -> impl IntoResponse {
     let reflected = if let Some(case) = state.path_cases.get(&case_id) {
         apply_reflection(&case.reflection, &param)
@@ -874,7 +873,7 @@ async fn path_handler_v2(
 }
 
 async fn body_handler_v2(
-    State(state): State<AppState>,
+    State(state): State<&'static AppState>,
     Path(case_id): Path<u32>,
     Form(params): Form<HashMap<String, String>>,
 ) -> impl IntoResponse {
@@ -900,54 +899,26 @@ async fn body_handler_v2(
     (StatusCode::OK, Html(body))
 }
 
-async fn start_mock_server_v2() -> (SocketAddr, AppState) {
-    // Load all mock cases
-    let base_dir = mock_case_loader::get_mock_cases_base_dir();
-    let cases_by_type =
-        mock_case_loader::load_all_mock_cases(&base_dir).expect("Failed to load mock cases");
-
-    // Organize cases by ID for quick lookup
-    let mut query_cases = HashMap::new();
-    let mut header_cases = HashMap::new();
-    let mut cookie_cases = HashMap::new();
-    let mut path_cases = HashMap::new();
-    let mut body_cases = HashMap::new();
-    let mut realworld_cases = HashMap::new();
-
-    for (handler_type, cases) in cases_by_type {
-        for case in cases {
-            match handler_type.as_str() {
-                "query" => {
-                    query_cases.insert(case.id, case);
-                }
-                "header" => {
-                    header_cases.insert(case.id, case);
-                }
-                "cookie" => {
-                    cookie_cases.insert(case.id, case);
-                }
-                "path" => {
-                    path_cases.insert(case.id, case);
-                }
-                "body" => {
-                    body_cases.insert(case.id, case);
-                }
-                "realworld" => {
-                    realworld_cases.insert(case.id, case);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let state = AppState {
-        query_cases: Arc::new(query_cases),
-        header_cases: Arc::new(header_cases),
-        cookie_cases: Arc::new(cookie_cases),
-        path_cases: Arc::new(path_cases),
-        body_cases: Arc::new(body_cases),
-        realworld_cases: Arc::new(realworld_cases),
+// Index once, but keep each listener on its own test runtime.
+static CASES: LazyLock<AppState> = LazyLock::new(|| {
+    let by_id = |kind: &str| {
+        mock_case_loader::MOCK_CASES[kind]
+            .iter()
+            .map(|case| (case.id, case))
+            .collect()
     };
+    AppState {
+        query_cases: by_id("query"),
+        header_cases: by_id("header"),
+        cookie_cases: by_id("cookie"),
+        path_cases: by_id("path"),
+        body_cases: by_id("body"),
+        realworld_cases: by_id("realworld"),
+    }
+});
+
+async fn start_mock_server_v2() -> (SocketAddr, &'static AppState) {
+    let state = LazyLock::force(&CASES);
 
     let app = Router::new()
         .route("/query/{case_id}", get(query_handler_v2))
@@ -956,8 +927,10 @@ async fn start_mock_server_v2() -> (SocketAddr, AppState) {
         .route("/path/{case_id}/{param}", get(path_handler_v2))
         .route("/body/{case_id}", post(body_handler_v2))
         .route("/realworld/query/{case_id}", get(realworld_handler))
-        .with_state(state.clone());
+        .with_state(state);
 
+    // bind() returns a listening socket. Connections can queue before the
+    // spawned task first polls accept(), so callers can connect immediately.
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .expect("bind listener");
@@ -1348,9 +1321,6 @@ struct ScanTestConfig {
 async fn test_query_reflection_v2() {
     let (addr, state) = start_mock_server_v2().await;
 
-    // Wait a moment for server to be ready
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
     let mut case_ids: Vec<u32> = state.query_cases.keys().copied().collect();
     case_ids.sort_unstable();
     let total_cases = case_ids.len();
@@ -1496,7 +1466,6 @@ async fn test_query_reflection_v2() {
 #[ignore]
 async fn test_query_reflection_diverse_xss_contexts_v2() {
     let (addr, state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     // Representative cases across major reflected-XSS contexts.
     let case_ids = vec![
@@ -1554,7 +1523,6 @@ async fn test_query_reflection_diverse_xss_contexts_v2() {
 #[ignore]
 async fn test_query_reflection_advanced_xss_coverage_v2() {
     let (addr, state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     // Advanced/evasive contexts: encoding bypass, multilayer contexts, and unicode edge cases.
     let case_ids = vec![191, 193, 194, 199, 205, 226, 230, 234, 239, 247, 250, 254];
@@ -1620,7 +1588,6 @@ async fn test_query_reflection_advanced_xss_coverage_v2() {
 #[ignore = "benchmark: asserts a detection-coverage target the scanner does not yet meet; tracked separately, excluded from the CI ignored-tests job"]
 async fn test_query_reflection_category_baselines_v2() {
     let (addr, _state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let by_file = load_query_cases_by_file().expect("query category files should load");
     assert!(
@@ -1755,8 +1722,6 @@ async fn test_query_reflection_category_baselines_v2() {
 async fn test_header_reflection_v2() {
     let (addr, state) = start_mock_server_v2().await;
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
     let total_cases = state.header_cases.len();
     println!("Testing {} header reflection cases", total_cases);
 
@@ -1797,8 +1762,6 @@ async fn test_header_reflection_v2() {
 async fn test_cookie_reflection_v2() {
     let (addr, state) = start_mock_server_v2().await;
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
     let total_cases = state.cookie_cases.len();
     println!("Testing {} cookie reflection cases", total_cases);
 
@@ -1833,18 +1796,21 @@ async fn test_cookie_reflection_v2() {
     );
 }
 
+// These groups use the same server and settings as the path smoke test.
+// Run each fixture once, keeping the stricter checks on the named subsets.
+// Newly added cases automatically fall into the smoke test.
+const DIVERSE_PATH_CASES: [u32; 10] = [1, 9, 11, 12, 15, 17, 18, 22, 24, 28];
+const ADVANCED_PATH_CASES: [u32; 8] = [25, 26, 27, 29, 30, 31, 32, 33];
+
 #[tokio::test]
 #[ignore]
 async fn test_path_reflection_v2() {
     let (addr, state) = start_mock_server_v2().await;
-
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    let total_cases = state.path_cases.len();
-    println!("Testing {} path reflection cases", total_cases);
-
     let mut detected = 0usize;
-    for (case_id, case) in state.path_cases.iter() {
+    for (case_id, case) in &state.path_cases {
+        if DIVERSE_PATH_CASES.contains(case_id) || ADVANCED_PATH_CASES.contains(case_id) {
+            continue;
+        }
         println!(
             "Testing case {}: {} - {}",
             case_id, case.name, case.description
@@ -1876,8 +1842,6 @@ async fn test_path_reflection_v2() {
 #[ignore]
 async fn test_body_reflection_v2() {
     let (addr, state) = start_mock_server_v2().await;
-
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let total_cases = state.body_cases.len();
     println!("Testing {} body reflection cases", total_cases);
@@ -1915,7 +1879,6 @@ async fn test_body_reflection_v2() {
 #[ignore]
 async fn test_header_reflection_diverse_xss_contexts_v2() {
     let (addr, state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     // Representative header contexts: raw/script/attribute/js-string/style/encoded.
     let case_ids = vec![1, 9, 23, 32, 35, 41, 46, 49];
@@ -1964,7 +1927,6 @@ async fn test_header_reflection_diverse_xss_contexts_v2() {
 #[ignore]
 async fn test_header_reflection_advanced_xss_coverage_v2() {
     let (addr, state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     // Advanced/evasive header contexts.
     let case_ids = vec![42, 43, 45, 47, 48, 50, 34, 40];
@@ -2010,7 +1972,6 @@ async fn test_header_reflection_advanced_xss_coverage_v2() {
 #[ignore]
 async fn test_cookie_reflection_diverse_xss_contexts_v2() {
     let (addr, state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let case_ids = vec![1, 9, 11, 16, 20, 29, 31, 35, 37];
     let mut failed = Vec::new();
@@ -2060,7 +2021,6 @@ async fn test_cookie_reflection_diverse_xss_contexts_v2() {
 #[ignore]
 async fn test_cookie_reflection_advanced_xss_coverage_v2() {
     let (addr, state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let case_ids = vec![32, 33, 34, 36, 38, 39, 40, 27];
     let mut found_count = 0usize;
@@ -2120,12 +2080,10 @@ async fn test_cookie_reflection_advanced_xss_coverage_v2() {
 #[ignore]
 async fn test_path_reflection_diverse_xss_contexts_v2() {
     let (addr, state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let case_ids = vec![1, 9, 11, 12, 15, 17, 18, 22, 24, 28];
     let mut failed = Vec::new();
 
-    for case_id in case_ids {
+    for case_id in DIVERSE_PATH_CASES {
         let case = state
             .path_cases
             .get(&case_id)
@@ -2164,16 +2122,14 @@ async fn test_path_reflection_diverse_xss_contexts_v2() {
 #[ignore]
 async fn test_path_reflection_advanced_xss_coverage_v2() {
     let (addr, state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let case_ids = vec![25, 26, 27, 29, 30, 31, 32, 33];
     // Counted over the cases labelled exploitable only: the list also holds
     // safe encoded echoes, which a correct scan leaves undetected.
     let mut detected = 0usize;
     let mut expected_total = 0usize;
     let mut mismatches = Vec::new();
 
-    for case_id in case_ids {
+    for case_id in ADVANCED_PATH_CASES {
         let case = state
             .path_cases
             .get(&case_id)
@@ -2227,7 +2183,6 @@ async fn test_path_reflection_advanced_xss_coverage_v2() {
 #[ignore]
 async fn test_body_reflection_diverse_xss_contexts_v2() {
     let (addr, state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let case_ids = vec![1, 9, 11, 14, 18, 21, 26, 31, 33];
     let mut failed = Vec::new();
@@ -2272,7 +2227,6 @@ async fn test_body_reflection_diverse_xss_contexts_v2() {
 #[ignore]
 async fn test_body_reflection_advanced_xss_coverage_v2() {
     let (addr, state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let case_ids = vec![27, 28, 29, 30, 32, 34, 35, 36];
     let mut mismatches = Vec::new();
@@ -2351,7 +2305,6 @@ fn load_realworld_cases_by_file() -> Result<HashMap<String, Vec<MockCase>>, Stri
 #[ignore = "benchmark: asserts a detection-coverage target the scanner does not yet meet; tracked separately, excluded from the CI ignored-tests job"]
 async fn test_realworld_xss_scenarios() {
     let (addr, state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let mut case_ids: Vec<u32> = state.realworld_cases.keys().copied().collect();
     case_ids.sort_unstable();
@@ -2464,7 +2417,6 @@ async fn test_realworld_xss_scenarios() {
 #[ignore = "benchmark: asserts a detection-coverage target the scanner does not yet meet; tracked separately, excluded from the CI ignored-tests job"]
 async fn test_realworld_xss_by_category() {
     let (addr, _state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let by_file = match load_realworld_cases_by_file() {
         Ok(f) => f,
@@ -2607,7 +2559,6 @@ async fn test_realworld_xss_by_category() {
 async fn test_synthesis_filter_effectiveness_v2() {
     dalfox::ensure_crypto_provider();
     let (addr, _state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let file = mock_case_loader::get_mock_cases_base_dir()
         .join("realworld")
@@ -2839,7 +2790,6 @@ async fn run_libscan(addr: SocketAddr, case_id: u32, detect_libs: bool) -> Vec<s
 async fn test_vuln_library_detection_v2() {
     dalfox::ensure_crypto_provider();
     let (addr, _state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let is_outdated_lib = |f: &serde_json::Value| {
         f.get("type").and_then(|t| t.as_str()) == Some("I")
@@ -2898,7 +2848,6 @@ async fn test_vuln_library_detection_v2() {
 async fn test_escaped_quote_breakout_v2() {
     dalfox::ensure_crypto_provider();
     let (addr, _state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let config = ScanTestConfig {
         url_suffix: "/9201?query=seed".to_string(),
@@ -2969,7 +2918,6 @@ const FILTERED_KNOWN_MISSES: &[(u32, &str)] = &[(
 #[ignore = "functional: filtered and templated corpus cases against their labels"]
 async fn test_filtered_and_templated_cases_match_labels() {
     let (addr, state) = start_mock_server_v2().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let mut ids: Vec<u32> = state
         .realworld_cases

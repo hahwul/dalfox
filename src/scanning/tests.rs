@@ -1695,9 +1695,7 @@ async fn test_run_scanning_realworld_level1_shape_promotes_to_verified() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let url = format!("http://{}/?query=a", addr);
@@ -1814,9 +1812,7 @@ async fn test_run_scanning_inline_handler_string_reflection_verifies_only_real_b
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     for (path, expect_verified) in [
@@ -1914,9 +1910,7 @@ async fn test_run_scanning_dom_phase_early_exits_on_inert_echo() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let url = format!("http://{}/?query=a", addr);
@@ -1990,9 +1984,7 @@ async fn test_run_scanning_dom_phase_preserves_recall_on_executable_echo() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let url = format!("http://{}/?query=a", addr);
@@ -2074,9 +2066,7 @@ async fn test_run_scanning_dom_phase_inert_echo_count_is_cumulative() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let url = format!("http://{}/?query=a", addr);
@@ -2145,9 +2135,7 @@ async fn spawn_counting_escaping_server()
         .await
         .expect("bind test listener");
     let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     (addr, counter)
 }
@@ -2286,9 +2274,7 @@ async fn test_run_scanning_increments_params_done_counter() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let url = format!("http://{}/?a=1&b=2&c=3", addr);
@@ -2343,9 +2329,7 @@ async fn test_run_scanning_cancelled_workers_are_not_counted_as_tested() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let url = format!("http://{}/?a=1&b=2&c=3", addr);
@@ -2399,9 +2383,7 @@ async fn spawn_counting_page(body: String) -> (std::net::SocketAddr, Arc<AtomicU
         .await
         .expect("bind test listener");
     let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     (addr, hits)
 }
@@ -2741,7 +2723,7 @@ async fn start_ext_js_server(js_body: &'static str) -> std::net::SocketAddr {
         .await
         .expect("bind ext-js test server");
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     addr
 }
@@ -2827,7 +2809,7 @@ async fn start_ext_js_graph_server() -> std::net::SocketAddr {
         .await
         .expect("bind ext-js graph test server");
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     addr
 }
@@ -4510,9 +4492,7 @@ async fn test_run_scanning_hpp_phase_reports_duplicated_param_bypass() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let url = format!("http://{}/?q=safe", addr);
@@ -4600,7 +4580,7 @@ async fn hpp_payloads_also_fit_another_place_than_the_one_seen() {
     let app = Router::new().route("/", get(page));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    crate::spawn_test_server(listener, app);
 
     let mut target = parse_target(&format!("http://{addr}/?q=safe")).unwrap();
     target.reflection_params.push(Param {
@@ -4656,9 +4636,7 @@ async fn test_run_scanning_hpp_phase_targets_the_form_action_url() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let mut target = parse_target(&format!("http://{addr}/page")).expect("parse_target");
@@ -4741,9 +4719,7 @@ async fn test_run_scanning_hpp_phase_applies_param_pre_encoding() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let mut target = parse_target(&format!("http://{addr}/?q=c2FmZQ==")).expect("parse_target");
@@ -4815,9 +4791,7 @@ async fn test_run_scanning_without_hpp_flag_reports_no_hpp_finding() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let url = format!("http://{}/?q=safe", addr);
@@ -5053,9 +5027,7 @@ async fn spawn_regression_app(app: axum::Router) -> std::net::SocketAddr {
         .await
         .expect("bind test listener");
     let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     addr
 }
@@ -5695,9 +5667,7 @@ async fn test_within_param_concurrency_fans_out_requests() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let url = format!("http://{}/?q=a", addr);
@@ -5769,9 +5739,7 @@ async fn test_marker_echoed_param_skips_the_stage_0_probe_request() {
             .await
             .expect("bind test listener");
         let addr: SocketAddr = listener.local_addr().expect("local addr");
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.expect("serve test app");
-        });
+        crate::spawn_test_server(listener, app);
         sleep(Duration::from_millis(20)).await;
 
         let url = format!("http://{}/?q=a", addr);
@@ -5837,9 +5805,7 @@ async fn test_deep_scan_keeps_the_stage_0_probe_for_an_echoed_param() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let url = format!("http://{}/?q=a", addr);
@@ -5899,9 +5865,7 @@ async fn test_waf_evasion_keeps_requests_serial() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let url = format!("http://{}/?q=a", addr);
@@ -5994,9 +5958,7 @@ async fn path_param_classified_2url_is_scanned_with_matching_layers() {
         .await
         .expect("bind test listener");
     let addr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
 
     let mut target = parse_target(&format!("http://{addr}/a/b")).expect("parse_target");
     let mut param = crate::parameter_analysis::active_probe_param(
@@ -6095,9 +6057,7 @@ async fn sxss_credits_only_the_fields_that_actually_store() {
             .await
             .unwrap();
         let addr: SocketAddr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let server = crate::spawn_test_server(listener, app);
         sleep(Duration::from_millis(20)).await;
 
         let mut target = parse_target(&format!("http://{addr}/page")).unwrap();
@@ -6203,9 +6163,7 @@ async fn sxss_credit_gate_always_sees_a_baseline_during_the_phases() {
         .await
         .unwrap();
     let addr: SocketAddr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let mut target = parse_target(&format!("http://{addr}/page")).unwrap();
@@ -6308,9 +6266,7 @@ async fn sxss_store_probe_bounds_a_non_storing_siblings_request_budget() {
         .await
         .unwrap();
     let addr: SocketAddr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let mut target = parse_target(&format!("http://{addr}/page")).unwrap();
@@ -6419,9 +6375,7 @@ async fn sxss_store_probe_uses_the_numeric_marker_fallback_for_length_capped_sin
         .await
         .unwrap();
     let addr: SocketAddr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let mut target = parse_target(&format!("http://{addr}/page")).unwrap();
@@ -6512,9 +6466,7 @@ async fn sxss_finds_a_write_behind_store() {
         .await
         .unwrap();
     let addr: SocketAddr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let mut target = parse_target(&format!("http://{addr}/page")).unwrap();
@@ -6834,7 +6786,7 @@ async fn test_run_scanning_limit_ignores_findings_only_poc_hides() {
 /// handlers do). It stores the content under its filename, serves it back as
 /// HTML at `/files/<name>`, records the filename for `/list`, and answers
 /// with a JSON ack naming the file's URL.
-async fn spawn_upload_app() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+async fn spawn_upload_app() -> (std::net::SocketAddr, tokio::task::AbortHandle) {
     use axum::{
         Router,
         extract::Path,
@@ -6918,9 +6870,7 @@ async fn spawn_upload_app() -> (std::net::SocketAddr, tokio::task::JoinHandle<()
         .await
         .unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     (addr, server)
 }
@@ -7107,9 +7057,7 @@ async fn test_run_scanning_escaped_echo_sends_no_wire_repeats() {
         .await
         .expect("bind test listener");
     let addr: SocketAddr = listener.local_addr().expect("local addr");
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve test app");
-    });
+    crate::spawn_test_server(listener, app);
     sleep(Duration::from_millis(20)).await;
 
     let mut target = parse_target(&format!("http://{addr}/?q=a")).expect("parse_target");

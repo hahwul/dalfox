@@ -79,6 +79,16 @@ pub mod target_parser;
 pub mod utils;
 pub(crate) mod waf;
 
+// Share a single Tokio spawn site across fixtures. Axum serves until
+// cancellation, so callers only need a handle to abort their own server.
+#[cfg(test)]
+fn spawn_test_server(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+) -> tokio::task::AbortHandle {
+    tokio::spawn(axum::serve(listener, app).into_future()).abort_handle()
+}
+
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
 pub static DEBUG: AtomicBool = AtomicBool::new(false);

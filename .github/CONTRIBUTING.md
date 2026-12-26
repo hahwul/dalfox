@@ -25,6 +25,23 @@ just test all      # include ignored tests
 just lint          # check formatting and lints without changing files
 ```
 
+`just test` runs the regular suite on one machine. It builds once, then runs up to four
+library or binary tests alongside three integration tests. Use `cargo test` to pass a
+test filter. Set `CARGO_PROFILE_TEST_DEBUG=2` for full debug information.
+
+CI runs the same targets on two runners per OS. To reproduce either group locally,
+run its command below. The scripts default to three concurrent build jobs. Set
+`CARGO_BUILD_JOBS` to override this.
+
+| Command | Tests |
+| --- | --- |
+| `CARGO_INCREMENTAL=1 bash scripts/test-regular.sh library` | Library unit tests |
+| `bash scripts/test-regular.sh integration` | Binary, integration and documentation tests |
+| `bash scripts/test-ignored.sh` | Extended CI tests, excluding four detection benchmarks |
+
+The library job reuses incremental compiler state saved by a successful run on
+`main`. A new compiler or a change to `Cargo.toml` or `Cargo.lock` starts a fresh cache.
+
 | Task | Actions |
 | --- | --- |
 | `just docs` | `serve` to preview locally, `deps` to install hwaro on macOS |

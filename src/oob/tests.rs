@@ -198,9 +198,7 @@ async fn oob_end_to_end_register_poll_correlate_deregister() {
         .await
         .expect("bind mock interactsh");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(Duration::from_millis(30)).await;
 
     // The client derives host = "127.0.0.1:PORT" from this; the mock must use the
@@ -346,9 +344,7 @@ async fn oob_form_callback_is_attributed_to_the_scanned_target() {
         .await
         .expect("bind target");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, page).await;
-    });
+    crate::spawn_test_server(listener, page);
 
     let page_url = format!("http://{addr}/page?x=1");
     let target = crate::target_parser::parse_target(&page_url).expect("target");
@@ -463,9 +459,7 @@ async fn oob_registration_does_not_follow_a_cross_origin_307() {
         .await
         .expect("bind foreign server");
     let foreign_addr = foreign_listener.local_addr().expect("foreign addr");
-    let foreign_server = tokio::spawn(async move {
-        let _ = axum::serve(foreign_listener, foreign).await;
-    });
+    let foreign_server = crate::spawn_test_server(foreign_listener, foreign);
 
     let foreign_url = format!("http://{foreign_addr}/stolen");
     let origin = Router::new().route(
@@ -485,9 +479,7 @@ async fn oob_registration_does_not_follow_a_cross_origin_307() {
         .await
         .expect("bind OAST origin");
     let origin_addr = origin_listener.local_addr().expect("origin addr");
-    let origin_server = tokio::spawn(async move {
-        let _ = axum::serve(origin_listener, origin).await;
-    });
+    let origin_server = crate::spawn_test_server(origin_listener, origin);
 
     let config = OobConfig {
         servers: vec![format!("http://{origin_addr}")],
@@ -583,9 +575,7 @@ async fn mock_session() -> (Shared, OobSession) {
         .await
         .expect("bind mock interactsh");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     state.lock().unwrap().host = addr.to_string();
     crate::ensure_crypto_provider();
     let session = OobSession::start(
@@ -671,9 +661,7 @@ async fn execute_scan_starts_and_stops_the_job_oob_poller() {
         .await
         .expect("bind mock interactsh");
     let oob_addr = oob_listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(oob_listener, app).await;
-    });
+    crate::spawn_test_server(oob_listener, app);
     state.lock().unwrap().host = oob_addr.to_string();
 
     // Mock scan target.
@@ -751,9 +739,7 @@ async fn poller_finish_under_cancel_still_deregisters() {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     tokio::time::sleep(Duration::from_millis(30)).await;
     state.lock().unwrap().host = addr.to_string();
 
@@ -808,9 +794,7 @@ async fn serve_mock_oob(state: Shared) -> std::net::SocketAddr {
         .await
         .expect("bind mock interactsh");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
     state.lock().unwrap().host = addr.to_string();
     addr
 }

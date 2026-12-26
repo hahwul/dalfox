@@ -20,7 +20,7 @@ pub(in crate::scanning) fn escape(v: &str) -> String {
 async fn scan(
     page: &'static str,
     workers: usize,
-    render: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
+    render: impl Fn(&str) -> String + Send + Sync + 'static,
 ) -> (Vec<crate::scanning::result::Result>, Vec<String>) {
     scan_with(page, workers, render, |_| 200).await
 }
@@ -29,8 +29,8 @@ async fn scan(
 async fn scan_with(
     page: &'static str,
     workers: usize,
-    render: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
-    status: impl Fn(&str) -> u16 + Clone + Send + Sync + 'static,
+    render: impl Fn(&str) -> String + Send + Sync + 'static,
+    status: impl Fn(&str) -> u16 + Send + Sync + 'static,
 ) -> (Vec<crate::scanning::result::Result>, Vec<String>) {
     let (param, found, sent) = scan_any(page, workers, render, status, |_| ()).await;
     let filter = param.filter.as_ref().expect("a bulk-probe verdict");
@@ -45,8 +45,8 @@ async fn scan_with(
 pub(in crate::scanning) async fn scan_any(
     page: &'static str,
     workers: usize,
-    render: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
-    status: impl Fn(&str) -> u16 + Clone + Send + Sync + 'static,
+    render: impl Fn(&str) -> String + Send + Sync + 'static,
+    status: impl Fn(&str) -> u16 + Send + Sync + 'static,
     change: impl Fn(&mut Param),
 ) -> (Param, Vec<crate::scanning::result::Result>, Vec<String>) {
     let param = Param::new("q", "a", Location::Query);
@@ -66,8 +66,8 @@ async fn scan_param(
     param: &Param,
     page: &'static str,
     workers: usize,
-    render: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
-    status: impl Fn(&str) -> u16 + Clone + Send + Sync + 'static,
+    render: impl Fn(&str) -> String + Send + Sync + 'static,
+    status: impl Fn(&str) -> u16 + Send + Sync + 'static,
     change: impl Fn(&mut Param),
 ) -> (Param, Vec<crate::scanning::result::Result>, Vec<String>) {
     let args = scan_args();
@@ -78,9 +78,31 @@ async fn scan_param_with(
     param: &Param,
     page: &'static str,
     workers: usize,
-    render: impl Fn(&str) -> String + Clone + Send + Sync + 'static,
-    status: impl Fn(&str) -> u16 + Clone + Send + Sync + 'static,
+    render: impl Fn(&str) -> String + Send + Sync + 'static,
+    status: impl Fn(&str) -> u16 + Send + Sync + 'static,
     change: impl Fn(&mut Param),
+    args: crate::engine_options::EngineOptions,
+) -> (Param, Vec<crate::scanning::result::Result>, Vec<String>) {
+    // Compile the router and the full async fixture once for all callbacks.
+    run_fixture(
+        param,
+        page,
+        workers,
+        Arc::new(render),
+        Arc::new(status),
+        &change,
+        args,
+    )
+    .await
+}
+
+async fn run_fixture(
+    param: &Param,
+    page: &'static str,
+    workers: usize,
+    render: Arc<dyn Fn(&str) -> String + Send + Sync>,
+    status: Arc<dyn Fn(&str) -> u16 + Send + Sync>,
+    change: &dyn Fn(&mut Param),
     args: crate::engine_options::EngineOptions,
 ) -> (Param, Vec<crate::scanning::result::Result>, Vec<String>) {
     let marker = markers::bracketed_marker();
@@ -114,7 +136,7 @@ async fn scan_param_with(
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = crate::spawn_test_server(listener, app);
 
     let mut target = parse_target(&format!("http://{addr}/?q=a")).unwrap();
     target.workers = workers;

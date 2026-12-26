@@ -147,7 +147,6 @@ async fn observed_breakout_detects_nested_object_script_context() {
     let _server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let url = format!("http://127.0.0.1:{}/?q=seed", addr.port());
     let out = std::env::temp_dir().join(format!("dlfx_obs_breakout_{}.json", addr.port()));
@@ -248,7 +247,6 @@ async fn observed_breakout_carrier_covers_mining_and_form_routes() {
     let _server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let url = format!("http://127.0.0.1:{}/?q=seed&id=seed", addr.port());
     let out = std::env::temp_dir().join(format!("dlfx_obs_cov_{}.json", addr.port()));
@@ -296,7 +294,6 @@ async fn observed_breakout_carrier_covers_form_route() {
     let _server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let url = format!("http://127.0.0.1:{}/?q=seed", addr.port());
     let mut target = dalfox::target_parser::parse_target(&url).expect("parse target");
@@ -344,7 +341,6 @@ async fn observed_breakout_carrier_covers_json_body_route() {
     let _server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let url = format!("http://127.0.0.1:{}/", addr.port());
     let out = std::env::temp_dir().join(format!("dlfx_obs_json_{}.json", addr.port()));
