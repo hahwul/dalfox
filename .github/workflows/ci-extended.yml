@@ -151,10 +151,10 @@ jobs:
       # a release rather than after publishing.
       - name: Version lockstep (Cargo / snap / AUR / docs incl. KO)
         run: crystal run scripts/version_check.cr
-      - name: Release tooling regressions
-        run: crystal spec scripts/spec/version_update_spec.cr scripts/spec/dockerhub_release_spec.cr
-      - name: SBOM release regression
-        run: crystal spec scripts/spec/sbom_release_spec.cr
+      - name: Release tooling and docs regressions
+        run: |
+          crystal build scripts/tooling_specs.cr -o "$RUNNER_TEMP/tooling-specs"
+          "$RUNNER_TEMP/tooling-specs" --verbose
       # The harnesses look for target/release/dalfox. Artifacts do not keep
       # the executable bit. Running it once makes a binary this runner image
       # cannot execute fail here instead of inside a harness.
@@ -175,15 +175,9 @@ jobs:
       - name: Surface parity (CLI / config / REST / MCP / skills / docs)
         run: crystal run scripts/surface_parity.cr
       - name: Docs lint (EN/KO pairing, links, CSP, markers)
-        run: |
-          crystal spec scripts/spec/docs_lint_spec.cr
-          crystal run scripts/docs_lint.cr
-      - name: Snapcraft release channel regression
-        run: crystal spec scripts/spec/snapcraft_release_spec.cr
+        run: crystal run scripts/docs_lint.cr
       - name: Replay corpus (benign pages must yield no findings)
         run: crystal run scripts/replay_corpus.cr
-      - name: Debian package asset regression
-        run: crystal spec scripts/spec/debian_release_spec.cr
   harness-smoke:
     name: Crystal harnesses (runtime checks)
     needs: harness-binary
