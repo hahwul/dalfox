@@ -223,9 +223,7 @@ async fn remote_fetch_redirects_stay_on_the_requested_origin() {
     );
     let foreign_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let foreign_addr = foreign_listener.local_addr().unwrap();
-    let foreign_server = tokio::spawn(async move {
-        let _ = axum::serve(foreign_listener, foreign).await;
-    });
+    let foreign_server = crate::spawn_test_server(foreign_listener, foreign);
 
     let foreign_url = format!("http://{foreign_addr}/list");
     let origin = Router::new()
@@ -255,9 +253,7 @@ async fn remote_fetch_redirects_stay_on_the_requested_origin() {
         .route("/list", get(|| async { "trusted\n" }));
     let origin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin_addr = origin_listener.local_addr().unwrap();
-    let origin_server = tokio::spawn(async move {
-        let _ = axum::serve(origin_listener, origin).await;
-    });
+    let origin_server = crate::spawn_test_server(origin_listener, origin);
 
     let client = build_remote_client(&RemoteFetchOptions::default()).expect("client");
     let stopped = client
@@ -302,16 +298,12 @@ async fn proxied_provider_fetch_does_not_poison_direct_fetch() {
     );
     let origin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin_addr = origin_listener.local_addr().unwrap();
-    let origin_server = tokio::spawn(async move {
-        let _ = axum::serve(origin_listener, origin).await;
-    });
+    let origin_server = crate::spawn_test_server(origin_listener, origin);
 
     let proxy = Router::new().fallback(|| async { "substituted\n" });
     let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = proxy_listener.local_addr().unwrap();
-    let proxy_server = tokio::spawn(async move {
-        let _ = axum::serve(proxy_listener, proxy).await;
-    });
+    let proxy_server = crate::spawn_test_server(proxy_listener, proxy);
 
     let name = "proxy-isolation-regression";
     register_payload_provider(name, vec![format!("http://{origin_addr}/list")]);
@@ -391,9 +383,7 @@ async fn fetch_multiple_text_lists_ignores_non_success_responses() {
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
 
     let client = build_remote_client(&RemoteFetchOptions::default()).expect("client");
     let (text, failed) = fetch_multiple_text_lists(
@@ -439,9 +429,7 @@ async fn partial_fetch_is_retried_not_pinned() {
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
 
     let name = "partial-retry-test-provider";
     register_payload_provider(

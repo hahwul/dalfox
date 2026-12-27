@@ -626,7 +626,6 @@ async fn start_test_server() -> SocketAddr {
             .ok();
     });
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
     addr
 }
 
@@ -1385,7 +1384,6 @@ async fn deep_xml_response_survives_and_verifies_namespace_payload() {
     tokio::spawn(async move {
         axum::serve(listener, app).await.expect("serve XML fixture");
     });
-    tokio::time::sleep(Duration::from_millis(20)).await;
 
     let mut args = base_scan_args();
     args.targets = vec![format!("http://{addr}/xml?q=seed")];

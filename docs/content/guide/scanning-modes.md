@@ -19,7 +19,27 @@ Give Dalfox a URL and it works out the rest.
 dalfox 'https://target.app/search?q=test'
 ```
 
-This runs the `scan` subcommand with `--input-type auto`, which detects whether the argument is a URL, a URL-list file, a raw HTTP request file, a HAR file, or a stream on `stdin`. API specs are not detected; see [OpenAPI / Postman mode](#openapi-postman-mode).
+This runs the `scan` subcommand with `--input-type auto`. Each argument, and `stdin` if something is piped, is judged by itself:
+
+| What it is | How Dalfox tells | Read as |
+|------------|------------------|---------|
+| No file of that name | | A URL, or `METHOD URL [BODY]` |
+| Raw HTTP request | The first line is `METHOD target HTTP/x.y` | [Raw HTTP mode](#raw-http-mode) |
+| HAR | A JSON object with `log` and its `entries` | [HAR mode](#har-mode) |
+| OpenAPI / Swagger | `openapi` or `swagger` at the top level, in JSON or YAML | [OpenAPI / Postman mode](#openapi-postman-mode) |
+| Postman collection | A JSON object with `info` and `item` | [OpenAPI / Postman mode](#openapi-postman-mode) |
+| Any other text | | [A list of targets](#file-mode) |
+
+Only the content counts, not the file name, so inputs of different kinds can be mixed:
+
+```bash
+dalfox scan https://target.app/?q=1 capture.har openapi.yaml urls.txt
+cat request.txt | dalfox scan
+```
+
+A line on `stderr` names every document that was detected. To set the type yourself, pass `--input-type`. The `file` and `pipe` types only say where the input comes from; its content is still detected.
+
+If a file has the name of a host (`./example.com`), `dalfox scan example.com` scans the host, unless the file holds requests. A warning tells which one was taken; `-i file` and `-i url` choose. A target without a scheme is scanned over `http://`, or over `https://` if its port is 443.
 
 The bare form takes only targets and the global flags (`--config`, `--debug`, `--no-color`, `-S`). Any scan flag needs the subcommand spelled out: `dalfox scan https://target.app -p q`, not `dalfox https://target.app -p q`.
 
@@ -46,7 +66,7 @@ dalfox scan --input-type file urls.txt
 
 Comments (`#`) and blank lines are ignored. Each URL runs through the full pipeline.
 
-A line that is not a scannable target is skipped with a warning, so one stray line in a 50k-URL list does not stop the run. Typical examples are `mailto:`, `javascript:`, and `tel:` links, `ftp://` URLs, and truncated fragments, which most `gau` / `katana` / `waybackurls` dumps contain. The skipped count goes into `meta.targets_unparsable`, so a report never reads as full coverage of a list it partly discarded. If *no* line in the list parses, the run fails with an error.
+A line that is not a scannable target is skipped with a warning, so one stray line in a 50k-URL list does not stop the run. Typical examples are `mailto:`, `javascript:`, and `tel:` links, `ftp://` URLs, paths without a host (`/search?q=1`), wildcards (`*.target.app`), and truncated fragments, which most `gau` / `katana` / `waybackurls` dumps contain. The skipped count goes into `meta.targets_unparsable`, so a report never reads as full coverage of a list it partly discarded. If *no* line in the list parses, the run fails with an error.
 
 A path you meant as a file but which isn't there (`dalfox scan ./urls.txt`, `-i har capture.har`) is reported as a missing file (`FILE_READ_ERROR`). Dalfox does not reinterpret it as a hostname.
 
@@ -60,7 +80,7 @@ waybackurls example.com | gf xss | dalfox scan
 hakrawler -url https://target.app | dalfox scan
 ```
 
-Dalfox buffers the input, deduplicates, and scans every line as a target.
+Dalfox buffers the input, deduplicates, and scans every line as a target. A raw HTTP request, a HAR, or an API spec on the pipe is detected as well. `-` names `stdin` among other arguments: `cat urls.txt | dalfox scan - capture.har`.
 
 ### Piping alongside a command-line target
 
@@ -74,6 +94,12 @@ cat urls.txt | dalfox scan https://target.app/one
 Here the command-line target is already enough to scan, so Dalfox waits only ~500 ms for `stdin` to produce its first byte. A pipe that a wrapper, CI job, or job runner left open and idle is skipped with a warning instead of blocking the run. Once the stream starts sending data, Dalfox reads it to the end, so a long or slowly written list is never truncated.
 
 Two knobs adjust that. `DALFOX_STDIN_WAIT_MS` raises the wait, or disables the merge with `0` (see [Environment](../../reference/environment/)); `--input-type pipe` says `stdin` *is* the input, so Dalfox waits for it however long it takes.
+
+In a shell loop, `stdin` is the list of the loop, and the first scan would take the rest of it. Keep it out with `< /dev/null`:
+
+```bash
+while read -r f; do dalfox scan "$f" < /dev/null; done < requests.txt
+```
 
 ### Collapsing near-duplicate URLs
 
@@ -154,7 +180,7 @@ Save a request you captured in Burp, Caido, or ZAP to a file and hand it to Dalf
 dalfox scan --input-type raw-http request.txt
 ```
 
-The file is a standard raw HTTP request (method + path + headers + blank line + body). Dalfox preserves the headers, cookies, and body parameters. It drops only the headers it has to: `Host` (taken from the URL), `Content-Length` / `Transfer-Encoding` (recomputed for each injected body), hop-by-hop and `Accept-Encoding` headers, and lines an HTTP/1.1 client cannot send. HTTP/2 pseudo-headers (`:authority`, `:scheme`), which copy-as-cURL and HTTP/2 captures often include, are read for the host and scheme but never sent.
+`dalfox scan request.txt` and `cat request.txt | dalfox scan` detect it too. The file is one standard raw HTTP request (method + path + headers + blank line + body). If it holds several, only the first is scanned, and a warning says so. Dalfox preserves the headers, cookies, and body parameters. It drops only the headers it has to: `Host` (taken from the URL), `Content-Length` / `Transfer-Encoding` (recomputed for each injected body), hop-by-hop and `Accept-Encoding` headers, and lines an HTTP/1.1 client cannot send. HTTP/2 pseudo-headers (`:authority`, `:scheme`), which copy-as-cURL and HTTP/2 captures often include, are read for the host and scheme but never sent.
 
 A request line with a bare path (`GET /search HTTP/1.1`) does not say whether the request went over HTTP or HTTPS, so Dalfox takes the scheme from the capture: a `:scheme` pseudo-header wins, then any other HTTP/2 sign (an `HTTP/2` / `HTTP/3` request line or an `:authority` pseudo-header) means HTTPS, then a `Host` ending in `:443`; anything else is scanned over `http://`. An absolute URL in the request line (`GET https://app/search HTTP/1.1`) is used as is.
 
@@ -183,14 +209,17 @@ API-first applications usually ship a spec that already lists every endpoint, me
 
 ```bash
 # OpenAPI 3.x (JSON or YAML), or Swagger 2.0
-dalfox scan -i openapi openapi.yaml
+dalfox scan openapi.yaml
 # Postman Collection v2.1 export
+dalfox scan api.postman_collection.json
+# or explicit:
+dalfox scan -i openapi openapi.yaml
 dalfox scan -i postman api.postman_collection.json
 # Point the spec at a different deployment
 dalfox scan -i openapi openapi.yaml --base-url https://staging.example.com
 ```
 
-Both types are explicit: `auto` does not detect a spec, so pass `-i openapi` / `-i postman`. A spec read as a target list without `-i` prints a warning naming the flag to use. A spec can also be piped (`cat openapi.json | dalfox scan -i openapi`).
+Both are detected from the content, in a file or on a pipe (`cat openapi.json | dalfox scan`).
 
 **OpenAPI.** Each `get`, `post`, `put`, `patch` and `query` operation becomes one target. `delete`, `head` and `options` operations are not scanned: discovery, mining and payloads against a DELETE with placeholder ids could destroy data, and HEAD / OPTIONS responses have no body to reflect into. They are counted in a stderr warning (the same applies to Postman requests). Each target is built like this:
 

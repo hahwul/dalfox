@@ -555,8 +555,7 @@ fn load_request_source_reads_existing_file() {
         p.to_str().unwrap(),
         &args,
         &mut target_files,
-        "raw HTTP request",
-        crate::target_parser::is_raw_http_request,
+        DocumentKind::RawHttp,
     )
     .expect("existing file reads");
     let _ = std::fs::remove_file(&p);
@@ -569,14 +568,8 @@ fn load_request_source_treats_non_path_as_literal() {
     let args = args_from(&["-i", "url", "-S", "https://e.example/"]);
     let literal = "GET / HTTP/1.1\r\nHost: literal.example\r\n\r\n";
     let mut target_files = Vec::new();
-    let out = load_request_source(
-        literal,
-        &args,
-        &mut target_files,
-        "raw HTTP request",
-        crate::target_parser::is_raw_http_request,
-    )
-    .expect("literal passes through");
+    let out = load_request_source(literal, &args, &mut target_files, DocumentKind::RawHttp)
+        .expect("literal passes through");
     assert_eq!(out, literal);
     assert!(target_files.is_empty());
 }
@@ -1159,7 +1152,7 @@ async fn explicit_dedup_urls_flag_beats_an_unset_default() {
 fn target_list_lines_skips_blanks_and_comments() {
     let content = "https://a.example/\n\n   \n# a comment\n  https://b.example/  \n";
     assert_eq!(
-        target_list_lines(content, false).collect::<Vec<_>>(),
+        target_list_lines(content).collect::<Vec<_>>(),
         vec!["https://a.example/", "https://b.example/"]
     );
 }
@@ -1171,35 +1164,9 @@ fn target_list_lines_strips_a_leading_utf8_bom() {
     // `\u{feff}https://…` — a string with no parseable scheme.
     let content = "\u{feff}https://a.example/\nhttps://b.example/\n";
     assert_eq!(
-        target_list_lines(content, false).collect::<Vec<_>>(),
+        target_list_lines(content).collect::<Vec<_>>(),
         vec!["https://a.example/", "https://b.example/"]
     );
-}
-
-#[test]
-fn spec_document_hint_respects_silence() {
-    let openapi = "{\"openapi\": \"3.0.0\", \"paths\": {}}";
-    assert!(spec_document_hint(openapi, false).is_some_and(|h| h.contains("-i openapi")));
-    assert_eq!(spec_document_hint(openapi, true), None);
-}
-
-#[test]
-fn spec_document_kind_names_a_spec_read_as_a_target_list() {
-    let openapi = "\u{feff}{\n  \"openapi\": \"3.0.0\",\n  \"paths\": {}\n}";
-    assert_eq!(spec_document_kind(openapi), Some("openapi"));
-    assert_eq!(spec_document_kind("{\"swagger\":\"2.0\"}"), Some("openapi"));
-    assert_eq!(
-        spec_document_kind("# api\nopenapi: 3.1.0\npaths: {}\n"),
-        Some("openapi")
-    );
-    let postman = r#"{"info":{"_postman_id":"x","name":"c"},"item":[]}"#;
-    assert_eq!(spec_document_kind(postman), Some("postman"));
-    // A URL list (even one naming an `openapi` path) and other JSON are not.
-    assert_eq!(
-        spec_document_kind("https://a.example/openapi.json\nhttps://b.example/\n"),
-        None
-    );
-    assert_eq!(spec_document_kind(r#"{"log":{"entries":[]}}"#), None);
 }
 
 #[tokio::test]
@@ -1483,12 +1450,12 @@ async fn raw_http_mode_missing_file_reports_the_missing_file() {
 
 #[tokio::test]
 async fn raw_http_literal_looser_than_the_detector_still_parses() {
-    // `is_raw_http_request` wants a `HTTP/x.y` token and one of eight known
-    // methods; `parse_raw_http_request` accepts any method and treats the
+    // `is_raw_http_request` wants a `HTTP/x.y` token and a known or uppercase
+    // method; `parse_raw_http_request` accepts any method and treats the
     // version as optional. A multi-line value is a document either way — no
     // path carries a line break — so the missing-file guard must not reject it.
     for literal in [
-        "PURGE /x HTTP/1.1\nHost: lit.example\n\n",
+        "purge /x HTTP/1.1\nHost: lit.example\n\n",
         "GET /x\nHost: lit.example\n\n",
     ] {
         let args = args_from(&["-i", "raw-http", "-S", literal]);
@@ -1506,8 +1473,7 @@ fn load_request_source_rejects_a_path_that_is_neither_file_nor_document() {
             "/tmp/dalfox-no-such-request.req",
             &args,
             &mut Vec::new(),
-            "raw HTTP request",
-            crate::target_parser::is_raw_http_request,
+            DocumentKind::RawHttp,
         )
         .is_err()
     );
@@ -1571,5 +1537,191 @@ fn looks_like_form_urlencoded_rejects_other_shapes() {
             !looks_like_form_urlencoded(data),
             "{data:?} should not look like a form"
         );
+    }
+}
+
+// ── what an input holds is judged one by one ────────────────────────
+
+const RAW: &str = "GET /raw?q=1 HTTP/1.1\r\nHost: raw.example\r\nAccept: */*\r\n\r\n";
+const HAR: &str =
+    r#"{"log":{"entries":[{"request":{"method":"GET","url":"https://har.example/?q=1"}}]}}"#;
+const SPEC: &str = "openapi: 3.0.0
+info:
+  title: t
+servers:
+  - url: https://spec.example
+paths:
+  /pets:
+    get:
+      responses: {}
+";
+const POSTMAN: &str =
+    r#"{"info":{"name":"c"},"item":[{"request":"https://postman.example/p?q=1"}]}"#;
+const LIST: &str = "https://list.example/?q=1\n";
+
+/// The hosts that `files` and `extra` arguments resolve to under `input_type`.
+async fn hosts_of(input_type: &str, files: &[(&str, &str)], extra: &[&str]) -> Vec<String> {
+    let paths: Vec<_> = files.iter().map(|(n, text)| tmp_file(n, text)).collect();
+    let mut argv = vec!["-i", input_type, "-S"];
+    argv.extend_from_slice(extra);
+    argv.extend(paths.iter().map(|p| p.to_str().unwrap()));
+    let got = resolve_targets(&args_from(&argv)).await;
+    for p in &paths {
+        let _ = std::fs::remove_file(p);
+    }
+    let got = got.unwrap_or_else(|_| panic!("{files:?} should resolve"));
+    assert_eq!(got.unparsable_lines, 0, "{files:?}");
+    assert_eq!(got.target_files, paths, "{files:?}");
+    got.targets
+        .iter()
+        .map(|t| t.url.host_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn auto_and_file_mode_read_every_kind_of_document() {
+    // A spec used to be read as a list: its keys became the hosts `paths`,
+    // `get`, `servers`, …, and requests went to whatever answers there.
+    for input_type in ["auto", "file"] {
+        for (name, text, host) in [
+            ("a.txt", RAW, "raw.example"),
+            ("a.har", HAR, "har.example"),
+            ("a.yaml", SPEC, "spec.example"),
+            ("a.json", POSTMAN, "postman.example"),
+            ("b.txt", LIST, "list.example"),
+        ] {
+            assert_eq!(
+                hosts_of(input_type, &[(name, text)], &[]).await,
+                [host],
+                "-i {input_type} {name}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn auto_mode_reads_inputs_of_different_kinds_together() {
+    // One type for all arguments sent everything but the majority through the
+    // list parser.
+    let files = [
+        ("a.har", HAR),
+        ("a.txt", RAW),
+        ("b.txt", LIST),
+        ("a.yaml", SPEC),
+        ("a.json", POSTMAN),
+    ];
+    assert_eq!(
+        hosts_of("auto", &files, &["https://arg.example/?q=1"]).await,
+        [
+            "arg.example",
+            "har.example",
+            "raw.example",
+            "list.example",
+            "spec.example",
+            "postman.example"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn auto_mode_reads_a_document_given_as_the_argument() {
+    for (text, host) in [(RAW, "raw.example"), (HAR, "har.example")] {
+        let targets = resolve(&args_from(&["-S", text])).await.expect("resolves");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].url.host_str(), Some(host));
+    }
+}
+
+#[tokio::test]
+async fn a_list_of_request_lines_keeps_every_line() {
+    let list = "GET https://a.example/?q=1 HTTP/1.1\nPOST https://b.example/ HTTP/1.1\n";
+    assert_eq!(
+        hosts_of("auto", &[("log.txt", list)], &[]).await,
+        ["a.example", "b.example"]
+    );
+}
+
+#[tokio::test]
+async fn unknown_json_is_an_error_and_no_list_of_hosts() {
+    // `{`, `}` and `"x"` all parse as hosts for the `url` crate.
+    let p = tmp_file("pkg.json", "{\n \"a\": [\n  \"x\"\n ]\n}\n");
+    let got = resolve(&args_from(&["-S", p.to_str().unwrap()])).await;
+    let _ = std::fs::remove_file(&p);
+    assert!(got.is_err());
+}
+
+#[tokio::test]
+async fn auto_mode_method_without_its_url_is_an_error() {
+    // `dalfox scan POST https://a.example/` scanned a host named `post`.
+    let args = args_from(&["-S", "POST", "https://a.example/"]);
+    assert!(resolve(&args).await.is_err());
+}
+
+#[tokio::test]
+async fn stdin_argument_without_a_pipe_is_an_error() {
+    for input_type in ["auto", "file", "raw-http", "har"] {
+        let args = args_from(&["-i", input_type, "-S", "-"]);
+        assert!(resolve(&args).await.is_err(), "-i {input_type} -");
+    }
+}
+
+/// Files in the working directory named like a host, as `dalfox scan <name>`
+/// finds them.
+struct CwdFile(String);
+
+impl CwdFile {
+    fn new(ext: &str, contents: &[u8]) -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("dalfoxfile{}x{seq}.{ext}", std::process::id());
+        std::fs::write(&name, contents).expect("write file");
+        Self(name)
+    }
+}
+
+impl Drop for CwdFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn auto_mode_host_wins_over_a_file_of_the_same_name() {
+    // A binary in the way was a fatal read error, although the host was going
+    // to win.
+    for contents in [LIST.as_bytes(), b"\xff\xfe\x00binary"] {
+        let file = CwdFile::new("example", contents);
+        let targets = resolve(&args_from(&["-S", &file.0]))
+            .await
+            .expect("resolves");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].url.host_str(), Some(file.0.as_str()));
+    }
+}
+
+#[tokio::test]
+async fn auto_mode_file_with_requests_wins_over_the_host() {
+    let file = CwdFile::new("request", RAW.as_bytes());
+    let targets = resolve(&args_from(&["-S", &file.0]))
+        .await
+        .expect("resolves");
+    assert_eq!(targets[0].url.host_str(), Some("raw.example"));
+    // A body that is no text: an error, not a scan of the host `….request`.
+    let binary = CwdFile::new("request", &[RAW.as_bytes(), b"\xff\xfe"].concat());
+    assert!(resolve(&args_from(&["-S", &binary.0])).await.is_err());
+}
+
+#[test]
+fn a_missing_file_in_a_directory_that_exists_is_no_host() {
+    // `src/` is there when the tests run.
+    assert!(names_a_missing_file("src/no-such-urls.txt"));
+    assert!(names_a_missing_file("src/cmd/no-such-urls.txt"));
+    for host in [
+        "no-such-dir/urls.txt",
+        "src/admin",
+        "example.com/robots.txt",
+        "127.0.0.1:80/urls.txt",
+    ] {
+        assert!(!names_a_missing_file(host), "{host}");
     }
 }

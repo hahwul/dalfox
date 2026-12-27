@@ -64,7 +64,7 @@ dalfox scan [TARGETS]... [FLAGS]
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-i`, `--input-type` | `auto` | `auto`, `url`, `file`, `pipe`, `raw-http`, `har`, `openapi` (OpenAPI 3.x / Swagger 2.0, JSON or YAML), `postman` (Postman Collection v2.1) |
+| `-i`, `--input-type` | `auto` | `auto` (tells each input by its content), `url`, `file`, `pipe`, `raw-http`, `har`, `openapi` (OpenAPI 3.x / Swagger 2.0, JSON or YAML), `postman` (Postman Collection v2.1) |
 | `--base-url` |  | For `openapi` / `postman`: supplies scheme, host and port for every request and is a path prefix; the spec server's path (`/api/v3`, from a relative or absolute server) or each Postman request's path is appended. Must be an absolute `http(s)` URL |
 | `--dedup-urls` | `exact` | Target deduplication: `exact` (drop identical URL+method+request content), `signature` (also collapse URLs differing only in parameter *values*), `off` (scan every input line) |
 | `--state-file` |  | Record completed targets to a file and skip them when the scan is re-run; raw HTTP/HAR request data is fingerprinted so changed captures are scanned again; run-wide credential values from `-H` / `--cookies` / `--cookie-from-raw` are excluded so a refreshed session resumes, while credentials inside a capture still count |
@@ -365,7 +365,7 @@ These are left out of `--help` and the completion scripts.
 | `dalfox pipe [FLAGS]` | `dalfox scan -i pipe [FLAGS]` (targets from stdin) |
 | `dalfox man` | Prints the roff man page to stdout (used for packaging) |
 
-`url`, `file` and `pipe` are kept for v2-era scripts and accept every `dalfox scan` flag. An explicit `-i` still wins, so `dalfox pipe -i har` reads a HAR file from stdin. New scripts should call `dalfox scan`.
+`url`, `file` and `pipe` are kept for v2-era scripts and accept every `dalfox scan` flag. The content is detected as with `scan`, so `dalfox pipe` also reads a HAR from stdin. New scripts should call `dalfox scan`.
 
 ---
 

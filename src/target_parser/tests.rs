@@ -763,3 +763,58 @@ async fn fallback_client_does_not_follow_redirects() {
     assert_eq!(response.status(), 307);
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn parse_target_refuses_what_names_no_host() {
+    for s in [
+        "/search?q=1",
+        "/pets:",
+        "\\search",
+        "///search",
+        "./page.php",
+        "../page.php",
+        "-",
+        "{",
+        "},",
+        "\"https://example.com/\"",
+        "*.example.com",
+        "http://*.example.com/",
+        "https://{tenant}.example.com/",
+        "a=1&b=2",
+        "POST",
+    ] {
+        assert!(parse_target(s).is_err(), "{s:?}");
+    }
+}
+
+#[test]
+fn parse_target_keeps_every_kind_of_host() {
+    for (s, want) in [
+        ("//example.com/x", "http://example.com/x"),
+        ("  https://example.com/?q=1 ", "https://example.com/?q=1"),
+        ("my_service:8080", "http://my_service:8080/"),
+        ("example.com.", "http://example.com./"),
+        ("user:pass@example.com", "http://user:pass@example.com/"),
+        ("127.0.0.1", "http://127.0.0.1/"),
+        ("[::1]:3000", "http://[::1]:3000/"),
+        ("http://한글.example/", "http://xn--bj0bj06e.example/"),
+        // Lowercase it may be a service.
+        ("query", "http://query/"),
+        // Nothing but TLS is on 443, unless the scheme says so.
+        ("example.com:443/a", "https://example.com/a"),
+        ("http://example.com:443/a", "http://example.com:443/a"),
+        ("example.com:8443/a", "http://example.com:8443/a"),
+    ] {
+        let got = parse_target(s).unwrap_or_else(|e| panic!("{s:?}: {e}"));
+        assert_eq!(got.url.as_str(), want, "{s:?}");
+    }
+}
+
+#[test]
+fn the_version_of_a_request_line_is_no_body() {
+    let t = parse_target_with_method("GET https://a.test/?q=1 HTTP/1.1").unwrap();
+    assert_eq!((t.method.as_str(), t.data), ("GET", None));
+    let t = parse_target_with_method(" POST https://a.test/ q=1 HTTP/1.1").unwrap();
+    assert_eq!(t.method, "POST");
+    assert_eq!(t.data.as_deref(), Some("q=1 HTTP/1.1"));
+}

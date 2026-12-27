@@ -2038,9 +2038,7 @@ async fn execute_scan_surfaces_session_loss_like_the_cli() {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
 
     let mut target =
         crate::target_parser::parse_target(&format!("http://{addr}/")).expect("valid target");
@@ -2267,9 +2265,7 @@ async fn reachability_probe_sends_each_header_once() {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = crate::spawn_test_server(listener, app);
 
     let mut target =
         crate::target_parser::parse_target(&format!("http://{addr}/")).expect("valid target");
@@ -2718,9 +2714,7 @@ async fn ambiguous_session_baseline_surfaces_as_job_warning() {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
 
     let mut target =
         crate::target_parser::parse_target(&format!("http://{addr}/")).expect("valid target");
@@ -2766,9 +2760,7 @@ async fn cancel_stops_blind_injection_mid_pass() {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    crate::spawn_test_server(listener, app);
 
     // 8 query params × 3 blind templates = 24 requests, 200ms apart (~5s).
     let mut target = crate::target_parser::parse_target(&format!(

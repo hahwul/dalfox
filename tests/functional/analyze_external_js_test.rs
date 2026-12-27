@@ -9,7 +9,6 @@
 use axum::{Router, extract::Path as AxumPath, http::header, response::IntoResponse, routing::get};
 use dalfox::cmd::scan::{self, ScanArgs};
 use std::net::SocketAddr;
-use std::time::Duration;
 
 // A JS body with a `location.hash → innerHTML` DOM-XSS flow that the AST
 // analyzer reliably detects.
@@ -153,8 +152,6 @@ async fn start_server() -> SocketAddr {
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    // Give the server a moment to accept connections.
-    tokio::time::sleep(Duration::from_millis(50)).await;
     addr
 }
 

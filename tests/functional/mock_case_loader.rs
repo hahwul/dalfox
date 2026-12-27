@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// Represents a single mock test case
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -93,8 +94,13 @@ pub fn load_mock_cases_from_file(file_path: &Path) -> Result<Vec<MockCase>, Stri
     Ok(case_file.cases)
 }
 
-/// Loads all mock cases organized by handler type
-pub fn load_all_mock_cases(base_dir: &Path) -> Result<HashMap<String, Vec<MockCase>>, String> {
+// One immutable corpus per test process. The server indexes borrow the same
+// cases the fixture checks and DOM tests inspect.
+pub static MOCK_CASES: LazyLock<HashMap<String, Vec<MockCase>>> = LazyLock::new(|| {
+    load_all_mock_cases(&get_mock_cases_base_dir()).expect("mock cases should load")
+});
+
+fn load_all_mock_cases(base_dir: &Path) -> Result<HashMap<String, Vec<MockCase>>, String> {
     let mut cases_by_type: HashMap<String, Vec<MockCase>> = HashMap::new();
 
     // Define the handler types we support
@@ -138,24 +144,22 @@ mod tests {
 
         // Just verify the structure exists - don't fail if files don't exist yet
         if base_dir.exists() {
-            let result = load_all_mock_cases(&base_dir);
-            if let Ok(cases) = result {
-                // Verify we got some cases
-                assert!(!cases.is_empty(), "Should load at least one handler type");
+            let cases = &*MOCK_CASES;
+            // Verify we got some cases
+            assert!(!cases.is_empty(), "Should load at least one handler type");
 
-                // Verify structure
-                for (handler_type, cases_list) in cases.iter() {
-                    println!(
-                        "Handler type: {}, cases: {}",
-                        handler_type,
-                        cases_list.len()
-                    );
-                    assert!(
-                        !cases_list.is_empty(),
-                        "Handler type {} should have cases",
-                        handler_type
-                    );
-                }
+            // Verify structure
+            for (handler_type, cases_list) in cases.iter() {
+                println!(
+                    "Handler type: {}, cases: {}",
+                    handler_type,
+                    cases_list.len()
+                );
+                assert!(
+                    !cases_list.is_empty(),
+                    "Handler type {} should have cases",
+                    handler_type
+                );
             }
         }
     }
@@ -186,10 +190,10 @@ expected_detection = true
             return;
         }
 
-        let all = load_all_mock_cases(&base_dir).expect("mock cases should load");
+        let all = &*MOCK_CASES;
         for (handler_type, cases) in all {
             let mut ids = HashSet::new();
-            for case in &cases {
+            for case in cases {
                 assert!(
                     ids.insert(case.id),
                     "Duplicate case id {} in handler type {}",
@@ -212,7 +216,7 @@ expected_detection = true
             return;
         }
 
-        let all = load_all_mock_cases(&base_dir).expect("mock cases should load");
+        let all = &*MOCK_CASES;
         let dom_cases = all.get("dom_xss").expect("dom_xss cases should exist");
         let positives = dom_cases.iter().filter(|c| c.expected_detection).count();
         let negatives = dom_cases.iter().filter(|c| !c.expected_detection).count();

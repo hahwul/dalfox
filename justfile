@@ -62,7 +62,7 @@ version action:
 [arg('scope', pattern='default|all')]
 [group('test')]
 test scope="default":
-    cargo test {{ if scope == "all" { "-- --include-ignored" } else { "" } }}
+    {{ if scope == "all" { "cargo test -- --include-ignored" } else { "bash scripts/test-regular.sh" } }}
 
 # Score XSSMaze or render the committed snapshot.
 [arg('mode', pattern='score|render')]

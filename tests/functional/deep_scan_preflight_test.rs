@@ -11,7 +11,6 @@
 use axum::{Router, http::header, response::IntoResponse, routing::get};
 use dalfox::cmd::scan::{self, ScanArgs};
 use std::net::SocketAddr;
-use std::time::Duration;
 
 // A landing page whose *inline* script carries a `location.hash → innerHTML`
 // DOM-XSS flow. There is no server-side reflection and no external script, so
@@ -36,8 +35,6 @@ async fn start_server() -> SocketAddr {
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    // Give the listener a beat to come up before the scan dials it.
-    tokio::time::sleep(Duration::from_millis(50)).await;
     addr
 }
 

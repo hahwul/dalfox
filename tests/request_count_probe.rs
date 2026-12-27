@@ -209,7 +209,6 @@ async fn start_server() -> SocketAddr {
             .await
             .ok();
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
     addr
 }
 
