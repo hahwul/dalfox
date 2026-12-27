@@ -172,7 +172,7 @@ You'll need Rust 1.93 or newer (2024 edition). Install with [rustup](https://rus
 dalfox --version
 ```
 
-You should see a single line such as `dalfox 3.3.0`.
+You should see a single line such as `dalfox 3.4.0`.
 
 ## Shell completions
 
