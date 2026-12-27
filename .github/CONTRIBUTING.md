@@ -26,8 +26,11 @@ just lint          # check formatting and lints without changing files
 ```
 
 `just test` builds library and binary tests before linking the integration tests
-to limit peak memory. It then runs up to four library or binary tests alongside
-four integration tests. Use `cargo test` to pass a test filter. Set
+to limit peak memory. It then runs up to six library or binary tests alongside
+two groups of integration tests, each with two test threads. The groups split
+by target name so a slow test binary does not hold up the entire suite.
+`TOKIO_WORKER_THREADS` defaults to two per multi-threaded runtime, including
+CLI subprocesses. Use `cargo test` to pass a test filter. Set
 `CARGO_PROFILE_TEST_DEBUG=2` for full debug information.
 
 CI runs the same targets on two runners per OS. Windows also runs both groups
