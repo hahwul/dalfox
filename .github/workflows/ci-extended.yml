@@ -163,12 +163,9 @@ jobs:
           name: dalfox-release
           path: target/release
       - run: chmod +x target/release/dalfox && target/release/dalfox --version
-      # All green, so all blocking. `effectiveness` fails when recall drops or
-      # the FP count rises against docs/data/effectiveness.json; `perf-budget`
-      # fails when a scenario's request volume or wall-clock exceeds
-      # docs/data/perf-budget.json by more than its tolerance, or when findings
-      # drop (a cost win that costs detection is not a win); `hostile-scan`
-      # fails on a crash, a hang, or peak RSS over 1 GB.
+      # Check recall and false positives against docs/data/effectiveness.json.
+      # The request and time limits in docs/data/perf-budget.json also require
+      # the run to retain its findings.
       - name: Effectiveness accounting self-test
         run: EFFECTIVENESS_SELF_TEST=1 crystal run scripts/effectiveness_snapshot.cr
       - name: Effectiveness (precision / recall gate)
@@ -177,8 +174,6 @@ jobs:
         run: crystal run scripts/perf_budget.cr
       - name: Surface parity (CLI / config / REST / MCP / skills / docs)
         run: crystal run scripts/surface_parity.cr
-      - name: Output conformance (formats + stdout purity)
-        run: crystal run scripts/output_conformance.cr
       - name: Docs lint (EN/KO pairing, links, CSP, markers)
         run: |
           crystal spec scripts/spec/docs_lint_spec.cr
@@ -187,12 +182,10 @@ jobs:
         run: crystal spec scripts/spec/snapcraft_release_spec.cr
       - name: Replay corpus (benign pages must yield no findings)
         run: crystal run scripts/replay_corpus.cr
-      - name: Hostile responses (crash / hang / memory)
-        run: crystal run scripts/hostile_scan.cr
       - name: Debian package asset regression
         run: crystal spec scripts/spec/debian_release_spec.cr
   harness-smoke:
-    name: Crystal harnesses (server + MCP)
+    name: Crystal harnesses (runtime checks)
     needs: harness-binary
     runs-on: ubuntu-latest
     steps:
@@ -208,6 +201,16 @@ jobs:
         with:
           name: dalfox-release
           path: target/release
-      - run: chmod +x target/release/dalfox && target/release/dalfox --version
+      - id: verify-binary
+        run: chmod +x target/release/dalfox && target/release/dalfox --version
       - name: Server + MCP smoke
         run: crystal run scripts/server_mcp_smoke.cr
+      # Balance the two runners without sharing CPU or memory with the perf budget.
+      # Keep reporting independent failures once the binary is ready.
+      - name: Output conformance (formats + stdout purity)
+        if: ${{ !cancelled() && steps.verify-binary.outcome == 'success' }}
+        run: crystal run scripts/output_conformance.cr
+      # Run the 1 GB peak RSS check on its own after the other runtime checks.
+      - name: Hostile responses (crash / hang / memory)
+        if: ${{ !cancelled() && steps.verify-binary.outcome == 'success' }}
+        run: crystal run scripts/hostile_scan.cr
