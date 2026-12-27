@@ -30,45 +30,41 @@ use crate::utils::http::MAX_RESPONSE_BODY_BYTES;
 /// that a page only links to are not fetched: pass those files too.
 #[derive(Args, Debug, Clone, Default)]
 pub struct AnalyzeArgs {
-    /// Files or directories to read; - reads stdin
+    /// Files or directories; - reads stdin
     #[arg(value_name = "PATH")]
     pub paths: Vec<String>,
 
-    /// URL of the page that runs these scripts, used to build the PoC links
-    /// (default: the file's own file:// URL)
+    /// Page that runs the scripts, for PoC links [default: the file]
     #[arg(long, value_name = "URL")]
     pub url: Option<String>,
 
     // The report options keep their `ScanArgs` field names: the config overlay
     // looks an explicit flag up by that id.
-    /// Output format
-    #[arg(short, long, default_value = "plain", value_parser = clap::builder::PossibleValuesParser::new(FORMAT_VALUES.iter().copied()))]
+    /// plain, json, jsonl, markdown, sarif, toml
+    #[arg(short, long, default_value = "plain", value_parser = clap::builder::PossibleValuesParser::new(FORMAT_VALUES.iter().copied()), value_name = "FORMAT")]
     pub format: String,
 
-    /// Write output to a file
-    #[arg(short = 'o', long)]
+    /// Write the report to a file
+    #[arg(short = 'o', long, value_name = "FILE")]
     pub output: Option<String>,
 
-    /// Report only findings that are not in a previous dalfox JSON/JSONL report
-    #[arg(long)]
+    /// Report only findings that are not in this JSON/JSONL report
+    #[arg(long, value_name = "REPORT")]
     pub baseline: Option<String>,
 
-    /// With --baseline: filter (drop known findings) or annotate (keep them, mark
-    /// new ones) (default: filter)
+    /// filter (hide known), annotate (mark new) [default: filter]
     #[arg(long = "baseline-mode", value_name = "MODE", value_parser = clap::builder::PossibleValuesParser::new(BASELINE_MODE_VALUES.iter().copied()))]
     pub baseline_mode_arg: Option<String>,
 
-    /// Drop findings below this confidence (default: low)
+    /// Lowest confidence to report: low, high [default: low]
     #[arg(long, value_name = "LEVEL", value_parser = clap::builder::PossibleValuesParser::new(MIN_CONFIDENCE_VALUES.iter().copied()))]
     pub min_confidence: Option<String>,
 
-    /// Finding tiers: legacy, or confidence (high to V, low to R)
-    /// (default: legacy)
+    /// legacy, confidence (high to V, low to R) [default: legacy]
     #[arg(long, value_name = "MODEL", value_parser = clap::builder::PossibleValuesParser::new(TIER_MODEL_VALUES.iter().copied()))]
     pub tier_model: Option<String>,
 
-    /// Which findings make the run exit 1: any, or only high-confidence ones
-    /// (default: any)
+    /// Findings that make the exit code 1: any, high [default: any]
     #[arg(long, value_name = "LEVEL", value_parser = clap::builder::PossibleValuesParser::new(FAIL_ON_VALUES.iter().copied()))]
     pub fail_on: Option<String>,
 }

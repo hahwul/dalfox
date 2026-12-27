@@ -8,8 +8,7 @@ use crate::cmd::scan::ScanArgs;
 
 #[derive(Args)]
 pub struct UrlArgs {
-    /// Target URL to scan. Optional: `dalfox url <URL>` (v2 positional form)
-    /// works too.
+    /// Target URL (or give it as an argument)
     #[arg(short = 'u', long = "url", value_name = "URL")]
     pub url: Option<String>,
 
@@ -19,7 +18,7 @@ pub struct UrlArgs {
 
 #[derive(Args)]
 pub struct FileArgs {
-    /// Target file containing URLs to scan
+    /// File of target URLs
     #[arg(value_name = "FILE")]
     pub file: String,
 

@@ -1,9 +1,9 @@
 use super::{
-    KNOWN_SELECTORS, OutputFormat, PayloadArgs, awesome_alert_payloads, closest_selector,
-    fetch_and_write_remote, functions_payloads, levenshtein_distance, normalize_selector,
-    render_lines, special_chars_payloads, static_selector_counts, static_selector_groups,
-    summary_block, summary_json, tips_block, uri_scheme_payloads, write_lines, write_payload,
-    write_summary,
+    KNOWN_SELECTORS, OutputFormat, PayloadArgs, SELECTOR_HELP, awesome_alert_payloads,
+    closest_selector, fetch_and_write_remote, functions_payloads, levenshtein_distance,
+    normalize_selector, render_lines, special_chars_payloads, static_selector_counts,
+    static_selector_groups, summary_block, summary_json, tips_block, uri_scheme_payloads,
+    write_lines, write_payload, write_summary,
 };
 use crate::cmd::scan::ScanOutcome;
 
@@ -446,21 +446,18 @@ fn test_all_selector_groups_cover_every_static_selector_in_order() {
     );
 }
 
-/// `--help` lists the selectors by hand (`-h` only points at it). Pin the list
-/// to `KNOWN_SELECTORS` so adding or removing a selector cannot leave it stale.
+/// `--help` lists the selectors by hand. Pin the list to `KNOWN_SELECTORS` so
+/// adding or removing a selector cannot leave it stale.
 #[test]
 fn test_help_lists_every_known_selector() {
-    use clap::Args;
-    let mut cmd = PayloadArgs::augment_args(clap::Command::new("payload"));
-    let long_help = cmd.render_long_help().to_string();
-    for selector in KNOWN_SELECTORS {
-        // Match the list bullet, not the bare word: "all" appears in prose too.
-        let bullet = format!("- {selector}:");
-        assert!(
-            long_help.contains(&bullet),
-            "selector {selector} missing from long help"
-        );
-    }
+    let mut listed: Vec<_> = SELECTOR_HELP
+        .lines()
+        .filter_map(|line| line.strip_prefix("  ")?.split_whitespace().next())
+        .collect();
+    let mut known = KNOWN_SELECTORS.to_vec();
+    listed.sort_unstable();
+    known.sort_unstable();
+    assert_eq!(listed, known);
 }
 
 #[test]
