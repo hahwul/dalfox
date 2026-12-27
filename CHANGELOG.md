@@ -18,8 +18,8 @@ Dalfox can now analyze local files offline, retest findings after a fix, and gat
 * DOM XSS analysis follows calls across webpack modules and reads JavaScript bundles up to 4 MiB. Markdown reports flag partial script coverage, and SARIF includes script locations ([#1716](https://github.com/hahwul/dalfox/pull/1716), [#1958](https://github.com/hahwul/dalfox/pull/1958), [#1922](https://github.com/hahwul/dalfox/pull/1922)).
 * Input detection now handles each file or stream independently, so one run can mix URLs, raw HTTP, HAR, OpenAPI, Swagger and Postman inputs ([#1968](https://github.com/hahwul/dalfox/pull/1968)).
 * Form submissions preserve session cookies and refresh anti-CSRF tokens. Stored XSS checks can locate the page that displays a saved value when no retrieval URL is supplied ([#1952](https://github.com/hahwul/dalfox/pull/1952), [#1954](https://github.com/hahwul/dalfox/pull/1954)).
-* Scans reuse landing pages and skip duplicate requests. Reports flag incomplete coverage when the 512-parameter cap cuts a scan short or a form rejects every submission ([#1691](https://github.com/hahwul/dalfox/pull/1691), [#1698](https://github.com/hahwul/dalfox/pull/1698), [#1728](https://github.com/hahwul/dalfox/pull/1728), [#1964](https://github.com/hahwul/dalfox/pull/1964)).
 * REST and MCP gain stored XSS and retry options. REST also supports bearer authentication and live results via `?partial=1`. Both services limit memory use and handle cancellation during shutdown ([#1693](https://github.com/hahwul/dalfox/pull/1693), [#1694](https://github.com/hahwul/dalfox/pull/1694), [#1859](https://github.com/hahwul/dalfox/pull/1859), [#1953](https://github.com/hahwul/dalfox/pull/1953)).
+* Improved scan performance ([#1691](https://github.com/hahwul/dalfox/pull/1691), [#1698](https://github.com/hahwul/dalfox/pull/1698), [#1944](https://github.com/hahwul/dalfox/pull/1944)).
 
 ## 3.3.0
 
