@@ -15,6 +15,18 @@ fn detects_breakout_in_classic_script_with_sloppy_only_syntax() {
 }
 
 #[test]
+fn a_name_may_be_made_of_regular_expressions() {
+    for (payload, runs) in [
+        ("self[/al/.source+/ert/.source](1)", true),
+        ("self[/al/.flags+/ert/.source](1)", false),
+        ("self[/al/.source](1)", false),
+    ] {
+        let html = format!("<script>var a = ''-{payload}-'';</script>");
+        assert_eq!(has_js_context_evidence(payload, &html), runs, "{payload}");
+    }
+}
+
+#[test]
 fn detects_alert_breakout_in_double_quoted_js_string() {
     // Mirrors brutelogic c2 case: var c2 = "<INJECT>"
     let payload = "\"-alert(1)-\"";
@@ -1467,5 +1479,42 @@ fn a_name_made_of_literals_is_the_name() {
         "self[`${x}alert`](1)",
     ] {
         assert!(!evidence(&format!("\"-{call}-\"")), "{call}");
+    }
+}
+
+#[test]
+fn a_dialog_that_an_array_calls_is_a_sink() {
+    for code in [
+        "[1].find(alert)",
+        "['a'].map(confirm)",
+        "[1,2].forEach(print)",
+    ] {
+        assert!(script_payload_hits_sink(code, code), "{code}");
+    }
+    // Nothing to call it for, or a method that does not, or no array.
+    for code in [
+        "[].find(alert)",
+        "[1].push(alert)",
+        "[1].concat(alert)",
+        "a.find(alert)",
+    ] {
+        assert!(!script_payload_hits_sink(code, code), "{code}");
+    }
+}
+
+#[test]
+fn a_name_with_escapes_in_it_is_looked_at() {
+    for payload in [
+        r"\u0061lert(1)",
+        r"\u{61}lert(1)",
+        r"self['\x61lert'](1)",
+        r"top['al'+'\ert'](1)",
+    ] {
+        assert!(payload_carries_js_sink(payload), "{payload}");
+    }
+    assert!(!payload_carries_js_sink(r"\u{62}lert(1)"));
+    // Too large, or none at all.
+    for text in [r"\u{110000}", r"\u00", r"\xg1", r"\"] {
+        assert_eq!(without_escapes(text), text);
     }
 }

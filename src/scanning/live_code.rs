@@ -633,6 +633,8 @@ pub(crate) struct PayloadCode {
     urls: Vec<String>,
     /// Names of the elements the payload itself forms for its marker.
     tags: Vec<String>,
+    /// It has a `<`, and forms none.
+    is_no_markup: bool,
 }
 
 /// Whether a `//` comment that `text` goes on with holds all of it.
@@ -652,8 +654,9 @@ impl PayloadCode {
         let mut code = Self::default();
         let left = (payload.contains(NESTED)).then(|| payload.replace(NESTED, "<"));
         let payload = left.as_deref().unwrap_or(payload);
-        // One in percent escapes shows its code once the server has decoded it.
-        let mut payload = payload.to_string();
+        // One in percent escapes shows its code once the server has decoded it, and one with
+        // zero-width spaces in it (`zwsp`) once they are gone.
+        let mut payload = payload.replace('\u{200b}', "");
         if !payload.contains(['<', '=']) {
             while let Some((unescaped, _)) = percent_decoded(&payload, false) {
                 payload = unescaped;
@@ -694,6 +697,7 @@ impl PayloadCode {
                 code.tags.clear();
             }
         }
+        code.is_no_markup = payload.contains('<') && code.tags.is_empty();
         code
     }
 
@@ -809,7 +813,7 @@ impl PayloadCode {
     /// that element and not on one of the page's.
     pub(crate) fn runs_on(&self, element: &Element, script_text: impl FnOnce() -> String) -> bool {
         if self.is_empty() {
-            return self.tags.is_empty() || element.tag_is(&self.tags);
+            return self.tags.is_empty() && !self.is_no_markup || element.tag_is(&self.tags);
         }
         element.attrs.iter().any(|&(name, value)| {
             if is_handler_name(name) {

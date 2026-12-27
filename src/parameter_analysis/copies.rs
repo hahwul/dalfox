@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::scanning::check_reflection::decode_html_entities;
+use crate::utils::html::find_ascii_case_insensitive;
 use crate::utils::html::segments::{Segment, SegmentKind, segments};
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -557,6 +558,26 @@ pub(super) fn page_traits(body: &str) -> BTreeSet<u64> {
         }
     }
     traits
+}
+
+/// The hash of `page` without what may be new in every answer: the words with a digit in
+/// them, as a page of a refusal has the number of the incident. A marker is none of them.
+pub(super) fn page_hash(page: &str) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    let is_in_word = |b: &u8| b.is_ascii_alphanumeric();
+    for word in page
+        .as_bytes()
+        .chunk_by(|a, b| is_in_word(a) && is_in_word(b))
+    {
+        let is_new = word.iter().any(u8::is_ascii_digit) && {
+            let has = |marker| find_ascii_case_insensitive(word, 0, marker).is_some();
+            !has(b"dlx") && !has(b"xld")
+        };
+        if !is_new {
+            hasher.write(word);
+        }
+    }
+    hasher.finish()
 }
 
 pub(super) fn hash_of(it: impl Hash) -> u64 {

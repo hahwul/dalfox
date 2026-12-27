@@ -229,6 +229,14 @@ pub(super) fn harmless_markup() -> [String; 5] {
     ]
 }
 
+/// `markup` of [`harmless_markup`] in two, if it has more than a few pieces.
+pub(super) fn in_halves(markup: &str) -> Option<(String, String)> {
+    const FEW: usize = 6;
+    let pieces: Vec<&str> = markup.split_inclusive(markers::close_marker()).collect();
+    let (left, right) = pieces.split_at(pieces.len() / 2);
+    (pieces.len() > FEW).then(|| (left.concat(), right.concat()))
+}
+
 /// What [`ScanWorkerCtx::settle_proof`] found out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Settled {
@@ -388,6 +396,15 @@ impl ShapeProof {
         if answer != Answer::Unknown {
             self.seen.ways.insert(way.to_string(), answer);
         }
+    }
+
+    /// The page takes a way out in a harmless value, and not only that of a tag in a list. So
+    /// what the payloads were refused for is something else in them.
+    pub(super) fn lets_any_tag_out(&self) -> bool {
+        self.is_conditional
+            && self.seen.ways.iter().any(|(way, answer)| {
+                *answer == Answer::GetsThrough && !super::lone_ways::is_listed(way)
+            })
     }
 
     /// The page takes a tag by its name, so it has a list of what it takes. Given once.

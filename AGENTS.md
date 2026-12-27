@@ -30,7 +30,7 @@ Primary modules:
 - `src/cmd/analyze.rs`: `dalfox analyze`, the DOM-XSS analyzer run on files on disk (no requests). It shares the per-script walk with the scan (`ast_integration::walk_document_scripts`) and renders through `src/cmd/scan/file_report.rs`
 - `src/engine_options.rs`: `EngineOptions`, the subset of `ScanArgs` the engine (`scanning`, `parameter_analysis`) reads. Built with `EngineOptions::from(&ScanArgs)` where a caller enters the engine (once per run in the scan loop and the job runner); the engine takes no other options type
 - `src/config.rs`: config schema + precedence (`apply_to_scan_args_if_default`)
-- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `rewrite.rs` (writes a payload so that the filter itself makes it one that runs), `sheets.rs` (sends the samples of a proof many at a time), `lone_ways.rs` (asks with harmless values what a page does with each way out of a value's place), `written_string.rs` (runs the scripts of a page over a value that the server wrote into a string), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
+- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `rewrite.rs` (writes a payload so that the filter itself makes it one that runs), `waf_search.rs` (looks for a spelling that a WAF does not know), `sheets.rs` (sends the samples of a proof many at a time), `lone_ways.rs` (asks with harmless values what a page does with each way out of a value's place), `written_string.rs` (runs the scripts of a page over a value that the server wrote into a string), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
 - `src/parameter_analysis/`: discovery + mining + parameter filtering. `discovery/` is one file per discovery surface (query/header/path/cookie/form/fragment); `copies.rs` judges every copy of the probe on a page, `length_limit.rs` measures how much of a value a server takes; `mining/` is one file per probe strategy (`probe_*.rs`) plus `collapse.rs` and the cross-module `context_detect.rs` (`detect_injection_context` family)
 - `src/payload/`: canonical payloads, dynamic payload generation, remote providers
 - `src/encoding/`: payload encoding pipeline (`apply_encoders_to_payloads`) + pre-encoding detection
@@ -234,6 +234,36 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   That costs findings wherever the rewriter was wrong. So an answer that was not understood
   (`End::Unknown`) must not do that, nor a page whose copies of the value differ
   (`copies_differ`), and the elements are asked for before the list is sorted.
+- `waf_search.rs` starts when nothing of a rewritten payload came back (`End::Refused`), and
+  not with `--waf-bypass off`. A question is a frame with a harmless word in it, a call alone,
+  or both. What was in a value that passed is not what the others were refused for, and the
+  model spreads the blame for a refusal over the rest.
+- All that the search may ask for has to be proven when it comes back
+  (`every_payload_that_can_be_asked_for_is_proven`). Check a new frame or call in a browser,
+  and teach the evidence code first if it does not know it.
+- While no frame passes, each kind (`Style`) is asked for in turn, and what leads out of the
+  place is asked for alone once (`drop_closers`). The first payload that passes and does not run
+  tells what is of no use in the tag that has the value (`drop_dead`), and whether each quote
+  gets a `\` (`keep_to_one_quote`).
+- After a search `repeats.rs` is strict behind a WAF too, with a smaller budget
+  (`BUDGET_AFTER_SEARCH`). That holds only for a search that was refused: one that ends as its
+  payloads came back and did not run (`IN_VAIN`) had the wrong place, and settles nothing.
+- Behind an active WAF a `ShapeProof` is tried only if the probe saw the page change a way out
+  (`changes_a_way_out`): elsewhere its samples cost more than they save. A WAF refuses the
+  samples that are encoded, so a proof with refusals asks once whether the server decodes a
+  harmless value, and if so, whether an encoded way out gets out (`decodes_behind_filter`). A
+  cookie is always decoded once, which alone is no reason to give up a proof.
+- Harmless markup that is refused as a whole may be so for one name in it: it is asked for in
+  halves (`shape_proof::in_halves`). A half without a tag tells nothing where a tag is needed.
+- A parameter that the operator only named gets its place from the probe (`Param::find_place`).
+  Of several places, a style sheet and the comment of a script are the last choice.
+- The page of a refusal has a number or a time on it. `copies::page_hash` leaves words with
+  digits out, but for those with a marker.
+- A payload that the page shows still encoded is no reflection (`is_shown_encoded`). One that
+  forms no tag of its own (`<` and a zero-width space) proves nothing by a marker on an element
+  of the page (`PayloadCode::is_no_markup`). An address needs its scheme as it is:
+  `javascript%3A` is a relative one. A copy in a value without quotes may take the script behind
+  it into that value (`swallows_its_script`).
 - The probe asks for characters in groups (`probe_groups`), and for each of a group from
   which nothing came back. Keep the order in a group: `;(` is no call for a filter. `</` and
   `-></` stand together, as they lead out of a `<title>` and a comment only so. A quote that

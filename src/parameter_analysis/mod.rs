@@ -370,13 +370,13 @@ impl Outside {
 
     /// The hash of `page` for [`Self::is_refusal`].
     pub(crate) fn hash_of(page: &str) -> u64 {
-        copies::hash_of(page)
+        copies::page_hash(page)
     }
 
     /// Whether `page` is the one that refuses any value.
     pub(crate) fn is_refusal(&self, page: &str) -> bool {
         self.refusal
-            .is_some_and(|hash| hash == copies::hash_of(page))
+            .is_some_and(|hash| hash == copies::page_hash(page))
     }
 
     /// See [`Sealed::without_elements`].
@@ -781,6 +781,9 @@ impl FilterFingerprint {
     }
 }
 
+/// Copies of the value whose places are looked at.
+const MAX_PLACES: usize = 8;
+
 impl Param {
     /// A parameter with the three identifying fields set and every optional
     /// analysis field unset.
@@ -902,6 +905,35 @@ impl Param {
         self.in_js_exec_sink = crate::scanning::js_context_verify::detect_js_exec_sink(body);
         self.plain_ways_out = copies::ways_out_of_plain(body);
         self
+    }
+
+    /// Note where `page`, which answers a probe, has the value. Of several places, one in a
+    /// style sheet or in the comment of a script is the last choice: few payloads run there.
+    fn find_place(&mut self, page: &str) {
+        let marker = crate::scanning::markers::open_marker();
+        let other = "x".repeat(marker.len());
+        let copies = page.match_indices(marker).take(MAX_PLACES).map(|(at, _)| {
+            let behind = page[at + marker.len()..].replace(marker, &other);
+            let alone = format!("{}{marker}{behind}", page[..at].replace(marker, &other));
+            let context = detect_injection_context_with_marker(&alone, marker);
+            (context, detect_js_breakout_with_marker(&alone, marker))
+        });
+        let best = copies.min_by_key(|(context, js_breakout)| match context {
+            InjectionContext::Css(_) => 4,
+            _ if js_breakout
+                .as_ref()
+                .is_some_and(|out| out.starts_with("*/")) =>
+            {
+                3
+            }
+            InjectionContext::Javascript(_) => 0,
+            InjectionContext::Attribute(_) | InjectionContext::AttributeUrl(_) => 1,
+            InjectionContext::Html(_) => 2,
+        });
+        if let Some((context, js_breakout)) = best {
+            self.injection_context = Some(context);
+            self.js_breakout = js_breakout;
+        }
     }
 
     /// Record the framework innerHTML-style sink the marker landed inside, if
@@ -1599,7 +1631,8 @@ async fn ask_for_chars(
     let value = crate::encoding::pre_encoding::apply_param_encoding(&probe, param);
     let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
     let answer = send_probe_request_detailed(client, target, param, &value).await;
-    let is_same_page = refusal.page.is_some() && answer.text == refusal.page;
+    let page = refusal.page.and(answer.text.as_deref());
+    let is_same_page = page.is_some_and(|page| refusal.page == Some(copies::page_hash(page)));
     if is_same_page || refusal.by_status && answer.status >= 400 {
         return CharsAnswer {
             segment: None,
@@ -1640,8 +1673,8 @@ async fn ask_for_chars(
 struct Refusal {
     /// With an error status, on a page that shows the value.
     by_status: bool,
-    /// With this page, which has neither marker.
-    page: Option<String>,
+    /// With the page of this hash, which has neither marker.
+    page: Option<u64>,
 }
 
 /// The answer to a few characters between two markers.
@@ -1667,7 +1700,7 @@ fn transport_invalid_chars(target: &Target, param: &Param) -> Vec<char> {
 }
 
 pub async fn active_probe_param(target: &Target, param: Param, semaphore: Arc<Semaphore>) -> Param {
-    active_probe_param_shared(&Arc::new(target.clone()), param, semaphore, false).await
+    active_probe_param_shared(&Arc::new(target.clone()), param, semaphore, (false, false)).await
 }
 
 /// [`active_probe_param`] on a target the caller already shares. Stage 3 runs
@@ -1675,12 +1708,12 @@ pub async fn active_probe_param(target: &Target, param: Param, semaphore: Arc<Se
 /// per-character fallback spawns a task per character: with its own copy of
 /// the target (headers, cookies, body) each, 2,000 parameters in fallback
 /// against a 500 KiB body held a gigabyte. `is_compared` asks for
-/// [`Param::page_traits`].
+/// [`Param::page_traits`], and `is_stored` says that another page shows the value.
 async fn active_probe_param_shared(
     target: &Arc<Target>,
     mut param: Param,
     semaphore: Arc<Semaphore>,
-    is_compared: bool,
+    (is_compared, is_stored): (bool, bool),
 ) -> Param {
     // A fragment never reaches the wire, so a probe could not reflect and would
     // only burn ~2 requests per fragment key. The scan phase skips these too.
@@ -1805,6 +1838,7 @@ async fn active_probe_param_shared(
     let mut takes_lt_out = false;
     // What came back in another form when it was asked for on its own.
     let mut escaped_alone: Vec<char> = Vec::new();
+    let mut raw_alone: Vec<char> = Vec::new();
     let mut need_per_char_fallback = false;
     // The filter answered the bulk probe with a page of its own.
     let mut refused = false;
@@ -1818,6 +1852,12 @@ async fn active_probe_param_shared(
         && batched_response.as_deref().is_some_and(|text| {
             plain_value::only_plain_came_back(text, param.injection_context.as_ref())
         });
+
+    // One that the operator named has not been looked for.
+    let is_unplaced = param.injection_context.is_none() && !is_stored && (is_page || is_script);
+    if is_unplaced && let Some(page) = &batched_response {
+        param.find_place(page);
+    }
 
     let copy = match (&batched_response, &param.injection_context) {
         (Some(body), Some(context)) => copies::best_copy(body, context),
@@ -1952,8 +1992,15 @@ async fn active_probe_param_shared(
                         }
                         false => None,
                     };
-                    if page.is_some() {
-                        harmless_page = page;
+                    if let Some(page) = page {
+                        if param.injection_context.is_none()
+                            && !is_stored
+                            && page.is_page()
+                            && let Some(text) = &page.text
+                        {
+                            param.find_place(text);
+                        }
+                        harmless_page = Some(page);
                         need_per_char_fallback = true;
                         refused = true;
                         param.length_limited = true;
@@ -1990,7 +2037,7 @@ async fn active_probe_param_shared(
             by_status: is_error_page,
             page: (batched_response.as_ref())
                 .filter(|page| refused && !body_has_probe_marker(page))
-                .cloned(),
+                .map(|page| copies::page_hash(page)),
         };
         let mut groups = match param.location {
             // Two of them may be a part of the path of their own.
@@ -2068,6 +2115,7 @@ async fn active_probe_param_shared(
                 let rank = leads_out.iter().position(|c| passes.contains(c));
                 let is_raw = |c: &&char| answer.segment.as_deref().is_some_and(|s| s.contains(**c));
                 escaped_alone.extend(passes.iter().filter(|c| !is_raw(c)));
+                raw_alone.extend(passes.iter().filter(is_raw));
                 open_pages.extend(rank.zip(answer.page));
                 valid.extend(passes);
                 invalid.extend(fails);
@@ -2124,7 +2172,7 @@ async fn active_probe_param_shared(
         param.sealed = copies::sealed_copies(page).without_probe(own, refused);
         if let Some(outside) = &mut param.sealed.outside {
             let fixed = batched_response.as_ref().filter(|_| is_fixed_page);
-            outside.refusal = fixed.map(copies::hash_of);
+            outside.refusal = fixed.map(|page| copies::page_hash(page));
         }
         param.ways_out = copies::ways_out_of_all(page);
     }
@@ -2247,6 +2295,16 @@ async fn active_probe_param_shared(
             )
             .await;
         }
+    }
+
+    // Something refused the bulk probe, and behind it the page has a filter of its own.
+    if param.filter.is_none() && !escaped_alone.is_empty() {
+        param.filter = Some(FilterFingerprint {
+            allowed: raw_alone,
+            encoded: escaped_alone,
+            blocked: Vec::new(),
+            escaped: param.escaped_specials.clone().unwrap_or_default(),
+        });
     }
 
     // In a path a character may as well have missed the route.
@@ -2399,6 +2457,7 @@ pub async fn analyze_parameters(
             .entry(p.effective_wire_name().to_string())
             .or_default() += 1;
     }
+    let is_stored = args.sxss;
     let mut probed = Vec::with_capacity(found.len());
     let mut found = found.into_iter().peekable();
     while found.peek().is_some() {
@@ -2410,10 +2469,15 @@ pub async fn analyze_parameters(
                 let sem = probe_semaphore.clone();
                 let is_compared = p.location == Location::JsonBody
                     || p.location == Location::Query
-                        && with_name.get(p.effective_wire_name()).is_some_and(|n| *n > 1);
+                        && with_name
+                            .get(p.effective_wire_name())
+                            .is_some_and(|n| *n > 1);
                 tokio::spawn(crate::with_job_scopes(
                     crate::JobScopes::capture(),
-                    async move { active_probe_param_shared(&target_ref, p, sem, is_compared).await },
+                    async move {
+                        active_probe_param_shared(&target_ref, p, sem, (is_compared, is_stored))
+                            .await
+                    },
                 ))
             })
             .collect();

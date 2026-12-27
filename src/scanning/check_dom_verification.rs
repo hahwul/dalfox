@@ -217,6 +217,7 @@ fn has_unmarked_handler_evidence_in_doc(payload: &str, document: &scraper::Html)
         "onauxclick",
         "onblur",
         "onclick",
+        "oncontentvisibilityautostatechange",
         "oncontextmenu",
         "oncopy",
         "oncut",
@@ -341,7 +342,7 @@ impl DomEvidenceKind {
 fn carries_js_sink(payload: &str) -> bool {
     use crate::scanning::{check_reflection::decode_html_entities, js_context_verify as js};
     js::payload_carries_js_sink(payload)
-        || payload.contains("&#") && js::payload_carries_js_sink(&decode_html_entities(payload))
+        || payload.contains('&') && js::payload_carries_js_sink(&decode_html_entities(payload))
 }
 
 /// Returns the evidence kind that confirms the payload is exploitable, or
@@ -373,7 +374,12 @@ pub(super) fn classify_dom_evidence_if(
     text: &str,
 ) -> Option<DomEvidenceKind> {
     let needs_markers = payload_has_any_marker(payload);
-    let needs_attrs = is_executable_url(payload);
+    // The browser decodes the references of an address before it reads the scheme.
+    let decoded = (payload.contains('&') && !payload.contains('<'))
+        .then(|| crate::scanning::check_reflection::decode_html_entities(payload));
+    let forms = [Some(payload), decoded.as_deref()].into_iter().flatten();
+    let addresses: Vec<&str> = forms.filter(|form| is_executable_url(form)).collect();
+    let needs_attrs = !addresses.is_empty();
     let needs_html_struct = payload.contains('<') && body_looks_html_renderable(text);
     let needs_js = carries_js_sink(payload);
     if !needs_markers && !needs_attrs && !needs_html_struct && !needs_js {
@@ -388,7 +394,8 @@ pub(super) fn classify_dom_evidence_if(
         if needs_markers && has_marker_evidence_in_doc(payload, document) {
             return Some(DomEvidenceKind::Marker);
         }
-        if needs_attrs && has_executable_url_attribute_evidence_in_doc(payload, document) {
+        let runs = |address: &&str| has_executable_url_attribute_evidence_in_doc(address, document);
+        if addresses.iter().any(runs) {
             return Some(DomEvidenceKind::ExecutableUrl);
         }
         if needs_html_struct && has_html_structural_evidence_in_doc(payload, document) {
@@ -401,6 +408,7 @@ pub(super) fn classify_dom_evidence_if(
         && find_str(text, payload, 0).is_some()
         && crate::scanning::js_context_verify::has_inline_script_context_evidence(payload, text)
         && !only_in_template_scripts(payload, text, &mut document)
+        && !swallows_its_script(payload, text, &mut document)
     {
         return Some(DomEvidenceKind::JsContext);
     }
@@ -438,12 +446,27 @@ pub(super) fn payload_is_in_a_tag(payload: &str, text: &str) -> bool {
     document.select(selectors::universal()).any(|node| {
         is_marker_element(node, &flags)
             || node.value().attrs().any(|(name, code)| {
-                let code = code.trim();
+                // The quote that ended the value before may be the end of it.
+                let code = code.trim().trim_end_matches(['"', '\'']);
                 is_handler_name(name)
                     && !code.is_empty()
                     && (payload.contains(code) || decoded.contains(code))
             })
     })
+}
+
+/// Whether no script of `text` holds the payload, as another copy of it opened a value that
+/// goes on into the script: `<input value=';alert(1)//>`.
+fn swallows_its_script(payload: &str, text: &str, document: &mut Option<scraper::Html>) -> bool {
+    let may_open = payload.contains(['"', '\''])
+        && !payload.contains(|c: char| c == '<' || c.is_ascii_control())
+        && text.matches(payload).nth(1).is_some();
+    may_open && {
+        let document =
+            document.get_or_insert_with(|| crate::utils::html::parse_document_bounded(text));
+        let mut scripts = document.select(selectors::script());
+        !scripts.any(|script| own_text(script).contains(payload))
+    }
 }
 
 /// Whether every script of `text` that holds the payload is in a `<template>`.

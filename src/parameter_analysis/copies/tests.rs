@@ -441,3 +441,15 @@ fn an_address_takes_a_scheme_and_code_in_one_takes_anything() {
         assert_eq!(ways(page), None, "{page}");
     }
 }
+
+/// The page of a refusal has the number of the incident on it.
+#[test]
+fn a_number_makes_no_other_page() {
+    let page = |id: &str, text: &str| format!("<p>{text}</p><p>Incident ID: {id}</p>");
+    let hash = |id: &str, text: &str| page_hash(&page(id, text));
+    assert_eq!(hash("81f2-aa9c", "Blocked"), hash("7730-b2c1", "Blocked"));
+    assert_ne!(hash("1", "Blocked"), hash("1", "Welcome"));
+    // A marker is a word with digits as well.
+    let marker = crate::scanning::markers::open_marker();
+    assert_ne!(hash("1", ""), hash("1", marker));
+}

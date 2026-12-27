@@ -20,6 +20,11 @@ const PAYLOADS_BEFORE: usize = 64;
 /// [`rewrite`] and nothing came of it.
 const BUDGET: u32 = 256;
 
+/// The same if it was asked for spellings that it does not know as well ([`waf_search`]).
+/// Where that finds none, hardly a payload of the catalog runs: behind 654 made-up filters a
+/// budget of 256 found no more.
+const BUDGET_AFTER_SEARCH: u32 = 64;
+
 /// What the payloads with one mark have shown.
 struct Mark {
     sent: u32,
@@ -41,6 +46,8 @@ pub(super) struct Repeats {
     on: bool,
     /// One payload with a mark is enough from the first on, and there is a [`BUDGET`].
     is_strict: bool,
+    /// The filter was asked for spellings that it does not know, too.
+    is_searched: bool,
     /// Payloads sent since then in this phase.
     asked: u32,
     /// The shapes of all that the reflection phase sent.
@@ -96,9 +103,12 @@ impl Repeats {
     }
 
     /// The filter has answered all questions of [`rewrite`], and no payload came of it: from
-    /// here on, only one that is new is sent.
-    pub(super) fn be_strict(&mut self) {
+    /// here on, only one that is new is sent. After a search ([`waf_search`]) that goes for
+    /// the payloads of a WAF bypass as well.
+    pub(super) fn be_strict(&mut self, is_searched: bool) {
+        self.on |= is_searched;
         self.is_strict = self.on;
+        self.is_searched = is_searched;
     }
 
     pub(super) fn is_strict(&self) -> bool {
@@ -106,7 +116,11 @@ impl Repeats {
     }
 
     pub(super) fn is_used_up(&self) -> bool {
-        self.is_strict && self.asked >= BUDGET
+        let budget = match self.is_searched {
+            true => BUDGET_AFTER_SEARCH,
+            false => BUDGET,
+        };
+        self.is_strict && self.asked >= budget
     }
 
     /// Move those that have a shape of their own to the front of `unsent`, and those that
@@ -117,9 +131,14 @@ impl Repeats {
             seen.extend(cache.shapes(payload));
         }
         let clobbering = crate::payload::get_dom_clobbering_payloads();
+        // A WAF that takes no code at all may still take one of them.
+        let mut wants_one = self.is_searched;
         unsent.sort_by_cached_key(|payload| {
             if clobbering.iter().any(|text| payload.contains(text)) {
-                return 2;
+                return match payload.contains("<form") && std::mem::take(&mut wants_one) {
+                    true => 0,
+                    false => 2,
+                };
             }
             let before = seen.len();
             seen.extend(cache.shapes(payload));
@@ -142,6 +161,8 @@ impl Repeats {
             marks: if counts { self.marks } else { new.marks },
             seen: if counts { self.seen } else { new.seen },
             is_strict: self.is_strict,
+            is_searched: self.is_searched,
+            on: new.on || self.is_strict,
             ..new
         }
     }

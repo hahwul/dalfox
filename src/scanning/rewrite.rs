@@ -28,7 +28,7 @@ const ROUNDS: usize = 11;
 
 /// What leads from the place of the value to where code runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Way {
+pub(super) enum Way {
     /// An element of its own.
     Element,
     /// A handler for the tag that the value is in, behind this quote.
@@ -71,11 +71,25 @@ struct Without {
 
 /// What the server makes of a value after it has filtered it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Decodes {
+pub(super) enum Decodes {
     Nothing,
     /// Percent escapes, once more than its web server. With what a `%` is sent as.
     Url(&'static str),
     Entities,
+}
+
+impl Decodes {
+    /// `text` so that the server makes it of this.
+    pub(super) fn spell(self, text: &str) -> String {
+        match self {
+            Self::Nothing => text.to_string(),
+            Self::Url(percent) => {
+                let bytes = text.bytes();
+                bytes.map(|byte| format!("{percent}{byte:02X}")).collect()
+            }
+            Self::Entities => in_references(text),
+        }
+    }
 }
 
 /// What to try next on a filter that wants nothing of a payload.
@@ -149,12 +163,14 @@ enum End {
     NoWay,
     /// Another payload may do better.
     Unknown,
+    /// The filter lets a harmless value through, and nothing of this one.
+    Refused(Box<Draft>),
 }
 
 /// What the questions for all drafts of a parameter have in common.
-struct Asking<'a> {
-    param: &'a Param,
-    waf_streak: &'a AtomicU32,
+pub(super) struct Asking<'a> {
+    pub(super) param: &'a Param,
+    pub(super) waf_streak: &'a AtomicU32,
     /// `None` in it if a harmless value does not come back.
     decodes: tokio::sync::OnceCell<Option<Decodes>>,
     /// One of the drafts runs.
@@ -163,6 +179,23 @@ struct Asking<'a> {
     copies_differ: AtomicBool,
     /// The status of a harmless value.
     harmless_status: tokio::sync::OnceCell<u16>,
+    /// What [`waf_search`] did not find has been looked for.
+    is_searched: bool,
+}
+
+impl<'a> Asking<'a> {
+    fn new(param: &'a Param, state: &ParamScanState, waf_streak: &'a AtomicU32) -> Self {
+        use tokio::sync::OnceCell;
+        Self {
+            param,
+            waf_streak,
+            decodes: OnceCell::new_with(state.decodes),
+            is_done: AtomicBool::new(false),
+            copies_differ: AtomicBool::new(false),
+            harmless_status: OnceCell::new_with(state.harmless_status),
+            is_searched: false,
+        }
+    }
 }
 
 /// What a question stands between: `""` if there are only `room` characters for it. A page
@@ -373,14 +406,7 @@ impl Draft {
             sent = cloaked(&sent, sign);
         }
         let sent = format!("{}{sent}", self.bait);
-        match self.spelled {
-            Some(Decodes::Url(percent)) => {
-                let bytes = sent.bytes();
-                bytes.map(|byte| format!("{percent}{byte:02X}")).collect()
-            }
-            Some(Decodes::Entities) => in_references(&sent),
-            _ => sent,
-        }
+        self.spelled.map_or(sent.clone(), |by| by.spell(&sent))
     }
 
     /// Fold in what the filter made of `wanted`. `false` if there is nothing new in it, or
@@ -589,7 +615,7 @@ pub(super) fn with_own_markers(text: &str) -> String {
 }
 
 /// `text` in character references.
-fn in_references(text: &str) -> String {
+pub(super) fn in_references(text: &str) -> String {
     let codes = text.chars().map(u32::from);
     codes.map(|code| format!("&#{code};")).collect()
 }
@@ -772,35 +798,31 @@ impl ScanWorkerCtx {
         let limit = state.length_watch.limit.or(param.length_limit);
         // Longer than all that is asked, but for a link.
         let limit = limit.map(|limit| limit.chars).filter(|&chars| chars < 160);
-        let asking = Asking {
-            param,
-            waf_streak,
-            decodes: tokio::sync::OnceCell::new(),
-            is_done: AtomicBool::new(false),
-            copies_differ: AtomicBool::new(false),
-            harmless_status: tokio::sync::OnceCell::new_with(state.harmless_status),
+        let mut asking = Asking {
+            is_searched: !self.may_search(),
+            ..Asking::new(param, state, waf_streak)
         };
         let dialog = ["alert(1)", "alert`1`"].map(|call| {
             let calls = vec![call.to_string()];
             apply_custom_alert_substitution(calls, &self.args).concat()
         });
-        let drafts = ways.into_iter().map(|way| {
+        let drafts = ways.iter().map(|&way| {
             let unclosed = state.refuses_closed_tags && way == Way::Element;
             let without = Without {
                 space: unclosed,
                 end: unclosed,
                 ..Without::default()
             };
-            let draft = Draft {
+            Draft {
                 without,
                 unclosed,
                 limit,
                 dialog: dialog.clone(),
                 bait: bait.clone(),
                 ..Draft::new(way, closer.clone())
-            };
-            self.draft(&asking, draft)
+            }
         });
+        let drafts: Vec<Draft> = drafts.collect();
         // Another copy may be in an element that this does not end.
         let is_first = !std::mem::replace(&mut state.rewritten, true);
         let raw_text = param
@@ -810,9 +832,37 @@ impl ScanWorkerCtx {
         let mut ends = raw_text.map(|name| format!("</{name}>"));
         let own_end = closer.to_ascii_lowercase();
         let one_more = ends.find(|end| is_first && !own_end.contains(end.as_str()));
-        let mut all_asked = true;
-        let drafts = futures::stream::iter(drafts).buffered(self.request_concurrency());
-        for end in drafts.collect::<Vec<_>>().await {
+        let (mut all_asked, mut is_searched) = (true, false);
+        let mut ends = self.ask_for_all(&asking, drafts).await;
+        let is_refused = ends.iter().any(|end| matches!(end, End::Refused(_)));
+        let runs = |ends: &[End]| ends.iter().any(|end| matches!(end, End::Runs { .. }));
+        if is_refused && !runs(&ends) {
+            let search = self.search_around(&asking, &ways, &closer, limit, &state.refused);
+            let is_settled = match Box::pin(search).await {
+                Ok((sent, verdict)) => {
+                    crate::dbg_log!("param {}: {sent:?} gets past the filter", param.name);
+                    state.for_allowed_tags.push(sent.clone());
+                    state.dom_reuse.insert(sent, verdict);
+                    return true;
+                }
+                Err(is_settled) => is_settled,
+            };
+            is_searched = is_settled && self.may_skip_payloads() && !self.cancelled();
+            asking.is_searched = true;
+            let mut left = Vec::new();
+            ends.retain_mut(|end| match end {
+                End::Refused(draft) => {
+                    left.push(std::mem::replace(
+                        &mut **draft,
+                        Draft::new(Way::Address, String::new()),
+                    ));
+                    false
+                }
+                _ => true,
+            });
+            ends.extend(self.ask_for_all(&asking, left).await);
+        }
+        for end in ends {
             match end {
                 End::Runs {
                     sent,
@@ -825,7 +875,7 @@ impl ScanWorkerCtx {
                     return true;
                 }
                 End::NoWay => {}
-                End::Unknown => all_asked = false,
+                End::Unknown | End::Refused(_) => all_asked = false,
             }
         }
         crate::dbg_log!("param {}: no rewritten payload runs", param.name);
@@ -835,14 +885,26 @@ impl ScanWorkerCtx {
         }
         // One of several copies may have a filter and a place of its own.
         if all_asked && !asking.copies_differ.load(Ordering::Relaxed) {
-            state.repeats.be_strict();
+            state.repeats.be_strict(is_searched);
         }
         false
     }
 
+    /// How the questions for each of `drafts` end.
+    async fn ask_for_all(&self, asking: &Asking<'_>, drafts: Vec<Draft>) -> Vec<End> {
+        let drafts = drafts.into_iter().map(|draft| self.draft(asking, draft));
+        let drafts = futures::stream::iter(drafts).buffered(self.request_concurrency());
+        drafts.collect().await
+    }
+
+    /// Whether to look for spellings that a WAF does not know.
+    fn may_search(&self) -> bool {
+        self.args.waf_bypass != "off"
+    }
+
     /// The verdict on `sent`, of which the filter leaves `left`, if it runs. `Err` with
     /// whether the page has it at all: a filter may see it only without the markers.
-    async fn prove(
+    pub(super) async fn prove(
         &self,
         asking: &Asking<'_>,
         sent: &str,
@@ -926,6 +988,37 @@ impl ScanWorkerCtx {
         };
         let body = body.filter(|_| !is_refused);
         body.map_or_else(String::new, |body| body.text)
+    }
+
+    /// Whether the server decodes a value behind the filter, and lets out what it makes of
+    /// it. If the filter refuses samples, those that are encoded do not tell.
+    pub(super) async fn decodes_behind_filter(
+        &self,
+        param: &Param,
+        proof: &mut ShapeProof,
+        state: &mut ParamScanState,
+        waf_streak: &AtomicU32,
+    ) -> bool {
+        if !state.lost_any {
+            return false;
+        }
+        if let Some(gets_out) = state.encoded_gets_out {
+            return gets_out;
+        }
+        if state.decodes.is_none() {
+            let asking = Asking::new(param, state, waf_streak);
+            state.decodes = Some(self.ask_for_decoding(&asking).await);
+        }
+        let gets_out = match state.decodes.flatten() {
+            None | Some(Decodes::Nothing) => false,
+            Some(by) => {
+                let spell = |text: &str| by.spell(text);
+                self.gets_out_as(param, spell, proof, state, waf_streak)
+                    .await
+            }
+        };
+        state.encoded_gets_out = Some(gets_out);
+        gets_out
     }
 
     /// What the server decodes in a harmless value. `None` if that does not come back.
@@ -1072,6 +1165,15 @@ impl ScanWorkerCtx {
             };
             match decodes {
                 None => return End::Unknown,
+                // One that takes a sign out may do so after it has looked.
+                Some(Decodes::Nothing)
+                    if copies.is_empty()
+                        && is_marked
+                        && !asking.is_searched
+                        && removed_sign(param).is_none() =>
+                {
+                    return End::Refused(Box::new(draft));
+                }
                 Some(decodes) if draft.refuse(removed_sign(param), decodes) => {}
                 _ => break,
             }

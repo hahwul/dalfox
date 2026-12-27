@@ -1126,7 +1126,7 @@ fn replace_references(
     Some((out, unescaped))
 }
 
-/// `#DD;` or `#xHH;`, 2 to 8 digits: enough for the zero-padded WAF-bypass
+/// `#DD;` or `#xHH;`, up to 8 digits: enough for the zero-padded WAF-bypass
 /// payloads of `html_entity_zero_padded_encode` (`&#x0000003c;`). One that is
 /// no character is left as it is, so no byte is lost.
 fn numeric_reference(rest: &[u8]) -> Option<(Option<char>, usize)> {
@@ -1144,7 +1144,7 @@ fn numeric_reference(rest: &[u8]) -> Option<(Option<char>, usize)> {
         code = code * radix + digit;
         len += 1;
     }
-    if len < 2 || digits.get(len) != Some(&b';') {
+    if len == 0 || digits.get(len) != Some(&b';') {
         return None;
     }
     let consumed = rest.len() - digits.len() + len + 1;
@@ -1162,11 +1162,25 @@ fn named_reference(rest: &[u8]) -> Option<(Option<char>, usize)> {
         // U+017F case-folds to `s`; always dropped here.
         ("apo\u{17f};", None),
     ];
-    NAMED.iter().find_map(|&(name, replacement)| {
+    // Their case counts. A payload has them where a filter knows numeric ones only.
+    const EXACT: [(&str, char); 6] = [
+        ("lpar;", '('),
+        ("rpar;", ')'),
+        ("grave;", '`'),
+        ("colon;", ':'),
+        ("Tab;", '\t'),
+        ("NewLine;", '\n'),
+    ];
+    let exact = EXACT
+        .iter()
+        .filter(|(name, _)| rest.starts_with(name.as_bytes()));
+    let mut exact = exact.map(|&(name, sign)| (Some(sign), name.len()));
+    let known = NAMED.iter().find_map(|&(name, replacement)| {
         rest.get(..name.len())?
             .eq_ignore_ascii_case(name.as_bytes())
             .then_some((replacement, name.len()))
-    })
+    });
+    known.or_else(|| exact.next())
 }
 
 /// `input` percent-decoded and, with `plus_is_space`, form-decoded. `None` when
@@ -1445,18 +1459,16 @@ fn payload_is_fully_url_encoded(payload: &str) -> bool {
     decoded.as_ref() != payload
 }
 
-/// True when a percent-encoded payload that decodes to a JS-executable URL
-/// scheme (`javascript:`, `data:text/html`, `data:image/svg`, `vbscript:`)
-/// is reflected inside at least one URL-valued attribute. URL attributes
-/// are the one context where browsers percent-decode the value (when
-/// parsing the URL), so a dangerous decoded scheme there is exploitable
-/// on navigation. Other contexts (body, non-URL attr, script, style,
-/// event-handler) never decode percent encoding, so they remain safe.
+/// True when a payload with a JS-executable URL scheme (`javascript:`,
+/// `data:text/html`, `data:image/svg`, `vbscript:`) and percent escapes
+/// behind it is reflected inside at least one URL-valued attribute. URL
+/// attributes are the one context where browsers percent-decode the value,
+/// and only behind the scheme: `javascript:%61lert(1)` runs, and
+/// `javascript%3Aalert(1)` is a relative address (checked in Chrome). Other
+/// contexts (body, non-URL attr, script, style, event-handler) never decode
+/// percent encoding, so they remain safe.
 fn url_encoded_payload_reflects_in_unsafe_url_context(html: &str, payload: &str) -> bool {
-    let Ok(decoded) = urlencoding::decode(payload) else {
-        return false;
-    };
-    let lower = decoded.trim_start().to_ascii_lowercase();
+    let lower = payload.trim_start().to_ascii_lowercase();
     let dangerous_scheme = lower.starts_with("javascript:")
         || lower.starts_with("data:text/html")
         || lower.starts_with("data:image/svg")
@@ -2632,6 +2644,15 @@ pub(crate) fn is_escaped_echo(echo: &Echo) -> bool {
     echo.payload.len() >= MIN_ESCAPED_ECHO_PAYLOAD_LEN && echo.is_inert_when_escaped()
 }
 
+/// Whether `text`, which `page` shows as it is, has all that matters in it encoded, and
+/// stands nowhere that the browser decodes it to some use.
+fn is_shown_encoded(page: &str, text: &str) -> bool {
+    payload_is_fully_entity_encoded(text)
+        && !html_entity_reflection_in_unsafe_context(page, &[text.to_string()])
+        || payload_is_fully_url_encoded(text)
+            && !url_encoded_payload_reflects_in_unsafe_url_context(page, text)
+}
+
 /// Determine if payload is reflected in any normalization variant.
 pub(crate) fn classify_reflection(resp_text: &str, payload: &str) -> Option<ReflectionKind> {
     Echo::new(resp_text, payload).kind()
@@ -2652,20 +2673,13 @@ fn classify_echo(echo: &Echo) -> Option<ReflectionKind> {
         // when the reflection lands in a context where entity escaping is
         // not sufficient (event-handler attributes, `<script>` / `<style>`
         // raw-text bodies).
-        if payload_is_fully_entity_encoded(payload) {
-            let variants = [payload.to_string()];
-            if !html_entity_reflection_in_unsafe_context(resp_text, &variants) {
-                return None;
-            }
-        }
+        //
         // Same FP guard for percent-encoded payloads: `%3C` etc. survive
         // HTML/JS/CSS parsing as literal text — no parser decodes percent
         // encoding inside its tokens. The only execution path is when the
         // payload lands inside a URL-valued attribute and decodes to an
         // executable URL scheme (`javascript:`, `data:text/html`, etc.).
-        if payload_is_fully_url_encoded(payload)
-            && !url_encoded_payload_reflects_in_unsafe_url_context(resp_text, payload)
-        {
+        if is_shown_encoded(resp_text, payload) {
             return None;
         }
         // Fullwidth-unicode payloads (`unicode` adaptive encoder, e.g.
@@ -2692,8 +2706,13 @@ fn classify_echo(echo: &Echo) -> Option<ReflectionKind> {
     // as `HtmlEntityDecoded` and then suppress it as safe escape, hiding a
     // genuine reflection. `skip(1)` skips the original payload (already
     // handled by the raw-match fast path above).
-    if echo.raw_hits().iter().skip(1).any(Option::is_some) {
-        return Some(ReflectionKind::UrlDecoded);
+    // One that was encoded more often than the server decodes is still encoded.
+    let hits = echo.variants().iter().zip(echo.raw_hits()).skip(1);
+    let mut decoded = hits.filter_map(|(variant, hit)| hit.map(|_| variant));
+    if let Some(first) = decoded.next() {
+        let is_live = |variant: &String| !is_shown_encoded(resp_text, variant);
+        let any_live = is_live(first) || decoded.any(is_live);
+        return any_live.then_some(ReflectionKind::UrlDecoded);
     }
 
     // `html()` is `None` when entity decoding changes nothing: a match there

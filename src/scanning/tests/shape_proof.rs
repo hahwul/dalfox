@@ -53,7 +53,7 @@ pub(in crate::scanning) async fn scan_any(
     scan_param(&param, page, workers, render, status, change).await
 }
 
-fn scan_args() -> crate::engine_options::EngineOptions {
+pub(in crate::scanning) fn scan_args() -> crate::engine_options::EngineOptions {
     crate::engine_options::EngineOptions {
         // The default encoders: their variants push late shapes further back.
         encoders: crate::engine_options::EngineOptions::default().encoders,
@@ -74,7 +74,7 @@ async fn scan_param(
     scan_param_with(param, page, workers, render, status, change, args).await
 }
 
-async fn scan_param_with(
+pub(in crate::scanning) async fn scan_param_with(
     param: &Param,
     page: &'static str,
     workers: usize,

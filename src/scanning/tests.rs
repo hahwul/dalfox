@@ -10,6 +10,7 @@ mod repeats;
 mod request_efficiency;
 mod rewrite;
 mod waf_learning;
+mod waf_search;
 mod waf_switch;
 
 /// EngineOptions preset for run_scanning integration tests below. Keeps

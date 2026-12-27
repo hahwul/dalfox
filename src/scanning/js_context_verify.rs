@@ -71,9 +71,16 @@ const ASSIGNMENT_SINK_IDENTIFIERS_NAV: &[&str] = &["location"];
 /// Quick filter: does the payload look like it carries a JavaScript sink that
 /// could fire when reflected into a script context?
 pub(crate) fn payload_carries_js_sink(payload: &str) -> bool {
-    // The parts of a name, as in `self['al'+'ert']`, count as the name.
-    static JOIN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"['"`]\s*\+\s*['"`]"#).expect("a valid pattern"));
+    // The parts of a name, as in `self['al'+'ert']` or `/al/.source+/ert/.source`, count as
+    // the name.
+    static JOIN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?:['"`]|/\.source)\s*\+\s*['"`/]"#).expect("a valid pattern")
+    });
+    // In a string, `\e` is an `e`.
+    let decoded = payload
+        .contains('\\')
+        .then(|| without_escapes(payload).replace('\\', ""));
+    let payload = decoded.as_deref().unwrap_or(payload);
     let payload = if payload.contains('+') {
         &*JOIN.replace_all(payload, "")
     } else {
@@ -90,6 +97,22 @@ pub(crate) fn payload_carries_js_sink(payload: &str) -> bool {
                 || ASSIGNMENT_SINK_IDENTIFIERS_NAV
                     .iter()
                     .any(|s| payload.contains(s))))
+}
+
+/// `text` with the escapes for characters in it decoded that a script may have in a name or
+/// a string.
+pub(crate) fn without_escapes(text: &str) -> String {
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))")
+            .expect("static regex")
+    });
+    let decoded = ESCAPE.replace_all(text, |found: &regex::Captures| {
+        let code = (1..4).find_map(|at| found.get(at));
+        code.and_then(|code| u32::from_str_radix(code.as_str(), 16).ok())
+            .and_then(char::from_u32)
+            .map_or_else(|| found[0].to_string(), String::from)
+    });
+    decoded.into_owned()
 }
 
 fn script_block_re() -> &'static Regex {
@@ -440,7 +463,30 @@ fn cached_parsed_spans(script_src: &str, source_type: SourceType) -> ParsedSpans
 }
 
 fn callee_is_js_sink(call: &CallExpression<'_>) -> bool {
-    callee_identifier_is_sink(&call.callee)
+    callee_identifier_is_sink(&call.callee) || hands_dialog_to_array(call)
+}
+
+/// `[1].find(alert)`: the method calls it for the items of the array.
+fn hands_dialog_to_array(call: &CallExpression<'_>) -> bool {
+    const CALLS_IT: &[&str] = &[
+        "every",
+        "filter",
+        "find",
+        "findIndex",
+        "forEach",
+        "map",
+        "some",
+    ];
+    const DIALOGS: &[&str] = &["alert", "confirm", "print", "prompt"];
+    let Expression::StaticMemberExpression(method) = &call.callee else {
+        return false;
+    };
+    let has_items = matches!(&method.object, Expression::ArrayExpression(items)
+        if items.elements.iter().any(|item| item.as_expression().is_some()));
+    let first = call.arguments.first().and_then(Argument::as_expression);
+    has_items
+        && CALLS_IT.contains(&method.property.name.as_str())
+        && matches!(first, Some(Expression::Identifier(id)) if DIALOGS.contains(&id.name.as_str()))
 }
 
 /// True when an AssignmentExpression's right-hand side is a string literal
@@ -508,6 +554,13 @@ fn constant_string<'a>(expr: &Expression<'a>) -> Option<std::borrow::Cow<'a, str
             Some(lit.quasis.first()?.value.cooked?.as_str().into())
         }
         Expression::ParenthesizedExpression(p) => constant_string(&p.expression),
+        // `/al/.source`, which needs no quote.
+        Expression::StaticMemberExpression(m) if m.property.name == "source" => {
+            let Expression::RegExpLiteral(lit) = &m.object else {
+                return None;
+            };
+            Some(lit.regex.pattern.text.as_str().into())
+        }
         Expression::BinaryExpression(b) if b.operator == BinaryOperator::Addition => {
             Some((constant_string(&b.left)?.into_owned() + &constant_string(&b.right)?).into())
         }

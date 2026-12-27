@@ -32,7 +32,7 @@ pub(super) const LISTED: [&str; 5] = ["<b>", "<a>", "<p></p>", "<img>", "<iframe
 pub(super) const LEADS: [&str; 2] = ["", "-->"];
 
 /// Whether `way` asks for one of the tags in [`LISTED`].
-fn is_listed(way: &str) -> bool {
+pub(super) fn is_listed(way: &str) -> bool {
     let tag = way.trim_start_matches(['-', '!', '>']);
     LISTED.contains(&tag)
 }
@@ -214,14 +214,16 @@ impl ScanWorkerCtx {
         &self,
         param: &Param,
         ways: &[String],
+        spell: impl Fn(&str) -> String,
         proof: &mut ShapeProof,
         state: &mut ParamScanState,
         waf_streak: &AtomicU32,
     ) -> Vec<(Answer, Option<bool>)> {
         let ask = |way: &String| {
             let question = question(way);
+            let sent = spell(&question);
             async move {
-                let answer = self.fetch_reflection(param, &question, waf_streak, false);
+                let answer = self.fetch_reflection(param, &sent, waf_streak, false);
                 let (_, body, status, ..) = answer.await;
                 (question, body, status)
             }
@@ -263,6 +265,32 @@ impl ScanWorkerCtx {
             told.push((answer, stays));
         }
         told
+    }
+
+    /// Whether a way out that is sent as `spell` makes it leads out of the place of `param`,
+    /// as far as it is known.
+    pub(super) async fn gets_out_as(
+        &self,
+        param: &Param,
+        spell: impl Fn(&str) -> String,
+        proof: &mut ShapeProof,
+        state: &mut ParamScanState,
+        waf_streak: &AtomicU32,
+    ) -> bool {
+        let Some(ways) = param.ways_out else {
+            return true;
+        };
+        let ways: Vec<String> = all_ways(ways).collect();
+        for some in ways.chunks(self.request_concurrency()) {
+            let answers = self.ask_for_ways(param, some, &spell, proof, state, waf_streak);
+            for (way, (answer, _)) in some.iter().zip(answers.await) {
+                crate::dbg_log!("param {}: {way:?}, encoded, is {answer:?}", param.name);
+                if matches!(answer, Answer::GetsThrough | Answer::Unknown) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Ask what becomes of the ways out in the samples from `at` on, if it is time to. Those
@@ -313,7 +341,7 @@ impl ScanWorkerCtx {
                 return 0;
             }
             let answers = self
-                .ask_for_ways(param, some, proof, state, waf_streak)
+                .ask_for_ways(param, some, str::to_string, proof, state, waf_streak)
                 .await;
             answered.extend(some.iter().zip(answers));
         }
