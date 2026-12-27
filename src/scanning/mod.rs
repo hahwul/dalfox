@@ -115,6 +115,7 @@ mod shape_proof;
 mod sheets;
 pub mod stored_pages;
 mod tag_probe;
+mod waf_search;
 mod waf_strategy;
 pub(crate) mod written_string;
 
@@ -630,6 +631,14 @@ struct ParamScanState {
     late_reflection: Vec<Payload>,
     /// What this parameter's WAF refuses; see [`block_learner`].
     learner: block_learner::BlockLearner,
+    /// The first payloads that left no trace; see [`waf_search`].
+    refused: Vec<String>,
+    /// A payload left no trace, or got no answer.
+    lost_any: bool,
+    /// What the server decodes, once it was asked: see [`rewrite`].
+    decodes: Option<Option<rewrite::Decodes>>,
+    /// Whether what it decodes gets out of the place of the value.
+    encoded_gets_out: Option<bool>,
     /// What the phase has sent, to leave out payloads that only repeat it.
     repeats: Repeats,
     /// The tag that a reported payload got into and that ran nothing.
@@ -1034,6 +1043,13 @@ impl ScanWorkerCtx {
     /// Under `--sxss` the pages that show the value decide, not the answer to the
     /// submission that `param` was analyzed with.
     fn shape_proof_applies(&self, param: &Param) -> bool {
+        let changes_a_way_out = |param: &Param| {
+            let filter = param.filter.as_ref();
+            filter.is_some_and(|f| {
+                let mut changed = f.encoded.iter().chain(&f.escaped).chain(&f.blocked);
+                changed.any(|sign| ['<', '>', '"', '\''].contains(sign))
+            })
+        };
         use crate::parameter_analysis::InjectionContext;
         let escapes = || {
             matches!(
@@ -1055,7 +1071,8 @@ impl ScanWorkerCtx {
         is_candidate
             && !self.args.deep_scan
             && !self.args.only_custom_payload
-            && (!self.waf_active() || self.waf_switch.is_some())
+            // Where nothing was seen to be changed, there is only the WAF to get past.
+            && (!self.waf_active() || self.waf_switch.is_some() || changes_a_way_out(param))
             && !sample_is_enough(param, &self.args)
             // Of no use before the end tag of the element that the value is in.
             && (param.allowed_tag.is_none() || param.inert_closer.is_some())
@@ -1377,9 +1394,15 @@ impl ScanWorkerCtx {
                 .into_iter()
                 .enumerate()
                 .collect();
+        let mut takes_first = false;
         while let Some((at, markup)) = values.pop_front() {
+            // The others have more in them that may be refused.
+            if at > 0 && !takes_first {
+                return Settled::Refused;
+            }
             let markup = tag_probe::without_questions(&markup, &state.plain_tags);
             if markup.is_empty() {
+                takes_first |= at == 0;
                 continue;
             }
             let question = &format!("{}{markup}", comment_end(param));
@@ -1392,7 +1415,11 @@ impl ScanWorkerCtx {
             let harmless = self
                 .came_back_harmless(param, whole, (status, text), state, waf_streak)
                 .await;
+            // A half without a tag tells nothing where it takes one to get out.
+            let tells = shape_proof::elements_in(&markup).next().is_some()
+                || (param.sealed.outside).is_some_and(|outside| !outside.needs_elements());
             match state.unless_refused(harmless, text, bounds) {
+                Some(true) if !tells => continue,
                 Some(true) => proof.note_markup(true),
                 Some(false) => {
                     let passing = tag_probe::passing_in(text.unwrap_or_default(), question);
@@ -1406,10 +1433,17 @@ impl ScanWorkerCtx {
                     state.passing = passing;
                     return Settled::GotThrough;
                 }
-                // The others have more in them that may be refused.
-                None if at == 0 => return Settled::Refused,
+                None if at == 0 => {
+                    // For one name in it, maybe.
+                    if let Some((left, right)) = shape_proof::in_halves(&markup) {
+                        values.push_front((at, right));
+                        values.push_front((at, left));
+                    }
+                    continue;
+                }
                 None => continue,
             }
+            takes_first = true;
             let page = text.unwrap_or_default().to_ascii_lowercase();
             if page.matches(open_marker()).count() >= markup.matches(open_marker()).count() {
                 proof.note_elements(&markup, shape_proof::Answered::Alone);
@@ -2074,7 +2108,7 @@ impl ScanWorkerCtx {
             }
             if i >= rewrite::PAYLOADS_BEFORE
                 && !nothing_passes
-                && (!proof.is_under_way(i) || state.other_end.is_some())
+                && (!proof.is_under_way(i) || proof.lets_any_tag_out() || state.other_end.is_some())
                 && !last_question
                 && Box::pin(self.rewrite(param, state, waf_streak)).await
             {
@@ -2335,6 +2369,12 @@ impl ScanWorkerCtx {
                     inert_echo_count += 1;
                 }
                 self.note_repeat(reflection_payload, status, inert, state);
+                let is_gone = reflected_kind.is_none() && inert_echo.is_none();
+                state.lost_any |= is_gone;
+                // A request may fail for something else.
+                if is_gone && status != 0 && state.refused.len() < waf_search::REMEMBERED {
+                    state.refused.push(reflection_payload.to_string());
+                }
                 nothing_passes &=
                     reflected_kind.is_none() && inert_echo.is_none() && !state.dom_found_locally;
                 // A sample out of its order may lack what the filter looks for.
@@ -2387,6 +2427,11 @@ impl ScanWorkerCtx {
                     }
                     _ => {}
                 }
+            }
+            if proof.complete(i)
+                && Box::pin(self.decodes_behind_filter(param, &mut proof, state, waf_streak)).await
+            {
+                proof.abandon(i);
             }
             if proof.complete(i) {
                 if proof.lossy && Box::pin(self.rewrite(param, state, waf_streak)).await {
@@ -3360,6 +3405,11 @@ impl ScanWorkerCtx {
             }
             if proof.holds && !proof.is_conditional {
                 Box::pin(self.settle_proof(param, &mut proof, i, state, waf_streak)).await;
+            }
+            if proof.complete(i)
+                && Box::pin(self.decodes_behind_filter(param, &mut proof, state, waf_streak)).await
+            {
+                proof.abandon(i);
             }
             if proof.complete(i) {
                 crate::dbg_log!(

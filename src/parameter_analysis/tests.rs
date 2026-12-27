@@ -1239,6 +1239,99 @@ async fn a_refused_sign_costs_few_questions() {
     );
 }
 
+/// What the probe of `/?x=1` finds out on a page that shows `page(value)`, and refuses the
+/// others.
+async fn probed(page: fn(&str) -> Option<String>, is_stored: bool) -> Param {
+    use axum::{Router, extract::Query, http::StatusCode, response::Html, routing::get};
+    let answer = move |Query(p): Query<std::collections::HashMap<String, String>>| async move {
+        let value = p.get("x").cloned().unwrap_or_default();
+        match page(&value) {
+            Some(page) => (StatusCode::OK, Html(page)),
+            None => (StatusCode::FORBIDDEN, Html("<h1>Forbidden</h1>".into())),
+        }
+    };
+    let app = Router::new().route("/", get(answer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let target = Arc::new(parse_target(&format!("http://{addr}/?x=1")).unwrap());
+    // As one that the operator named: nothing is known of it.
+    let param = Param::new("x", "1", Location::Query);
+    active_probe_param_shared(
+        &target,
+        param,
+        Arc::new(Semaphore::new(8)),
+        (false, is_stored),
+    )
+    .await
+}
+
+/// `--skip-discovery -p x`: the probe is the first to see the page.
+#[tokio::test]
+async fn the_probe_finds_the_place_of_a_parameter_that_was_only_named() {
+    let quoted = Some(DelimiterType::DoubleQuote);
+    let attribute = InjectionContext::Attribute(quoted.clone());
+    let page = |v: &str| Some(format!("<html><body><input value=\"{v}\"></body></html>"));
+    assert_eq!(
+        probed(page, false).await.injection_context,
+        Some(attribute.clone())
+    );
+    // A filter that refuses the whole probe takes the markers alone.
+    let behind = |v: &str| {
+        let page = format!("<html><body><input value=\"{v}\"></body></html>");
+        (!v.contains("<")).then_some(page)
+    };
+    assert_eq!(
+        probed(behind, false).await.injection_context,
+        Some(attribute)
+    );
+    let script = |v: &str| Some(format!("<html><script>var a = \"{v}\";</script></html>"));
+    let script = probed(script, false).await;
+    assert_eq!(
+        script.injection_context,
+        Some(InjectionContext::Javascript(quoted))
+    );
+    // The page that shows a stored value is another one.
+    assert_eq!(probed(page, true).await.injection_context, None);
+    // Few payloads run in the other place.
+    let address = Some(InjectionContext::AttributeUrl(Some(
+        DelimiterType::DoubleQuote,
+    )));
+    let style = |v: &str| {
+        Some(format!(
+            "<a href=\"{v}\">a</a><style>.a{{color:{v}}}</style>"
+        ))
+    };
+    assert_eq!(probed(style, false).await.injection_context, address);
+    let comment = |v: &str| {
+        let escaped = v.replace('<', "&lt;").replace('"', "&quot;");
+        let script = format!("<script>/* {escaped} */var x = 1;</script>");
+        Some(format!("<iframe src=\"{v}\"></iframe>{script}"))
+    };
+    assert_eq!(probed(comment, false).await.injection_context, address);
+}
+
+/// Something in front of the page refuses all signs at once, but the page escapes some.
+#[tokio::test]
+async fn what_the_page_escapes_is_known_behind_a_filter() {
+    let escapes = |v: &str| {
+        let shown = v.replace('<', "&lt;").replace('"', "&quot;");
+        (!v.contains('[')).then(|| format!("<html><body><p>{shown}</p></body></html>"))
+    };
+    let filter = probed(escapes, false).await.filter.expect("a filter");
+    for sign in ['<', '"'] {
+        assert!(filter.encoded.contains(&sign), "{filter:?}");
+    }
+    for sign in ['>', '\'', '('] {
+        assert!(filter.allowed.contains(&sign), "{filter:?}");
+    }
+    // The one that was refused was not changed.
+    assert!(!filter.summary().contains('['), "{filter:?}");
+    let as_is =
+        |v: &str| (!v.contains('[')).then(|| format!("<html><body><p>{v}</p></body></html>"));
+    assert_eq!(probed(as_is, false).await.filter, None);
+}
+
 /// The #1662 per-char fallback is for a param that echoes but blocked the
 /// dense probe. One that never echoes (`-p`, a `--sxss` write page) must keep
 /// the all-invalid verdict without a ~22-request fan-out.

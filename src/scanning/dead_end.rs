@@ -117,7 +117,7 @@ impl DeadEnd {
     }
 
     /// Whether `payload` runs nothing in any of the tags, however often it is decoded.
-    fn runs_nothing(&self, payload: &str) -> bool {
+    pub(super) fn runs_nothing(&self, payload: &str) -> bool {
         let runs = |text: &str| {
             let runs = |tag| classify_dom_evidence(text, &with(tag, text)).is_some();
             self.tags.iter().any(runs)
@@ -140,7 +140,7 @@ fn layers(payload: &str) -> impl Iterator<Item = String> {
 }
 
 /// A server may take a character that is not ASCII for a `<`.
-fn may_bring_a_tag(payload: &str) -> bool {
+pub(super) fn may_bring_a_tag(payload: &str) -> bool {
     !payload.is_ascii() || layers(payload).any(|text| text.contains('<'))
 }
 

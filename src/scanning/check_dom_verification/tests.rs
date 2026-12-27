@@ -2890,3 +2890,45 @@ fn a_call_in_references_is_a_call() {
     assert!(!carries_js_sink("<svg onload=&#120;>"));
     assert!(!carries_js_sink("<b>&#60;</b>"));
 }
+
+/// `<` with a zero-width space behind it opens no tag. In a value without quotes the marker
+/// ends up on the element of the page, which runs nothing for it.
+#[test]
+fn a_marker_from_a_payload_without_a_tag_proves_nothing() {
+    let marker = crate::scanning::markers::class_marker();
+    let page = |value: &str| format!("<html><body><input type=text value={value} ></body></html>");
+    for tag in ["iframe/src=javascript:alert(1)", "svg/onload=alert(1)"] {
+        let payload = format!("<{tag} class={marker}>");
+        let hidden = crate::encoding::zero_width_encode(&payload);
+        assert_eq!(
+            classify_dom_evidence(&hidden, &page(&hidden)),
+            None,
+            "{tag}"
+        );
+        // A server that takes them out makes a tag of it.
+        let shown = format!("<html><body>{payload}</body></html>");
+        assert!(classify_dom_evidence(&hidden, &shown).is_some(), "{tag}");
+    }
+    let payload = format!("<\u{ad}x class={marker}>");
+    assert_eq!(classify_dom_evidence(&payload, &page(&payload)), None);
+}
+
+/// Another copy of the payload opens a value that has the script in it.
+#[test]
+fn a_script_within_a_value_runs_nothing() {
+    let payload = "';alert`1`//";
+    let script = format!("<script>var a = '{payload}';</script>");
+    for (field, runs) in [
+        (format!("<input value={payload}>"), false),
+        (format!("<input value=\"{payload}\">"), true),
+        (format!("<p>{payload}</p>"), true),
+        (String::new(), true),
+    ] {
+        let page = format!("<!doctype html><body>{field}{script}</body>");
+        assert_eq!(
+            classify_dom_evidence(payload, &page).is_some(),
+            runs,
+            "{page}"
+        );
+    }
+}

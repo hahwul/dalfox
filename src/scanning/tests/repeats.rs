@@ -188,7 +188,7 @@ async fn a_filter_that_has_answered_everything_gets_only_what_is_new() {
     };
     let strict = || {
         let mut repeats = ctx.repeats();
-        repeats.be_strict();
+        repeats.be_strict(false);
         repeats
     };
     assert_eq!(sent(&mut ctx.repeats(), &alike).len(), 65);
@@ -231,6 +231,27 @@ async fn a_filter_that_has_answered_everything_gets_only_what_is_new() {
     let mut args = ctx;
     Arc::make_mut(&mut args.args).deep_scan = true;
     let mut repeats = args.repeats();
-    repeats.be_strict();
+    repeats.be_strict(false);
     assert!(!repeats.is_strict());
+}
+
+/// Behind a WAF nothing is left out, unless a search has shown that no spelling gets past it.
+#[test]
+fn a_search_makes_it_strict_behind_a_waf() {
+    let mut repeats = Repeats::default();
+    repeats.be_strict(false);
+    assert!(!repeats.is_strict());
+    repeats.be_strict(true);
+    assert!(repeats.is_strict());
+    // The DOM phase starts with one that is off as well.
+    let next = repeats.next_phase(Repeats::default(), true);
+    assert!(next.is_strict());
+    let shapes = ShapeCache::default();
+    let mut next = next;
+    let twice = [
+        Payload::new("<svg onload=alert(1)>".to_string()),
+        Payload::new("<svg onload=alert(2)>".to_string()),
+    ];
+    assert!(next.leaves_out(&twice, 0, &shapes).is_none());
+    assert!(next.leaves_out(&twice, 1, &shapes).is_some());
 }

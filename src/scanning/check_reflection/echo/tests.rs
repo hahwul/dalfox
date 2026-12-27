@@ -28,8 +28,10 @@ fn structure(s: &str) -> usize {
 }
 
 fn plain_entity_decode(input: &str) -> String {
-    let numeric = Regex::new(r"&#([xX][0-9a-fA-F]{2,8}|[0-9]{2,8});").unwrap();
-    let named = Regex::new(r"(?i)&(?:lt|gt|amp|quot|apos);").unwrap();
+    let numeric = Regex::new(r"&#([xX][0-9a-fA-F]{1,8}|[0-9]{1,8});").unwrap();
+    let named =
+        Regex::new(r"(?i)&(?:lt|gt|amp|quot|apos);|(?-i)&(?:lpar|rpar|grave|colon|Tab|NewLine);")
+            .unwrap();
     let once = numeric.replace_all(input, |c: &regex::Captures| {
         let code = match c[1].strip_prefix(['x', 'X']) {
             Some(hex) => u32::from_str_radix(hex, 16),
@@ -40,6 +42,12 @@ fn plain_entity_decode(input: &str) -> String {
     });
     let twice = named.replace_all(&once, |c: &regex::Captures| {
         match c[0].to_ascii_lowercase().as_str() {
+            "&lpar;" => "(",
+            "&rpar;" => ")",
+            "&grave;" => "`",
+            "&colon;" => ":",
+            "&tab;" => "\t",
+            "&newline;" => "\n",
             "&lt;" => "<",
             "&gt;" => ">",
             "&amp;" => "&",
@@ -93,6 +101,11 @@ fn decoders_match_their_plain_spelling() {
         "&amp;",
         "&quot;",
         "&APOS;",
+        "&lpar;",
+        "&RPAR;",
+        "&colon;",
+        "&Tab;",
+        "&tab;",
         "&apo\u{17f};",
         "&lt",
         "&#60;",

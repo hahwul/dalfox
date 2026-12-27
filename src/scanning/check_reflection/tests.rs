@@ -508,29 +508,25 @@ fn test_classify_reflection_demotes_url_encoded_payload_in_script_block() {
     assert_eq!(classify_reflection(resp, payload), None);
 }
 
+/// A browser percent-decodes what is behind the scheme of an address, and never the scheme.
 #[test]
-fn test_classify_reflection_keeps_url_encoded_javascript_scheme_in_href() {
-    // URL-valued attributes are the one context where the browser DOES
-    // percent-decode the value (when parsing the URL on navigation). A
-    // payload decoding to `javascript:alert(1)` reflected in `href` IS
-    // exploitable — the finding must survive.
-    let payload = "javascript%3Aalert%281%29";
-    let resp = format!("<a href=\"{}\">click</a>", payload);
-    assert_eq!(
-        classify_reflection(&resp, payload),
-        Some(ReflectionKind::Raw)
-    );
-}
-
-#[test]
-fn test_classify_reflection_keeps_url_encoded_data_html_in_href() {
-    // `data:text/html` URLs execute inline content on navigation.
-    let payload = "data%3Atext%2Fhtml%2C%3Cscript%3Ealert(1)%3C%2Fscript%3E";
-    let resp = format!("<iframe src=\"{}\"></iframe>", payload);
-    assert_eq!(
-        classify_reflection(&resp, payload),
-        Some(ReflectionKind::Raw)
-    );
+fn test_classify_reflection_keeps_url_encoded_code_behind_a_scheme() {
+    for payload in [
+        "javascript:%61lert%281%29",
+        "data:text/html,%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+    ] {
+        let kept = Some(ReflectionKind::Raw);
+        let link = format!("<a href=\"{payload}\">click</a>");
+        assert_eq!(classify_reflection(&link, payload), kept, "{payload}");
+        let frame = format!("<iframe src=\"{payload}\"></iframe>");
+        assert_eq!(classify_reflection(&frame, payload), kept, "{payload}");
+        // The scheme is encoded as well: a relative address.
+        let encoded = payload.replacen(':', "%3A", 1);
+        let link = format!("<a href=\"{encoded}\">click</a>");
+        assert_eq!(classify_reflection(&link, &encoded), None, "{encoded}");
+        let twice = encoded.replace('%', "%25");
+        assert_eq!(classify_reflection(&link, &twice), None, "{twice}");
+    }
 }
 
 #[test]
@@ -2678,9 +2674,9 @@ fn url_attr_backwalk_length_is_bounded() {
     // short-circuits before this loop is reached, while
     // `marker_reflects_in_url_attr_only` returns after its first occurrence.
     // Neither can expose the blowup, so neither is a valid regression site.
-    // Must decode to a dangerous scheme, or the function early-returns before
+    // Must have a dangerous scheme, or the function early-returns before
     // ever reaching the occurrence loop this test is about.
-    let payload = "%6A%61%76%61%73%63%72%69%70%74%3Aalert1";
+    let payload = "javascript:%61lert1";
     let filler = "A".repeat(1024);
     let mut body = String::with_capacity(5 * 1024 * 1024);
     for _ in 0..4200 {
@@ -2700,11 +2696,11 @@ fn url_attr_backwalk_length_is_bounded() {
 #[test]
 fn url_attr_backwalk_verdicts_are_unchanged_for_normal_markup() {
     // The budget must not alter the answer for ordinary attribute distances.
-    let payload = "%6A%61%76%61%73%63%72%69%70%74%3Aalert(1)";
+    let payload = "javascript:%61lert(1)";
     let in_href = format!(r#"<html><body><a href="{payload}">x</a></body></html>"#);
     assert!(
         url_encoded_payload_reflects_in_unsafe_url_context(&in_href, payload),
-        "an encoded javascript: URL inside href is an unsafe URL context"
+        "encoded code behind javascript: inside href is an unsafe URL context"
     );
     let in_text = format!("<html><body><div>{payload}</div></body></html>");
     assert!(
@@ -3772,4 +3768,28 @@ fn a_payload_that_lost_its_quotes_is_inert_in_a_value() {
 
 fn classify(body: &str, payload: &str) -> Option<ReflectionKind> {
     reportable_kind(&Echo::new(body, payload), true)
+}
+
+/// Encoded more often than the server decodes, it is as harmless as it was before.
+#[test]
+fn a_payload_that_is_still_encoded_is_no_reflection() {
+    let sent = "%2526%2523x003c%253B%2526%2523x0073%253Bvg%2526%2523x003e%253B";
+    let once = "%26%23x003c%3B%26%23x0073%3Bvg%26%23x003e%3B";
+    let page = |shown: &str| format!("<html><body><div>{shown}</div></body></html>");
+    assert_eq!(classify_reflection(&page(once), sent), None);
+    // One copy is, another is not.
+    let both = page(&format!("{once}</div><div><svg onload=alert(1)>"));
+    let sent = "%253Csvg%2520onload%253Dalert(1)%253E";
+    let shown = "%3Csvg%20onload%3Dalert(1)%3E";
+    assert_eq!(classify_reflection(&page(shown), sent), None);
+    assert_eq!(
+        classify_reflection(&both, sent),
+        Some(ReflectionKind::UrlDecoded)
+    );
+    // The browser decodes references in a handler, and an address.
+    let sent = "&#x27;-alert(1)-&#x27;"
+        .replace('&', "%26")
+        .replace('#', "%23");
+    let handler = "<a onclick=\"go('&#x27;-alert(1)-&#x27;')\">x</a>";
+    assert!(classify_reflection(handler, &sent).is_some());
 }
