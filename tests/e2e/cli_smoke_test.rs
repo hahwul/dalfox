@@ -1261,8 +1261,8 @@ fn test_man_writes_only_roff_to_stdout() {
 /// stdout stayed a clean machine-readable document.
 const BANNER_GLYPH: char = '█';
 
-/// A target that is rejected without any network round trip, so the machine
-/// document is produced instantly and deterministically.
+/// A loopback target for tests that specifically need a failed connection.
+/// Windows can take several seconds to reject a connection to a closed port.
 const UNREACHABLE_TARGET: &str = "http://127.0.0.1:1/?q=1";
 
 /// Flags that keep a run to target resolution + one reachability probe.
@@ -2147,44 +2147,71 @@ fn test_cli_method_target_whitespace_pipe() {
 /// SARIF / TOML document on stdout — the exact breakage
 /// `test_config_set_machine_format_suppresses_banner_on_stdout` guards for the
 /// config path.
-#[test]
-fn test_machine_format_suppresses_banner_for_every_subcommand_and_spelling() {
-    let list = std::env::temp_dir().join(format!("dalfox-fmt-list-{}.txt", std::process::id()));
-    std::fs::write(&list, format!("{UNREACHABLE_TARGET}\n")).expect("write target list");
-    let list_path = list.to_str().expect("utf8 path").to_string();
+#[tokio::test]
+async fn test_machine_format_suppresses_banner_for_every_subcommand_and_spelling() {
+    use tokio::io::AsyncWriteExt;
+
+    // Exercise the real CLI and its preflight without waiting for 16 refused
+    // connections. The listener is ready before the first child starts.
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind test server");
+    let target = format!("http://{}/?q=1", listener.local_addr().unwrap());
+    let app = axum::Router::new().route(
+        "/",
+        axum::routing::get(|| async { axum::response::Html("<p>ok</p>") }),
+    );
+    tokio::spawn(axum::serve(listener, app).into_future());
+
+    let mut list = tempfile::NamedTempFile::new().expect("target list");
+    writeln!(list, "{target}").expect("write target list");
 
     // (subcommand args, format flag spelling) — the space-separated form is the
     // control that always worked.
-    let subcommands: [Vec<String>; 4] = [
-        vec!["scan".into(), UNREACHABLE_TARGET.into()],
-        vec!["url".into(), "-u".into(), UNREACHABLE_TARGET.into()],
-        vec!["file".into(), list_path.clone()],
-        vec!["pipe".into()],
+    let subcommands: [&[&str]; 4] = [
+        &["scan", &target],
+        &["url", "-u", &target],
+        &["file", list.path().to_str().expect("utf8 path")],
+        &["pipe"],
     ];
-    let spellings: [Vec<&str>; 4] = [
-        vec!["--format", "json"],
-        vec!["--format=json"],
-        vec!["-f", "json"],
-        vec!["-fjson"],
+    let spellings: [&[&str]; 4] = [
+        &["--format", "json"],
+        &["--format=json"],
+        &["-f", "json"],
+        &["-fjson"],
     ];
 
-    for sub in &subcommands {
-        for spelling in &spellings {
-            let mut cmd = Command::new(env!("CARGO_BIN_EXE_dalfox"));
+    for sub in subcommands {
+        for spelling in spellings {
+            let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_dalfox"));
             cmd.args(sub)
                 .args(spelling)
                 .args(NO_SCAN_FLAGS)
-                .stdin(Stdio::piped())
+                .stdin(if sub[0] == "pipe" {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             let mut child = cmd.spawn().expect("failed to execute dalfox");
-            {
-                let stdin = child.stdin.as_mut().expect("child stdin should be piped");
-                let _ = stdin.write_all(format!("{UNREACHABLE_TARGET}\n").as_bytes());
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin
+                    .write_all(format!("{target}\n").as_bytes())
+                    .await
+                    .expect("write piped target");
             }
-            let output = child.wait_with_output().expect("failed waiting for dalfox");
+            let output = child
+                .wait_with_output()
+                .await
+                .expect("failed waiting for dalfox");
             let stdout = String::from_utf8_lossy(&output.stdout);
             let label = format!("{} {}", sub.join(" "), spelling.join(" "));
+            assert!(
+                output.status.success(),
+                "`dalfox {label}` failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
 
             assert!(
                 !stdout.contains(BANNER_GLYPH),
@@ -2194,8 +2221,6 @@ fn test_machine_format_suppresses_banner_for_every_subcommand_and_spelling() {
                 .unwrap_or_else(|e| panic!("`dalfox {label}` stdout is not JSON ({e}):\n{stdout}"));
         }
     }
-
-    let _ = std::fs::remove_file(&list);
 }
 
 /// `-H`, `--user-agent` and `--cookies` all end up as HTTP header values, and

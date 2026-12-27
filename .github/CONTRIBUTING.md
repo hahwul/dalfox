@@ -25,13 +25,19 @@ just test all      # include ignored tests
 just lint          # check formatting and lints without changing files
 ```
 
-`just test` runs the regular suite on one machine. It builds once, then runs up to four
-library or binary tests alongside three integration tests. Use `cargo test` to pass a
-test filter. Set `CARGO_PROFILE_TEST_DEBUG=2` for full debug information.
+`just test` builds library and binary tests before linking the integration tests
+to limit peak memory. It then runs up to six library or binary tests alongside
+two groups of integration tests, each with two test threads. The groups split
+by target name so a slow test binary does not hold up the entire suite.
+`TOKIO_WORKER_THREADS` defaults to two per multi-threaded runtime, including
+CLI subprocesses. Use `cargo test` to pass a test filter. Set
+`CARGO_PROFILE_TEST_DEBUG=2` for full debug information.
 
-CI runs the same targets on two runners per OS. To reproduce either group locally,
-run its command below. The scripts default to three concurrent build jobs. Set
-`CARGO_BUILD_JOBS` to override this.
+CI runs the same targets on two runners per OS. Windows also runs both groups
+with the minimum supported Rust version (MSRV). To reproduce that run, set
+`RUSTUP_TOOLCHAIN` to the `rust-version` in `Cargo.toml` before running the commands
+below. The scripts default to three concurrent build jobs. Set `CARGO_BUILD_JOBS`
+to override this.
 
 | Command | Tests |
 | --- | --- |
