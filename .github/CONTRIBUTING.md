@@ -25,9 +25,10 @@ just test all      # include ignored tests
 just lint          # check formatting and lints without changing files
 ```
 
-`just test` runs the regular suite on one machine. It builds once, then runs up to four
-library or binary tests alongside three integration tests. Use `cargo test` to pass a
-test filter. Set `CARGO_PROFILE_TEST_DEBUG=2` for full debug information.
+`just test` builds library and binary tests before linking the integration tests
+to limit peak memory. It then runs up to four library or binary tests alongside
+four integration tests. Use `cargo test` to pass a test filter. Set
+`CARGO_PROFILE_TEST_DEBUG=2` for full debug information.
 
 CI runs the same targets on two runners per OS. Windows also runs both groups
 with the minimum supported Rust version (MSRV). To reproduce that run, set
