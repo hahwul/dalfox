@@ -124,11 +124,21 @@ jobs:
           tool: cargo-llvm-cov
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # show-env instruments workspace crates only. Reuse the ordinary
+          # test dependencies without saving profiles or instrumented output.
+          shared-key: cargo-test
+          save-if: "false"
+      # Instrument the same bounded, parallel run used by `just test`.
       - name: Generate code coverage
         env:
+          CARGO_BUILD_JOBS: "4"
           MALLOC_ARENA_MAX: "4"
-        run: cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
+        run: |
+          cargo llvm-cov show-env --sh > "$RUNNER_TEMP/coverage-env"
+          source "$RUNNER_TEMP/coverage-env"
+          cargo llvm-cov clean --workspace
+          bash scripts/test-regular.sh all --workspace --all-features
+          cargo llvm-cov report --lcov --output-path lcov.info
       - name: Upload to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         env:
