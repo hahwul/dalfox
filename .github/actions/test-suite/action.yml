@@ -1,0 +1,49 @@
+name: Rust test suite
+description: Build and run one group of tests using the selected Rust toolchain
+inputs:
+  suite:
+    description: Library or integration group passed to scripts/test-regular.sh
+    required: true
+  cache-key:
+    description: Shared dependency cache name for this group of jobs
+    required: true
+runs:
+  using: composite
+  steps:
+    # Restores compiled dependencies. Only runs on main write the cache, so a
+    # PR reads main's entry and cannot fill the cache quota (10 GB by default)
+    # with its own.
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: ${{ inputs.cache-key }}
+        save-if: ${{ github.ref == 'refs/heads/main' && inputs.suite == 'integration' }}
+    # rust-cache clears incremental state before saving dependencies.
+    # Keep only the library job's compiler state in a separate entry.
+    # The compiler validates cached work against the current sources.
+    - name: Identify the compiler
+      if: inputs.suite == 'library'
+      id: compiler
+      shell: bash
+      run: echo "version=$(rustc -V)" >> "$GITHUB_OUTPUT"
+    - name: Restore library test build state
+      if: inputs.suite == 'library'
+      id: library-cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: target/debug/incremental
+        key: libtest-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+    - name: Build and run tests
+      env:
+        # rust-cache sets CARGO_INCREMENTAL=0 for the rest of the job.
+        CARGO_INCREMENTAL: ${{ inputs.suite == 'library' && '1' || '0' }}
+        SUITE: ${{ inputs.suite }}
+        # Limit retained heaps on the Linux runner.
+        MALLOC_ARENA_MAX: "4"
+      shell: bash
+      run: bash scripts/test-regular.sh "$SUITE"
+    - name: Save library test build state
+      if: inputs.suite == 'library' && github.ref == 'refs/heads/main' && steps.library-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: target/debug/incremental
+        key: ${{ steps.library-cache.outputs.cache-primary-key }}

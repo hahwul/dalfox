@@ -29,9 +29,11 @@ just lint          # check formatting and lints without changing files
 library or binary tests alongside three integration tests. Use `cargo test` to pass a
 test filter. Set `CARGO_PROFILE_TEST_DEBUG=2` for full debug information.
 
-CI runs the same targets on two runners per OS. To reproduce either group locally,
-run its command below. The scripts default to three concurrent build jobs. Set
-`CARGO_BUILD_JOBS` to override this.
+CI runs the same targets on two runners per OS. Windows also runs both groups
+with the minimum supported Rust version (MSRV). To reproduce that run, set
+`RUSTUP_TOOLCHAIN` to the `rust-version` in `Cargo.toml` before running the commands
+below. The scripts default to three concurrent build jobs. Set `CARGO_BUILD_JOBS`
+to override this.
 
 | Command | Tests |
 | --- | --- |

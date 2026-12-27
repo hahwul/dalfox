@@ -10,7 +10,7 @@ on:
     # docs-only change should not run the Rust jobs here, so the docs lint
     # also runs on its own in ci-docs.yml.
     paths: [Cargo.toml, Cargo.lock, "**/*.rs", "src/**/*.toml", "src/**/*.txt", "tests/**", "skills/**", "scripts/**", "docs/data/**", snap/snapcraft.yaml, packaging/aur/PKGBUILD,
-            .github/workflows/ci-extended.yml, .github/workflows/cd-dockerhub.yml, .github/workflows/cd-snapcraft.yml, .github/workflows/cd-release.yml, .github/workflows/cd-release-asset.yml]
+            ".github/actions/test-suite/**", .github/workflows/ci-extended.yml, .github/workflows/cd-dockerhub.yml, .github/workflows/cd-snapcraft.yml, .github/workflows/cd-release.yml, .github/workflows/cd-release-asset.yml]
   pull_request:
     branches: [main]
     # tests/** carries the mock-case corpus the effectiveness gate scores and
@@ -20,7 +20,7 @@ on:
     # docs-only change should not run the Rust jobs here, so the docs lint
     # also runs on its own in ci-docs.yml.
     paths: [Cargo.toml, Cargo.lock, "**/*.rs", "src/**/*.toml", "src/**/*.txt", "tests/**", "skills/**", "scripts/**", "docs/data/**", snap/snapcraft.yaml, packaging/aur/PKGBUILD,
-            .github/workflows/ci-extended.yml, .github/workflows/cd-dockerhub.yml, .github/workflows/cd-snapcraft.yml, .github/workflows/cd-release.yml, .github/workflows/cd-release-asset.yml]
+            ".github/actions/test-suite/**", .github/workflows/ci-extended.yml, .github/workflows/cd-dockerhub.yml, .github/workflows/cd-snapcraft.yml, .github/workflows/cd-release.yml, .github/workflows/cd-release-asset.yml]
   schedule:
     # Weekly: exercise the slower, normally-#[ignore]d functional suite so it
     # can't silently rot between releases.
@@ -60,7 +60,10 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "0"
         run: cargo +${{ steps.msrv.outputs.version }} build --locked --all-targets
   msrv-windows:
-    name: MSRV on Windows (tests)
+    name: MSRV on Windows (${{ matrix.suite }})
+    strategy:
+      matrix:
+        suite: [library, integration]
     runs-on: windows-latest
     # The `msrv` job above only *builds*, and only on Linux, so it cannot see a
     # defect that needs an older toolchain and Windows at the same time. One
@@ -84,17 +87,12 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
-      # Restores compiled dependencies. Only runs on main write the cache, so a
-      # PR reads main's entry and cannot fill the cache quota (10 GB by default)
-      # with its own.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run tests at MSRV (locked deps)
-        shell: bash
+      - uses: ./.github/actions/test-suite
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.msrv.outputs.version }}
-        run: bash scripts/test-regular.sh
+        with:
+          suite: ${{ matrix.suite }}
+          cache-key: msrv-windows
   ignored-tests:
     name: Ignored / functional tests
     runs-on: ubuntu-latest
