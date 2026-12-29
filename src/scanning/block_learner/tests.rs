@@ -529,6 +529,17 @@ fn a_handler_with_a_reference_in_its_name_is_none() {
     assert!(Family::of("\" title=a&#61;b \"").is_none());
 }
 
+#[test]
+fn reference_names_start_on_utf8_boundaries() {
+    for prefix in ["é", "한", "😀"] {
+        let value = format!("{prefix}&#61;");
+        assert_eq!(with_reference(&value).next(), None);
+
+        let value = format!("{prefix}onload&#61;");
+        assert_eq!(with_reference(&value).next(), Some("onload&#61;"));
+    }
+}
+
 /// The scheme of an address may be in references, so there a family proves nothing of it.
 #[test]
 fn a_scheme_in_references_is_not_left_out_of_an_address() {
