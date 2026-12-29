@@ -540,6 +540,24 @@ fn reference_names_start_on_utf8_boundaries() {
     }
 }
 
+#[test]
+fn reference_names_skip_non_handlers_and_keep_their_order() {
+    let value = "&#61; é&#61; title&#61; 한onload&#61; 😀ONFOCUS&#61;";
+    assert_eq!(
+        with_reference(value).collect::<Vec<_>>(),
+        ["onload&#61;", "ONFOCUS&#61;"]
+    );
+}
+
+#[test]
+fn unicode_references_without_handlers_have_no_encoding_family() {
+    for prefix in ["é", "한", "😀"] {
+        let value = format!("<{prefix}&#61;x>");
+        assert_eq!(Family::of(&value), None);
+        assert!(!is_dead_spelling(&value, &value));
+    }
+}
+
 /// The scheme of an address may be in references, so there a family proves nothing of it.
 #[test]
 fn a_scheme_in_references_is_not_left_out_of_an_address() {
