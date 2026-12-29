@@ -577,8 +577,9 @@ fn with_reference(value: &str) -> impl Iterator<Item = &str> {
     value
         .match_indices(EQUALS_REFERENCE)
         .filter_map(|(at, reference)| {
-            let name = value[..at].rfind(|c: char| !c.is_ascii_alphabetic());
-            let start = name.map_or(0, |before| before + 1);
+            let start = value[..at]
+                .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+                .len();
             let is_handler = value[start..at].to_ascii_lowercase().starts_with("on");
             is_handler.then(|| &value[start..at + reference.len()])
         })
