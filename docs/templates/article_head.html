@@ -10,7 +10,23 @@
     </p>
     <h1>{{ page.title | e }}</h1>
   </div>
+  {# The two translations share a weight. Start each section with the scene
+     opposite its first article, then alternate in reading order. #}
+  {% set position = page.weight % 2 %}
+  {% if not page.ancestors and section.pages %}
+    {% set first_article = section.pages | sort(attribute="weight") | first %}
+    {% set position = (first_article.weight + 1) % 2 %}
+  {% endif %}
+  {% if page.section == "getting-started" %}
+    {% set scenes = ["trail", "camp"] %}
+  {% elif page.section == "guide" %}
+    {% set scenes = ["ridge", "lake"] %}
+  {% elif page.section == "integrations" %}
+    {% set scenes = ["constellation", "orbit"] %}
+  {% else %}
+    {% set scenes = ["books", "meadow"] %}
+  {% endif %}
   <svg class="article-field" aria-hidden="true" viewBox="0 0 108 44">
-    <use href="{{ base_url }}/images/meadow.svg#meadow"/>
+    <use href="{{ base_url }}/images/chapter-art.svg#{{ scenes[position] }}"/>
   </svg>
 </header>

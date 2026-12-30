@@ -244,7 +244,7 @@ body:has(.docs-sidebar) .site-nav a.active::before {
 }
 @media (width > 900px) {
     body:has(.docs-sidebar) .search-trigger {
-        width: clamp(10rem, 16vw, 15rem);
+        width: clamp(12rem, 16vw, 15rem);
         height: 36px;
         font: 0.85rem var(--font-sans);
         border-color: var(--line-2);
@@ -2532,7 +2532,10 @@ html[data-theme="light"] .search-results mark {
 
 @media (max-width: 355px) {
     .article-field {
-        width: 22%;
+        width: 26%;
+    }
+    .docs-article h1 {
+        font-size: 1.875rem;
     }
     body:has(.docs-sidebar) .header-logo-text {
         display: none;
