@@ -405,6 +405,14 @@ fn a_library_writes_a_value_as_the_page_tells_it_to() {
             lodash("_.template('<% if(a){ %><%= q %><% } %>')({q:'@'})"),
             false,
         ),
+        (
+            "<template id=t><b>{{{q}}}</b></template>".to_string()
+                + &lib(
+                    "mustache",
+                    "out.innerHTML=Mustache.render(document.getElementById('t').innerHTML,{q:'@'})",
+                ),
+            true,
+        ),
         (template("<b>{{{q}}}</b>", "{q:'@'}"), true),
         (template("<b>{{q}}</b>", "{q:'@'}"), false),
         (template("{{#a}}{{{q}}}{{/a}}", "{a:true,q:'@'}"), true),
@@ -490,6 +498,7 @@ fn an_address_is_asked_for_its_parts() {
         (page("if(u.protocol!==location.protocol)throw 1"), false),
         (page("if(u.protocol==='javascript:')throw 1"), false),
         (page("if(u.origin!==location.origin)throw 1"), false),
+        (page("if(u.port||u.search||u.hash)throw 1"), true),
         (page("if(u.host!=location.host)throw 1"), false),
         (
             script("var u=new URL('@',location.href);location.href=u"),
@@ -546,6 +555,19 @@ fn an_element_with_a_class_reads_its_attributes() {
             ),
             false,
         ),
+        // One of another name, and one that is no class.
+        (
+            page(
+                "connectedCallback(){this.innerHTML=this.getAttribute('q')}",
+                "",
+            ) + "<x-other q=\"@\"></x-other>",
+            false,
+        ),
+        (
+            "<script>customElements.define('x-q',{});customElements.define('x-q')</script><x-q q=\"@\"></x-q>"
+                .to_string(),
+            false,
+        ),
         // Nobody calls it.
         (
             page("show(){this.innerHTML=this.getAttribute('q')}", "q=\"@\""),
@@ -582,4 +604,230 @@ fn a_value_that_an_attribute_has_encoded_is_known() {
         + &script("out.innerHTML=atob(document.getElementById('c').dataset.q)");
     let ways = ways_on(&page);
     assert_eq!(ways, [(Kind::Markup(None), Way::Base64)]);
+}
+
+/// The first kind of the trials on each page, against what is expected.
+fn check_kinds(pages: Vec<(String, Option<Kind>)>) {
+    let mut wrong = Vec::new();
+    for (page, kind) in pages {
+        let kinds: Vec<Kind> = trials_on(&page).iter().map(|trial| trial.kind).collect();
+        if kinds.first().copied() != kind {
+            wrong.push(format!("{page}: {kinds:?}, not {kind:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn vue_reads_loops_and_templates() {
+    let markup = Some(Kind::Markup(None));
+    let vue = |own: &str, page: &str| {
+        format!("{VUE_2}<div id=app>{page}</div><script>new Vue({{el:'#app',{own}}})</script>")
+    };
+    let rows = "data:{rows:[{t:'x'},{t:'@'}]}";
+    check_kinds(vec![
+        (
+            vue(rows, "<p v-for=\"(r, i) in rows\" v-html=\"r.t\"></p>"),
+            markup,
+        ),
+        (
+            vue(rows, "<p v-for=\"r of rows\"><b v-html=\"r.t\"></b></p>"),
+            markup,
+        ),
+        (
+            vue(rows, "<p v-for=\"r in rows\" v-text=\"r.t\"></p>"),
+            None,
+        ),
+        (
+            vue("data:{q:'@'},template:'<p v-html=\"q\"></p>'", ""),
+            markup,
+        ),
+        (
+            vue("data:{q:'@'},template:\"<p v-html=\\\"q\\\"></p>\"", ""),
+            markup,
+        ),
+        (vue("data:{q:'@'},template:'<p>{{ q }}</p>'", ""), None),
+        (
+            vue("data:{q:'@'}", "<iframe :srcdoc=\"q\"></iframe>"),
+            markup,
+        ),
+        (
+            vue("data:{q:'@'}", "<iframe sandbox :srcdoc=\"q\"></iframe>"),
+            None,
+        ),
+        (
+            vue("data:{q:'@'}", "<form :action=\"q\"></form>"),
+            Some(Kind::Address),
+        ),
+        (
+            vue("data:{q:'@'}", "<button v-bind:formaction=\"q\">x</button>"),
+            Some(Kind::Address),
+        ),
+    ]);
+}
+
+#[test]
+fn alpine_reads_what_the_page_registers() {
+    let markup = Some(Kind::Markup(None));
+    let register = "<script>Alpine.data('box',function(){return{q:'@'}})</script>";
+    let alpine = |code: &str, body: &str| format!("{ALPINE}{code}<div {body}</div>");
+    check_kinds(vec![
+        (
+            alpine(register, "x-data=\"box\"><p x-html=\"q\"></p>"),
+            markup,
+        ),
+        (
+            alpine(register, "x-data=\"box()\"><p x-html=\"q\"></p>"),
+            markup,
+        ),
+        (
+            alpine(register, "x-data=\"box\"><p x-text=\"q\"></p>"),
+            None,
+        ),
+        (
+            alpine("", "x-data=\"{q:'@'}\" x-init=\"$el.innerHTML = q\">"),
+            markup,
+        ),
+        (
+            alpine("", "x-data=\"{q:'@'}\" x-init=\"$el.textContent = q\">"),
+            None,
+        ),
+        // The nearest scope has a name of its own.
+        (
+            alpine(
+                "",
+                "x-data=\"{q:'@'}\"><div x-data=\"{q:'x'}\"><p x-html=\"q\"></p></div>",
+            ),
+            None,
+        ),
+    ]);
+}
+
+#[test]
+fn knockout_and_react_set_attributes() {
+    let markup = Some(Kind::Markup(None));
+    let address = Some(Kind::Address);
+    let ko = |tag: &str, bind: &str| {
+        format!(
+            "{KNOCKOUT}<{tag} data-bind=\"{bind}\"></{tag}><script>ko.applyBindings({{q:'@'}})</script>"
+        )
+    };
+    let react = |code: &str| {
+        let library = "<script src=\"/react/18.3.1/umd/react.production.min.js\"></script>";
+        library.to_string() + &script(&format!("React.createElement({code})"))
+    };
+    check_kinds(vec![
+        (ko("a", "text: 'x', attr: { href: q }"), address),
+        (ko("a", "attr: { title: q }"), None),
+        (ko("iframe", "attr: { 'srcdoc': q }"), markup),
+        (
+            react("'div',{dangerouslySetInnerHTML:{__html:'@'}}"),
+            markup,
+        ),
+        (react("'div',null,'@'"), None),
+        (react("'a',{href:'@'}"), address),
+        (react("'a',{title:'@'}"), None),
+        (react("'iframe',{src:'@'}"), address),
+        (react("'iframe',{src:'@',sandbox:''}"), None),
+        (react("'iframe',{srcDoc:'@'}"), markup),
+        (react("'iframe',{srcDoc:'@',sandbox:''}"), None),
+        (
+            react("function(p){return React.createElement('a',{href:p.to})},{to:'@'}"),
+            address,
+        ),
+    ]);
+}
+
+#[test]
+fn jquery_takes_more_than_a_selector() {
+    let markup = Some(Kind::Markup(None));
+    let page = |body: &str, code: &str| format!("{JQUERY}{body}{}", script(code));
+    let tip = |name: &str, with: &str| {
+        page(
+            &format!("<b class=t {name}=\"@\">x</b>"),
+            &format!("$('.t').{with}"),
+        )
+    };
+    let unsafe_tip = "tooltip({html:true,sanitize:false})";
+    check_kinds(vec![
+        (
+            page("", "$(location).attr('href','@')"),
+            Some(Kind::Address),
+        ),
+        (
+            page("", "$(window).attr('location','@')"),
+            Some(Kind::Address),
+        ),
+        (page("", "$(window).attr('name','@')"), None),
+        (page("", "$.globalEval('@')"), Some(Kind::Code(None))),
+        (page("", "$.getScript('@')"), Some(Kind::Script)),
+        (page("", "$.getScript('/js/@')"), None),
+        (page("", "$('#o').append($.parseHTML('@'))"), markup),
+        (
+            page("<p id=p><i></i></p>", "$('#p').find('i').html('@')"),
+            markup,
+        ),
+        (
+            page("<p id=p><i></i></p>", "$('#p').find('i').text('@')"),
+            None,
+        ),
+        (tip("title", unsafe_tip), markup),
+        (tip("title", "tooltip({html:true})"), None),
+        (tip("title", "tooltip({sanitize:false})"), None),
+        (
+            tip("data-content", "popover({html:true,sanitize:false})"),
+            markup,
+        ),
+        (tip("alt", unsafe_tip), None),
+    ]);
+}
+
+#[test]
+fn a_script_reads_the_value_out_of_the_page() {
+    let markup = Some(Kind::Markup(None));
+    let form = "<form id=f><input name=q value=\"@\"></form>";
+    let field = |name: &str| {
+        let code = format!("new FormData(document.getElementById('f')).get('{name}')");
+        form.to_string() + &script(&format!("out.innerHTML={code}"))
+    };
+    let code = Some(Kind::Code(Some('\'')));
+    let go = "<script>function go(){}</script>";
+    check_kinds(vec![
+        (field("q"), markup),
+        (field("p"), None),
+        (
+            "<title>@</title>".to_string() + &script("out.innerHTML=document.title"),
+            markup,
+        ),
+        (
+            "<title>@</title>".to_string() + &script("out.textContent=document.title"),
+            None,
+        ),
+        // Without a list of arguments it runs nothing.
+        (script("eval.apply(null);out.innerHTML='@'"), markup),
+        (
+            format!("<form action=\"javascript:go('@')\"></form>{go}"),
+            code,
+        ),
+        (
+            format!("<button formaction=\"javascript:go('@')\">x</button>{go}"),
+            code,
+        ),
+        (
+            format!("<iframe src=\"javascript:go('@')\"></iframe>{go}"),
+            code,
+        ),
+        (
+            "<script src=\"@\"></script>".to_string(),
+            Some(Kind::Script),
+        ),
+        (
+            "<script src=\"@\" integrity=\"sha256-x\"></script>".to_string(),
+            None,
+        ),
+        (
+            "<script src=\"@\" type=\"text/template\"></script>".to_string(),
+            None,
+        ),
+    ]);
 }

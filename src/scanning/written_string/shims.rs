@@ -59,8 +59,8 @@ p=p||{};
 if(typeof t==='function')return t(p);
 if(p.dangerouslySetInnerHTML)$sink_react(p.dangerouslySetInnerHTML.__html);
 if(t==='a'&&p.href)$sink_href(p.href);
-if(t==='iframe'&&p.src&&!('sandbox' in p))$sink_href(p.src);
-if(t==='iframe'&&p.srcDoc&&!('sandbox' in p))$sink_srcdoc(p.srcDoc);
+if(t==='iframe'&&p.src&&p.sandbox===undefined)$sink_href(p.src);
+if(t==='iframe'&&p.srcDoc&&p.sandbox===undefined)$sink_srcdoc(p.srcDoc);
 return document.createElement('div')}
 var React={createElement:$element,Fragment:'div',Component:function(p){this.props=p},
 useState:function(v){return[typeof v==='function'?v():v,function(){}]},useRef:function(v){return{current:v}},
