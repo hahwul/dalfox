@@ -272,8 +272,19 @@ dalfox scan https://target.app/soap \
 | `?id=12` | `12<payload>` 또는 `<payload>12` |
 | `?next=https://example.com/` | `https://example.com/<payload>` |
 | `?mail=me@example.com` | `"<payload>"@example.com` |
+| `?id=12`, 줄 단위로 검사(Ruby의 `/^\d+$/`) | `12`, 줄바꿈, `<payload>` |
+| 폼 본문의 `id=12`, 줄 단위로 검사 | `<payload>`, CR LF, `12` |
 
-그러니 실제 값이 들어 있는 URL로 스캔하세요. 값이 비어 있으면 이름(`mail`, `url`, `link`)이나 폼 필드의 `type`으로 형식을 알 수 있을 때만 예시 값을 넣습니다. 길이 때문에 거부되거나 잘리는 값은 더 짧은 마커로 찾고, 가장 짧은 페이로드부터 보냅니다. 이런 파라미터마다 요청이 두세 개 더 들며, `--skip-discovery`로 끌 수 있습니다.
+여러 부분으로 된 값은 나눠서 봅니다. 페이지에 그중 한 부분이 보이면 페이로드로 그 부분만 바꿉니다:
+
+| 원래 요청 | 페이로드 전송 형태 |
+|-----------|--------------------|
+| 폼 필드 `data={"id":7,"name":"ann"}` | `{"id":7,"name":"<payload>"}` |
+| 쿠키 `prefs={"theme":"dark"}` | `{"theme":"<payload>"}` |
+| `?u=https://example.com/x?name=ann` | `https://example.com/x?name=<payload>` |
+| `/user/ann.html` | `/user/<payload>.html` |
+
+그러니 실제 값이 들어 있는 URL로 스캔하세요. 값이 비어 있으면 이름(`mail`, `url`, `link`)이나 폼 필드의 `type`으로 형식을 알 수 있을 때만 예시 값을 넣습니다. 길이 때문에 거부되거나 잘리는 값은 더 짧은 마커로 찾고, 가장 짧은 페이로드부터 보냅니다. 이런 파라미터마다 요청이 최대 네 개 더 들며, `--skip-discovery`로 끌 수 있습니다.
 
 ### 여러 번 나오는 값
 

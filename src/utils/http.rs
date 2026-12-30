@@ -352,6 +352,52 @@ pub(crate) fn is_attachment(headers: &reqwest::header::HeaderMap) -> bool {
         .is_some_and(|t| t.trim_ascii().eq_ignore_ascii_case(b"attachment"))
 }
 
+/// Whether a browser runs no script of this response, whatever is in it: it saves it, shows it
+/// as text, or its policy puts the document in a sandbox without scripts.
+pub(crate) fn runs_no_script(headers: &reqwest::header::HeaderMap) -> bool {
+    let content_type = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let is_sandboxed = || {
+        // Each header, and each part between commas, is a policy that has to allow it.
+        let policies = headers.get_all("content-security-policy").iter();
+        policies.filter_map(|v| v.to_str().ok()).any(|policies| {
+            policies.split(',').any(|policy| {
+                let mut directives = policy.split(';').map(str::split_ascii_whitespace);
+                // Only the first of a name counts.
+                let sandbox = directives.find_map(|mut words| {
+                    let is_sandbox = words.next()?.eq_ignore_ascii_case("sandbox");
+                    is_sandbox.then_some(words)
+                });
+                sandbox.is_some_and(|mut flags| {
+                    !flags.any(|flag| flag.eq_ignore_ascii_case("allow-scripts"))
+                })
+            })
+        })
+    };
+    let is_never_sniffed = || {
+        let options = headers.get("x-content-type-options");
+        let first = options.and_then(|v| v.as_bytes().split(|&b| b == b',').next());
+        first.is_some_and(|v| v.trim_ascii().eq_ignore_ascii_case(b"nosniff"))
+    };
+    is_attachment(headers)
+        // Without a type and without a look at the body it is text.
+        || content_type.trim().is_empty() && is_never_sniffed()
+        // The policy of a script is that of the page that loads it.
+        || !is_javascript_content_type(content_type) && is_sandboxed()
+}
+
+/// The `Content-Type` of a page for a reader of its scripts: that of a text if none of them
+/// runs.
+pub(crate) fn content_type_for_scripts(headers: &reqwest::header::HeaderMap) -> &str {
+    if runs_no_script(headers) {
+        return "text/plain";
+    }
+    let content_type = headers.get(reqwest::header::CONTENT_TYPE);
+    content_type.and_then(|v| v.to_str().ok()).unwrap_or("")
+}
+
 /// Extract primary type/subtype (lowercased) from a Content-Type header.
 /// Returns None for invalid formats.
 #[inline]
@@ -715,7 +761,15 @@ async fn get_landing_page(
     loop {
         let request = build_preflight_request(client, target, false, range_bytes);
         crate::record_outbound_request().await;
-        let answer = {
+        let answer = if target.follow_redirects {
+            // A page may redirect to itself until the cookie that it set comes back, which
+            // the transport does not do.
+            let answer = crate::target_parser::session::send_aside(target, None, request, None);
+            // The caller counts what did not arrive.
+            answer
+                .await
+                .inspect_err(|_| crate::untick_request_failure())
+        } else {
             let _aside = target.session.stand_aside(target).await;
             request.send().await
         };

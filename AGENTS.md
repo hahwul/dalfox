@@ -25,12 +25,12 @@ Scope:
 
 Primary modules:
 - `src/main.rs`: CLI entrypoint, global flags, config load/init, subcommand dispatch
-- `src/cmd/scan/`: scan command, split into focused submodules — `mod.rs` (`run_scan` orchestrator + `ScanArgs`-independent glue), `args.rs` (`ScanArgs` + default/cap constants + value parsers), `validation.rs`, `preflight.rs`, `input.rs` (target resolution), `analysis.rs` (preflight/param loop), `scan_loop.rs` (scanning loop), `output.rs` (dry-run/only-discovery/result rendering), `poc.rs` (its `html` submodule: `--poc-type html`), `retest.rs` (`--retest`), `postprocess.rs`, `logging.rs`
+- `src/cmd/scan/`: scan command, split into focused submodules — `mod.rs` (`run_scan` orchestrator + `ScanArgs`-independent glue), `args.rs` (`ScanArgs` + default/cap constants + value parsers), `validation.rs`, `preflight.rs`, `moved.rs` (a target that redirects to the same page elsewhere), `input.rs` (target resolution), `analysis.rs` (preflight/param loop), `scan_loop.rs` (scanning loop), `output.rs` (dry-run/only-discovery/result rendering), `poc.rs` (its `html` submodule: `--poc-type html`), `retest.rs` (`--retest`), `postprocess.rs`, `logging.rs`
 - `src/cmd/mod.rs`: shared `error_codes` constants (used by CLI + server + MCP)
 - `src/cmd/analyze.rs`: `dalfox analyze`, the DOM-XSS analyzer run on files on disk (no requests). It shares the per-script walk with the scan (`ast_integration::walk_document_scripts`) and renders through `src/cmd/scan/file_report.rs`
 - `src/engine_options.rs`: `EngineOptions`, the subset of `ScanArgs` the engine (`scanning`, `parameter_analysis`) reads. Built with `EngineOptions::from(&ScanArgs)` where a caller enters the engine (once per run in the scan loop and the job runner); the engine takes no other options type
 - `src/config.rs`: config schema + precedence (`apply_to_scan_args_if_default`)
-- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `rewrite.rs` (writes a payload so that the filter itself makes it one that runs), `waf_search.rs` (looks for a spelling that a WAF does not know), `sheets.rs` (sends the samples of a proof many at a time), `lone_ways.rs` (asks with harmless values what a page does with each way out of a value's place), `written_string.rs` (runs the scripts of a page over a value that the server wrote into a string), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
+- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `rewrite.rs` (writes a payload so that the filter itself makes it one that runs), `waf_search.rs` (looks for a spelling that a WAF does not know), `sheets.rs` (sends the samples of a proof many at a time), `lone_ways.rs` (asks with harmless values what a page does with each way out of a value's place), `written_string.rs` (runs the scripts of a page over a value that the server wrote into a string; its `page.rs` tells what they do with a harmless one), `framework_code.rs` (payloads for the expressions of a framework), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
 - `src/parameter_analysis/`: discovery + mining + parameter filtering. `discovery/` is one file per discovery surface (query/header/path/cookie/form/fragment); `copies.rs` judges every copy of the probe on a page, `length_limit.rs` measures how much of a value a server takes; `mining/` is one file per probe strategy (`probe_*.rs`) plus `collapse.rs` and the cross-module `context_detect.rs` (`detect_injection_context` family)
 - `src/payload/`: canonical payloads, dynamic payload generation, remote providers
 - `src/encoding/`: payload encoding pipeline (`apply_encoders_to_payloads`) + pre-encoding detection
@@ -390,6 +390,37 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   Code behind an `if (…) return` with an unknown condition, or in a branch that may not be
   taken, changes a value only maybe (`may_leave`, `note_change_in`), and what something
   unknown got may have changed (`was_lent`): a new way to change or read an object asks both.
+- `src/scanning/written_string/page.rs` runs the scripts over the harmless value that a parameter was found
+  with (`Param::script_uses`): do they go to it, run it, or write it as HTML? It is only asked
+  what is known for sure, so a condition that nobody knows (`was_vetted`) gives no use. Each
+  kind of use costs one request, sent before the catalog if nothing got out (`run_script_phase`).
+  The answer has to show the whole payload in the sink (`Kind::runs`). If the page itself has
+  the `javascript:`, the value is code, not an address.
+- `framework_code.rs` does the same for attributes and texts that a framework compiles. A
+  payload is sent only if the framework of the page is known to run it there; check a new one
+  in a browser with the version it is meant for.
+  A string that nothing gets out of may still be an address or HTML for it (`:href="q"`,
+  `:srcdoc`, `x-init="$el.innerHTML = q"`): `sink_of` follows it over one name. The template of
+  Vue does not see `location`, and the parser makes `:innerhtml` of `:innerHTML`.
+- A payload that stays in a string of an attribute (`onclick="go('…')"`, `x-data="{q:'…'}"`) is
+  data only if that is proven (`src/scanning/check_reflection/attribute_data.rs`). For a handler,
+  `do_nothing` runs the scripts of the page over it in the strict mode of `page.rs`. All that is not
+  known keeps the finding: a function of an external script, a value that is left in a global or
+  on an element, one without quotes around the attribute, and more than `MAX_ATTRIBUTES` of them.
+  Only the snippets of trackers are left out (`is_tracker`). A name that the strict mode lets pass
+  (`COUNTERS`) must not write its argument anywhere.
+  An element that the page does not have may be any: another script puts it there. For the code of
+  a framework only patterns are known (`PageFacts`), so a variable that an attribute hands to a
+  function (`hands_on`) is no data, nor is anything on a page with directives of its own.
+- Each handler of a page gets a payload for the quote of its own string (`observed.rs`). A server
+  that escapes `'` and not `\` needs `\'` in front.
+- A backtick of the probe opens no template literal for the copies behind it
+  (`copies::interpolates`). Counted as one, a page with the value twice was never sealed.
+- What only may run (a condition that the page does not tell, a policy without `unsafe-eval`) is
+  kept in `ParamScanState::weak` and reported only if the phases find nothing better.
+- `utils::http::runs_no_script`: a download and a sandboxed page are no evidence.
+- `kept_value.rs` takes a value apart (JSON, the query of an address, the name of a file) only
+  if the page shows that part.
 - A page may show what another request sent, as the last `Referer`. So the probes of one
   marker prove nothing if the plain page shows it too: each parameter is then asked with a
   value of its own (`discovery::keep_what_shows_itself`).
@@ -397,6 +428,19 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   (`PageSinks`) and can do something with the value (`Harm`): text without a tag
   does nothing in `innerHTML`, a tag does although the server wrote `\u003c`
   (`is_in_written_string`).
+
+### Targets that moved
+
+- `src/cmd/scan/moved.rs` goes on at the address of a redirect only if that page gets the values of
+  the parameters, is on the same site and in the scope, is no login and does not act when it is
+  loaded (`acts_when_loaded`). If more than the slash, the scheme or `www.` changed, `ask` sends a
+  harmless value first: a redirect for the own value of the target only is a page of its own. If
+  the start of the address is the value itself (`?next=`), the redirect is the finding and is not
+  followed. Every hop has to pass, or the scan stays where it was.
+- Reports and `--state-file` keep the key of the target as it was given (`Target::state_key`,
+  `own_key`). `target_summary[].redirect` has the address. A new place that fetches the page of a
+  target has to come after `Moves::follow`. What the operator gave stays in the session
+  (`TargetSession::origin`): the state file and the session check read it from there.
 
 ### AST summary safety
 

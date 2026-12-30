@@ -66,7 +66,14 @@ pub(super) fn best_copy_but<'a>(
         find_ascii_ci(&body[from..to], marker).map(|at| from + at)
     };
     let first = find(0, body.len(), open)?;
-    find(first + open.len(), body.len(), open)?;
+    let is_only = find(first + open.len(), body.len(), open).is_none();
+    // Of one copy, the context is known but for a handler that keeps the value in its
+    // string and not in its attribute.
+    let counts = |context: &InjectionContext| {
+        !is_only
+            || matches!(current, InjectionContext::Javascript(_))
+                && matches!(context, InjectionContext::Attribute(_))
+    };
     let mut best: Option<(u8, ProbeCopy)> = None;
     let mut copies = 0;
     for html in segments(body) {
@@ -86,7 +93,7 @@ pub(super) fn best_copy_but<'a>(
             }
             let segment = &body[from..end];
             let context = open_context(body, &html, at, segment, Shown::Probe);
-            let Some((rank, context)) = context else {
+            let Some((rank, context)) = context.filter(|(_, context)| counts(context)) else {
                 continue;
             };
             let ends_string = |quote| segment.contains('<') || ends_js_string(segment, quote);
@@ -226,7 +233,14 @@ fn sealed_copies_between(body: &str, open: &str, close: &str, shown: Shown) -> S
             // `${` runs code in a template literal without ending it.
             let interpolates = segment.contains('$') && segment.contains('{') && {
                 let before = &body[html.start..at];
-                before.contains('`')
+                // The probe has a backtick too, and may stand there in another string.
+                before.contains('`') && {
+                    let quote = mining::open_quote(&decode_html_entities(before));
+                    !matches!(
+                        quote,
+                        Some(DelimiterType::SingleQuote | DelimiterType::DoubleQuote)
+                    )
+                }
             };
             let ways = match html.kind {
                 // Out of the comment, it still takes a tag.
@@ -778,7 +792,11 @@ fn open_context(
                     || delim
                         .as_ref()
                         .is_none_or(|d| shown.ends_string(&decode(segment), quote_of(d)));
-                (2, InjectionContext::Javascript(delim), out || ends_value)
+                let context = match ends_value && !out {
+                    true => InjectionContext::Attribute(quote),
+                    false => InjectionContext::Javascript(delim),
+                };
+                (2, context, out || ends_value)
             } else if mining::is_url_like_attribute(name) {
                 // Percent-encoded, a `:` ends no scheme.
                 let brings_scheme = starts_address(body, html, at, (element, name))

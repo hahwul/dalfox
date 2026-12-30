@@ -230,7 +230,10 @@ mod tests {
 
     fn target_with(tech: Vec<TechDetection>) -> Target {
         let mut t = bare_target();
-        t.tech_info = Some(TechDetectionResult { detected: tech });
+        t.tech_info = Some(TechDetectionResult {
+            detected: tech,
+            ..Default::default()
+        });
         t
     }
 

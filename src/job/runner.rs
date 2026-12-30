@@ -304,6 +304,14 @@ pub(crate) async fn preflight(
         });
     }
 
+    // Its parameters are where the scan would look for them.
+    let client = target.build_client_or_default();
+    let bytes = crate::cmd::scan::PREFLIGHT_BODY_BYTES;
+    if let Ok(page) = crate::utils::http::fetch_landing_page(&client, target, bytes, 1).await {
+        let moves = crate::cmd::scan::Moves::default();
+        moves.follow(&client, target, page, scan_args).await;
+    }
+
     let engine_opts = crate::engine_options::EngineOptions::from(scan_args);
     analyze_parameters(target, &engine_opts, None).await;
     cap_reflection_params(target);
@@ -583,6 +591,34 @@ pub(crate) async fn execute_scan(
                         }
                     }
 
+                    // Before the blind payloads: they go to where the target moved to.
+                    let land = async {
+                        let client = target.build_client_or_default();
+                        // Mirror the CLI preflight: carry the target's
+                        // headers/cookies/User-Agent (so auth/header/UA-gated
+                        // SPAs are analyzed logged-in, matching CLI findings —
+                        // a bare GET dropped them and analyzed the logged-out
+                        // page) and cap the body with `Range: 0-8191` so a large
+                        // response can't buffer unbounded into server memory.
+                        let page = crate::utils::http::fetch_landing_page(
+                            &client,
+                            target,
+                            crate::cmd::scan::PREFLIGHT_BODY_BYTES,
+                            crate::utils::http::LANDING_PAGE_ATTEMPTS,
+                        )
+                        .await?;
+                        let moves = crate::cmd::scan::Moves::default();
+                        let page = moves.follow(&client, target, page, &args).await;
+                        if let Some(redirect) = moves.redirect_of(&target.state_key()) {
+                            warn(&redirect.note());
+                        }
+                        Ok::<_, reqwest::Error>(page)
+                    };
+                    let landing = tokio::select! {
+                        landing = land => landing,
+                        _ = super::wait_for_cancellation(Some(cancel_flag.as_ref())) => return,
+                    };
+
                     // Blind injection source: the static `-b` callback, the OOB
                     // channel, or both. `blind_scan_forms_with` runs for every
                     // source, matching the CLI's `-b`/`--blind-oob` behavior
@@ -684,19 +720,6 @@ pub(crate) async fn execute_scan(
                         // The landing page's own status, the WAF probe's baseline
                         // (see `fingerprint_with_probe`).
                         let mut baseline_status: Option<u16> = None;
-                        // Mirror the CLI preflight: carry the target's
-                        // headers/cookies/User-Agent (so auth/header/UA-gated
-                        // SPAs are analyzed logged-in, matching CLI findings —
-                        // a bare GET dropped them and analyzed the logged-out
-                        // page) and cap the body with `Range: 0-8191` so a large
-                        // response can't buffer unbounded into server memory.
-                        let landing = crate::utils::http::fetch_landing_page(
-                            &client,
-                            target,
-                            crate::cmd::scan::PREFLIGHT_BODY_BYTES,
-                            crate::utils::http::LANDING_PAGE_ATTEMPTS,
-                        )
-                        .await;
                         if !args.skip_ast_analysis
                             && landing.as_ref().map_or(true, |page| page.cut_short)
                         {
@@ -712,10 +735,8 @@ pub(crate) async fn execute_scan(
                             // and the confidence grading's CSP signal match what
                             // the CLI derives from preflight.
                             let resp_headers = landing.headers.clone();
-                            let response_content_type = resp_headers
-                                .get(reqwest::header::CONTENT_TYPE)
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or("");
+                            let response_content_type =
+                                crate::utils::http::content_type_for_scripts(&resp_headers);
                             let resp_status = landing.status.as_u16();
                             baseline_status = Some(resp_status);
                             if let Some(first) = landing.first.as_deref() {

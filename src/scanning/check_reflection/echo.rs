@@ -42,6 +42,8 @@ pub(crate) struct Echo<'a> {
     form: OnceCell<Option<View>>,
     in_event_handler: OnceCell<bool>,
     in_written_string: OnceCell<bool>,
+    /// For [`super::attribute_data`].
+    pub(super) known: super::attribute_data::Known,
     kind: OnceCell<Option<ReflectionKind>>,
     inert_when_escaped: OnceCell<bool>,
     inert_everywhere: OnceCell<bool>,
@@ -62,6 +64,7 @@ impl<'a> Echo<'a> {
             form: OnceCell::new(),
             in_event_handler: OnceCell::new(),
             in_written_string: OnceCell::new(),
+            known: Default::default(),
             kind: OnceCell::new(),
             inert_when_escaped: OnceCell::new(),
             inert_everywhere: OnceCell::new(),

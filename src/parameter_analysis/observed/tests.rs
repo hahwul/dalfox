@@ -71,6 +71,40 @@ fn an_attribute_decodes_what_the_filter_does_not_know() {
 
 /// WordPress widgets with a setting for the heading's tag, printed with `esc_html`.
 #[test]
+fn each_handler_gets_a_payload_for_its_own_quote() {
+    let two = "<a onclick=\"go('{}')\">x</a><a onclick='go(\"{}\")'>x</a>";
+    assert_eq!(
+        observed(two, removed),
+        ["&#39;-alert(1)-&#39;", "&#34;-alert(1)-&#34;"]
+    );
+    // The value is in the text first.
+    assert_eq!(
+        observed("<p>{}</p><a onclick=\"go('{}')\">x</a>", removed),
+        ["&#39;-alert(1)-&#39;"]
+    );
+    assert_eq!(observed("<p>{}</p>", removed), [""; 0]);
+}
+
+/// Checked in a browser: `go('\\'-alert(1))//')`.
+#[test]
+fn a_quote_that_is_escaped_alone_needs_a_backslash() {
+    let alone = |c| match c {
+        '\'' => "\\&#39;".to_string(),
+        c => removed(c),
+    };
+    let handler = "<a onclick=\"go({q:'{}'})\">x</a>";
+    assert_eq!(observed(handler, alone), ["\\'-alert(1)})//"]);
+    let both = |c| match c {
+        '"' => "\\&quot;".to_string(),
+        '\'' => "\\&#39;".to_string(),
+        c => removed(c),
+    };
+    let handler = "<a onclick='go(\"{}\")'>x</a>";
+    let payloads = observed(handler, both);
+    assert_eq!(payloads[0], "\\\"-alert(1))//");
+}
+
+#[test]
 fn a_value_that_names_an_element_brings_its_attributes() {
     let entity = |c| format!("&#{};", c as u32);
     for page in ["<{} class=\"title\">Hi</{}>", "<h{}>Hi</h{}>"] {

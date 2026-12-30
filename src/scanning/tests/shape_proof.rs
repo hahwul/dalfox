@@ -1334,7 +1334,7 @@ async fn a_string_that_a_script_writes_is_found_and_ends_the_scan() {
     ] {
         let (found, sent) = scan_script(page, false).await;
         let types: Vec<_> = found.iter().map(|f| f.result_type.short()).collect();
-        assert_eq!(types, ["A"], "{page} {found:?}");
+        assert_eq!(types, ["V"], "{page} {found:?}");
         assert!(found[0].payload.starts_with("<img "), "{:?}", found[0]);
         assert!(sent.contains(&found[0].payload), "{sent:?}");
         assert!(sent.len() < 90, "{page} {}", sent.len());

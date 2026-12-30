@@ -833,7 +833,9 @@ async fn test_preflight_content_type_reads_http_csp_header() {
 
     let mut args = default_scan_args();
     args.skip_waf_probe = true; // avoid extra request in test
-    let preflight = match preflight_content_type(&target, &args).await {
+    let preflight = match preflight_content_type(&mut target.clone(), &args, &Default::default())
+        .await
+    {
         PreflightOutcome::WithContentType(r) => r,
         PreflightOutcome::NoContentType { .. } => panic!("preflight should return a Content-Type"),
         PreflightOutcome::Unreachable(_) => panic!("preflight target should be reachable in tests"),
@@ -855,7 +857,9 @@ async fn test_preflight_content_type_extracts_meta_csp_when_header_missing() {
     let target = parse_target(&url).expect("valid target");
     let mut args = default_scan_args();
     args.skip_waf_probe = true;
-    let preflight = match preflight_content_type(&target, &args).await {
+    let preflight = match preflight_content_type(&mut target.clone(), &args, &Default::default())
+        .await
+    {
         PreflightOutcome::WithContentType(r) => r,
         PreflightOutcome::NoContentType { .. } => panic!("preflight should return a Content-Type"),
         PreflightOutcome::Unreachable(_) => panic!("preflight target should be reachable in tests"),
@@ -895,7 +899,7 @@ async fn preflight_keeps_sniffable_body_when_content_type_is_missing() {
         response_body,
         response_content_type,
         ..
-    } = preflight_content_type(&target, &args).await
+    } = preflight_content_type(&mut target.clone(), &args, &Default::default()).await
     else {
         panic!("the fixture intentionally omits Content-Type");
     };
@@ -933,7 +937,9 @@ async fn test_preflight_enforcing_meta_csp_beats_report_only_header() {
     let target = parse_target(&url).expect("valid target");
     let mut args = default_scan_args();
     args.skip_waf_probe = true;
-    let preflight = match preflight_content_type(&target, &args).await {
+    let preflight = match preflight_content_type(&mut target.clone(), &args, &Default::default())
+        .await
+    {
         PreflightOutcome::WithContentType(r) => r,
         PreflightOutcome::NoContentType { .. } => panic!("preflight should return a Content-Type"),
         PreflightOutcome::Unreachable(_) => panic!("preflight target should be reachable in tests"),
@@ -4917,10 +4923,11 @@ async fn preflight_does_not_infer_a_waf_from_a_status_the_page_always_returns() 
 
         let target = parse_target(&format!("http://{addr}/")).expect("target");
         let args = default_scan_args();
-        let preflight = match preflight_content_type(&target, &args).await {
-            PreflightOutcome::WithContentType(r) => r,
-            _ => panic!("preflight should return a Content-Type"),
-        };
+        let preflight =
+            match preflight_content_type(&mut target.clone(), &args, &Default::default()).await {
+                PreflightOutcome::WithContentType(r) => r,
+                _ => panic!("preflight should return a Content-Type"),
+            };
         server.abort();
         assert!(
             preflight.waf_result.is_empty(),
@@ -5472,10 +5479,11 @@ async fn preflight_refetches_the_page_when_the_range_was_honoured() {
     let target = parse_target(&format!("http://{addr}/")).expect("valid target");
     let mut args = default_scan_args();
     args.skip_waf_probe = true;
-    let preflight = match preflight_content_type(&target, &args).await {
-        PreflightOutcome::WithContentType(r) => r,
-        _ => panic!("preflight should succeed"),
-    };
+    let preflight =
+        match preflight_content_type(&mut target.clone(), &args, &Default::default()).await {
+            PreflightOutcome::WithContentType(r) => r,
+            _ => panic!("preflight should succeed"),
+        };
     handle.abort();
     let body = preflight.response_body.expect("body");
     assert!(body.contains("// TAIL"), "got only {} bytes", body.len());
@@ -5502,10 +5510,11 @@ async fn preflight_keeps_the_prefix_when_the_full_page_fetch_fails() {
     let target = parse_target(&format!("http://{addr}/")).expect("valid target");
     let mut args = default_scan_args();
     args.skip_waf_probe = true;
-    let preflight = match preflight_content_type(&target, &args).await {
-        PreflightOutcome::WithContentType(r) => r,
-        _ => panic!("preflight should succeed"),
-    };
+    let preflight =
+        match preflight_content_type(&mut target.clone(), &args, &Default::default()).await {
+            PreflightOutcome::WithContentType(r) => r,
+            _ => panic!("preflight should succeed"),
+        };
     handle.abort();
     assert_eq!(preflight.response_body.as_deref(), Some("<html>prefix"));
 }

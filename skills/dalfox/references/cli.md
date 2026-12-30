@@ -99,7 +99,7 @@ Mining packs candidate names into bounded canary buckets (~96 names per request)
 | `--retries` | 0 (off) | Retry 5xx + transient transport errors with exponential backoff (HTTP 429 is always retried regardless, honoring `Retry-After`) |
 | `--retry-delay` | 1000 ms | Base delay for the `--retries` exponential backoff |
 | `--insecure[=bool]` | true | TLS posture. Default skips certificate validation (scanner-friendly); `--insecure=false` enforces validation |
-| `-F, --follow-redirects` | false | |
+| `-F, --follow-redirects` | false | Without it, only a target that redirects to the same page elsewhere (slash, HTTPS, `www.`, locale) is scanned at the new address |
 | `--proxy` | — | `http(s)://` or `socks4(a)/5(h)://` only; unroutable schemes rejected up front. `socks5://` resolves host names locally; use `socks5h://` for Tor |
 | `--ignore-return` | (none) | Comma-separated status codes to drop before analysis (e.g. `302,403,404`) |
 | `--workers` | 50 | Concurrent workers |

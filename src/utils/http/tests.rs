@@ -1284,3 +1284,46 @@ fn is_attachment_reads_raw_utf8_filenames() {
     h.insert(CONTENT_DISPOSITION, HeaderValue::from_static("inline"));
     assert!(!is_attachment(&h));
 }
+
+#[test]
+fn a_response_that_runs_no_script_is_told_by_its_headers() {
+    let runs_no_script_with = |headers: &[(&str, &str)]| {
+        let mut map = reqwest::header::HeaderMap::new();
+        for (name, value) in headers {
+            let name = reqwest::header::HeaderName::from_bytes(name.as_bytes()).unwrap();
+            map.append(name, value.parse().unwrap());
+        }
+        runs_no_script(&map)
+    };
+    const HTML: (&str, &str) = ("content-type", "text/html");
+    const CSP: &str = "content-security-policy";
+    for headers in [
+        &[HTML, ("content-disposition", "attachment; filename=a.html")][..],
+        &[HTML, (CSP, "sandbox")],
+        &[HTML, (CSP, "default-src 'self'; Sandbox allow-forms")],
+        // Each policy has to allow it.
+        &[HTML, (CSP, "sandbox allow-scripts, sandbox")],
+        &[HTML, (CSP, "sandbox allow-scripts"), (CSP, "sandbox")],
+        &[("x-content-type-options", "NoSniff")],
+        &[("content-type", ""), ("x-content-type-options", "nosniff")],
+        // Only the first word counts.
+        &[("x-content-type-options", "nosniff, nosniff")],
+    ] {
+        assert!(runs_no_script_with(headers), "{headers:?}");
+    }
+    for headers in [
+        &[HTML][..],
+        &[],
+        &[HTML, ("x-content-type-options", "nosniff")],
+        &[HTML, (CSP, "sandbox allow-same-origin allow-scripts")],
+        // The second of a name does not count.
+        &[HTML, (CSP, "sandbox allow-scripts; sandbox")],
+        &[HTML, (CSP, "default-src 'self'")],
+        // This one only tells.
+        &[HTML, ("content-security-policy-report-only", "sandbox")],
+        // The policy of the page that loads it counts for a script.
+        &[("content-type", "text/javascript"), (CSP, "sandbox")],
+    ] {
+        assert!(!runs_no_script_with(headers), "{headers:?}");
+    }
+}

@@ -190,8 +190,11 @@ pub(crate) fn target_identity(target: &Target, cli: &CliCredentials) -> TargetId
             (n.as_str(), if run_wide { "" } else { v.as_str() })
         })
         .collect();
-    let cookies: Vec<(&str, &str)> = target
-        .cookies
+    let (url, cookies) = match target.session.origin() {
+        Some(origin) => (&origin.url, &origin.cookies),
+        None => (&target.url, &target.cookies),
+    };
+    let cookies: Vec<(&str, &str)> = cookies
         .iter()
         .map(|(n, v)| {
             let run_wide = cli.cookies.contains(&(n.clone(), v.clone()));
@@ -201,7 +204,7 @@ pub(crate) fn target_identity(target: &Target, cli: &CliCredentials) -> TargetId
     let request_shape = serde_json::to_vec(&(&target.data, &headers, &cookies, &target.user_agent))
         .expect("target request fields serialize");
     TargetIdentity {
-        target: target.url.to_string(),
+        target: url.to_string(),
         method: target.method.clone(),
         request_hash: hex::encode(Sha256::digest(request_shape)),
     }

@@ -73,6 +73,8 @@ fn a_string_is_followed_to_the_sink() {
         "Promise.resolve().then(function(){return @}).then(function(t){o.innerHTML=t});",
         "document.write('<b title=\"');document.write('\">');document.write(@);",
         "$('#o').wrapInner(@);",
+        "$('#o').html(function(){return @});",
+        "$('#o').append(function(){return @});",
         "document.createElement('iframe').setAttribute('srcdoc',@);",
         "o.setHTMLUnsafe(@);",
         "document.querySelectorAll('p')[0].innerHTML=@;",
@@ -221,8 +223,6 @@ fn what_is_not_known_proves_nothing() {
         "function esc(s){return s.replace(/</g,'&lt;')}o.innerHTML=window.RAW?@:esc(@);",
         // What they do with it is not known.
         "var S={a:{b:{c:{d:{e:@}}}}};App.init(S);o.innerHTML=App.view;",
-        "$('#o').html(function(){return @});",
-        "$('#o').append(function(){return @});",
         "$('#o').popover({html:true,content:@});",
         "var s=new Set();s.add(@);s.forEach(function(x){o.innerHTML='<i>'+x});",
         "class C{set html(v){o.innerHTML=v}}var c=new C();c.html=@;",
@@ -612,4 +612,523 @@ fn what_is_known_is_what_a_browser_makes_of_it() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What the scripts of `page` do with the value `@`, which the server escapes for its place.
+fn kinds_on(page: &str) -> Vec<UseKind> {
+    let page = page.replace('@', markers::bracketed_marker());
+    kinds_of_use(&page, markers::open_marker())
+}
+
+/// A page with an element for each way to read a value, and one with `script`.
+fn page_with(script: &str) -> String {
+    format!(
+        "<html><body><p id=o></p><div id=d data-user-name=\"@\" title=\"@\">x</div>\
+         <p id=t class=msg>@</p><textarea id=area>@</textarea>\
+         <form name=search id=sf><input id=q name=q value=\"@\"></form>\
+         <iframe id=f></iframe><iframe id=s sandbox></iframe><a id=a>go</a>\
+         <script>{script}</script></body></html>"
+    )
+}
+
+#[test]
+fn a_page_tells_what_its_scripts_do_with_a_value() {
+    use UseKind::{Address, Code, Markup};
+    for (script, kind) in [
+        // Where the page goes.
+        ("var n=\"@\";location=n;", Address),
+        ("var n=\"@\";location.href=n;", Address),
+        ("var c={next:\"@\"};window.location.href=c.next;", Address),
+        ("document.location=\"@\";", Address),
+        ("window.location=\"@\";", Address),
+        ("location.assign(\"@\");", Address),
+        ("window.location.replace(\"@\");", Address),
+        ("window.open(\"@\");", Address),
+        ("open(\"@\",'_blank');", Address),
+        (
+            "var n=\"@\";setTimeout(function(){location.href=n},9);",
+            Address,
+        ),
+        ("var n=\"@\";if(n){location.href=n}", Address),
+        ("var n=\"@\"||'/';location.href=n;", Address),
+        ("document.getElementById('f').src=\"@\";", Address),
+        ("document.getElementById('a').href=\"@\";", Address),
+        ("$('#a').attr('href',\"@\");", Address),
+        // Code, alone or in a string of it.
+        ("eval(\"@\");", Code(None)),
+        ("setTimeout(\"@\",1);", Code(None)),
+        ("new Function(\"@\")();", Code(None)),
+        ("setTimeout(\"show('@')\",1);", Code(Some('\''))),
+        // The page has the scheme.
+        ("location.href=\"javascript:@\";", Code(None)),
+        ("var location=\"@\";", Address),
+        ("location='javascript:go(\"@\")';", Code(Some('"'))),
+        // What is read from the page itself.
+        ("location.href=document.getElementById('q').value;", Address),
+        ("location.href=document.search.q.value;", Address),
+        ("location.href=document.forms[0].q.value;", Address),
+        (
+            "location.href=document.forms['search'].elements['q'].value;",
+            Address,
+        ),
+        (
+            "o.innerHTML=document.getElementById('q').value;",
+            Markup(None),
+        ),
+        (
+            "o.innerHTML=document.querySelector('[name=q]').value;",
+            Markup(None),
+        ),
+        (
+            "o.innerHTML=document.querySelector('#area').value;",
+            Markup(None),
+        ),
+        (
+            "o.innerHTML=document.getElementById('t').textContent;",
+            Markup(None),
+        ),
+        (
+            "o.innerHTML=document.getElementById('d').dataset.userName;",
+            Markup(None),
+        ),
+        (
+            "o.innerHTML=document.getElementById('d').getAttribute('title');",
+            Markup(None),
+        ),
+        ("$('#o').html($('#q').val());", Markup(None)),
+        ("$('#o').html($('#d').data('user-name'));", Markup(None)),
+        ("$('#o').html($('#d').attr('title'));", Markup(None)),
+        ("$('#o').html($('.msg').text());", Markup(None)),
+        ("var v=\"@\";o.innerHTML='<b>'+v+'</b>';", Markup(None)),
+        // An attribute has to be left first.
+        (
+            "o.innerHTML='<a href=\"/?q='+\"@\"+'\">x</a>';",
+            Markup(Some('"')),
+        ),
+        (
+            "o.innerHTML='<a title=/'+\"@\"+'>x</a>';",
+            Markup(Some(' ')),
+        ),
+        ("o.innerHTML='<a title=\"b\">'+\"@\"+'</a>';", Markup(None)),
+        // A clock, and what it hands on.
+        (
+            "var n=\"@\",s=5,t=setInterval(function(){if(--s<=0){clearInterval(t);location=n}},9);",
+            Address,
+        ),
+        ("setTimeout(function(u){location.href=u},9,\"@\");", Address),
+        // Code that is made, and called.
+        ("new Function('return '+\"@\")();", Code(None)),
+        ("var f=new Function('a',\"@\");f(1);", Code(None)),
+        // Each of the elements with a handler.
+        (
+            "document.querySelectorAll('[title]').forEach(function(e){\
+             e.onclick=function(){location.href=e.dataset.userName}});",
+            Address,
+        ),
+        (
+            "$('p,div').each(function(){$('#o').html($(this).attr('title'))});",
+            Markup(None),
+        ),
+        (
+            "$(document).on('click','#d',function(){location.href=$(this).data('user-name')});",
+            Address,
+        ),
+        (
+            "document.getElementById('d').addEventListener('click',function(e){\
+             location.href=e.target.dataset.userName});",
+            Address,
+        ),
+        // The element is put on the page.
+        (
+            "var a=document.createElement('a');a.href=\"@\";document.body.appendChild(a);",
+            Address,
+        ),
+        (
+            "var a=document.createElement('a');a.href=\"@\";a.click();",
+            Address,
+        ),
+        (
+            "var i=document.createElement('iframe');i.src=\"@\";o.append(i);",
+            Address,
+        ),
+    ] {
+        let script = format!("var o=document.getElementById('o');{script}");
+        assert_eq!(kinds_on(&page_with(&script)), [kind], "{script}");
+    }
+}
+
+#[test]
+fn a_value_that_a_script_does_nothing_with_has_no_use() {
+    for script in [
+        // Something stands before it, so it brings no scheme.
+        "location.href='/'+\"@\";",
+        "location.href='/go?u='+encodeURIComponent(\"@\");",
+        "location.href='https://a.example/'+document.getElementById('q').value;",
+        "window.open('/p/'+\"@\");",
+        // It is asked first.
+        "var n=\"@\";if(/^\\//.test(n)){location.href=n}",
+        "var n=\"@\";if(n.startsWith('/')){location.href=n}",
+        "var n=\"@\";if(['/a','/b'].includes(n)){location.href=n}",
+        "var n=\"@\";if(App.ok(n)){location.href=n}",
+        "function f(n){if(!App.ok(n))return;location.href=n}f(\"@\");",
+        "var n=\"@\",p=new URL(n,location.href).protocol;\
+         if(['http:','https:'].includes(p))location.href=n;",
+        "var n=\"@\",p=new URL(n,location.href).protocol;\
+         if(['http:','https:'].some(function(x){return x===p}))location.href=n;",
+        "var n=\"@\",p=new URL(n,location.href).protocol;if(/^https?:$/.test(p))location.href=n;",
+        "var n=\"@\",ok={'http:':1};if(ok[new URL(n,location.href).protocol])location.href=n;",
+        "var n=\"@\";switch(new URL(n,location.href).protocol){case 'http:':location.href=n}",
+        "var n=\"@\",u=new URL(n,location.href);location.href=u.host===location.host?n:'/';",
+        "var n=\"@\",a=document.createElement('a');a.href=n;\
+         if(a.hostname===location.hostname)location.href=n;",
+        // What it is then is decided by that.
+        "var n=\"@\",ok=false;if(App.ok(n))ok=true;if(ok)location.href=n;",
+        "var n=\"@\",to='/';if(App.ok(n))to=n;location.href=to;",
+        "var n=\"@\",c={};if(App.ok(n))c.to=n;location.href=c.to;",
+        "function f(u){if(App.ok(u))return u;return '/'}location.href=f(\"@\");",
+        "var n=\"@\";location.href=App.ok(n)&&n||'/';",
+        "var n=\"@\";App.check(n,function(){location.href=n});",
+        "var n=\"@\";App.check(n).then(function(){location.href=n});",
+        "var a=document.getElementById('a');a.href=\"@\";if(a.protocol!=='http:')a.href='/';",
+        // Nothing gets it, or only as text.
+        "var n=\"@\";",
+        // The link is only there to read it, or gets something else.
+        "var a=document.createElement('a');a.href=\"@\";console.log(a.host);",
+        "var a=document.getElementById('a');a.href=\"@\";a.href='/';",
+        "var i=document.createElement('iframe');i.sandbox.add('allow-forms');i.src=\"@\";\
+         document.body.append(i);",
+        "var i=document.createElement('iframe');i.src=\"@\";i.setAttribute('sandbox','');\
+         document.body.append(i);",
+        // A window that does not know this one.
+        "window.open(\"@\",'_blank','noopener');",
+        "new Function(\"@\");",
+        // Another element, or none.
+        "location.href=document.querySelectorAll('input,textarea')[5].value;",
+        "location.href=$('input').eq(1).val();",
+        "location.href=$('input').last().val();",
+        "var x=document.getElementById('none');if(x)location.href=\"@\";",
+        "$('#none').attr('href',\"@\");",
+        "$('#none').on('click',function(){location.href=\"@\"});",
+        "location.href=document.getElementById('d').value;",
+        "var n=\"@\";location.href='/home';",
+        "var n=\"@\";console.log(n);",
+        "var n=\"@\";function go(u){return u}go(n);",
+        "document.getElementById('o').textContent=\"@\";",
+        "document.getElementById('o').textContent=document.getElementById('q').value;",
+        "$('#o').text($('#q').val());",
+        "document.getElementById('q').value=\"@\";",
+        "document.title=\"@\";",
+        // An own name of the page.
+        "(function(){var location={};location.href=\"@\"})();",
+        "function f(){var location;location=\"@\"}f();",
+        "function eval2(x){}eval2(\"@\");",
+        "setTimeout(function(){},\"@\");",
+        // The frame may do nothing.
+        "document.getElementById('s').src=\"@\";",
+        "var i=new Image();i.src=\"@\";",
+        // The value was escaped or changed.
+        "o.innerHTML=\"@\".replace(/</g,'&lt;').length;",
+        "location.href=parseInt(\"@\");",
+    ] {
+        assert_eq!(kinds_on(&page_with(script)), [], "{script}");
+    }
+    // No script, and one that does not have it.
+    assert_eq!(kinds_on("<p>@</p>"), []);
+    assert_eq!(kinds_on("<p>@</p><script>location.href='/x'</script>"), []);
+}
+
+#[test]
+fn only_a_field_with_text_has_the_value() {
+    let go = "<script>var o=document.getElementById('n');location.href=o&&o.value</script>";
+    for (element, has_use) in [
+        ("<input id=n value=\"@\">", true),
+        ("<input id=n type=hidden value=\"@\">", true),
+        ("<button id=n value=\"@\">x</button>", true),
+        ("<input id=n type=number value=\"@\">", false),
+        ("<input id=n type=Date value=\"@\">", false),
+        ("<input id=n type=file value=\"@\">", false),
+        ("<div id=n value=\"@\">x</div>", false),
+        ("<template><input id=n value=\"@\"></template>", false),
+    ] {
+        let kinds = kinds_on(&format!("{element}{go}"));
+        assert_eq!(!kinds.is_empty(), has_use, "{element}");
+    }
+}
+
+#[test]
+fn a_handler_runs_for_its_element() {
+    for (page, has_use) in [
+        (
+            "<b onclick=\"go(this)\" data-to=\"@\">x</b>\
+             <script>function go(e){location.href=e.dataset.to}</script>",
+            true,
+        ),
+        (
+            "<b onclick=\"location.href=this.dataset.to\" data-to=\"@\">x</b>",
+            true,
+        ),
+        (
+            "<b onclick=\"go(event)\" data-to=\"@\">x</b>\
+             <script>function go(e){location.href=e.target.dataset.to}</script>",
+            true,
+        ),
+        (
+            "<b onclick=\"location.href=this.dataset.to\">x</b><i data-to=\"@\"></i>",
+            false,
+        ),
+    ] {
+        assert_eq!(!kinds_on(page).is_empty(), has_use, "{page}");
+    }
+}
+
+#[test]
+fn a_slow_selector_of_the_page_is_not_asked() {
+    let many = "<p>".repeat(40_000);
+    for css in ["p~p~b", "p+p+b", "p p p p p p p b", ":not(p) b"] {
+        let page = format!(
+            "<i title=\"@\"></i>{many}<script>location.href=document.querySelector('{css}').title</script>"
+        );
+        let start = std::time::Instant::now();
+        assert_eq!(kinds_on(&page), [], "{css}");
+        assert!(start.elapsed().as_secs() < 20, "{css}");
+    }
+}
+
+/// Whether the page is sure to do nothing with the string of `go('…')`.
+fn is_left_alone(handler: &str, scripts: &str) -> bool {
+    let payload = "';alert(1)//";
+    let handler = handler.replace('@', "\\';alert(1)//");
+    let page = format!("{scripts}<p id=o></p><a id=a>l</a><b onclick=\"{handler}\">x</b>");
+    do_nothing(&page, &[], payload, "alert")
+}
+
+#[test]
+fn a_string_that_no_script_uses_is_left_alone() {
+    let analytics = "window.dataLayer=window.dataLayer||[];\
+         function gtag(){dataLayer.push(arguments)}gtag('js',new Date());gtag('config','G-1');";
+    let manager = "(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime()});\
+         var f=d.getElementsByTagName(s)[0],j=d.createElement(s);j.async=true;\
+         j.src='https://www.googletagmanager.com/gtm.js?id='+i;f.parentNode.insertBefore(j,f)\
+         })(window,document,'script','dataLayer','GTM-1');";
+    let pixel = "!function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?\
+         n.callMethod.apply(n,arguments):n.queue.push(arguments)};n.queue=[];t=b.createElement(e);\
+         t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}\
+         (window,document,'script','https://connect.facebook.net/en_US/fbevents.js');fbq('init','1');";
+    let own = "<script>function go(x){console.log(x)}</script>";
+    for (handler, script) in [
+        ("go('@')", ""),
+        ("go('@')", analytics),
+        ("go('@')", manager),
+        ("go('@')", pixel),
+        ("gtag('event','go',{label:'@'})", analytics),
+        ("dataLayer.push({q:'@'})", analytics),
+        (
+            "go('@')",
+            "document.getElementById('o').innerHTML='<i>'+new Date().getFullYear()",
+        ),
+        (
+            "go('@')",
+            "window.App=window.App||{};App.base='/';o.title=App.base",
+        ),
+        (
+            "go('@')",
+            "window.App=window.App||{};App.rows=App.rows||[];App.rows.push(1)",
+        ),
+        (
+            "go('@')",
+            "$(function(){$('.a').on('click',function(){$(this).html('<b>x</b>')})})",
+        ),
+        ("window.open('/x?q=@')", ""),
+        ("location.href='/x?q=@'", ""),
+        ("return confirm('Delete @?')", ""),
+        ("navigator.clipboard.writeText('@')", ""),
+        ("fetch('/x?q=@')", ""),
+        (
+            "show('@')",
+            "function show(t){document.getElementById('o').textContent=t}",
+        ),
+        ("show('@')", "function show(t){$('#o').text(t).show()}"),
+        ("show('@')", "function show(t){if(t==='x'){console.log(1)}}"),
+        (
+            "show('@')",
+            "function show(t){location.href='/s?q='+encodeURIComponent(t)}",
+        ),
+        ("go('@')", "var q='@',field=document.getElementById('o')"),
+        (
+            "show('@')",
+            "function show(t){document.title=t;none.textContent=t}",
+        ),
+    ] {
+        let page = format!("{own}<script>{script}</script>");
+        assert!(is_left_alone(handler, &page), "{handler} {script}");
+    }
+}
+
+#[test]
+fn a_string_that_may_be_used_is_not_left_alone() {
+    for (handler, script) in [
+        // Nobody knows the function, or it may be another one.
+        ("go('@')", ""),
+        ("App.go('@')", "window.App=window.App||{}"),
+        ("App.go('@')", "window.App=window.App||{go:function(x){}}"),
+        ("go('@')", "window.go=window.go||function(x){}"),
+        ("go('@')", "function go(x){App.go(x)}"),
+        ("go('@')", "function go(x){new Dialog(x)}"),
+        ("go('@')", "var Q=window.Q||[];function go(x){Q.push(x)}"),
+        ("go('@')", "function go(x){localStorage.setItem('q',x)}"),
+        // It is kept for something else to read.
+        ("next='@'", ""),
+        ("go('@')", "var s={};function go(x){s.q=x}"),
+        ("this.dataset.q='@';go(this)", ""),
+        // Another value would do something.
+        ("location.href='@'", ""),
+        ("window.open('@')", ""),
+        ("go('@')", "function go(x){location.href=x}"),
+        ("go('@')", "function go(x){location.href=''+x}"),
+        (
+            "go('@')",
+            "function go(x){document.getElementById('a').href=x}",
+        ),
+        ("go('@')", "function go(x){$('#a').attr('href',x)}"),
+        ("go('@')", "function go(x){$('#a').attr('onclick',x)}"),
+        ("go('@')", "function go(x){$('#a').prop('innerHTML',x)}"),
+        (
+            "go('@')",
+            "function go(x){document.getElementById('a').setAttribute('href',x)}",
+        ),
+        (
+            "go('@')",
+            "function go(x){document.getElementById('a').setAttribute('onclick',x)}",
+        ),
+        (
+            "go('@')",
+            "function go(x){document.getElementById('o').innerHTML=x}",
+        ),
+        (
+            "go('@')",
+            "function go(x){document.getElementById('o').innerHTML=x.length<9?x:''}",
+        ),
+        (
+            "go('@')",
+            "function go(x){if(x.length<9)document.getElementById('o').innerHTML=x}",
+        ),
+        (
+            "go('@')",
+            "function go(x){if(x.indexOf('<')>=0)document.getElementById('o').innerHTML=x}",
+        ),
+        ("go('@')", "function go(x){$('#o').html(x)}"),
+        (
+            "go('@')",
+            "function go(x){$('#o').html(function(){return x})}",
+        ),
+        (
+            "go('@')",
+            "function go(x){$('#o').append(function(){return '<b>'+x})}",
+        ),
+        (
+            "go('@')",
+            "function go(x){$('<p>'+x+'</p>').appendTo('#o')}",
+        ),
+        (
+            "go('@')",
+            "function go(x){$('<p>',{html:x}).appendTo('#o')}",
+        ),
+        (
+            "go('@')",
+            "function go(x){Object.assign(document.getElementById('o'),{innerHTML:x})}",
+        ),
+        (
+            "go('@')",
+            "function go(x){Reflect.set(document.getElementById('o'),'innerHTML',x)}",
+        ),
+        (
+            "go('@')",
+            "function go(x){document.execCommand('insertHTML',false,x)}",
+        ),
+        ("go('@')", "function go(x){document.write(x)}"),
+        ("go('@')", "function go(x){eval(x)}"),
+        ("go('@')", "function go(x){setTimeout(x,1)}"),
+        ("go('@')", "function go(x){setTimeout(\"p('\"+x+\"')\",1)}"),
+        ("go('@')", "function go(x){new Function(x)()}"),
+        ("go('@')", "function go(x){import(x)}"),
+        (
+            "go('@')",
+            "function go(x){var s=document.createElement('script');s.src=x;document.body.append(s)}",
+        ),
+        (
+            "go('@')",
+            "function go(x){var s=document.createElement('script');s.text=x;document.body.append(s)}",
+        ),
+        (
+            "go('@')",
+            "function go(x){document.body.append(document.createRange().createContextualFragment(x))}",
+        ),
+        (
+            "go('@')",
+            "function go(x){document.body.append(new DOMParser().parseFromString(x,'text/html').body)}",
+        ),
+        // The function is made by something that does not parse, or runs too long.
+        ("go('@')", "function go(x){ x x }"),
+        (
+            "go('@')",
+            "function go(x){while(App.more()){}console.log(x)}",
+        ),
+    ] {
+        let page = format!("<script>{script}</script>");
+        assert!(!is_left_alone(handler, &page), "{handler} {script}");
+    }
+}
+
+#[test]
+fn a_payload_runs_only_if_it_gets_there_whole() {
+    let number = 7;
+    let runs = |kind: UseKind, page: &str, write: fn(&str) -> String| {
+        let page = page.replace('@', &write(&kind.payload(number)));
+        kind.runs(&page, number).map(|found| found.sink)
+    };
+    let as_json = |payload: &str| {
+        let text = serde_json::to_string(payload).unwrap();
+        let text = text[1..text.len() - 1].replace('<', "\\u003c");
+        text.replace('>', "\\u003e").replace('\'', "\\u0027")
+    };
+    fn escaped(text: &str) -> String {
+        let text = text.replace('&', "&amp;").replace('"', "&quot;");
+        text.replace('<', "&lt;").replace('>', "&gt;")
+    }
+    let go = "<script>var n=\"@\";location.href=n;</script>";
+    assert_eq!(runs(UseKind::Address, go, as_json), Some("location"));
+    // The filter took the scheme, or a sign that the call needs.
+    let without_scheme = |payload: &str| payload.replace("javascript:", "");
+    assert_eq!(runs(UseKind::Address, go, without_scheme), None);
+    let unsafe_too = |payload: &str| payload.replace("javascript:", "unsafe:javascript:");
+    assert_eq!(runs(UseKind::Address, go, unsafe_too), None);
+    let without_call = |payload: &str| payload.replace(['(', ')'], "");
+    assert_eq!(runs(UseKind::Address, go, without_call), None);
+
+    let run = "<script>setTimeout(\"show('@')\",1)</script>";
+    let code = UseKind::Code(Some('\''));
+    assert_eq!(runs(code, run, as_json), Some("setTimeout"));
+    let with_slash = |payload: &str| payload.replace('\'', "\\\\'");
+    assert_eq!(runs(code, run, with_slash), None);
+
+    let own_scheme = "<script>location=\"javascript:go('@')\"</script>";
+    assert_eq!(runs(code, own_scheme, as_json), Some("location"));
+    let unclosed = "<script>location=\"javascript:'@\"</script>";
+    assert_eq!(runs(code, unclosed, as_json), None);
+
+    let made = "<script>new Function('return '+\"@\")()</script>";
+    assert_eq!(runs(UseKind::Code(None), made, as_json), Some("Function"));
+
+    let link = "<p id=o></p><script>\
+        document.getElementById('o').innerHTML='<a href=\"/'+\"@\"+'\">x</a>'</script>";
+    let quoted = UseKind::Markup(Some('"'));
+    assert!(runs(quoted, link, as_json).is_some());
+    assert_eq!(runs(UseKind::Markup(None), link, as_json), None);
+
+    let write = "<p id=o></p><input id=q value=\"@\"><script>\
+        document.getElementById('o').innerHTML=document.getElementById('q').value</script>";
+    assert!(runs(UseKind::Markup(None), write, escaped).is_some());
+    // Escaped twice, it is text in the sink too.
+    let twice = |payload: &str| escaped(&escaped(payload));
+    assert_eq!(runs(UseKind::Markup(None), write, twice), None);
 }

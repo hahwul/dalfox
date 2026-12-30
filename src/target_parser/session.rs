@@ -67,6 +67,17 @@ pub struct TargetSession {
     fields_left_out: AtomicUsize,
     /// See [`Self::set_shows_others`].
     shows_others: AtomicBool,
+    /// See [`Self::keep_origin`].
+    origin: OnceLock<Origin>,
+}
+
+/// See [`TargetSession::keep_origin`].
+#[derive(Debug)]
+pub(crate) struct Origin {
+    pub(crate) key: String,
+    pub(crate) url: Url,
+    /// The rest are those that the page wants to have back.
+    pub(crate) cookies: Vec<(String, String)>,
 }
 
 /// The lock of each login in use, see [`TargetSession::visit`].
@@ -240,6 +251,21 @@ impl CookieJar {
 }
 
 impl TargetSession {
+    /// Note what `target` is before its address changes. All that a run and its state file
+    /// know of a target goes by it.
+    pub(crate) fn keep_origin(&self, target: &Target) {
+        let _ = self.origin.set(Origin {
+            key: target.own_key(),
+            url: target.url.clone(),
+            cookies: target.cookies.clone(),
+        });
+    }
+
+    /// The target as the operator gave it, if it moved.
+    pub(crate) fn origin(&self) -> Option<&Origin> {
+        self.origin.get()
+    }
+
     /// The lock for a form that is submitted in a session of its own. A session
     /// cookie from the operator makes everything sent the same visitor, also for
     /// other targets on the host, so there is one lock for all then. Whatever is

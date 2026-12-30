@@ -194,6 +194,7 @@ pub(crate) async fn run_preflight_and_analysis(
         session_baselines_clone: state.session_baselines.clone(),
         session_lost_clone: state.session_lost.clone(),
         ast_skipped_clone: state.ast_skipped.clone(),
+        moves: state.moves.clone(),
         retest: state.retest.clone(),
     };
 
@@ -313,6 +314,7 @@ pub(crate) struct TargetTaskCtx {
     pub(crate) session_lost_clone: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) ast_skipped_clone:
         Arc<Mutex<HashMap<String, crate::scanning::ast_integration::AstSkips>>>,
+    pub(crate) moves: Arc<super::Moves>,
     pub(crate) retest: Option<Arc<super::retest::Retest>>,
 }
 
@@ -338,6 +340,7 @@ pub(crate) async fn preflight_and_analyze_target(
         session_baselines_clone,
         session_lost_clone,
         ast_skipped_clone,
+        moves,
         retest,
     } = ctx;
     if let Some(retest) = &retest {
@@ -363,6 +366,7 @@ pub(crate) async fn preflight_and_analyze_target(
         &target_mutation_stats_clone,
         &session_baselines_clone,
         &session_lost_clone,
+        &moves,
     )
     .await?;
 
@@ -371,6 +375,13 @@ pub(crate) async fn preflight_and_analyze_target(
     // so the whole block is gated on `total_targets_copy == 1`.
     if args_clone.format == "plain" && !args_clone.silence && total_targets_copy == 1 {
         let inf = log_prefix("36", "INF");
+        if let Some(redirect) = moves.redirect_of(&target.state_key()) {
+            let prefix = match redirect.is_followed {
+                true => inf.clone(),
+                false => log_prefix("33", "WRN"),
+            };
+            crate::cprintln!("{prefix} {}", redirect.note());
+        }
         crate::cprintln!(
             "{} start scan to {}",
             inf,
@@ -695,6 +706,7 @@ async fn run_target_preflight(
     >,
     session_baselines_clone: &Arc<Mutex<HashMap<String, SessionBaseline>>>,
     session_lost_clone: &Arc<Mutex<HashMap<String, String>>>,
+    moves: &super::Moves,
 ) -> Option<PreflightCapture> {
     let mut __preflight_csp_present = false;
     let mut __preflight_csp_header: Option<(String, String)> = None;
@@ -725,7 +737,7 @@ async fn run_target_preflight(
             None
         };
 
-        let __preflight_info = preflight_content_type(target, args_clone).await;
+        let __preflight_info = preflight_content_type(target, args_clone, moves).await;
         let passive_waf_observation = __preflight_info.passive_waf_observation();
         if let Some((tx, done_rx)) = __preflight_spinner {
             let _ = tx.send(());

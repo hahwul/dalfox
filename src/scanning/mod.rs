@@ -102,6 +102,7 @@ mod composed;
 mod confidence;
 mod dead_end;
 mod evidence_scan;
+mod framework_code;
 mod length_watch;
 pub(crate) mod live_code;
 mod lone_ways;
@@ -571,10 +572,38 @@ struct WafSwitch {
     lists: PayloadLists,
 }
 
+/// A finding of [`ScanWorkerCtx::run_framework_phase`] or [`ScanWorkerCtx::run_script_phase`].
+struct CodeFinding {
+    tier: FindingType,
+    payload: String,
+    /// What the kind of injection is told by, if that is not the payload.
+    shape: Option<&'static str>,
+    evidence: String,
+    message: String,
+    grade: (crate::scanning::result::Confidence, String),
+}
+
+/// What a call of `param` is given to tell it from that of another one.
+fn own_number(param: &Param) -> u32 {
+    let id = crate::utils::make_scan_id(&format!("{}{:?}", param.name, param.location));
+    let hash = id.bytes().fold(7, |sum: u32, byte| {
+        sum.wrapping_mul(31).wrapping_add(byte.into())
+    });
+    match param.length_limit {
+        // The server may take no character more.
+        Some(_) => 2 + hash % 8,
+        None => 100 + hash % 900,
+    }
+}
+
 /// Mutable per-parameter state shared across a single worker's probe,
 /// reflection, DOM, and HPP phases.
 #[derive(Default)]
 struct ParamScanState {
+    /// See [`ScanWorkerCtx::run_framework_phase`].
+    framework_asked: bool,
+    /// A finding of low confidence, with its page. It counts if no payload does better.
+    weak: Option<(CodeFinding, String)>,
     /// Findings batched locally, flushed to the shared vector once at the
     /// end of the worker (one lock acquisition instead of one per finding) —
     /// or per payload batch under a `--limit`, see `limit_reached_in_phase`.
@@ -1178,14 +1207,8 @@ impl ScanWorkerCtx {
         let mut sent = sent.fold(payload.to_string(), |sent, (marker, own)| {
             sent.replace(marker, own)
         });
-        // What it calls tells it from others as well. A server may take no character more.
-        let hash = id.bytes().fold(7, |sum: u32, byte| {
-            sum.wrapping_mul(31).wrapping_add(byte.into())
-        });
-        let number = match param.length_limit {
-            Some(_) => 2 + hash % 8,
-            None => 100 + hash % 900,
-        };
+        // What it calls tells it from others as well.
+        let number = own_number(param);
         let with_number = |payload: &str| {
             let payload = payload.replace("(1)", &format!("({number})"));
             payload.replace("`1`", &format!("`{number}`"))
@@ -1715,6 +1738,11 @@ impl ScanWorkerCtx {
                 };
 
             let payload_phases = async {
+                // The probe got out of no place on the page, so markup hardly will.
+                if param.sealed.copies > 0 {
+                    Box::pin(self.run_script_phase(&param, &mut state, &waf_streak)).await;
+                    Box::pin(self.run_framework_phase(&param, &mut state, &waf_streak)).await;
+                }
                 self.run_paired_phase(&param, &mut state, &waf_streak).await;
                 if let PhaseFlow::Abort = self
                     .run_reflection_phase(
@@ -1741,11 +1769,7 @@ impl ScanWorkerCtx {
                     {
                         Box::pin(self.rewrite(&param, &mut state, &waf_streak)).await;
                     }
-                    // Stage 5b (#1520): client-side template injection fallback —
-                    // only when reflection found nothing and a server-template
-                    // framework was fingerprinted. Cheap (at most one request) and
-                    // never preempts a higher-signal reflection finding.
-                    self.run_csti_phase(&param, &mut state, &waf_streak).await;
+                    Box::pin(self.run_framework_phase(&param, &mut state, &waf_streak)).await;
                     // DOM verification reads the pages that show a stored value,
                     // never the answer to the submission.
                     let dom_payloads = if stored_pages::is_only_in_answer(&param) {
@@ -1794,6 +1818,11 @@ impl ScanWorkerCtx {
                     .await;
             } else {
                 payload_phases.await;
+            }
+            let has_better = state.reflection_found_locally || state.dom_found_locally;
+            if let Some((finding, page)) = state.weak.take().filter(|_| !has_better) {
+                self.report_code(&param, finding, page, &mut state).await;
+                self.flush_results(&mut state.local_results).await;
             }
         };
 
@@ -2542,18 +2571,17 @@ impl ScanWorkerCtx {
         }
     }
 
-    /// Stage 5b (#1520): client-side template injection fallback.
+    /// Stage 5b (#1520): code that a framework runs from the markup of the page.
     ///
-    /// Runs only when the reflection phase recorded nothing for this parameter
-    /// and a server-template framework (AngularJS 1.x / Vue) was fingerprinted.
-    /// Sends one `{{marker}}` probe: AngularJS/Vue compile `{{…}}` found in the
-    /// server-rendered markup, so if the braces survive into a compiled text
-    /// context (not rawtext / `v-pre` / `ng-non-bindable`) the framework
-    /// evaluates them in the browser *even when the server HTML-escaped the
-    /// surrounding structural characters* — the exact echo
-    /// `classify_reflection` demotes as inert. No browser ⇒ static evidence
-    /// ceiling ⇒ the finding is graded Low confidence.
-    async fn run_csti_phase(
+    /// Runs only on a page with a sign of such a framework, and once per parameter. One
+    /// request with `{{marker}}` tells where the value stands, and one more for each kind of
+    /// place whether a call arrives there as code ([`framework_code`]). What an attribute or
+    /// a text node holds is decoded before the framework reads it, so this finds what
+    /// `classify_reflection` takes for the inert echo of a server that escapes HTML.
+    ///
+    /// Without a payload that arrives, braces that survive in a compiled region are still
+    /// worth a hint with low confidence ([`csti`]).
+    async fn run_framework_phase(
         &self,
         param: &Param,
         state: &mut ParamScanState,
@@ -2562,44 +2590,237 @@ impl ScanWorkerCtx {
         // The probe is a dalfox-supplied payload; `--only-custom-payload` asks
         // for the user's payloads alone (same gate the shared tech payloads use
         // in `generate_param_jobs`).
-        if self.args.only_custom_payload {
+        let may_run = self
+            .target
+            .tech_info
+            .as_ref()
+            .is_some_and(|tech| tech.runs_markup);
+        if self.args.only_custom_payload || !may_run || state.framework_asked {
             return;
         }
-        let Some(tech) = crate::scanning::csti::server_template_framework(&self.target) else {
-            return;
-        };
-        // Fallback only: an ordinary reflection finding (generic, or an
-        // un-escaped `{{…}}` exploit payload that reflected whole) already
-        // covers this parameter with higher signal.
+        // An ordinary finding already covers this parameter.
         if state.reflection_found_locally
             || (!self.args.deep_scan && self.shared_reflection_found(param).await)
             || self.cancelled()
         {
             return;
         }
+        state.framework_asked = true;
 
-        let probe = crate::scanning::csti::probe();
-        // One extra request, deliberately not counted in the param's planned
-        // payload total or ticked on the progress bar — the same treatment the
-        // shared CSP/tech payloads get (see `generate_param_jobs`), so the bar
-        // still reaches 100% from the planned set and never overshoots.
-        let (_, reflection_body, status, _xml, ..) =
-            self.fetch_reflection(param, probe, waf_streak, false).await;
-        // A 4xx/5xx body is a WAF block / error interstitial, not the page the
-        // framework compiles — `tech_info` was fingerprinted from the preflight
-        // response, not from this one. (3xx is the non-renderable `Location:`
-        // stand-in, already dropped by `renderable_text`.)
-        if status >= 400 {
+        let probe = framework_code::probe();
+        // Its requests are not counted in the param's planned payload total nor ticked on
+        // the progress bar — the same treatment the shared CSP/tech payloads get (see
+        // `generate_param_jobs`), so the bar still reaches 100% from the planned set.
+        let Some((page, _)) = self.page_with(param, probe, waf_streak).await else {
+            return;
+        };
+        // A page with a history shows the calls of the other parameters as well.
+        let number = match self.target.session.shows_others() && !self.args.sxss {
+            true => own_number(param),
+            false => 1,
+        };
+        for place in framework_code::places(&page) {
+            if self.cancelled() {
+                return;
+            }
+            let mut payloads = vec![place.payload(number)];
+            payloads.extend(place.payload_of_references(number));
+            let mut found = None;
+            for payload in payloads {
+                let page = self.page_with(param, &payload, waf_streak).await;
+                if let Some((page, blocked)) = page
+                    && framework_code::runs(&page, place, number)
+                {
+                    found = Some((payload, page, blocked));
+                    break;
+                }
+            }
+            let Some((payload, page, inline_blocked)) = found else {
+                continue;
+            };
+            let name = place.framework.name();
+            // All of them make a function of the text, which is `eval` for a policy.
+            let is_blocked = match place.sink() {
+                Some(_) => inline_blocked,
+                None => self.policy_blocks_eval(),
+            };
+            let grade = if is_blocked {
+                let reason = match place.sink() {
+                    Some(_) => "CSP does not permit inline scripts",
+                    None => "CSP does not permit to evaluate a string",
+                };
+                (crate::scanning::result::Confidence::Low, reason.to_string())
+            } else if place.is_sure {
+                let reason = match place.sink() {
+                    Some(sink) => format!("payload arrived in a string that {name} {sink}"),
+                    None => format!("payload arrived as code of an expression that {name} runs"),
+                };
+                (crate::scanning::result::Confidence::High, reason)
+            } else {
+                let reason = format!(
+                    "payload arrived whole in markup that a bundled {name} may compile; the page does not show whether it does"
+                );
+                (crate::scanning::result::Confidence::Low, reason)
+            };
+            let finding = CodeFinding {
+                shape: Some(framework_code::probe()),
+                tier: if place.is_sure {
+                    FindingType::Verified
+                } else {
+                    FindingType::Reflected
+                },
+                evidence: match place.sink() {
+                    Some(sink) => {
+                        format!(
+                            "`{payload}` is in a string of the parsed response that {name} {sink}"
+                        )
+                    }
+                    None => {
+                        format!("`{payload}` is code of a {name} expression in the parsed response")
+                    }
+                },
+                message: format!(
+                    "[CSTI] Triggered XSS Payload ({name} expression): {}={payload}",
+                    param.name
+                ),
+                grade,
+                payload,
+            };
+            if finding.grade.0 == crate::scanning::result::Confidence::Low {
+                state.weak.get_or_insert((finding, page));
+                continue;
+            }
+            self.report_code(param, finding, page, state).await;
             return;
         }
-        let Some(body) = reflection_body else { return };
-        if !body
-            .renderable_text()
-            .is_some_and(|text| crate::scanning::csti::probe_confirms_csti(&tech, text))
-        {
+
+        let Some(tech) = csti::server_template_framework(&self.target) else {
+            return;
+        };
+        if !csti::probe_confirms_csti(&tech, &page) {
             return;
         }
+        let exploit = csti::sandbox_escape_payload(&tech);
+        let finding = CodeFinding {
+            shape: Some(framework_code::probe()),
+            tier: FindingType::Reflected,
+            payload: probe.to_string(),
+            evidence: format!(
+                "`{probe}` interpolation survived with braces intact in the {tech} compiled region"
+            ),
+            message: format!(
+                "[CSTI] {} client-side template injection in param {} — the framework evaluates the reflected `{{{{…}}}}` interpolation in the browser even though the server HTML-escaped the markup. Confirm execution with: {}={}",
+                tech, param.name, param.name, exploit
+            ),
+            grade: (
+                crate::scanning::result::Confidence::Low,
+                "framework template interpolation reflected into the compiled DOM region; client-side execution not browser-confirmed (no headless engine)".to_string(),
+            ),
+        };
+        self.report_code(param, finding, page, state).await;
+    }
 
+    /// The scripts of the page do something with the value that needs no way out of its
+    /// place: `location.href = next`. Each way costs one request, and is only tried if the
+    /// harmless value that the parameter was found with went it.
+    async fn run_script_phase(
+        &self,
+        param: &Param,
+        state: &mut ParamScanState,
+        waf_streak: &std::sync::atomic::AtomicU32,
+    ) {
+        use crate::scanning::result::Confidence;
+        use written_string::UseKind;
+        let is_found = state.reflection_found_locally
+            || (!self.args.deep_scan && self.shared_reflection_found(param).await);
+        let is_off = self.args.only_custom_payload || self.args.skip_ast_analysis;
+        if param.script_uses.is_empty() || is_off || is_found {
+            return;
+        }
+        // A page with a history shows the calls of the other parameters as well.
+        let number = match self.target.session.shows_others() && !self.args.sxss {
+            true => own_number(param),
+            false => 1,
+        };
+        for &kind in &param.script_uses {
+            if self.cancelled() {
+                return;
+            }
+            let payload = kind.payload(number);
+            let page = self.page_with(param, &payload, waf_streak).await;
+            let Some((page, inline_blocked)) = page else {
+                continue;
+            };
+            let Some(found) = kind.runs(&page, number) else {
+                continue;
+            };
+            let sink = found.sink;
+            let what = match kind {
+                UseKind::Address => format!("a script goes to the value: {sink}"),
+                UseKind::Code(_) => format!("a script runs the value as code: {sink}"),
+                UseKind::Markup(_) => format!("a script writes the value as HTML: {sink}"),
+            };
+            let (is_blocked, reason) = match kind {
+                UseKind::Code(_) => (
+                    self.policy_blocks_eval(),
+                    "CSP does not permit to evaluate a string",
+                ),
+                _ => (inline_blocked, "CSP does not permit inline scripts"),
+            };
+            let grade = if is_blocked {
+                (Confidence::Low, reason.to_string())
+            } else if found.guarded {
+                let reason = format!("{what}, on a condition that the page does not tell");
+                (Confidence::Low, reason)
+            } else {
+                (Confidence::High, what.clone())
+            };
+            let finding = CodeFinding {
+                tier: FindingType::Verified,
+                shape: None,
+                evidence: format!("{what} gets `{payload}` in the parsed response"),
+                message: format!("Triggered XSS Payload ({sink}): {}={payload}", param.name),
+                grade,
+                payload,
+            };
+            if finding.grade.0 == Confidence::Low {
+                state.weak.get_or_insert((finding, page));
+                continue;
+            }
+            self.report_code(param, finding, page, state).await;
+            return;
+        }
+    }
+
+    /// Whether the policy of the target keeps a script from running a string as code.
+    fn policy_blocks_eval(&self) -> bool {
+        let csp = self.target.csp_analysis.as_ref();
+        csp.is_some_and(|csp| !csp.report_only && !csp.missing_script_src && !csp.has_unsafe_eval)
+    }
+
+    /// The page that shows `value` as a browser renders it, and whether its policy blocks
+    /// inline script. A 4xx/5xx body is a WAF block or an error page, not the one that the
+    /// framework compiles.
+    async fn page_with(
+        &self,
+        param: &Param,
+        value: &str,
+        waf_streak: &std::sync::atomic::AtomicU32,
+    ) -> Option<(String, bool)> {
+        let (_, body, status, _, _, inline_blocked, _) =
+            self.fetch_reflection(param, value, waf_streak, false).await;
+        let body = body.filter(|body| status < 400 && body.renderable && !body.js_content_type)?;
+        Some((body.text, inline_blocked))
+    }
+
+    async fn report_code(
+        &self,
+        param: &Param,
+        finding: CodeFinding,
+        page: String,
+        state: &mut ParamScanState,
+    ) {
+        let is_verified = finding.tier == FindingType::Verified;
         // First-hit-wins: lock the parameter's reflection slot so a sibling
         // worker on the same slot does not double-report (deep_scan keeps all).
         let should_add = if self.args.deep_scan {
@@ -2608,31 +2829,34 @@ impl ScanWorkerCtx {
             let mut found = self.found_params.write().await;
             let new = found.reflection.insert(found_param_key(param));
             state.reflection_found_locally = true;
+            if is_verified {
+                found.dom.insert(found_param_key(param));
+                state.dom_found_locally = true;
+            }
             new
         };
         if !should_add {
             return;
         }
 
+        let CodeFinding {
+            tier,
+            payload,
+            shape,
+            evidence,
+            message,
+            grade,
+        } = finding;
         let base = crate::scanning::url_inject::effective_query_base(&self.target.url, param);
-        let poc_payload = crate::encoding::pre_encoding::apply_param_encoding(probe, param);
+        let poc_payload = crate::encoding::pre_encoding::apply_param_encoding(&payload, param);
         let result_url =
             crate::scanning::url_inject::build_injected_url(&base, param, &poc_payload);
-        let exploit = crate::scanning::csti::sandbox_escape_payload(&tech);
-
-        let (confidence, confidence_reason) = confidence::reflection_grade(
-            (
-                crate::scanning::result::Confidence::Low,
-                "framework template interpolation reflected into the compiled DOM region; client-side execution not browser-confirmed (no headless engine)".to_string(),
-            ),
-            &self.target,
-            param,
-            self.args.sxss,
-        );
-        let mut result = crate::scanning::result::Result::builder(FindingType::Reflected)
+        let (confidence, confidence_reason) =
+            confidence::reflection_grade(grade, &self.target, param, self.args.sxss);
+        let mut result = crate::scanning::result::Result::builder(tier)
             .inject_type(inject_type_for_payload_with_sink(
                 self.args.sxss,
-                probe,
+                shape.unwrap_or(&payload),
                 param.framework_sink.as_deref(),
             ))
             .method(crate::scanning::url_inject::effective_method(
@@ -2643,18 +2867,12 @@ impl ScanWorkerCtx {
             .confidence(confidence, confidence_reason)
             .data(result_url)
             .param(param.name.clone())
-            .payload(probe.to_string())
-            .evidence(format!(
-                "`{}` interpolation survived with braces intact in the {} compiled region",
-                probe, tech
-            ))
+            .payload(payload.clone())
+            .evidence(evidence)
             .cwe("CWE-79")
-            .severity("Low")
+            .severity(if is_verified { "High" } else { "Low" })
             .message_id(606)
-            .message_str(format!(
-                "[CSTI] {} client-side template injection in param {} — the framework evaluates the reflected `{{{{…}}}}` interpolation in the browser even though the server HTML-escaped the markup. Confirm execution with: {}={}",
-                tech, param.name, param.name, exploit
-            ))
+            .message_str(message)
             .build();
         result.set_injection_point(&self.target, param);
         result.filter = param.filter.clone();
@@ -2662,12 +2880,11 @@ impl ScanWorkerCtx {
         result.request = Some(evidence_request_text(
             &self.target,
             param,
-            probe,
+            &payload,
             &self.args,
         ));
-        result.response = Some(crate::scanning::result::bound_evidence_body(
-            body.text, probe,
-        ));
+        result.wire_payload = kept_wire_payload(poc_payload, &payload, &self.args);
+        result.response = Some(crate::scanning::result::bound_evidence_body(page, &payload));
 
         self.stream_finding(&result);
         state.local_results.push(result);

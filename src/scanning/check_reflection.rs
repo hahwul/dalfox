@@ -23,8 +23,10 @@ use crate::utils::search::{find_ascii_case_insensitive, find_byte, find_str};
 use reqwest::Client;
 use tokio::time::{Duration, sleep};
 
+mod attribute_data;
 mod echo;
 mod sent_case;
+use attribute_data::{is_data_in_handlers, is_data_of_attribute, is_string_in_handler};
 pub(crate) use echo::Echo;
 pub(crate) use sent_case::in_sent_case;
 
@@ -1325,18 +1327,32 @@ fn payload_variants(payload: &str) -> Vec<String> {
 /// When this returns `false`, the entity-escaped reflection is safe by
 /// construction and can be suppressed.
 fn html_entity_reflection_in_unsafe_context(html: &str, variants: &[String]) -> bool {
+    handlers_with(html, variants).next().is_some()
+}
+
+/// The inline event handlers of `html` with one of `variants` in them, as a browser reads
+/// them, and whether each has quotes.
+fn handlers_with<'a>(
+    html: &'a str,
+    variants: &'a [String],
+) -> impl Iterator<Item = (String, bool)> + 'a {
     let holds_variant = |text: &str| variants.iter().any(|v| text.contains(v.as_str()));
-    event_handler_values(html).any(|value| {
-        holds_variant(value)
-            || html_entities_decoded(value).is_some_and(|(decoded, _)| holds_variant(&decoded))
+    event_handlers(html).filter_map(move |(value, is_quoted)| {
+        let decoded = decode_html_entities(value);
+        (holds_variant(value) || holds_variant(&decoded)).then_some((decoded, is_quoted))
     })
 }
 
-/// The value, without its quotes, of everything in `html` that reads as an
-/// event-handler attribute. Finds what this regex captures, by looking back
-/// from each `=` instead of matching at every byte:
-/// `(?is)\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`.
+#[cfg(test)]
 fn event_handler_values(html: &str) -> impl Iterator<Item = &str> {
+    event_handlers(html).map(|(value, _)| value)
+}
+
+/// The value, without its quotes, of everything in `html` that reads as an
+/// event-handler attribute, and whether it has quotes. Finds what this regex captures, by
+/// looking back from each `=` instead of matching at every byte:
+/// `(?is)\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`.
+fn event_handlers(html: &str) -> impl Iterator<Item = (&str, bool)> {
     // The non-ASCII letters are the ones `[a-z]` matches ignoring case.
     let is_letter = |c: char| c.is_ascii_alphabetic() || matches!(c, '\u{17f}' | '\u{212a}');
     let mut from = 0;
@@ -1374,7 +1390,7 @@ fn event_handler_values(html: &str) -> impl Iterator<Item = &str> {
             }
             from = html.len() - rest.len() + len;
             matched_to = from;
-            return Some(value);
+            return Some((value, quoted.is_some()));
         }
     })
 }
@@ -1890,21 +1906,32 @@ enum AttrEcho {
     Live,
 }
 
+/// A payload as [`attr_echo`] looks for it.
+struct Sent<'a> {
+    echo: &'a Echo<'a>,
+    /// Whether the attribute has quotes.
+    is_quoted: bool,
+    /// See [`payload_variants`].
+    variants: &'a [String],
+    /// See [`payload_anchor`].
+    anchor: &'a str,
+    read_back_is_live: bool,
+}
+
 /// Verdict for one attribute value, given as the raw bytes between its quotes.
 ///
 /// `raw_hit` says a payload variant occurs byte-exact inside the value. An
 /// echo the server encoded is looked for as well, because the positions that
 /// stay live are exactly the ones where the browser undoes the encoding before
 /// using the value: an event handler, `srcdoc`, a URL.
-fn attr_echo(
-    element: &str,
-    name: &str,
-    raw_value: &str,
-    variants: &[String],
-    anchor: &str,
-    raw_hit: bool,
-    read_back_is_live: bool,
-) -> AttrEcho {
+fn attr_echo(element: &str, name: &str, raw_value: &str, sent: &Sent, raw_hit: bool) -> AttrEcho {
+    let &Sent {
+        echo,
+        is_quoted,
+        variants,
+        anchor,
+        read_back_is_live,
+    } = sent;
     let name = name.to_ascii_lowercase();
     let url_valued = URL_VALUED_ATTRS
         .iter()
@@ -1961,9 +1988,16 @@ fn attr_echo(
         // An event handler, `srcdoc`, `style`, a framework directive, or a
         // name this gate has never heard of.
         let is_document = HTML_PARSED_ATTRS.contains(&name.as_bytes());
-        return match variants.first().filter(|_| is_document) {
-            Some(payload) if is_inert_in_document(raw_value, payload) => AttrEcho::Inert,
-            _ => AttrEcho::Live,
+        let is_inert = match variants.first().filter(|_| is_document) {
+            Some(payload) => is_inert_in_document(raw_value, payload),
+            None if crate::parameter_analysis::mining::is_event_handler_attribute(&name) => {
+                is_string_in_handler(decoded, variants) && is_data_in_handlers(echo)
+            }
+            None => is_quoted && is_data_of_attribute(echo, element, &name, decoded),
+        };
+        return match is_inert {
+            true => AttrEcho::Inert,
+            false => AttrEcho::Live,
         };
     }
     // URL-valued. An echo in an encoding this gate cannot undo has an unknown
@@ -2211,10 +2245,15 @@ fn reflection_inert_at_every_occurrence(echo: &Echo) -> bool {
             }
             SegmentKind::AttrValue { element, name } => {
                 let raw_hit = !hits.is_empty();
-                let read_back = echo.read_back_is_live;
-                if attr_echo(element, name, body, &variants, anchor, raw_hit, read_back)
-                    == AttrEcho::Live
-                {
+                let sent = Sent {
+                    echo,
+                    is_quoted: html[..segment.start].ends_with(['"', '\'']),
+                    variants: &variants,
+                    anchor,
+                    read_back_is_live: echo.read_back_is_live,
+                };
+                let verdict = attr_echo(element, name, body, &sent, raw_hit);
+                if verdict == AttrEcho::Live {
                     return false;
                 }
                 // The marker as a `class` / `id` value of its own, outside any
@@ -2496,7 +2535,8 @@ fn escaped_echo_is_inert(echo: &Echo) -> bool {
 
     // (b) Event-handler context: entities decode before the JS engine runs. So do
     //     the escapes of a string that a script writes.
-    if echo.in_event_handler() || echo.in_written_string() {
+    let runs = echo.in_event_handler() && !is_data_in_handlers(echo);
+    if runs || echo.in_written_string() {
         return false;
     }
 
@@ -3134,9 +3174,9 @@ fn injection_response_suppressed(
     if !args.ignore_return.is_empty() && args.ignore_return.contains(&status_code) {
         return true;
     }
-    // `Content-Disposition: attachment`: the browser saves the body instead of
-    // rendering it (an export endpoint, an uploaded file served as a download).
-    if crate::utils::http::is_attachment(headers) {
+    // The browser saves the body instead of rendering it (an export endpoint, an
+    // uploaded file served as a download), or runs no script in it.
+    if crate::utils::http::runs_no_script(headers) {
         return true;
     }
     let content_type = headers
@@ -3572,8 +3612,8 @@ pub(crate) async fn sxss_store_probe(
                     crate::utils::build_request(client, target, method, url.clone(), None);
                 crate::record_outbound_request().await;
                 if let Ok(resp) = session::send_aside(target, cookie_jar(param), request, None).await
-                    // A download never renders: not a stored sink.
-                    && !crate::utils::http::is_attachment(resp.headers())
+                    // Nothing runs there: not a stored sink.
+                    && !crate::utils::http::runs_no_script(resp.headers())
                     && let Ok(text) = crate::utils::http::read_body_counted(resp).await
                 {
                     if classify_reflection(&text, marker).is_none() {

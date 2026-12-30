@@ -485,3 +485,27 @@ fn the_plain_table_has_a_line_for_each_finding() {
     );
     assert!(!plain.contains("\x1b[2J"), "{plain}");
 }
+
+#[test]
+fn a_value_keeps_what_the_payload_needed_around_it() {
+    let payload = "<svg onload=alert(1)>";
+    let encoded = urlencoding::encode(payload).into_owned();
+    for (value, expected) in [
+        (payload.to_string(), PLACEHOLDER.to_string()),
+        (format!("12{payload}"), format!("12{PLACEHOLDER}")),
+        (
+            format!("https://site.example/?a={encoded}&b=1"),
+            format!("https://site.example/?a={PLACEHOLDER}&b=1"),
+        ),
+        // The payload is not in it as it was reported.
+        ("%3Csvg".to_string(), PLACEHOLDER.to_string()),
+    ] {
+        assert_eq!(without_payload(&value, payload), expected, "{value}");
+    }
+    let payload = "\"><svg onload=alert(1)>";
+    let json = serde_json::json!({ "id": 7, "name": payload }).to_string();
+    let harmless = serde_json::json!({ "id": 7, "name": PLACEHOLDER }).to_string();
+    assert_eq!(without_payload(&json, payload), harmless);
+    // Nothing to look for.
+    assert_eq!(without_payload("abc", ""), PLACEHOLDER);
+}

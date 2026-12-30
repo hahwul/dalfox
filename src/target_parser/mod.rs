@@ -323,7 +323,17 @@ impl Target {
     /// drifting `Cookie` / `Referer` / `If-None-Match`, and keying on those
     /// would turn every such repeat into another full scan of the same
     /// injection points.
+    ///
+    /// A target that moved keeps the key of the address that the operator named.
     pub(crate) fn state_key(&self) -> String {
+        match self.session.origin() {
+            Some(origin) => origin.key.clone(),
+            None => self.own_key(),
+        }
+    }
+
+    /// [`Self::state_key`] of its address as it is now.
+    pub(crate) fn own_key(&self) -> String {
         use sha2::{Digest, Sha256};
         let body = self
             .data

@@ -39,7 +39,7 @@ use std::sync::{Arc, LazyLock};
 
 pub use reflected_markup::PageMarkup;
 pub use request_url::{RequestedUrl, UrlReach};
-pub(crate) use resolve::{attribute_sink_target, is_navigation_sink};
+pub(crate) use resolve::{attribute_sink_target, is_markup_element_name, is_navigation_sink};
 use scoped_state::{ScopedMap, ScopedSet};
 use url_lead::UrlLead;
 pub use url_needs::UrlNeed;

@@ -69,11 +69,14 @@ pub struct TechDetection {
 #[derive(Debug, Clone, Default)]
 pub struct TechDetectionResult {
     pub detected: Vec<TechDetection>,
+    /// The page has markup that a framework may run as code (see
+    /// [`framework_code`](crate::scanning::framework_code)).
+    pub(crate) runs_markup: bool,
 }
 
 impl TechDetectionResult {
     pub(crate) fn is_empty(&self) -> bool {
-        self.detected.is_empty()
+        self.detected.is_empty() && !self.runs_markup
     }
 
     pub(crate) fn has(&self, tech: &TechType) -> bool {
@@ -234,6 +237,7 @@ pub(crate) fn detect_technologies(headers: &HeaderMap, body: Option<&str>) -> Te
     // Body-based detection
     if let Some(body_text) = body {
         let body_lower = body_text.to_ascii_lowercase();
+        result.runs_markup = crate::scanning::framework_code::may_run(body_text);
 
         for (pattern, tech, evidence) in BODY_RULES {
             if body_lower.contains(pattern) {
