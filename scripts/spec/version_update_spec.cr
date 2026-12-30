@@ -15,9 +15,17 @@ describe "version_update.cr" do
 
   it "checks every versioned file on both pull requests and pushes" do
     workflow = YAML::Schema::FailSafe.parse(File.read(File.join(root, ".github/workflows/ci-tooling.yml")))
+    docs = YAML::Schema::FailSafe.parse(File.read(File.join(root, ".github/workflows/ci-docs.yml")))
+    versioned_docs = version_files.select(&.starts_with?("docs/"))
     %w[pull_request push].each do |event|
       paths = workflow["on"][event]["paths"].as_a.map(&.as_s)
       (version_files - paths).should be_empty
+
+      # Only delegate pages that Tooling checks and lints on the same event.
+      docs_paths = docs["on"][event]["paths"].as_a.map(&.as_s)
+      docs_paths.take_while { |path| !path.starts_with?("!") }.should contain("docs/**")
+      exclusions = docs_paths.select(&.starts_with?("!")).map(&.lchop('!'))
+      exclusions.sort.should eq(versioned_docs.sort)
     end
   end
 

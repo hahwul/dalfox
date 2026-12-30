@@ -8,6 +8,12 @@ on:
     branches: [main]
     paths: &docs-inputs
       - "docs/**"
+      # Tooling runs the full live lint on these versioned files already.
+      - "!docs/data/dalfox.json"
+      - "!docs/content/getting-started/installation.md"
+      - "!docs/content/getting-started/installation.ko.md"
+      - "!docs/content/guide/output.md"
+      - "!docs/content/guide/output.ko.md"
       - "skills/**"
       - AGENTS.md
       - scripts/README.md
@@ -33,7 +39,7 @@ jobs:
       # install-crystal refreshes apt itself when it needs packages.
       - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
       - name: Build docs linter
-        run: crystal build --single-module scripts/docs_lint.cr -o "$RUNNER_TEMP/docs_lint"
+        run: crystal build --single-module --no-debug scripts/docs_lint.cr -o "$RUNNER_TEMP/docs_lint"
       - name: Test the linter on manual runs
         if: github.event_name == 'workflow_dispatch'
         run: DALFOX_TOOLING_BIN_DIR="$RUNNER_TEMP" crystal spec --single-module scripts/spec/docs_lint_spec.cr
