@@ -60,8 +60,14 @@
     var root = document.documentElement;
 
     var current = sidebar.querySelector('[aria-current="page"]');
+    var group = current && current.closest('.sidebar-section');
+    // A reader can close the active section. Focus its visible summary on re-entry.
+    function sidebarTarget() {
+      return group && group.open ? current : (group || sidebar).querySelector('summary');
+    }
+
     function revealCurrent() {
-      if (current && !sidebar.inert) current.scrollIntoView({ block: 'nearest' });
+      if (!sidebar.inert) sidebarTarget().scrollIntoView({ block: 'nearest' });
     }
 
     function syncSidebar(open) {
@@ -78,7 +84,7 @@
       });
 
       revealCurrent();
-      if (drawer) (current || sidebar.querySelector('a')).focus({ preventScroll: true });
+      if (drawer) sidebarTarget().focus({ preventScroll: true });
     }
 
     function setCollapsed(collapsed) {
@@ -159,7 +165,7 @@
   var cur = sideLinks.findIndex(function (a) { return a.classList.contains('active'); });
   if (pager && cur !== -1) {
     function cell(a, cls, label) {
-      if (!a) return '<span class="docs-pager-empty"></span>';
+      if (!a) return '';
       var title = a.textContent.trim();
       if (a.parentElement === a.closest('ul').firstElementChild) {
         title = a.closest('.sidebar-section').querySelector('.sidebar-title').textContent.trim() + ' ' + title;

@@ -9,31 +9,54 @@ Dalfox는 여우와 초승달을 결합한 심볼에 짙은 네이비, 달빛을
 
 ## 심볼과 로고
 
-문서와 발표 자료에는 워드마크를 사용하세요. 정사각형 공간이거나 크기가 작을 때는 단독 심볼을 사용하세요.
+문서와 발표 자료에는 워드마크를 사용하세요. 아바타와 파비콘처럼 작거나 정사각형인 공간에는 배경과 대비되는 단독 심볼을 사용하세요.
 
 <div class="brand-marks">
   <figure>
-    <a href="../../../images/logo.svg"><img src="../../../images/logo.svg" alt="밝은 배경용 Dalfox 워드마크" width="200"></a>
-    <figcaption>밝은 배경<span><a href="../../../images/logo.svg">SVG 다운로드</a></span></figcaption>
+    <a href="../../../images/logo.svg"><img src="../../../images/logo.svg" alt="밝은 배경용 Dalfox 워드마크" width="106"></a>
+    <figcaption>
+      <strong>워드마크</strong>
+      <span>밝은 배경</span>
+      <span class="brand-downloads">
+        <a href="../../../images/logo.svg" download aria-label="밝은 배경용 Dalfox 워드마크 SVG 다운로드">SVG</a>
+        <a href="../../../images/logo.png" download aria-label="밝은 배경용 Dalfox 워드마크 PNG 다운로드">PNG</a>
+        <a href="../../../images/logo.webp" download aria-label="밝은 배경용 Dalfox 워드마크 WebP 다운로드">WebP</a>
+      </span>
+    </figcaption>
   </figure>
   <figure class="brand-dark">
-    <a href="../../../images/logo-dark.svg"><img src="../../../images/logo-dark.svg" alt="어두운 배경용 Dalfox 워드마크" width="200"></a>
-    <figcaption>어두운 배경<span><a href="../../../images/logo-dark.svg">SVG 다운로드</a></span></figcaption>
+    <a href="../../../images/logo-dark.svg"><img src="../../../images/logo-dark.svg" alt="어두운 배경용 Dalfox 워드마크" width="106"></a>
+    <figcaption>
+      <strong>워드마크</strong>
+      <span>어두운 배경</span>
+      <span class="brand-downloads">
+        <a href="../../../images/logo-dark.svg" download aria-label="어두운 배경용 Dalfox 워드마크 SVG 다운로드">SVG</a>
+      </span>
+    </figcaption>
   </figure>
   <figure>
-    <div class="brand-symbols">
-      <a href="../../../images/logo_solo.svg"><img src="../../../images/logo_solo.svg" alt="밝은 배경용 Dalfox 단독 심볼" width="72"></a>
-      <a href="../../../images/logo_solo-dark.svg"><img src="../../../images/logo_solo-dark.svg" alt="어두운 배경용 Dalfox 단독 심볼" width="72"></a>
-    </div>
-    <figcaption>단독 심볼<span><a href="../../../images/logo_solo.svg">밝은 SVG</a> · <a href="../../../images/logo_solo-dark.svg">어두운 SVG</a> · <a href="../../../images/logo_solo.png">PNG</a> · <a href="../../../images/logo_solo.webp">WebP</a></span></figcaption>
+    <a href="../../../images/logo_solo.svg"><img src="../../../images/logo_solo.svg" alt="밝은 배경용 Dalfox 단독 심볼" width="76"></a>
+    <figcaption>
+      <strong>단독 심볼</strong>
+      <span>밝은 배경</span>
+      <span class="brand-downloads">
+        <a href="../../../images/logo_solo.svg" download aria-label="밝은 배경용 Dalfox 단독 심볼 SVG 다운로드">SVG</a>
+        <a href="../../../images/logo_solo.png" download aria-label="밝은 배경용 Dalfox 단독 심볼 PNG 다운로드">PNG</a>
+        <a href="../../../images/logo_solo.webp" download aria-label="밝은 배경용 Dalfox 단독 심볼 WebP 다운로드">WebP</a>
+      </span>
+    </figcaption>
+  </figure>
+  <figure class="brand-dark">
+    <a href="../../../images/logo_solo-dark.svg"><img src="../../../images/logo_solo-dark.svg" alt="어두운 배경용 Dalfox 단독 심볼" width="76"></a>
+    <figcaption>
+      <strong>단독 심볼</strong>
+      <span>어두운 배경</span>
+      <span class="brand-downloads">
+        <a href="../../../images/logo_solo-dark.svg" download aria-label="어두운 배경용 Dalfox 단독 심볼 SVG 다운로드">SVG</a>
+      </span>
+    </figcaption>
   </figure>
 </div>
-
-| 종류 | 용도 | 파일 |
-|------|------|------|
-| 밝은 배경용 워드마크 | 밝은 표면의 기본 로고 | [SVG](../../../images/logo.svg) · [PNG](../../../images/logo.png) · [WebP](../../../images/logo.webp) |
-| 어두운 배경용 워드마크 | 어두운 표면 | [SVG](../../../images/logo-dark.svg) |
-| 단독 심볼 | 아바타, 파비콘, 정사각형 그래픽에서 배경 대비에 맞는 버전 사용 | [밝은 SVG](../../../images/logo_solo.svg) · [어두운 SVG](../../../images/logo_solo-dark.svg) · [PNG](../../../images/logo_solo.png) · [WebP](../../../images/logo_solo.webp) |
 
 단독 심볼 래스터 파일은 512 × 512, 워드마크 래스터 파일은 1920 × 902입니다. 로고를 자르지 말고 비율을 유지하세요. 워드마크를 알아보기 어려울 만큼 작게 써야 한다면 단독 심볼을 사용하세요.
 
@@ -41,43 +64,15 @@ Dalfox는 여우와 초승달을 결합한 심볼에 짙은 네이비, 달빛을
 
 로고는 브랜드 네이비와 흰색을 사용합니다. 문서 사이트는 여기에 달빛 인디고와 여우빛 강조색을 더하며, 어두운 테마와 밝은 테마에서 각각 다른 값을 씁니다.
 
-<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(9rem,1fr)); gap:0.75rem; margin:1rem 0;">
-  <div style="padding:0.85rem; border:1px solid var(--line); border-radius:0.75rem; background:var(--bg-2);">
-    <span aria-hidden="true" style="display:block;width:2rem;height:2rem;margin-bottom:0.6rem;border-radius:0.4rem;background:#30365e;"></span>
-    <strong>브랜드 네이비</strong><br><code>#30365E</code><br>
-    <small>심볼, 밝은 표면의 기본 강조색</small>
-  </div>
-  <div style="padding:0.85rem; border:1px solid var(--line); border-radius:0.75rem; background:var(--bg-2);">
-    <span aria-hidden="true" style="display:block;width:2rem;height:2rem;margin-bottom:0.6rem;border-radius:0.4rem;background:#8f99ef;"></span>
-    <strong>달빛</strong><br><code>#8F99EF</code><br>
-    <small>어두운 표면의 기본 강조색</small>
-  </div>
-  <div style="padding:0.85rem; border:1px solid var(--line); border-radius:0.75rem; background:var(--bg-2);">
-    <span aria-hidden="true" style="display:block;width:2rem;height:2rem;margin-bottom:0.6rem;border-radius:0.4rem;background:#b1b8f5;"></span>
-    <strong>달빛 하이라이트</strong><br><code>#B1B8F5</code><br>
-    <small>어두운 표면의 강조·활성 상태</small>
-  </div>
-  <div style="padding:0.85rem; border:1px solid var(--line); border-radius:0.75rem; background:var(--bg-2);">
-    <span aria-hidden="true" style="display:block;width:2rem;height:2rem;margin-bottom:0.6rem;border-radius:0.4rem;background:#d99a63;"></span>
-    <strong>여우빛 주황</strong><br><code>#D99A63</code><br>
-    <small>여우 그래픽, 어두운 표면의 따뜻한 강조색</small>
-  </div>
-  <div style="padding:0.85rem; border:1px solid var(--line); border-radius:0.75rem; background:var(--bg-2);">
-    <span aria-hidden="true" style="display:block;width:2rem;height:2rem;margin-bottom:0.6rem;border-radius:0.4rem;background:#b8743f;"></span>
-    <strong>종이빛 주황</strong><br><code>#B8743F</code><br>
-    <small>여우 그래픽, 밝은 표면의 따뜻한 강조색</small>
-  </div>
-  <div style="padding:0.85rem; border:1px solid var(--line); border-radius:0.75rem; background:var(--bg-2);">
-    <span aria-hidden="true" style="display:block;width:2rem;height:2rem;margin-bottom:0.6rem;border:1px solid #6e7791;border-radius:0.4rem;background:#0b0d16;"></span>
-    <strong>밤</strong><br><code>#0B0D16</code><br>
-    <small>문서 사이트의 어두운 배경</small>
-  </div>
-  <div style="padding:0.85rem; border:1px solid var(--line); border-radius:0.75rem; background:var(--bg-2);">
-    <span aria-hidden="true" style="display:block;width:2rem;height:2rem;margin-bottom:0.6rem;border:1px solid #b9b5ad;border-radius:0.4rem;background:#f4f1ea;"></span>
-    <strong>종이</strong><br><code>#F4F1EA</code><br>
-    <small>문서 사이트의 밝은 배경</small>
-  </div>
-</div>
+<ul class="brand-palette">
+  <li style="--swatch: #30365E"><strong>브랜드 네이비</strong><code>#30365E</code><span>심볼, 밝은 표면의 기본 강조색</span></li>
+  <li style="--swatch: #8F99EF"><strong>달빛</strong><code>#8F99EF</code><span>어두운 표면의 기본 강조색</span></li>
+  <li style="--swatch: #B1B8F5"><strong>달빛 하이라이트</strong><code>#B1B8F5</code><span>어두운 표면의 강조·활성 상태</span></li>
+  <li style="--swatch: #D99A63"><strong>여우빛 주황</strong><code>#D99A63</code><span>여우 그래픽, 어두운 표면의 따뜻한 강조색</span></li>
+  <li style="--swatch: #B8743F"><strong>종이빛 주황</strong><code>#B8743F</code><span>여우 그래픽, 밝은 표면의 따뜻한 강조색</span></li>
+  <li style="--swatch: #0B0D16"><strong>밤</strong><code>#0B0D16</code><span>문서 사이트의 어두운 배경</span></li>
+  <li style="--swatch: #F4F1EA"><strong>종이</strong><code>#F4F1EA</code><span>문서 사이트의 밝은 배경</span></li>
+</ul>
 
 문서 사이트 색상은 `docs/static/css/style.css`에, 로고 파일은 `docs/static/images/`에 있습니다.
 
