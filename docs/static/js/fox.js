@@ -8,8 +8,9 @@
 //              in the grass. They turn at the edges, steer clear of any
 //              element marked [data-fox-avoid], and dash to the <XSS> the
 //              visitor drops by clicking the field.
-//   renderer : every frame each fox is painted from a blend of poses (stand,
-//              sit, bow, dive, crouch, curl) onto a tiny offscreen canvas,
+//   renderer : sky and meadow lights share the foxes' clock. Each fox is
+//              painted from a blend of poses (stand, sit, bow, dive, crouch,
+//              curl) onto a tiny offscreen canvas,
 //              read back as a 2x2 coverage mask per cell, and each cell picks
 //              a glyph from its mask (edge cells get - | / \, full cells get
 //              a dense glyph). Colours come from CSS custom
@@ -56,6 +57,32 @@
       '--fox-body', '--fox-tip', '--fox-sock', '--fox-shadow', '--field-grass',
       '--field-moon', '--field-trail', '--fox2-body', '--fox2-tip', '--fox2-sock', '--field-prey'
     ].map(function (name) { return cs.getPropertyValue(name).trim(); });
+    glow = makeGlow(false);
+    glint = makeGlow(true);
+  }
+
+  // Cache the two sprites per theme so the frame loop only scales and fades them.
+  var glow, glint;
+  function makeGlow(star) {
+    var sprite = document.createElement('canvas');
+    sprite.width = sprite.height = 64;
+    var g = sprite.getContext('2d');
+    var halo = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    halo.addColorStop(0, '#fff');
+    halo.addColorStop(0.12, '#fff');
+    halo.addColorStop(0.23, '#ffffff55');
+    halo.addColorStop(0.55, '#ffffff19');
+    halo.addColorStop(1, '#ffffff00');
+    g.fillStyle = halo;
+    g.fillRect(0, 0, 64, 64);
+    if (star) {
+      g.fillStyle = '#fff';
+      g.fill(new Path2D('M32 10 Q33 31 49 32 Q33 33 32 54 Q31 33 15 32 Q31 31 32 10Z'));
+    }
+    g.globalCompositeOperation = 'source-in';
+    g.fillStyle = palette[C_MOON];
+    g.fillRect(0, 0, 64, 64);
+    return sprite;
   }
 
   // ---------------------------------------------------------------------------
@@ -822,6 +849,7 @@
     this.glyph.fill(0);
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, world.w, world.h);
+    if (world.time > 0) this.drawLights(world);
     this.drawTrails(world);
     this.drawLures(world);
     var foxes = world.foxes.slice().sort(function (a, b) { return a.y - b.y; });
@@ -851,6 +879,58 @@
       }
     }
     c.globalAlpha = 1;
+  };
+
+  // Star centres and meteor tracks in the two illustrations' native pixels.
+  var landscape = {
+    w: 1440, h: 900,
+    stars: [[255, 190], [821, 103], [182, 369], [1329, 330], [151, 444],
+            [942, 500], [386, 545], [1365, 298], [22, 359], [1022, 532]],
+    tracks: [[270, 265, 167, 310], [1132, 113, 1042, 153], [1337, 428, 1267, 459]]
+  };
+  var portrait = {
+    w: 648, h: 1280,
+    stars: [[123, 177], [357, 147], [208, 217], [612, 315], [44, 327], [413, 235]],
+    tracks: [[118, 167, 48, 198]]
+  };
+
+  Renderer.prototype.drawLights = function (world) {
+    var art = world.ridgeScale < 1 ? portrait : landscape;
+    var sx = world.w / art.w, sy = world.h / art.h, t = world.time;
+    var scale = clamp(Math.min(sx, sy), 0.7, 1.4);
+    var fade = smooth(t), grid = this;
+    function light(sprite, x, y, radius, alpha) {
+      // Honour the same text and control exclusion zones as the foxes.
+      var cell = Math.floor(y / grid.ch) * grid.cols + Math.floor(x / grid.cw);
+      alpha *= fade * grid.dim[cell];
+      if (alpha < 0.02) return;
+      var r = radius * scale;
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2);
+    }
+
+    for (var i = 0; i < art.stars.length; i++) {
+      var star = art.stars[i];
+      var pulse = 0.5 + 0.5 * Math.sin(t * (1 + hash(i, 0, 1)) + i * 2.4);
+      light(glint, star[0] * sx, star[1] * sy, 7 + 10 * pulse, 0.8 * pulse * pulse);
+    }
+    // Occasionally catch the light along one of the painted streaks.
+    var u = (t % 7) / 1.6;
+    if (u < 1) {
+      var track = art.tracks[Math.floor(t / 7) % art.tracks.length];
+      light(glint, lerp(track[0], track[2], u) * sx, lerp(track[1], track[3], u) * sy,
+            12, 0.9 * Math.sin(Math.PI * u));
+    }
+
+    // Fireflies drift up from the same ridge the foxes walk on.
+    var count = clamp(Math.round(world.w / 60), 10, 32);
+    for (var j = 0; j < count; j++) {
+      var age = (t / (5 + 4 * hash(j, 1, 1)) + hash(j, 2, 1)) % 1;
+      var x = (j + 0.5) * world.w / count + 14 * Math.sin(age * TAU + j);
+      var y = world.groundMin() - world.rise(x) - age * world.h * (0.07 + 0.1 * hash(j, 3, 1));
+      light(glow, x, y, 6 + 5 * hash(j, 4, 1), 0.72 * Math.sin(Math.PI * age));
+    }
+    ctx.globalAlpha = 1;
   };
 
   Renderer.prototype.drawTrails = function (world) {
