@@ -412,7 +412,9 @@ fn test_jsonp_body_escapes_line_and_paragraph_separators() {
     let resp = ApiResponse::<serde_json::Value> {
         code: 200,
         msg: "ok".to_string(),
-        data: Some(serde_json::json!({ "evidence": "a\u{2028}b\u{2029}c" })),
+        data: Some(
+            serde_json::json!({ "evidence": "한글\u{2028}\u{2029}\u{2028}literal \\u2028🙂" }),
+        ),
     };
     let state = make_state(None, None, false, true, "callback");
     let headers = HeaderMap::new();
@@ -428,6 +430,16 @@ fn test_jsonp_body_escapes_line_and_paragraph_separators() {
         "raw separators must not survive into the JS body: {body}"
     );
     assert!(body.contains("\\u2028") && body.contains("\\u2029"));
+    let json = body
+        .strip_prefix("cb(")
+        .unwrap()
+        .strip_suffix(");")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(json).unwrap(),
+        serde_json::to_value(&resp).unwrap(),
+        "escaping must preserve adjacent separators, literal escapes and other Unicode"
+    );
 
     // The non-JSONP path is unchanged: plain JSON is a superset and modern
     // parsers accept the raw separators, so they pass through untouched.
@@ -6665,10 +6677,14 @@ async fn test_cancelled_but_draining_scan_survives_the_retention_cap() {
     // candidates — the cancelled job is the only one the old code could take.
     let mut _leases = Vec::new();
     for i in 0..3 {
-        let (_id, lease) =
-            try_admit_and_queue(&state, &format!("http://example.com/filler{i}"), None)
-                .await
-                .expect("admission succeeds");
+        let (_id, lease) = try_admit_and_queue(
+            &state,
+            &format!("http://example.com/filler{i}"),
+            "http://example.com",
+            None,
+        )
+        .await
+        .expect("admission succeeds");
         _leases.push(lease);
     }
 
@@ -6720,9 +6736,10 @@ async fn test_retention_cap_evicts_oldest_finished_scans_only() {
         jobs.insert("running".to_string(), running);
     }
 
-    let (id, _lease) = try_admit_and_queue(&state, "http://example.com/new", None)
-        .await
-        .expect("admission succeeds");
+    let (id, _lease) =
+        try_admit_and_queue(&state, "http://example.com/new", "http://example.com", None)
+            .await
+            .expect("admission succeeds");
 
     let jobs = state.jobs.lock().await;
     assert!(jobs.contains_key(&id), "the new scan is retained");

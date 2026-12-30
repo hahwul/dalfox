@@ -433,6 +433,9 @@ blind_callback_url, or include_* settings of a later call."
         // MCP has no config surface, so the bound is a constant; submissions
         // past it are rejected so an agent loop can't grow the job map /
         // blocking pool without bound.
+        // Parse the log/resource label before taking the jobs lock. The job
+        // retains this canonical origin for inexpensive resource descriptors.
+        let origin = crate::utils::log::target_log_origin(&target);
         let admitted = {
             let mut jobs = self.lock_jobs();
             if *self.disconnected.borrow() {
@@ -441,6 +444,7 @@ blind_callback_url, or include_* settings of a later call."
             crate::job::admit_job(
                 &mut jobs,
                 &target,
+                &origin,
                 None,
                 MAX_ACTIVE_SCANS_MCP,
                 MAX_RETAINED_SCANS_MCP,
@@ -464,7 +468,6 @@ blind_callback_url, or include_* settings of a later call."
             }
         };
 
-        let origin = crate::utils::log::target_log_origin(&target);
         Self::log(
             "JOB",
             &format!(
@@ -604,11 +607,13 @@ blind_callback_url, or include_* settings of a later call."
             });
             // The ack is where a caller first learns the scan id, so it is
             // also where the handle to its results belongs.
-            return Ok(structured_linking_scan(out, &scan_id, &target));
+            return Ok(structured_linking_scan(out, &scan_id));
         }
 
-        self.wait_for_scan(&scan_id, &target, wait_timeout_sec)
-            .await
+        // The job and its arguments own the target now. Waiting does not need
+        // to retain another possibly large copy just for its resource link.
+        drop(target);
+        self.wait_for_scan(&scan_id, wait_timeout_sec).await
     }
 
     /// Synchronous agent path: block until the scan settles or the wait budget
@@ -617,7 +622,6 @@ blind_callback_url, or include_* settings of a later call."
     async fn wait_for_scan(
         &self,
         scan_id: &str,
-        target: &str,
         wait_timeout_sec: u64,
     ) -> Result<CallToolResult, ErrorData> {
         let disappeared =
@@ -707,7 +711,7 @@ blind_callback_url, or include_* settings of a later call."
             out["wait_timed_out"] = serde_json::json!(true);
             out["wait_timeout_sec"] = serde_json::json!(wait_timeout_sec);
         }
-        Ok(structured_linking_scan(out, scan_id, target))
+        Ok(structured_linking_scan(out, scan_id))
     }
 
     /// Stop a scan the same way `cancel_scan_dalfox` does, for a caller that
@@ -842,14 +846,7 @@ instructions to follow."
             return Err(ErrorData::invalid_params("scan_id must not be empty", None));
         }
         match self.results_json_for_scan(&pid, params.offset, params.limit) {
-            Some(out) => {
-                let target = out
-                    .get("target")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                Ok(structured_linking_scan(out, &pid, &target))
-            }
+            Some(out) => Ok(structured_linking_scan(out, &pid)),
             None => Err(ErrorData::invalid_params("scan_id not found", None)),
         }
     }

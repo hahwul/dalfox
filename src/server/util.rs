@@ -144,6 +144,7 @@ pub(crate) fn parse_opt_bool_query(params: &HashMap<String, String>, key: &str) 
 pub(crate) async fn try_admit_and_queue(
     state: &AppState,
     url: &str,
+    origin: &str,
     callback_url: Option<String>,
 ) -> Option<(String, WorkerLease)> {
     let mut jobs = state.jobs.lock().await;
@@ -156,6 +157,7 @@ pub(crate) async fn try_admit_and_queue(
     crate::job::admit_job(
         &mut jobs,
         url,
+        origin,
         callback_url,
         state.max_concurrent_scans,
         state.max_retained_scans,

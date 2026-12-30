@@ -225,16 +225,20 @@ pub(super) fn execution_error(message: impl Into<String>) -> CallToolResult {
 /// and re-quote them. It is additive: the text block and `structuredContent`
 /// are unchanged, and clients too old to know the block type never see it
 /// (see [`super::call_scope::links_supported`]).
-pub(super) fn structured_linking_scan(
-    body: serde_json::Value,
-    scan_id: &str,
-    target: &str,
-) -> CallToolResult {
+pub(super) fn structured_linking_scan(body: serde_json::Value, scan_id: &str) -> CallToolResult {
+    // Build the optional descriptor while the target is still borrowed from
+    // the body. A full target may contain a large query string; it does not
+    // need another owned copy merely to label the link with its origin.
+    let link = super::call_scope::links_supported().then(|| {
+        let target = body
+            .get("target")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        super::resources::scan_link(scan_id, target)
+    });
     let mut result = structured(body);
-    if super::call_scope::links_supported() {
-        result
-            .content
-            .push(super::resources::scan_link(scan_id, target));
+    if let Some(link) = link {
+        result.content.push(link);
     }
     result
 }

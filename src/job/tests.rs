@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn queued_job_caches_only_the_canonical_target_origin_for_descriptors() {
+    for (target, expected) in [
+        (
+            "https://user:secret@example.test:8443/private?q=token#fragment",
+            "https://example.test:8443",
+        ),
+        ("https://EXAMPLE.test:443/path", "https://example.test"),
+        ("http://[::1]:6664/?q=value", "http://[::1]:6664"),
+        ("invalid URL", "unknown origin"),
+    ] {
+        let job = Job::new_queued(target.to_string());
+        assert_eq!(job.target_url, target);
+        assert_eq!(job.target_origin(), expected);
+        assert_eq!(job.clone().target_origin(), expected);
+    }
+    let target = format!("https://example.test/?q={}", "x".repeat(4 * 1024 * 1024));
+    let job = Job::new_queued(target.clone());
+    assert_eq!(job.target_origin(), "https://example.test");
+    assert_eq!(job.target_url, target);
+}
+
+#[test]
 fn counting_json_stops_visiting_fields_after_the_byte_budget_is_spent() {
     use serde::ser::SerializeSeq;
     use std::cell::Cell;
