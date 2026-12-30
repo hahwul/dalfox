@@ -64,7 +64,13 @@
   }
 
   var trigger = document.querySelector('.search-trigger');
-  if (trigger) trigger.addEventListener('click', openSearch);
+  if (trigger) {
+    trigger.addEventListener('click', openSearch);
+    var shortcut = trigger.querySelector('kbd');
+    if (shortcut && !/^(Mac|iPhone|iPad|iPod)/.test(navigator.platform)) {
+      shortcut.textContent = 'Ctrl K';
+    }
+  }
   overlay.querySelector('.search-close').addEventListener('click', function () {
     overlay.close();
   });
