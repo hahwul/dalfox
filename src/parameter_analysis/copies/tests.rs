@@ -453,3 +453,58 @@ fn a_number_makes_no_other_page() {
     let marker = crate::scanning::markers::open_marker();
     assert_ne!(hash("1", ""), hash("1", marker));
 }
+/// The probe has a backtick, `$` and `{`, but only a template literal makes code of them.
+#[test]
+fn a_backtick_of_the_probe_opens_no_template() {
+    let probe = "/\\\\\\'{`\\u003c\\u003e\\\"();=|}[.:]+,$-";
+    let (open, close) = (
+        crate::scanning::markers::open_marker(),
+        crate::scanning::markers::close_marker(),
+    );
+    let value = format!("{open}{probe}{close}");
+    let quoted = value.replace('"', "&quot;");
+    for (page, copies) in [
+        (format!("<script>var a='{value}',b='{value}';</script>"), 2),
+        (
+            format!("<script>var a='{value}',b=\"{value}\";</script>"),
+            2,
+        ),
+        (format!("<b onclick=\"go('{quoted}','{quoted}')\">x</b>"), 2),
+        (format!("<script>var a='{value}',b=`{value}`;</script>"), 0),
+        (format!("<script>var a='{value}',b={value};</script>"), 0),
+    ] {
+        assert_eq!(sealed_copies(&page).copies, copies, "{page}");
+    }
+}
+
+/// Nothing gets out of the string, but `'` or white space out of the attribute.
+#[test]
+fn a_handler_may_keep_its_string_and_not_its_attribute() {
+    let escaped = |c: char| match c {
+        '"' => "\\&quot;".to_string(),
+        '\'' => "\\'".to_string(),
+        '\\' => "\\\\".to_string(),
+        '<' => "&lt;".to_string(),
+        '>' => "&gt;".to_string(),
+        c => c.to_string(),
+    };
+    let value = probe(&SENT.chars().map(escaped).collect::<String>());
+    let context = |page: String| {
+        let current = mining::detect_injection_context(&page);
+        best_copy(&page, &current).map(|copy| copy.context)
+    };
+    assert_eq!(
+        context(format!("<b onclick='go(\"{value}\")'>x</b>")),
+        Some(InjectionContext::Attribute(Some(
+            DelimiterType::SingleQuote
+        )))
+    );
+    assert_eq!(
+        context(format!("<b onclick=go(\"{value}\")>x</b>")),
+        Some(InjectionContext::Attribute(None))
+    );
+    // The string is open as well, or the attribute is not.
+    assert_eq!(context(format!("<b onclick='go({value})'>x</b>")), None);
+    let value = value.replace('\'', "&#39;");
+    assert_eq!(context(format!("<b onclick='go(\"{value}\")'>x</b>")), None);
+}

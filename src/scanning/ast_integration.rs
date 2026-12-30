@@ -345,6 +345,11 @@ impl JsBlock {
         }
     }
 
+    /// Whether it is a handler or a module, which run after the scripts of the page.
+    pub(crate) fn is_own_scope(&self) -> bool {
+        self.scope == JsScope::Own
+    }
+
     /// Whether this block's findings are another block's (see
     /// [`JsScope::Repeat`]).
     pub(crate) fn is_repeat(&self) -> bool {

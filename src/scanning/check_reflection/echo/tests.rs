@@ -190,9 +190,13 @@ fn plain_verdicts(body: &str, payload: &str) -> (Option<ReflectionKind>, bool) {
     let html_url = html.as_deref().and_then(plain_percent_decode);
     let form = plain_form_decode(body);
     let html_form = html.as_deref().and_then(plain_form_decode);
-    let in_handler = plain_handler_values(body)
+    let handlers: Vec<_> = plain_handler_values(body)
         .into_iter()
-        .any(|v| holds(v) || holds(&plain_entity_decode(v)));
+        .filter(|v| holds(v) || holds(&plain_entity_decode(v)))
+        .map(plain_entity_decode)
+        .collect();
+    let in_handler = !handlers.is_empty();
+    let runs_in_handler = in_handler && !is_data_in_handlers(&Echo::new(body, payload));
     let sink = crate::parameter_analysis::mining::detect_framework_html_sink;
     let tag_in_sink = payload.contains('<')
         && html.as_deref().is_some_and(|html| {
@@ -271,7 +275,7 @@ fn plain_verdicts(body: &str, payload: &str) -> (Option<ReflectionKind>, bool) {
             )
             .collect();
     let mut surfaced = false;
-    let mut live = holds(body) || in_handler;
+    let mut live = holds(body) || runs_in_handler;
     for (view, source, words) in &views {
         live |= variants.iter().any(|v| sink(view, v).is_some());
         for (at, v) in hits(view) {

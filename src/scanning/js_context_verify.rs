@@ -1422,21 +1422,44 @@ fn is_only_in_kept_strings(
     reaches_sink: impl Fn(&str) -> bool,
     is_kept: impl Fn(u32, u32) -> bool,
 ) -> bool {
-    if text.is_empty() {
+    let spans = || script_spans(block);
+    is_only_in_strings(block, text, (spans, 0), Sinks::Outside, |start, end| {
+        variable_of_literal(block, start as usize).is_some_and(|name| !reaches_sink(name))
+            && is_kept(start, end)
+    })
+}
+
+/// Whether a string that is given to a sink counts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sinks {
+    /// It has to be outside every sink.
+    Outside,
+    Unasked,
+}
+
+/// Whether every occurrence of `text` in `code` is in a string literal that `is_kept`
+/// accepts, given its span in `code`. `spans` are those of `code` with `shift` bytes in front
+/// of it.
+fn is_only_in_strings(
+    code: &str,
+    text: &str,
+    (spans, shift): (impl FnOnce() -> ParsedSpans, usize),
+    sinks: Sinks,
+    is_kept: impl Fn(u32, u32) -> bool,
+) -> bool {
+    if text.is_empty() || !code.contains(text) {
         return false;
     }
-    let mut occurrences = block.match_indices(text).peekable();
-    if occurrences.peek().is_none() {
-        return false;
-    }
-    let Some(spans) = script_spans(block) else {
+    let Some(spans) = spans() else {
         return false;
     };
+    let shift = shift as u32;
     // A literal may have the text many times.
     let mut kept = None;
-    occurrences.all(|(start, _)| {
-        let (start, end) = (start as u32, (start + text.len()) as u32);
-        if spans.range_inside_sink(start, end) {
+    code.match_indices(text).all(|(start, _)| {
+        let start = start as u32 + shift;
+        let end = start + text.len() as u32;
+        if sinks == Sinks::Outside && spans.range_inside_sink(start, end) {
             return false;
         }
         let Some(literal) = spans.enclosing_string(start, end) else {
@@ -1444,10 +1467,40 @@ fn is_only_in_kept_strings(
         };
         kept == Some(literal) || {
             kept = Some(literal);
-            variable_of_literal(block, literal.0 as usize).is_some_and(|name| !reaches_sink(name))
-                && is_kept(literal.0, literal.1)
+            literal.0 >= shift && is_kept(literal.0 - shift, literal.1 - shift)
         }
     })
+}
+
+/// Whether `code`, an attribute that a browser or a framework runs, has the payload in
+/// string literals alone, and whole: the value of each that has `anchor`, a part of the
+/// payload, has one of `variants`. What becomes of the string is not looked at.
+/// It is not looked at either whether a sink gets it, if those are [`Sinks::Unasked`].
+pub(crate) fn is_string_of_attribute(
+    code: &str,
+    anchor: &str,
+    variants: &[String],
+    sinks: Sinks,
+) -> bool {
+    let is_whole = |start: u32, end: u32| {
+        let literal = code.get(start as usize..end as usize).unwrap_or_default();
+        // The server took the quotes of the payload out, and the page has the same.
+        variants.iter().any(|v| v == literal)
+            || (literal.get(1..literal.len().saturating_sub(1)))
+                .and_then(js_string_value)
+                .is_some_and(|value| variants.iter().any(|v| value.contains(v.as_str())))
+    };
+    // `{ a: b }` is an object, and so is `a: b` in some.
+    [("(", "\n)"), ("({", "\n})")].iter().any(|(open, close)| {
+        let spans = || script_spans(&format!("{open}{code}{close}"));
+        is_only_in_strings(code, anchor, (spans, open.len()), sinks, is_whole)
+    }) || is_only_in_strings(
+        code,
+        anchor,
+        (|| handler_spans(code), HANDLER_PREFIX.len()),
+        sinks,
+        is_whole,
+    )
 }
 
 /// [`is_only_in_kept_strings`] for a `payload` that came back as it is.

@@ -54,6 +54,10 @@ impl Harm {
             url: forms.iter().any(|form| is_executable_url(form)),
         }
     }
+
+    pub(crate) fn new(markup: bool, url: bool) -> Self {
+        Self { markup, url }
+    }
 }
 
 impl PageSinks {
@@ -74,6 +78,15 @@ impl PageSinks {
             names.code.contains(variable)
                 || (harm.markup && names.markup.contains(variable))
                 || (harm.url && names.url.contains(variable))
+        })
+    }
+
+    /// Whether a sink that can do something with a value gets any variable.
+    pub(crate) fn have_any(&self, harm: Harm) -> bool {
+        self.0.iter().filter_map(|s| s.names.get()).any(|names| {
+            !names.code.is_empty()
+                || (harm.markup && !names.markup.is_empty())
+                || (harm.url && !names.url.is_empty())
         })
     }
 

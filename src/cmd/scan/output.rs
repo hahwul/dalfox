@@ -795,6 +795,9 @@ pub(crate) async fn render_results(
             if let Some(skips) = ast_skipped.get(key) {
                 entry["ast_skipped"] = skips.to_json();
             }
+            if let Some(redirect) = state.moves.redirect_of(key) {
+                entry["redirect"] = redirect.to_json();
+            }
             // Which signal fired, verbatim. Present for both the `incomplete`
             // case above and a `skipped` target aborted by the scan loop.
             if let Some(reason) = session_lost.get(key) {

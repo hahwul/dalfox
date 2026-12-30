@@ -1299,34 +1299,18 @@ pub(crate) fn apply_out_of_scope_filter(
 ) -> std::result::Result<(), ScanOutcome> {
     // Apply out-of-scope domain filtering (--out-of-scope / --out-of-scope-file)
     {
-        let mut oos_domains: Vec<String> = args.out_of_scope.clone();
-        if let Some(ref path) = args.out_of_scope_file {
-            match crate::utils::fs::read_bounded(
-                std::path::Path::new(path),
-                MAX_TARGET_LIST_BYTES,
-                "out-of-scope domain file",
-            ) {
-                Ok(contents) => {
-                    for line in contents.lines() {
-                        let trimmed = line.trim().trim_start_matches('\u{feff}').trim();
-                        if !trimmed.is_empty() && !trimmed.starts_with('#') {
-                            oos_domains.push(trimmed.to_string());
-                        }
-                    }
-                }
-                Err(e) => {
-                    emit_error(
-                        &args.format,
-                        file_read_error_code(&e),
-                        &format!(
-                            "--out-of-scope-file could not be read ({}): {} — refusing to scan without the exclusion list",
-                            path, e
-                        ),
-                    );
-                    return Err(ScanOutcome::Error);
-                }
-            }
-        }
+        let oos_domains = out_of_scope_domains(args).map_err(|e| {
+            emit_error(
+                &args.format,
+                file_read_error_code(&e),
+                &format!(
+                    "--out-of-scope-file could not be read ({}): {} — refusing to scan without the exclusion list",
+                    args.out_of_scope_file.as_deref().unwrap_or_default(),
+                    e
+                ),
+            );
+            ScanOutcome::Error
+        })?;
         if !oos_domains.is_empty() {
             let before = parsed_targets.len();
             parsed_targets.retain(|t| {
@@ -1348,6 +1332,25 @@ pub(crate) fn apply_out_of_scope_filter(
         }
     }
     Ok(())
+}
+
+/// The patterns of `--out-of-scope` and `--out-of-scope-file`.
+pub(super) fn out_of_scope_domains(args: &ScanArgs) -> std::io::Result<Vec<String>> {
+    let mut domains = args.out_of_scope.clone();
+    if let Some(path) = &args.out_of_scope_file {
+        let contents = crate::utils::fs::read_bounded(
+            std::path::Path::new(path),
+            MAX_TARGET_LIST_BYTES,
+            "out-of-scope domain file",
+        )?;
+        for line in contents.lines() {
+            let trimmed = line.trim().trim_start_matches('\u{feff}').trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                domains.push(trimmed.to_string());
+            }
+        }
+    }
+    Ok(domains)
 }
 
 /// The cookies in every `Cookie:` header of a saved raw HTTP request, as

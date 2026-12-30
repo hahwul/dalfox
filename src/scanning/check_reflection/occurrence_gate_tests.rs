@@ -19,6 +19,23 @@ fn reflection_is_inert(html: &str, payload: &str, html_document: bool) -> bool {
     super::reflection_is_inert(&Echo::new(html, payload), html_document)
 }
 
+fn attr_echo(
+    element: &str,
+    name: &str,
+    raw_value: &str,
+    variants: &[String],
+    raw_hit: bool,
+) -> AttrEcho {
+    let sent = Sent {
+        echo: &Echo::new("", ""),
+        is_quoted: true,
+        variants,
+        anchor: "alert",
+        read_back_is_live: true,
+    };
+    super::attr_echo(element, name, raw_value, &sent, raw_hit)
+}
+
 // the echoes this gate exists to stop reporting
 
 #[test]
@@ -174,7 +191,7 @@ fn a_payload_a_js_string_would_decode_is_live() {
 fn attributes_a_browser_acts_on_are_live() {
     for (attr, value) in [
         ("onclick", "alert(1)"),
-        ("ONMOUSEOVER", "x = 'alert(1)'"),
+        ("ONMOUSEOVER", "x = alert(1)"),
         ("srcdoc", "alert(1)"),
         ("style", "x:alert(1)"),
         ("ng-click", "alert(1)"),
@@ -660,7 +677,7 @@ fn attr_echo_reports_absence_without_an_echo() {
         ("input", "value", "something"),
     ] {
         assert_eq!(
-            attr_echo(element, name, value, &variants, "alert", false, true),
+            attr_echo(element, name, value, &variants, false),
             AttrEcho::Absent,
             "{name}"
         );
@@ -672,7 +689,7 @@ fn attr_echo_takes_no_scheme_after_a_character_that_none_has() {
     let payload = "><script>x.call(new(Set)([alert]),alert)&&alert(1)</script>";
     let echo = |value: &str, payload: &str| {
         let variants = vec![payload.to_string()];
-        attr_echo("img", "src", value, &variants, "alert", true, true)
+        attr_echo("img", "src", value, &variants, true)
     };
     assert_eq!(echo(&format!("/{payload}"), payload), AttrEcho::Inert);
     assert_eq!(echo(&format!("a>{payload}"), payload), AttrEcho::Inert);
@@ -685,43 +702,19 @@ fn attr_echo_takes_no_scheme_after_a_character_that_none_has() {
 fn attr_echo_names_are_case_insensitive() {
     let variants = vec!["alert(1)".to_string()];
     assert_eq!(
-        attr_echo("A", "HREF", "alert(1)", &variants, "alert", true, true),
+        attr_echo("A", "HREF", "alert(1)", &variants, true),
         AttrEcho::Live
     );
     assert_eq!(
-        attr_echo(
-            "SCRIPT",
-            "SRC",
-            "/a.js?x=alert(1)",
-            &variants,
-            "alert",
-            true,
-            true
-        ),
+        attr_echo("SCRIPT", "SRC", "/a.js?x=alert(1)", &variants, true),
         AttrEcho::Live
     );
     assert_eq!(
-        attr_echo(
-            "META",
-            "Content",
-            "0; URL=/a?x=alert(1)",
-            &variants,
-            "alert",
-            true,
-            true
-        ),
+        attr_echo("META", "Content", "0; URL=/a?x=alert(1)", &variants, true),
         AttrEcho::Inert
     );
     assert_eq!(
-        attr_echo(
-            "a",
-            "xlink:href",
-            "/a?x=alert(1)",
-            &variants,
-            "alert",
-            true,
-            true
-        ),
+        attr_echo("a", "xlink:href", "/a?x=alert(1)", &variants, true),
         AttrEcho::Inert
     );
 }
@@ -762,4 +755,235 @@ fn an_end_tag_with_nothing_behind_it_leaves_a_data_script_to_nothing() {
     // Here the code in front of the end tag may run.
     let page = data(&script).replace("application/ld+json", "text/javascript");
     assert!(!reflection_is_inert(&page, &script, true));
+}
+
+#[test]
+fn a_value_in_a_string_of_an_attribute_is_data() {
+    let call = ";alert(1)//";
+    let image = "<img src=x onerror=alert(1)>";
+    for (html, payload, expected) in [
+        (
+            "<script>function go(x){console.log(x)}</script><b onclick=\"go('$')\">",
+            call,
+            true,
+        ),
+        ("<b x-data=\"{ q: '$' }\">", call, true),
+        ("<b x-data='{&quot;q&quot;:&quot;$&quot;}'>", call, true),
+        ("<b data-bind=\"text: '$'\">", call, true),
+        ("<b x-data=\"{ q: '$' }\"><p x-html=q>", call, true),
+        ("<b x-data=\"{ q: '$' }\">", image, true),
+        ("<b onclick=\"return confirm('Delete $?')\">", image, true),
+        ("<b onclick=\"location.href='/x?q=$'\">", call, true),
+        ("<b onclick=\"this.title='$'\">", image, true),
+        ("<b onclick=\"gtag('event', '$')\">", image, true),
+        // The rest of the page has sinks for other things.
+        (
+            "<script>function go(x){console.log(x)}setTimeout(init,100);a.innerHTML='';\
+             function init(){a.innerHTML='<i>'+Date.now()+'</i>'}</script>\
+             <b onclick=\"go('$')\">",
+            image,
+            true,
+        ),
+        (
+            "<script>var rows=[];a.innerHTML=rows.join('')</script><b x-data=\"{ q: '$' }\">",
+            image,
+            true,
+        ),
+        // A name that no script of the page defines, or one that hands it on.
+        (
+            "<script src=/a.js></script><b onclick=\"go('$')\">",
+            call,
+            false,
+        ),
+        ("<b onclick=\"App.go('$')\">", call, false),
+        (
+            "<script>function go(x){App.go(x)}</script><b onclick=\"go('$')\">",
+            call,
+            false,
+        ),
+        // Another value would do something: the address is all of it.
+        (
+            "<script>function go(x){location.href=fmt(x)}</script><b onclick=\"go('$')\">",
+            call,
+            false,
+        ),
+        (
+            "<script>function go(x){a.setAttribute('href',x)}</script><b onclick=\"go('$')\">",
+            call,
+            false,
+        ),
+        ("<b x-data=\"{ q: '$' }\"><a :href=q>", call, false),
+        (
+            "<b x-data=\"{ q: '$' }\" @click=\"location.href = q\">",
+            call,
+            false,
+        ),
+        (
+            "<b x-data=\"{ q: '$' }\"><a :href=\"'/u/' + q\">",
+            call,
+            true,
+        ),
+        (
+            "<script>function go(x){Object.assign(a,{innerHTML:x})}</script>\
+             <b onclick=\"go('$')\">",
+            image,
+            false,
+        ),
+        (
+            "<script>function go(x){a.setAttribute('onclick',x)}</script><b onclick=\"go('$')\">",
+            call,
+            false,
+        ),
+        (
+            "<script>function go(x){document.execCommand('insertHTML',false,x)}</script>\
+             <b onclick=\"go('$')\">",
+            image,
+            false,
+        ),
+        (
+            "<b x-data=\"{ q: '$' }\" x-init=\"$el.insertAdjacentHTML('beforeend', q)\">",
+            image,
+            false,
+        ),
+        // The template of a component may be anywhere.
+        (
+            "<script src=/a.js></script><card :body=\"'$'\">",
+            image,
+            false,
+        ),
+        ("<card :body=\"'$'\">", image, true),
+        ("<script src=/a.js></script><p :title=\"'$'\">", image, true),
+        // It is code, or a string that is run.
+        ("<b onclick=\"go($)\">", "alert(1)", false),
+        ("<b onclick=\"eval('$')\">", call, false),
+        ("<b onclick=\"setTimeout('$')\">", call, false),
+        ("<b onclick='go(`$`)'>", call, false),
+        // Something writes it as HTML.
+        ("<b x-data=\"{ q: '$' }\"><p x-html=q>", image, false),
+        ("<b onclick=\"$(this).html('$')\">", image, false),
+        (
+            "<script>function go(x){a.innerHTML=x}</script><b onclick=\"go('$')\">",
+            image,
+            false,
+        ),
+        (
+            "<script>function go(x){document.write(x)}</script><b onclick=\"go('$')\">",
+            image,
+            false,
+        ),
+        (
+            "<b onclick=\"location.href='$'\">",
+            "javascript:alert(1)",
+            false,
+        ),
+        (
+            "<b x-data=\"{ q: '$' }\"><a :href=q>",
+            "javascript:alert(1)",
+            false,
+        ),
+    ] {
+        // The last `$`: jQuery has one of its own.
+        let (before, behind) = html.rsplit_once('$').unwrap();
+        let html = format!("{before}{payload}{behind}</b>");
+        assert_eq!(inert(&html, payload), expected, "{html}");
+    }
+}
+
+/// Checked in a browser: `go` gets the references of the payload as they are.
+#[test]
+fn references_that_are_escaped_do_not_get_out_of_a_handler() {
+    let payload = "&#34;-alert(1)-&#34;";
+    let kind = |value: &str| {
+        let html = format!(
+            "<script>function go(x){{a.textContent=x}}</script>\
+             <button onclick=\"go(&quot;{value}&quot;)\">x</button>"
+        );
+        reportable_kind(&Echo::new(&html, payload), true)
+    };
+    assert_eq!(kind(&payload.replace('&', "&amp;")), None);
+    // The server left them, so the browser makes quotes of them.
+    assert!(kind(payload).is_some());
+}
+
+#[test]
+fn a_space_ends_a_handler_without_quotes() {
+    let page = |quote: &str| {
+        format!(
+            "<script>function go(x){{console.log(x)}}</script>\
+             <b onclick={quote}go(';alert(1)//'){quote}>x</b>"
+        )
+    };
+    assert!(inert(&page("\""), ";alert(1)//"));
+    assert!(!inert(&page(""), ";alert(1)//"));
+}
+
+#[test]
+fn many_attributes_with_the_value_cost_no_more_than_a_few() {
+    let payload = "<img src=x onerror=alert(1)>";
+    let row = |i: usize| format!("<tr x-data=\"{{q:'{payload}',i:{i}}}\"></tr>");
+    let page = |count| format!("<table>{}</table>", (0..count).map(row).collect::<String>());
+    assert!(inert(&page(50), payload));
+    let start = std::time::Instant::now();
+    assert!(!inert(&page(20_000), payload));
+    assert!(start.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn a_value_that_something_else_may_take_is_no_data() {
+    let image = "<img src=x onerror=alert(1)>";
+    let address = "javascript:alert(1)//";
+    let call = ";alert(1)//";
+    let go = |code: &str| {
+        format!("<p id=out></p><script>function go(q){{{code}}}</script><b onclick=\"go('@@')\">")
+    };
+    let alpine = |rest: &str| format!("<b x-data=\"{{ q: '@@' }}\" {rest}");
+    for (page, payload) in [
+        // The element may be there by then.
+        (go("$('.link').attr('href',q)"), address),
+        (go("document.querySelector('iframe').src=q"), address),
+        (
+            go("document.getElementsByClassName('l')[0].href=q"),
+            address,
+        ),
+        ("<button onclick=\"this.formAction='@@'\">".into(), address),
+        // A plugin writes the title as HTML.
+        (go("$('#out').attr('title',q).tooltip({html:true})"), image),
+        (
+            go("out.title=q") + "<script>$('#out').tooltip({html:true})</script>",
+            image,
+        ),
+        (
+            go("history.pushState({q:q},'','/x')")
+                + "<script>onpopstate=function(e){out.innerHTML=e.state.q}</script>",
+            image,
+        ),
+        // What another attribute does with the variable.
+        (alpine("x-init=$el.innerHTML=q>"), image),
+        (alpine("x-init=\"setTimeout(q)\">"), call),
+        (alpine("x-init=\"eval(q)\">"), call),
+        (alpine("@click=\"$store.m.show(q)\">"), image),
+        (alpine("><a :href=\"`${q}`\">"), address),
+        (alpine("><a :href=\"!q ? '/' : q\">"), address),
+        (alpine("><script :src=q></script>"), address),
+        (
+            alpine("x-raw=q>") + "<script>Alpine.directive('raw', raw)</script>",
+            image,
+        ),
+        ("<p :inner-html.prop=\"'@@'\">".into(), image),
+    ] {
+        let html = page.replace("@@", payload);
+        assert!(!inert(&html, payload), "{html}");
+    }
+    // The same page with nothing of that.
+    for (page, payload) in [
+        (go("$('.link').text(q)"), image),
+        (go("out.title=q"), image),
+        (go("history.pushState({q:q},'','/x')"), image),
+        (alpine("@click=\"fetch('/s?q=' + q)\">"), image),
+        (alpine("x-show=\"rows.includes(q)\">"), call),
+        (alpine("x-init=\"setTimeout(close, 100)\">"), call),
+    ] {
+        let html = page.replace("@@", payload);
+        assert!(inert(&html, payload), "{html}");
+    }
 }

@@ -8,10 +8,13 @@
 //! returns: such a value at a sink proves neither.
 
 mod builtins;
+mod page;
 mod props;
 mod sites;
 
 use super::ast_dom_analysis::{guarded_parse, may_parse_within};
+pub(crate) use page::{Kind as UseKind, Use, do_nothing, kinds_of_use};
+
 use super::markers;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
@@ -77,7 +80,7 @@ pub(crate) fn follow(page: &str, scripts: &[&str], payload: &str) -> Outcome {
     let run_all = |blocks: &[(usize, &str)]| {
         let all: Vec<&str> = blocks.iter().map(|(_, code)| *code).collect();
         guarded_parse(&all.join("\n;\n"), |types| {
-            run((page, blocks), types, payload, marker)
+            run((page, blocks), types, payload, marker, None).0
         })
     };
     let blocks: Vec<(usize, &str)> = scripts.iter().copied().enumerate().collect();
@@ -103,7 +106,8 @@ fn run(
     types: &[SourceType],
     payload: &str,
     marker: &str,
-) -> Outcome {
+    reads: Option<page::Reads>,
+) -> (Outcome, Vec<Use>) {
     let allocator = Allocator::default();
     let mut programs = Vec::new();
     let mut is_whole = true;
@@ -129,6 +133,7 @@ fn run(
     }
     let base = Cell::new(0_u8);
     let mut run = Run::new(page, payload, marker, std::ptr::from_ref(&base) as usize);
+    run.reads = reads;
     for (block, _, program) in &programs {
         let mut sites = sites::Sites {
             marker,
@@ -238,6 +243,8 @@ struct Callback {
     this: Value,
     /// Not more than one time.
     is_once: bool,
+    /// Nothing unknown decided whether it is called. Told for a run that only reads.
+    is_sure: bool,
 }
 
 /// The scopes and objects that were there before a callback, by their number.
@@ -324,11 +331,17 @@ struct Run<'a, 'p> {
     /// and whether one of them has left.
     vetting: usize,
     was_vetted: bool,
+    /// The function that runs may have been left so. Only for a run that reads.
+    has_returned: bool,
+    /// The element whose handler runs. Only for a run that reads.
+    element: Value,
     /// Something unknown got the value, and may give it back.
     has_leaked: bool,
     is_unclear: bool,
     is_spent: bool,
     hit: Option<Hit>,
+    /// Only what is done with the value is asked for, wherever the page has it.
+    reads: Option<page::Reads>,
 }
 
 impl<'a, 'p> Run<'a, 'p> {
@@ -383,10 +396,13 @@ impl<'a, 'p> Run<'a, 'p> {
             tries: 0,
             vetting: 0,
             was_vetted: false,
+            has_returned: false,
+            element: Value::Global,
             has_leaked: false,
             is_unclear: false,
             is_spent: false,
             hit: None,
+            reads: None,
         }
     }
 
@@ -395,6 +411,8 @@ impl<'a, 'p> Run<'a, 'p> {
         self.sources.insert(block, code);
         self.scope = 0;
         self.has_thrown = false;
+        self.has_returned = false;
+        self.enter_handler(code);
     }
 
     fn program(&mut self, body: &'a [Statement<'a>]) {
@@ -402,15 +420,22 @@ impl<'a, 'p> Run<'a, 'p> {
         self.returned = None;
     }
 
-    fn finish(mut self, is_whole: bool) -> Outcome {
+    fn finish(mut self, is_whole: bool) -> (Outcome, Vec<Use>) {
+        self.element = Value::Global;
         // What a callback leaves behind may be for one that was there before it.
         let mut at = 0;
         while at < self.queue.len() && !self.is_done() {
             let callback = self.queue[at].clone();
             at += 1;
             self.has_thrown = false;
-            let args = vec![Value::Unknown(self.has_leaked); 3];
-            self.call_later(callback, args);
+            let mut args = vec![Value::Unknown(self.has_leaked); 3];
+            if let Some(event) = self.event_of(&callback.this) {
+                args[0] = event;
+            }
+            match callback.is_sure {
+                true => self.call_later(callback, args),
+                false => self.unsurely(|run| run.call_later(callback, args)),
+            };
         }
         self.is_dead = true;
         let mut at = 0;
@@ -424,18 +449,25 @@ impl<'a, 'p> Run<'a, 'p> {
                     function: Value::Object(at),
                     this: Value::Unknown(false),
                     is_once: false,
+                    is_sure: true,
                 };
                 self.call_later(callback, args);
             }
             at += 1;
         }
         let was_all_run = self.sites.values().all(|was_run| *was_run);
-        let is_open = self.is_unclear || self.has_forked || self.is_spent;
-        match self.hit {
+        // What is only read may be anything, so nobody knows what becomes of it there.
+        let has_left = self.reads.is_some() && self.has_leaked || self.is_kept_for_others();
+        let is_open = self.is_unclear || self.has_forked || self.is_spent || has_left;
+        let outcome = match self.hit {
             Some(hit) => Outcome::Runs(hit),
             None if is_open || !is_whole || !was_all_run => Outcome::Unclear,
             None => Outcome::Harmless,
-        }
+        };
+        (
+            outcome,
+            self.reads.map_or_else(Vec::new, page::Reads::into_uses),
+        )
     }
 
     fn call_later(&mut self, callback: Callback, args: Vec<Value>) -> Value {
@@ -487,7 +519,11 @@ impl<'a, 'p> Run<'a, 'p> {
         let result = write(self);
         if !was_thrown {
             self.sites.insert(place, true);
-            self.is_unclear |= !is_told || carries && self.judged == judged;
+            self.is_unclear |= match self.reads.is_some() {
+                // What is not known but has the value says so.
+                true => carries,
+                false => !is_told || carries && self.judged == judged,
+            };
         }
         result
     }
@@ -789,6 +825,9 @@ impl<'a, 'p> Run<'a, 'p> {
         if self.has_thrown || self.hit.is_some() {
             return;
         }
+        if self.reads.is_some() {
+            return self.note_use(UseKind::Markup(None), sink, value);
+        }
         let text = match self.as_text(value) {
             Value::Text(text) if self.has_marker(&text) => text,
             Value::Unknown(carries) => {
@@ -844,7 +883,11 @@ impl<'a, 'p> Run<'a, 'p> {
             scope = parent;
         }
         if scope == 0 {
-            return self.set_global(name, value);
+            // A `var location` there is where the page is.
+            if !is_var || !self.goes_to("", name, &value) {
+                self.set_global(name, value);
+            }
+            return;
         }
         self.scopes[scope].vars.insert(name, value);
     }
@@ -854,6 +897,7 @@ impl<'a, 'p> Run<'a, 'p> {
         if self.left.iter().any(Option::is_some) {
             self.has_forked |= self.equals(&old, &value, true) != Some(true);
         }
+        let value = self.settled(value);
         match self.unsure > 0 {
             true => self.either(old, value),
             false => value,
@@ -925,6 +969,7 @@ impl<'a, 'p> Run<'a, 'p> {
                 if self.left.iter().flatten().any(has_left) {
                     self.has_forked |= self.equals(&old, &value, true) != Some(true);
                 }
+                let value = self.settled(value);
                 let value = match self.unsure > 0 {
                     true => self.either(old, value),
                     false => value,
@@ -935,6 +980,9 @@ impl<'a, 'p> Run<'a, 'p> {
                 return;
             }
             at = self.scopes[scope].parent;
+        }
+        if self.goes_to("", name, &value) {
+            return;
         }
         let old = self.globals.get(name).cloned();
         self.note_change(old.as_ref(), &value);
@@ -956,7 +1004,7 @@ impl<'a, 'p> Run<'a, 'p> {
             }
             at = self.scopes[scope].parent;
         }
-        Value::Global
+        self.element.clone()
     }
 
     fn class(&self) -> Option<Id> {
@@ -984,10 +1032,21 @@ impl<'a, 'p> Run<'a, 'p> {
     }
 
     fn get(&mut self, object: &Value, key: &str) -> Value {
+        if key == "sandbox" {
+            self.note_sandbox(object);
+        }
+        let value = self.value_of(object, key);
+        self.about(value, |run| run.is_told_by(object, key))
+    }
+
+    fn value_of(&mut self, object: &Value, key: &str) -> Value {
         match object {
             Value::Global => self.global(key),
             Value::Native(path) => {
                 let path = format!("{path}.{key}");
+                if let Some(form) = self.form_of(&path) {
+                    return form;
+                }
                 match self.natives.get(&path) {
                     Some(value) => value.clone(),
                     None if path.len() > MAX_PATH => Value::Unknown(false),
@@ -1032,9 +1091,20 @@ impl<'a, 'p> Run<'a, 'p> {
     }
 
     fn get_of(&mut self, id: Id, key: &str) -> Value {
-        self.note_look(id);
-        if let Some(value) = self.find_prop(id, key) {
-            return value;
+        let is_open = self.is_open_to_others(id);
+        if !is_open {
+            self.note_look(id);
+        }
+        if let Some(value) = self.find_prop(id, key).or_else(|| self.field_of(id, key)) {
+            let is_kept = !is_open || matches!(value, Value::Object(_)) || self.carries(&value);
+            return if is_kept {
+                value
+            } else {
+                Value::Unknown(false)
+            };
+        }
+        if is_open {
+            return Value::Unknown(self.carries(&Value::Object(id)));
         }
         match &self.objects[id].kind {
             Kind::List(items) => match key.parse::<usize>() {
@@ -1102,6 +1172,9 @@ impl<'a, 'p> Run<'a, 'p> {
         let is_handler = key.starts_with("on") && matches!(value, Value::Object(_));
         match object {
             Value::Global => {
+                if self.goes_to("", key, &value) {
+                    return;
+                }
                 if is_handler {
                     self.later(value.clone(), Value::Global, key == "onload");
                 }
@@ -1119,6 +1192,7 @@ impl<'a, 'p> Run<'a, 'p> {
                     self.later(value.clone(), object.clone(), key == "onload");
                 }
                 match object {
+                    Value::Native(path) if self.goes_to(path, key, &value) => {}
                     Value::Native(path) => {
                         let path = format!("{path}.{key}");
                         // It may have had anything before.
@@ -1142,10 +1216,15 @@ impl<'a, 'p> Run<'a, 'p> {
 
     /// `function` runs later.
     fn later(&mut self, function: Value, this: Value, is_once: bool) {
+        let is_sure = match self.registers(&this) {
+            Some(is_sure) => is_sure,
+            None => return,
+        };
         self.queue.push(Callback {
             function,
             this,
             is_once,
+            is_sure,
         });
     }
 
@@ -1159,6 +1238,8 @@ impl<'a, 'p> Run<'a, 'p> {
             self.note_change(old.as_ref(), &value);
         }
         self.note_move(&value);
+        self.note_address(id, key, &value);
+        value = self.settled(value);
         let is_list = matches!(self.objects[id].kind, Kind::List(_));
         let old = old.unwrap_or(Value::Nothing);
         if is_list {
@@ -1292,12 +1373,18 @@ impl<'a, 'p> Run<'a, 'p> {
     /// What a function that is not known does with `args` and the functions in them.
     fn unknown_call(&mut self, this: &Value, args: &[Value]) -> Value {
         let carries = self.carries(this) || self.any_carries(args);
+        self.note_place(args);
         if self.tries > 0 {
             self.may_leave(Next::Throw);
         }
         for arg in args.iter().chain([this]) {
             let Value::Object(id) = arg else { continue };
             self.objects[*id].was_lent = true;
+        }
+        self.has_leaked |= carries;
+        if self.reads.is_some() && carries {
+            // It may call them only for some values.
+            return Value::Unknown(true);
         }
         for arg in args {
             let Value::Object(id) = arg else { continue };
@@ -1313,7 +1400,6 @@ impl<'a, 'p> Run<'a, 'p> {
                 }
             }
         }
-        self.has_leaked |= carries;
         Value::Unknown(carries)
     }
 
@@ -1338,6 +1424,7 @@ impl<'a, 'p> Run<'a, 'p> {
             Kind::Function(code) => {
                 let code = *code;
                 self.objects[id].was_called = true;
+                self.note_call(id, &this, &args);
                 self.run_function(code, this, args)
             }
             Kind::Bound(function, this, first) => {
@@ -1352,7 +1439,10 @@ impl<'a, 'p> Run<'a, 'p> {
                 self.objects[promise].kind = Kind::Promise(value);
                 Value::Nothing
             }
-            _ => self.unknown_call(&this, &args),
+            _ => match self.runs_code_of(id) {
+                true => Value::Unknown(false),
+                false => self.unknown_call(&this, &args),
+            },
         }
     }
 
@@ -1363,6 +1453,7 @@ impl<'a, 'p> Run<'a, 'p> {
             class: code.class,
         };
         let args = Rc::clone(&frame.args);
+        let has_returned = self.has_returned;
         let mark = self.mark();
         let (left, began) = (self.left, std::mem::replace(&mut self.began, mark));
         self.scopes.push(Scope {
@@ -1408,6 +1499,7 @@ impl<'a, 'p> Run<'a, 'p> {
         }
         (self.scope, self.unsure_outside, self.block, self.returned) = outer;
         self.label = None;
+        self.has_returned = has_returned;
         self.began = began;
         self.left[..BY_THROW].copy_from_slice(&left[..BY_THROW]);
         match code.is_async {
@@ -1456,6 +1548,7 @@ impl<'a, 'p> Run<'a, 'p> {
             Kind::Function(code) => {
                 let code = *code;
                 self.objects[id].was_called = true;
+                self.note_call(id, &Value::Nothing, &args);
                 let result = self.run_function(code, Value::Object(made), args);
                 if let Value::Object(_) = result {
                     return result;
@@ -1661,7 +1754,12 @@ impl<'a, 'p> Run<'a, 'p> {
     /// Run `body` of which it is not known whether it runs.
     fn maybe(&mut self, body: impl FnOnce(&mut Self) -> Next) {
         let next = self.unsurely(body);
-        self.was_vetted |= self.vetting > 0 && next != Next::Go;
+        let has_left = self.vetting > 0 && next != Next::Go;
+        match self.reads.is_some() && next == Next::Return {
+            // Who called the function goes on.
+            true => self.has_returned |= has_left,
+            false => self.was_vetted |= has_left,
+        }
         self.may_leave(next);
         self.has_thrown = false;
         self.label = None;
@@ -1737,6 +1835,7 @@ impl<'a, 'p> Run<'a, 'p> {
             Statement::ReturnStatement(statement) => {
                 let value = statement.argument.as_ref();
                 let value = value.map_or(Value::Nothing, |value| self.eval(value));
+                let value = self.settled(value);
                 let value = match self.returned.take() {
                     Some(old) => self.either(old, value),
                     None => value,
@@ -1858,9 +1957,12 @@ impl<'a, 'p> Run<'a, 'p> {
         if !is_known {
             // One may go on in the next.
             self.has_forked = true;
-            for case in &switch.cases {
-                self.maybe(|run| run.statements(&case.consequent));
-            }
+            let value = self.about(Value::Unknown(false), |run| run.carries(&value));
+            self.vet(&value, |run| {
+                for case in &switch.cases {
+                    run.maybe(|run| run.statements(&case.consequent));
+                }
+            });
             return Next::Go;
         }
         let start = start.or_else(|| switch.cases.iter().position(|case| case.test.is_none()));
@@ -2338,7 +2440,7 @@ impl<'a, 'p> Run<'a, 'p> {
                         };
                         let (first, second) = self.unsurely(|run| run.vet(&test, both));
                         self.has_forked |= matches!(test, Value::Unknown(true));
-                        self.either(first, second)
+                        self.chosen_by(&test, first, second)
                     }
                 }
             }
@@ -2484,6 +2586,9 @@ impl<'a, 'p> Run<'a, 'p> {
                 self.note_look(*from);
                 let props = self.objects[*from].props.in_order();
                 self.steps += props.len();
+                if self.is_element(to) {
+                    self.is_unclear |= props.iter().any(|(_, value)| self.carries(value));
+                }
                 for (key, value) in props {
                     self.objects[to].props.insert(key, value);
                 }
@@ -2501,7 +2606,8 @@ impl<'a, 'p> Run<'a, 'p> {
         if binary.operator != BinaryOperator::Addition {
             let left = self.eval(&binary.left);
             let right = self.eval(&binary.right);
-            return self.compare(binary.operator, &left, &right);
+            let answer = self.compare(binary.operator, &left, &right);
+            return self.about(answer, |run| run.carries(&left) || run.carries(&right));
         }
         // A long one is as deep as it has parts.
         let mut rights = vec![&binary.right];
@@ -2626,12 +2732,18 @@ impl<'a, 'p> Run<'a, 'p> {
                 let right = self.unsurely(right);
                 match logical.operator {
                     // `window.APP = window.APP || {}`
-                    LogicalOperator::And => self.either(left, right),
+                    LogicalOperator::And => {
+                        let test = left.clone();
+                        self.chosen_by(&test, left, right)
+                    }
                     _ if self.carries(&left) => left,
                     _ => {
                         match &right {
                             // It may be another one, with more in it.
-                            Value::Object(id) => self.objects[*id].was_lent = true,
+                            Value::Object(id) => {
+                                self.objects[*id].was_lent = true;
+                                self.note_other(*id);
+                            }
                             _ => return self.either(left, right),
                         }
                         right
@@ -2665,18 +2777,23 @@ impl<'a, 'p> Run<'a, 'p> {
             return self.delete(&unary.argument);
         }
         let value = self.eval(&unary.argument);
-        match unary.operator {
-            UnaryOperator::LogicalNot => match self.is_true(&value) {
+        let answer = self.unary_of(unary.operator, &value);
+        self.about(answer, |run| run.carries(&value))
+    }
+
+    fn unary_of(&mut self, operator: UnaryOperator, value: &Value) -> Value {
+        match operator {
+            UnaryOperator::LogicalNot => match self.is_true(value) {
                 Some(is_true) => Value::Bool(!is_true),
                 None => Value::Unknown(matches!(value, Value::Unknown(true))),
             },
             UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus => {
-                let is_minus = unary.operator == UnaryOperator::UnaryNegation;
-                let number = self.number_of(&value);
+                let is_minus = operator == UnaryOperator::UnaryNegation;
+                let number = self.number_of(value);
                 let number = number.map(|number| if is_minus { -number } else { number });
                 number.map_or(Value::Unknown(false), Value::Number)
             }
-            UnaryOperator::Typeof => match &value {
+            UnaryOperator::Typeof => match value {
                 Value::Text(_) => self.text("string"),
                 Value::Number(_) => self.text("number"),
                 Value::Object(id) if self.is_callable(*id) => self.text("function"),
@@ -2791,7 +2908,9 @@ impl<'a, 'p> Run<'a, 'p> {
                     let found = all.iter().find(|value| self.carries(value)).cloned();
                     self.has_chosen |= found.is_some();
                     self.has_forked |= found.is_some();
-                    found.unwrap_or(Value::Unknown(false))
+                    let found = found.unwrap_or(Value::Unknown(false));
+                    // The name may be the value: `known[name]`.
+                    self.about(found, |_| true)
                 }
                 object => Value::Unknown(self.carries(object)),
             },

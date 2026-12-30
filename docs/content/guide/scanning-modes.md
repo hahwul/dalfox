@@ -127,6 +127,12 @@ It is safe when the parameter *name* decides where input lands, which is the com
 
 `--dedup-urls off` disables deduplication entirely, for the rare case where every line must be scanned as given. Per-target reporting is keyed by URL, method, and request body, so repeated identical lines still share one `target_summary` entry.
 
+### Targets that redirect
+
+A server may answer a target with a redirect to the same page at another address: `/search` to `/search/`, `http:` to `https:`, `example.com` to `www.example.com`, `/` to `/en/`. Dalfox scans the page there, without `-F`. It follows only if the new address gets whatever values the parameters of the old one have, is on the same site (`www.` and an upgrade to HTTPS count as the same), and is in the scope of `--include-url`, `--exclude-url`, and `--out-of-scope`. To see whether other values are redirected too, it sends one request with a harmless value. Up to four redirects in a row are followed if all of them qualify. If the page redirects to itself until it gets its cookie back, the scan sends that cookie.
+
+It does not follow a redirect to a login, to a page that acts when it is loaded (`/logout`, `/delete`), or to another site. A log line then names the address, and so does [`redirect` in the JSON output](../output/). Scan that address if it is the one you want to test. A `POST` target keeps its method and body, so it is followed only if nothing but the slash, the scheme, or `www.` changed.
+
 ## Resuming an interrupted scan
 
 Ctrl-C stops a scan cleanly and still reports what was found, but that is only a partial report. Nothing records *which* targets finished, so re-running a 50k-URL list that stopped at 80% redoes the 80%. The same applies to a crash, a dropped SSH session, or an OOM on a shared box.

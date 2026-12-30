@@ -267,9 +267,11 @@ fn refuses_the_request(status: reqwest::StatusCode, content_type: &str) -> bool 
         .starts_with("multipart/byteranges")
 }
 
+/// Reads the page that `target` answers with. If it moved, `target` gets the new address.
 pub(crate) async fn preflight_content_type(
-    target: &crate::target_parser::Target,
+    target: &mut crate::target_parser::Target,
     args: &ScanArgs,
+    moves: &super::Moves,
 ) -> PreflightOutcome {
     let client = match target.build_client() {
         Ok(c) => c,
@@ -287,9 +289,14 @@ pub(crate) async fn preflight_content_type(
         tokio::time::sleep(Duration::from_millis(target.delay)).await;
     }
     let landing = match first_answer(&client, target).await {
+        Ok(Landing::Page(page)) => {
+            Landing::Page(Box::pin(moves.follow(&client, target, page, args)).await)
+        }
         Ok(landing) => landing,
         Err(e) => return unreachable_outcome(target, args, &e),
     };
+    let target = &*target;
+    let client = target.build_client().unwrap_or(client);
     let (status, headers) = match &landing {
         Landing::Page(page) => (page.status, page.headers.clone()),
         Landing::HeadOnly(status, headers) => (*status, headers.clone()),
@@ -313,11 +320,7 @@ pub(crate) async fn preflight_content_type(
     let mut page_cut_short = true;
     if let Landing::Page(landing) = landing {
         page_cut_short = landing.cut_short;
-        response_content_type = headers
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("")
-            .to_string();
+        response_content_type = crate::utils::http::content_type_for_scripts(&headers).to_string();
         if let Some(first) = landing.first.as_deref() {
             if args.force_waf.is_none() {
                 passive_waf_observation = alibaba_block_page(status, first)
@@ -559,7 +562,7 @@ mod failure_tests {
             let target =
                 crate::target_parser::parse_target(&format!("http://127.0.0.1:{port}/{path}?q=1"))
                     .unwrap();
-            match preflight_content_type(&target, &args()).await {
+            match preflight_content_type(&mut target.clone(), &args(), &Default::default()).await {
                 PreflightOutcome::Unreachable(code) => assert_eq!(
                     code,
                     crate::cmd::error_codes::CONNECTION_FAILED,
@@ -602,7 +605,7 @@ mod failure_tests {
         let port = spawn_head_hostile_server().await;
         let target =
             crate::target_parser::parse_target(&format!("http://127.0.0.1:{port}/?q=1")).unwrap();
-        match preflight_content_type(&target, &args()).await {
+        match preflight_content_type(&mut target.clone(), &args(), &Default::default()).await {
             PreflightOutcome::WithContentType(r) => {
                 assert!(r.content_type.contains("text/html"));
                 assert_eq!(r.response_body.as_deref(), Some("<html>ok</html>"));
@@ -653,7 +656,7 @@ mod failure_tests {
                 crate::target_parser::parse_target(&format!("http://127.0.0.1:{port}/?q=1"))
                     .unwrap();
             let PreflightOutcome::WithContentType(result) =
-                preflight_content_type(&target, &args()).await
+                preflight_content_type(&mut target.clone(), &args(), &Default::default()).await
             else {
                 panic!("the answers carry a Content-Type");
             };
@@ -692,7 +695,7 @@ mod failure_tests {
             crate::target_parser::parse_target(&format!("http://127.0.0.1:{port}/?q=1")).unwrap();
         target.timeout = 1;
         assert!(matches!(
-            preflight_content_type(&target, &args()).await,
+            preflight_content_type(&mut target.clone(), &args(), &Default::default()).await,
             PreflightOutcome::Unreachable(crate::cmd::error_codes::REQUEST_TIMEOUT)
         ));
         assert_eq!(*seen.lock().unwrap(), ["GET", "HEAD"]);
@@ -721,7 +724,7 @@ mod failure_tests {
                 crate::target_parser::parse_target(&format!("http://127.0.0.1:{port}/?q=1"))
                     .unwrap();
             let PreflightOutcome::WithContentType(result) =
-                preflight_content_type(&target, &args()).await
+                preflight_content_type(&mut target.clone(), &args(), &Default::default()).await
             else {
                 panic!("the answer has a Content-Type");
             };
@@ -747,7 +750,7 @@ mod failure_tests {
         let target =
             crate::target_parser::parse_target(&format!("http://127.0.0.1:{port}/?q=1")).unwrap();
         assert!(matches!(
-            preflight_content_type(&target, &args()).await,
+            preflight_content_type(&mut target.clone(), &args(), &Default::default()).await,
             PreflightOutcome::WithContentType(_)
         ));
         assert_eq!(*seen.lock().unwrap(), ["GET"]);

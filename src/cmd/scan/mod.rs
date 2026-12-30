@@ -34,6 +34,7 @@ mod blind;
 mod file_report;
 mod input;
 mod logging;
+mod moved;
 mod output;
 mod poc;
 mod postprocess;
@@ -68,6 +69,7 @@ pub(crate) use args::{
 pub(crate) use file_report::{FileReport, FileStatus, check_report_paths, report_files};
 pub(crate) use input::file_read_error_code;
 pub(crate) use logging::log_info;
+pub(crate) use moved::Moves;
 pub(crate) use postprocess::{ast_dedup_parts, dedupe_ast_results_for_model};
 pub(crate) use preflight::{PREFLIGHT_BODY_BYTES, finish_waf_detection};
 // Shared with `job::normalize_proxy` so REST/MCP refuse the same unroutable
@@ -190,6 +192,8 @@ pub(crate) struct ScanState {
     /// guard), per target. Reported as `ast_skipped` so a page whose real code
     /// went unread is not taken for a clean one.
     pub(crate) ast_skipped: Arc<Mutex<HashMap<String, crate::scanning::ast_integration::AstSkips>>>,
+    /// Where targets that answer with a redirect send their visitors.
+    pub(crate) moves: Arc<Moves>,
     pub(crate) multi_pb: Option<Arc<MultiProgress>>,
     pub(crate) preflight_idx: Arc<AtomicUsize>,
     pub(crate) analyze_idx: Arc<AtomicUsize>,
@@ -239,6 +243,7 @@ impl ScanState {
             session_lost: Default::default(),
             interrupted_targets: Default::default(),
             ast_skipped: Default::default(),
+            moves: Default::default(),
             multi_pb: None,
             preflight_idx: Default::default(),
             analyze_idx: Default::default(),
@@ -671,6 +676,9 @@ pub async fn run_scan_with_config_path(
         session_lost,
         interrupted_targets: Arc::new(Mutex::new(HashMap::new())),
         ast_skipped: Arc::new(Mutex::new(HashMap::new())),
+        moves: Arc::new(Moves::of(
+            all_targets.iter().map(|target| target.key.clone()),
+        )),
         multi_pb,
         preflight_idx,
         analyze_idx,

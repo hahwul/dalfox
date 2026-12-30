@@ -288,8 +288,8 @@ async fn a_long_query_does_not_have_every_name_tried() {
     let query: Vec<String> = (0..MAX_PARAMS + 50).map(|i| format!("a{i}=12")).collect();
     let (found, requests) = run(|_| true, &query.join("&"), "<p>12</p>").await;
     assert!(found.is_empty());
-    // The page once, then two tries for each name.
-    assert_eq!(requests, 1 + 2 * MAX_PARAMS);
+    // The page once, then three tries for each name.
+    assert_eq!(requests, 1 + 3 * MAX_PARAMS);
 }
 
 /// The page is read once per value, and both sizes come from outside. Without an
@@ -378,4 +378,167 @@ async fn a_field_of_a_form_to_another_page_is_not_the_pages_own() {
     other.valid_specials = Some(vec!['<']);
     let (params, _) = run_on(&mut target, &hits, vec![other]).await;
     assert_eq!(params.len(), 2, "{params:?}");
+}
+
+/// A server that takes the parts of a value apart. Returns the target and its requests.
+async fn start_parts(path: &str) -> (Target, Arc<AtomicUsize>) {
+    use axum::http::{HeaderMap, StatusCode, Uri};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let page = |text: &str| Html(format!("<p>Hi {text}</p>"));
+    let name_of = |json: &str| {
+        let json: serde_json::Value = serde_json::from_str(json).ok()?;
+        Some(json.get("name")?.as_str()?.to_string())
+    };
+    let (g, p) = (hits.clone(), hits.clone());
+    let app = Router::new()
+        .route(
+            "/form",
+            post(
+                move |axum::Form(map): axum::Form<HashMap<String, String>>| {
+                    p.fetch_add(1, Ordering::SeqCst);
+                    async move { page(&name_of(&map["data"]).unwrap_or("bad".into())) }
+                },
+            ),
+        )
+        .fallback(get(
+            move |uri: Uri, headers: HeaderMap, Query(map): Query<HashMap<String, String>>| {
+                g.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if let Some(file) = uri.path().strip_prefix("/user/") {
+                        let file = urlencoding::decode(file).unwrap().into_owned();
+                        return match file.strip_suffix(".html") {
+                            Some(stem) => (StatusCode::OK, page(stem)),
+                            None => (StatusCode::NOT_FOUND, page(&file)),
+                        };
+                    }
+                    if let Some(u) = map.get("u") {
+                        let url = url::Url::parse(u).ok();
+                        let name = url.and_then(|url| {
+                            let mut pairs = url.query_pairs();
+                            let name = pairs.find(|(key, _)| key == "name");
+                            name.map(|(_, value)| value.into_owned())
+                        });
+                        return (StatusCode::OK, page(&name.unwrap_or("bad".into())));
+                    }
+                    let cookie = headers.get("cookie").map(|c| c.to_str().unwrap());
+                    let prefs = cookie.and_then(|cookie| cookie.strip_prefix("prefs="));
+                    let prefs = prefs.map(|value| urlencoding::decode(value).unwrap());
+                    let name = prefs.and_then(|json| name_of(&json));
+                    (StatusCode::OK, page(&name.unwrap_or("nobody".into())))
+                }
+            },
+        ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (parse_target(&format!("http://{addr}{path}")).unwrap(), hits)
+}
+
+/// The only parameter found, with what is sent for `<svg onload=a&b>`.
+fn only(found: &[Param]) -> (&str, String) {
+    let [param] = found else {
+        panic!("{} found", found.len());
+    };
+    let value = apply_param_encoding("<svg onload=a&b>", param);
+    (&param.name, value)
+}
+
+#[tokio::test]
+async fn a_field_of_a_json_value_is_found() {
+    let (mut target, hits) = start_parts("/form").await;
+    target.method = "POST".to_string();
+    target.data = Some("x=1&data=%7B%22id%22%3A%22ab7%22%2C%22name%22%3A%22ann%22%7D".to_string());
+    let (found, sent) = run_on(&mut target, &hits, Vec::new()).await;
+    let value = r#"{"id":"ab7","name":"<svg onload=a&b>"}"#;
+    assert_eq!(only(&found), ("data", value.to_string()));
+    assert_eq!(found[0].location, Location::Body);
+    // The form as it came, and the field that the page shows.
+    assert_eq!(sent, 2);
+}
+
+#[tokio::test]
+async fn a_field_of_a_cookie_is_found() {
+    let (mut target, hits) = start_parts("/").await;
+    let prefs = "%7B%22name%22%3A%22ann%22%2C%22tz%22%3A%22utc%22%7D";
+    target.cookies = vec![("prefs".to_string(), prefs.to_string())];
+    let (found, sent) = run_on(&mut target, &hits, Vec::new()).await;
+    let (name, value) = only(&found);
+    assert_eq!(name, "prefs");
+    assert!(value.starts_with("%7B%22name%22%3A%22%3Csvg"), "{value}");
+    assert_eq!(found[0].is_cookie, Some(true));
+    assert_eq!(sent, 2);
+
+    // Left alone when cookies are.
+    let mut args = EngineOptions::from(&crate::cmd::scan::ScanArgs::default());
+    args.skip_reflection_cookie = true;
+    assert!(candidates(&target, &args, &[]).is_empty());
+}
+
+#[tokio::test]
+async fn a_parameter_of_an_address_is_found() {
+    let query = "/?u=https%3A%2F%2Fsite.example%2Fx%3Fid%3D77%26name%3Dann%26z%3D1";
+    let (mut target, hits) = start_parts(query).await;
+    let (found, _) = run_on(&mut target, &hits, Vec::new()).await;
+    let (name, value) = only(&found);
+    assert_eq!(name, "u");
+    // A query keeps the `%XX` of a payload, so that it is decoded with the query.
+    let own = "%253Csvg%2520onload%253Da%2526b%253E";
+    let whole = format!("https://site.example/x?id=77&name={own}&z=1");
+    assert_eq!(value, whole);
+}
+
+#[tokio::test]
+async fn a_file_name_keeps_its_extension() {
+    let (mut target, hits) = start_parts("/user/ann.html").await;
+    let (found, sent) = run_on(&mut target, &hits, Vec::new()).await;
+    let value = "<svg onload=a&b>.html".to_string();
+    assert_eq!(only(&found), ("path_segment_1", value));
+    assert_eq!(found[0].location, Location::Path);
+    assert_eq!(sent, 2);
+
+    // Its error page shows the path. That is asked for by the discovery of paths.
+    let (mut target, hits) = start_parts("/user/ann.php").await;
+    assert!(run_on(&mut target, &hits, Vec::new()).await.0.is_empty());
+    for path in ["/user/index.html", "/user/ann", "/v1.2", "/.html", "/"] {
+        let (target, _) = start_parts(path).await;
+        assert!(file_of_path(&target).is_none(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_check_of_a_line_leaves_the_others() {
+    fn has_line_with_number(v: &str) -> bool {
+        v.lines()
+            .any(|line| !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()))
+    }
+    let (found, _) = run(has_line_with_number, "q=5", "<p>{}</p>").await;
+    assert_eq!(sent(&found[0]), "5\nX");
+
+    // `/^\d+$/m` of a form, which keeps the CR of the browser at the end of a line.
+    fn ends_with_number(v: &str) -> bool {
+        v.split('\n')
+            .any(|line| !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()))
+    }
+    let (mut target, hits) = start(ends_with_number, "<p>{}</p>", "form").await;
+    target.method = "POST".to_string();
+    target.data = Some("q=5".to_string());
+    let (found, _) = run_on(&mut target, &hits, Vec::new()).await;
+    assert_eq!(sent(&found[0]), "X\r\n5");
+}
+
+/// An address that the page shows whole takes the payload as it is, and is not taken apart.
+#[tokio::test]
+async fn an_address_that_is_shown_whole_is_asked_for_first() {
+    let query = "q=https%3A%2F%2Fsite.example%2Fx%3Fid%3D77%26name%3Dann";
+    let is_address = |v: &str| v.starts_with("https://");
+    let (found, _) = run(is_address, query, "<p>{}</p>").await;
+    let [param] = &found[..] else {
+        panic!("{found:?}");
+    };
+    let value = sent(param);
+    assert!(
+        value.starts_with("https://") && value.contains('X'),
+        "{value}"
+    );
+    assert!(!value.contains("name=X"), "{value}");
 }

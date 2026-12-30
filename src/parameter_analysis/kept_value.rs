@@ -6,6 +6,9 @@
 //! scan. Such a check seldom looks at the whole value, so the marker is sent
 //! once more next to the value the request came with. If it comes back then,
 //! every payload is sent with that value beside it.
+//!
+//! A value with parts is taken apart: the page may show a field of the JSON in it, the
+//! parameter of an address, or a file name without its extension.
 
 use super::*;
 use crate::encoding::pipeline::{EncodingPipeline, EncodingStep};
@@ -15,13 +18,17 @@ use std::collections::{HashMap, HashSet};
 /// Longer values are tokens and documents, not something a page checks by shape.
 const MAX_VALUE_LEN: usize = 256;
 
+/// A cookie with settings is longer.
+const MAX_COOKIE_LEN: usize = 2048;
+
 /// Most parameters looked at per target.
 const MAX_PARAMS: usize = 100;
 
 /// Add the parameters of the request whose value the page checks to `params`.
 ///
-/// Costs two requests (an address: three) for each parameter that discovery did
-/// not find although the page shows its value, and one for a form body.
+/// Costs three requests (an address: four) for each parameter that discovery did
+/// not find although the page shows its value, one for each part of a value that it
+/// shows, and one for a form body.
 pub(super) async fn probe_checked_params(
     target: &Target,
     args: &EngineOptions,
@@ -43,7 +50,12 @@ pub(super) async fn probe_checked_params(
     };
     let page = match cached_base_response() {
         Some(page) => Some(page),
-        None if asks(Location::Query).is_some() => base_response(target).await,
+        None if candidates
+            .iter()
+            .any(|c| c.must_show && c.param.location != Location::Body) =>
+        {
+            base_response(target).await
+        }
         None => None,
     };
     // The answer to the form as it came. The base page may be the answer to a
@@ -58,29 +70,56 @@ pub(super) async fn probe_checked_params(
         }
         None => None,
     };
-    let shown = |param: &Param| {
-        let page = match param.location {
+    let shown = |location: &Location, value: &str| {
+        let page = match location {
             Location::Body => answer.as_deref(),
             _ => page.as_ref().map(|page| &*page.body),
         };
-        page.is_some_and(|page| shows(page, &param.value))
+        page.is_some_and(|page| shows(page, value))
     };
     let shared = Arc::new(target.clone());
     let mut handles = Vec::new();
-    for Candidate { param, must_show } in candidates {
+    for candidate in candidates {
+        let Candidate {
+            param,
+            must_show,
+            mut parts,
+        } = candidate;
+        let mut is_whole = false;
         if must_show {
             // Reads the whole page. The request sets how many values there are
             // and the target how long the page is, so let a cancel or the scan
             // budget in between two of them.
             tokio::task::yield_now().await;
-            if !shown(&param) {
+            parts.retain(|part| shown(&param.location, &part.value));
+            is_whole = shown(&param.location, &param.value);
+            if parts.is_empty() && !is_whole {
                 continue;
             }
         }
+        // A part of an address on the page is encoded, and shows no payload.
+        let is_whole = is_whole && !param.value.starts_with(['{', '[']);
         let (target, semaphore) = (shared.clone(), semaphore.clone());
         handles.push(tokio::spawn(crate::with_job_scopes(
             crate::JobScopes::capture(),
-            async move { find_wrapping(&target, param, &semaphore).await },
+            async move {
+                // It was put together for the file name.
+                let has_wrapping =
+                    param.pre_encoding_pipeline.is_none() && param.location != Location::Header;
+                if is_whole
+                    && has_wrapping
+                    && let Some(found) = find_wrapping(&target, param.clone(), &semaphore).await
+                {
+                    return Some(found);
+                }
+                if let Some(found) = find_part(&target, &param, parts, &semaphore).await {
+                    return Some(found);
+                }
+                if is_whole || !has_wrapping {
+                    return None;
+                }
+                find_wrapping(&target, param, &semaphore).await
+            },
         )));
         if handles.len() == MAX_PARAMS {
             break;
@@ -106,6 +145,76 @@ struct Candidate {
     param: Param,
     /// Ask only if the untouched page shows the value.
     must_show: bool,
+    /// The parts of the value that a payload can stand in for. Empty: the whole value.
+    parts: Vec<Part>,
+}
+
+/// A part of a value, and what puts a payload in its place.
+struct Part {
+    value: String,
+    pipeline: EncodingPipeline,
+}
+
+/// Parts of a value that are asked for at most.
+const MAX_PARTS: usize = 16;
+
+/// The parts of `value`: the strings of a JSON document, the parameters of an address.
+/// `is_decoded_twice` when the wire of the parameter keeps the `%XX` of a payload.
+fn parts_of(value: &str, is_decoded_twice: bool) -> Vec<Part> {
+    let nested = crate::encoding::pipeline::infer_nested_pipelines(value);
+    let mut parts: Vec<Part> = nested
+        .into_iter()
+        .map(|field| Part {
+            value: field.original_value,
+            pipeline: field.pipeline,
+        })
+        .collect();
+    if parts.is_empty()
+        && let Some((address, query)) = value.split_once('?')
+        && address.starts_with(['h', '/'])
+        && !query.contains('#')
+    {
+        let mut at = address.len() + 1;
+        for pair in query.split('&') {
+            let start = at + pair.find('=').map_or(pair.len(), |equals| equals + 1);
+            let end = at + pair.len();
+            at = end + 1;
+            if start == end {
+                continue;
+            }
+            let own = std::iter::repeat_n(EncodingStep::Url, 1 + usize::from(is_decoded_twice));
+            let splice = EncodingStep::Splice {
+                prefix: value[..start].to_string(),
+                suffix: value[end..].to_string(),
+            };
+            let old = url::form_urlencoded::parse(pair.as_bytes()).next();
+            parts.push(Part {
+                value: old.map(|(_, value)| value.into_owned()).unwrap_or_default(),
+                pipeline: EncodingPipeline::new(own.chain([splice]).collect()),
+            });
+        }
+    }
+    parts.truncate(MAX_PARTS);
+    parts
+}
+
+/// The last segment of the path, if it is a file whose extension the server wants to see:
+/// `/user/ann.html`.
+fn file_of_path(target: &Target) -> Option<Param> {
+    let segments = target.url.path_segments()?;
+    let segments: Vec<&str> = segments.filter(|segment| !segment.is_empty()).collect();
+    let file = *segments.last()?;
+    let (stem, extension) = file.rsplit_once('.')?;
+    let is_extension = (1..=5).contains(&extension.len())
+        && extension.bytes().all(|b| b.is_ascii_alphanumeric())
+        && extension.bytes().any(|b| b.is_ascii_alphabetic());
+    // The page of `index.html` shows that word for other reasons.
+    if !is_extension || stem.is_empty() || matches!(stem, "index" | "default") {
+        return None;
+    }
+    let name = format!("path_segment_{}", segments.len() - 1);
+    let param = Param::new(name, stem, Location::Path);
+    Some(wrapped(&param, "", &format!(".{extension}")))
 }
 
 /// Discovery found this query parameter with its digits-only marker: either
@@ -200,6 +309,7 @@ fn candidates(target: &Target, args: &EngineOptions, found: &[Param]) -> Vec<Can
             (value, true)
         };
         seen.insert((name.clone(), location.clone()));
+        let parts = parts_of(&value, location == Location::Query);
         out.push(Candidate {
             // For the token and session that go with the operator's body.
             param: Param {
@@ -207,9 +317,80 @@ fn candidates(target: &Target, args: &EngineOptions, found: &[Param]) -> Vec<Can
                 ..Param::new(name, value, location)
             },
             must_show,
+            parts,
         });
     }
+    let is_new = |param: &Param| {
+        let slot = (param.name.as_str(), &param.location);
+        (wanted.is_empty() || wanted.contains(&param.name))
+            && !ignored.contains(&param.name)
+            && !known.contains_key(&slot)
+    };
+    if !args.skip_reflection_path
+        && let Some(param) = file_of_path(target).filter(is_new)
+    {
+        let pipeline = param.pre_encoding_pipeline.clone().unwrap_or_default();
+        let part = Part {
+            value: param.value.clone(),
+            pipeline,
+        };
+        out.push(Candidate {
+            param,
+            must_show: true,
+            parts: vec![part],
+        });
+    }
+    let cookies = target.cookies.iter();
+    for (name, value) in cookies.filter(|_| !args.skip_reflection_cookie) {
+        let param = Param::new(name.clone(), value.clone(), Location::Header);
+        let param = param.with_cookie_identity(true);
+        if value.len() > MAX_COOKIE_LEN || !is_new(&param) {
+            continue;
+        }
+        let mut parts = parts_of(value, false);
+        if parts.is_empty() && value.contains('%') {
+            let decoded = urlencoding::decode(value).unwrap_or_default();
+            parts = parts_of(&decoded, false);
+            for part in &mut parts {
+                part.pipeline.steps.push(EncodingStep::Url);
+            }
+        }
+        if !parts.is_empty() {
+            out.push(Candidate {
+                param,
+                must_show: true,
+                parts,
+            });
+        }
+    }
     out
+}
+
+/// `param` with the first of `parts` that the page shows a marker for.
+async fn find_part(
+    target: &Target,
+    param: &Param,
+    parts: Vec<Part>,
+    semaphore: &Arc<Semaphore>,
+) -> Option<Param> {
+    use crate::scanning::markers;
+    let client = target.build_client_or_default();
+    for part in parts {
+        let param = Param {
+            pre_encoding_pipeline: Some(part.pipeline),
+            ..param.clone()
+        };
+        let _permit = semaphore.acquire().await.expect("acquire semaphore permit");
+        let value = apply_param_encoding(markers::bracketed_marker(), &param);
+        let resp = send_probe_request_detailed(&client, target, &param, &value).await;
+        // See `should_suppress_path_reflection`: an error page shows the whole path.
+        let is_answer = param.location != Location::Path || (200..300).contains(&resp.status);
+        let text = resp.text.filter(|_| is_answer && !resp.redirect);
+        if let Some(text) = text.filter(|text| markers::probe_reflected(text)) {
+            return Some(param.with_reflection_analysis(&text));
+        }
+    }
+    None
 }
 
 /// A value for an empty form field, by its `type` or its name.
@@ -304,6 +485,19 @@ pub(super) async fn find_wrapping(
             if let Some(text) = echo(&quoted, marker).await {
                 return Some(quoted.with_reflection_analysis(&text));
             }
+        }
+        // `^` and `$` stand for a line (`/^\d+$/m`, and always in Ruby).
+        let line = match param.location {
+            Location::Query => Some(wrapped(&param, &format!("{value}\n"), "")),
+            // The form of a browser ends a line with both signs, and `$` stands before the
+            // last one only.
+            Location::Body => Some(wrapped(&param, "", &format!("\r\n{value}"))),
+            _ => None,
+        };
+        if let Some(line) = line
+            && let Some(text) = echo(&line, marker).await
+        {
+            return Some(line.with_reflection_analysis(&text));
         }
         // Not the look of the value but its length: the whole marker is longer
         // than the shortest payloads.

@@ -372,7 +372,7 @@ async fn fetch(
     let headers = answer.headers().clone();
     let url = answer.url().clone();
     let dropped = args.ignore_return.contains(&answer.status().as_u16())
-        || crate::utils::http::is_attachment(&headers);
+        || crate::utils::http::runs_no_script(&headers);
     let text = crate::utils::http::read_body_counted(answer).await.ok()?;
     Some(Page {
         renders: !dropped && check_reflection::response_body_supports_xss(mime(&headers), &text),

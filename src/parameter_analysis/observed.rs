@@ -7,10 +7,13 @@
 
 use super::*;
 use crate::scanning::markers;
-use crate::utils::html::segments::{SegmentKind, segments};
+use crate::utils::html::segments::{Segment, SegmentKind, segments};
 
 /// Most copies of the value looked at in one page.
 const MAX_COPIES: usize = 64;
+
+/// Most payloads for the handlers of one page.
+const MAX_IN_HANDLERS: usize = 4;
 
 /// The quote of the script string the value is in.
 fn script_quote(param: &Param) -> Option<char> {
@@ -193,16 +196,21 @@ fn payloads_in_place(param: &Param, page: &str, place: &str) -> Vec<String> {
     if !in_srcdoc.is_empty() {
         return in_srcdoc;
     }
-    let (Some(quote), Some(call)) = (script_quote(param), call(param)) else {
+    let Some(call) = call(param) else {
         return Vec::new();
     };
+    // The context may be that of another copy than the one in a handler.
+    let quote = script_quote(param).unwrap_or('\'');
     // The browser decodes the reference in an attribute, and the percent escape in
     // a `javascript:` URL.
-    let encoded = match quote {
-        '\'' => ["&#39;", "%27"],
-        _ => ["&#34;", "%22"],
-    }
-    .map(|quote| format!("{quote}-{call}-{quote}"));
+    let encoded_as = |quote: char| {
+        match quote {
+            '\'' => ["&#39;", "%27"],
+            _ => ["&#34;", "%22"],
+        }
+        .map(|quote| format!("{quote}-{call}-{quote}"))
+    };
+    let encoded = encoded_as(quote);
     let (open, close) = (markers::open_marker(), markers::close_marker());
     if !page.contains(open) {
         return match shut_in(param) {
@@ -210,7 +218,9 @@ fn payloads_in_place(param: &Param, page: &str, place: &str) -> Vec<String> {
             None => Vec::new(),
         };
     }
-    for segment in segments(page) {
+    let mut payloads: Vec<String> = Vec::new();
+    let holds_value = |segment: &Segment| page[segment.start..segment.end].contains(open);
+    for segment in segments(page).filter(holds_value).take(MAX_COPIES) {
         let text = &page[segment.start..segment.end];
         let Some(at) = text.find(open) else {
             continue;
@@ -223,15 +233,32 @@ fn payloads_in_place(param: &Param, page: &str, place: &str) -> Vec<String> {
                 }
                 let value = &text[at + open.len()..];
                 let value = decode(value.split(close).next().unwrap_or_default());
+                let code = decode(&text[..at]);
+                // Each of them may have a quote of its own.
+                let quote = match mining::open_quote(&code) {
+                    Some(DelimiterType::SingleQuote) => '\'',
+                    Some(DelimiterType::DoubleQuote) => '"',
+                    _ => quote,
+                };
+                if is_escaped_alone(&value, quote) {
+                    let end = crate::payload::js_breakout::compute_js_breakout(&code);
+                    // The call runs before a function that the page may not have.
+                    let behind = end.strip_prefix(quote).unwrap_or(&end);
+                    payloads.push(format!("\\{quote}-{call}{behind}//"));
+                }
                 if copies::closes_js_string(&value, quote) {
-                    return Vec::new();
+                    continue;
                 }
                 let ways = if mining::is_event_handler_attribute(name) {
                     1
                 } else {
                     2
                 };
-                return encoded[..ways].to_vec();
+                for payload in &encoded_as(quote)[..ways] {
+                    if !payloads.contains(payload) {
+                        payloads.push(payload.clone());
+                    }
+                }
             }
             SegmentKind::RawText { element, .. }
                 if element.eq_ignore_ascii_case("script")
@@ -245,7 +272,24 @@ fn payloads_in_place(param: &Param, page: &str, place: &str) -> Vec<String> {
             _ => {}
         }
     }
-    Vec::new()
+    payloads.truncate(MAX_IN_HANDLERS);
+    payloads
+}
+
+/// Whether the server seems to put a `\` before the `quote` of the probe and to leave the `\`
+/// of it as it is: `\'` ends the string then. The probe has its `\` in front of its `'`, so
+/// one that escapes the `\` alone may look the same.
+fn is_escaped_alone(value: &str, quote: char) -> bool {
+    let slashes = |quote: char| {
+        let before = value.split(quote).next().unwrap_or_default();
+        before.len() - before.trim_end_matches('\\').len()
+    };
+    let is_there = value.contains(quote);
+    is_there
+        && match quote {
+            '\'' => slashes('\'') == 2,
+            _ => slashes(quote) == 1 && slashes('\'') <= 2,
+        }
 }
 
 /// Whether the value that starts at `at` is the last thing in its string, and is

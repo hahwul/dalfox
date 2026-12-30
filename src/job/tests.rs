@@ -2179,6 +2179,79 @@ async fn execute_scan_surfaces_session_loss_like_the_cli() {
     );
 }
 
+/// A page that moved is scanned where it is now, and the job says so. A blind payload for
+/// its form goes there as well: the old address answers with a redirect only.
+#[tokio::test]
+async fn execute_scan_goes_where_the_target_moved_to() {
+    use axum::extract::{OriginalUri, Query};
+    use axum::response::{Html, IntoResponse, Redirect};
+    use axum::{Router, routing::get};
+
+    let submitted: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let log = submitted.clone();
+    let app = Router::new()
+        .route(
+            "/old",
+            get(|OriginalUri(uri): OriginalUri| async move {
+                Redirect::permanent(&format!("/new?{}", uri.query().unwrap_or_default()))
+            }),
+        )
+        .route(
+            "/new",
+            get(
+                |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                    let q = q.get("q").cloned().unwrap_or_default();
+                    Html(format!(
+                        "<p>{q}</p><form method=post action=/send><input name=note></form>"
+                    ))
+                    .into_response()
+                },
+            ),
+        )
+        .route(
+            "/send",
+            axum::routing::post(move |body: String| {
+                log.lock().unwrap().push(body);
+                async { "thanks" }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    crate::spawn_test_server(listener, app);
+
+    let mut target = crate::target_parser::parse_target(&format!("http://{addr}/old?q=abc"))
+        .expect("valid target");
+    let args = Arc::new(crate::cmd::scan::ScanArgs {
+        skip_mining: true,
+        skip_waf_probe: true,
+        blind_callback_url: Some("http://127.0.0.1:9/callback".to_string()),
+        silence: true,
+        ..Default::default()
+    });
+    let progress = JobProgress::default();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let run =
+        crate::job::runner::execute_scan(&mut target, &args, &progress, &cancel, &|_| {}).await;
+
+    let mut job = Job::new_queued(format!("http://{addr}/old?q=abc"));
+    job.status = JobStatus::Running;
+    run.settle(&mut job, Arc::new(Vec::new()), 0, false);
+    let redirect = format!("the target redirects to http://{addr}/new?q=abc");
+    assert!(
+        job.warnings.iter().any(|w| w.starts_with(&redirect)),
+        "{:?}",
+        job.warnings
+    );
+    assert_eq!(target.url.path(), "/new");
+    let submitted = submitted.lock().unwrap();
+    assert!(
+        submitted.iter().any(|body| body.contains("callback")),
+        "{submitted:?}"
+    );
+}
+
 /// The silent-clean guard for the two new soft failures: an OOB server that
 /// refuses registration and a `session_check_url` whose baseline cannot be
 /// captured must each leave a warning on the job record (not only in the

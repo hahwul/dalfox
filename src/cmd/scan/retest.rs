@@ -121,8 +121,14 @@ fn scanned(meta: Option<&serde_json::Value>) -> Vec<Scanned> {
         .iter()
         .filter(|t| t["findings_count"].as_u64() != Some(0))
         .filter_map(|t| {
+            let redirect = &t["redirect"];
+            // The page is there.
+            let address = match redirect["followed"] == true {
+                true => &redirect["location"],
+                false => &t["target"],
+            };
             Some(Scanned {
-                url: Url::parse(t["target"].as_str()?).ok()?,
+                url: Url::parse(address.as_str()?).ok()?,
                 method: t["method"].as_str().unwrap_or(DEFAULT_METHOD).to_string(),
             })
         })
@@ -247,7 +253,8 @@ impl SavedFinding {
             let mut out = url::form_urlencoded::Serializer::new(String::new());
             for (name, value) in url::form_urlencoded::parse(body.as_bytes()) {
                 let own = name == self.param && self.location == "Body";
-                out.append_pair(&name, if own { PLACEHOLDER } else { &value });
+                let harmless = own.then(|| without_payload(&value, &self.payload));
+                out.append_pair(&name, harmless.as_deref().unwrap_or(&value));
             }
             out.finish()
         };
@@ -284,6 +291,26 @@ impl SavedFinding {
         } else {
             None
         }
+    }
+}
+
+/// `value` without `payload`. What stands around it was needed to get it onto the page: the
+/// rest of a JSON document or of an address, or a number.
+fn without_payload(value: &str, payload: &str) -> String {
+    let in_json = serde_json::to_string(payload).unwrap_or_default();
+    // `\"` of a document has the `"` of the payload in it, so that comes first.
+    let in_json = in_json.get(1..in_json.len().saturating_sub(1));
+    let spellings = [
+        in_json.unwrap_or_default(),
+        payload,
+        &*urlencoding::encode(payload),
+    ];
+    let spelling = spellings
+        .into_iter()
+        .find(|payload| !payload.is_empty() && value.contains(payload));
+    match spelling {
+        Some(payload) => value.replace(payload, PLACEHOLDER),
+        None => PLACEHOLDER.to_string(),
     }
 }
 

@@ -20,6 +20,8 @@ Dalfox composes payloads from several families:
 | **DOM clobbering** | `<img id=x>` | Legacy DOM lookups |
 | **URL protocol** | `javascript:alert(1)` | `href`/`src`-like attributes |
 | **CSP bypass** | JSONP and AngularJS scripts on allowed hosts, `data:` scripts, nonce reuse | When the response carries a bypassable CSP |
+| **Framework expression** | `{{constructor.constructor('alert(1)')()}}`, `'+alert(1)+'` | The value is in a template or an expression attribute of AngularJS, Vue, petite-vue, Alpine, Knockout or htmx |
+| **Script value** | `javascript:alert(1)//…`, `<img src=x onerror=alert(1)>` | A script of the page takes the value to `location`, `eval`, `innerHTML` and the like |
 | **mXSS** | `<foreignobject>`/DOMPurify bypasses | Sanitizer-mutated DOM |
 | **Blind** | `"'><script src=CALLBACK></script>` | `-b`/`--blind` or `--blind-oob` is set |
 
@@ -36,6 +38,10 @@ During discovery Dalfox classifies each parameter by **injection context**, the 
 - Unknown → an interleaved mix of HTML, attribute, mXSS, DOM-clobbering, and URL-protocol payloads
 
 Sending only the payloads that fit the context keeps the request count down.
+
+A page may escape a value correctly and still run it. A script reads it from its own string or from an `<input>` and assigns it to `location.href`, or a framework compiles the attribute that holds it. Dalfox follows the harmless value of the discovery through the page's scripts and framework attributes. If it ends up in such a place, one payload made for that place is sent before all others.
+
+The other way round, a value in a string of a handler (`onclick="show('…')"`) is only data if nothing gets out of the string and the page's own scripts do nothing with it. Dalfox reads them to find out, and then reports nothing. If it cannot tell, because the function is in an external file for example, it still reports the reflection with low confidence.
 
 ## CSP-aware bypass payloads
 

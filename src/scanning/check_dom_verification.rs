@@ -923,7 +923,7 @@ async fn verify_sxss_dom(
             {
                 // `--ignore-return`: same gate as the reflection retrieval loop.
                 if args.ignore_return.contains(&resp.status().as_u16())
-                    || crate::utils::http::is_attachment(resp.headers())
+                    || crate::utils::http::runs_no_script(resp.headers())
                 {
                     // Final answer, not a transport miss: counts for the early exit.
                     saw_any_body = true;
@@ -1087,11 +1087,10 @@ async fn verify_normal_dom(
     }
 }
 
-/// A redirect, an `--ignore-return` status, or a `Content-Disposition:
-/// attachment` download never verifies: its body is not read, only its status
-/// counts. The attachment gate matches the reflection path and the `--sxss`
-/// DOM path, which already drop downloads — a browser saves them, it does not
-/// render them.
+/// A redirect, an `--ignore-return` status, or a response that a browser runs
+/// no script of (a download, a sandbox) never verifies: its body is not read,
+/// only its status counts. The last gate matches the reflection path and the
+/// `--sxss` DOM path.
 pub(crate) fn dom_outcome_is_status_only(
     status_code: u16,
     ignore_return: &[u16],
@@ -1099,7 +1098,7 @@ pub(crate) fn dom_outcome_is_status_only(
 ) -> bool {
     (300..400).contains(&status_code)
         || ignore_return.contains(&status_code)
-        || crate::utils::http::is_attachment(headers)
+        || crate::utils::http::runs_no_script(headers)
 }
 
 impl DomVerifyEvidenceOutcome {

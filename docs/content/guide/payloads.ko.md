@@ -20,6 +20,8 @@ Dalfox는 여러 계열로부터 페이로드를 구성합니다:
 | **DOM 클로버링** | `<img id=x>` | 레거시 DOM 조회 |
 | **URL 프로토콜** | `javascript:alert(1)` | `href`/`src` 계열 속성 |
 | **CSP 우회** | 허용된 호스트의 JSONP·AngularJS 스크립트, `data:` 스크립트, nonce 재사용 | 응답에 우회 가능한 CSP가 있을 때 |
+| **프레임워크 표현식** | `{{constructor.constructor('alert(1)')()}}`, `'+alert(1)+'` | 값이 AngularJS, Vue, petite-vue, Alpine, Knockout, htmx의 템플릿이나 표현식 속성 안에 있을 때 |
+| **스크립트가 쓰는 값** | `javascript:alert(1)//…`, `<img src=x onerror=alert(1)>` | 페이지의 스크립트가 값을 `location`, `eval`, `innerHTML` 등에 넣을 때 |
 | **mXSS** | `<foreignobject>`/DOMPurify 우회 | 새니타이저가 변형한 DOM |
 | **블라인드** | `"'><script src=CALLBACK></script>` | `-b`/`--blind` 또는 `--blind-oob`가 설정된 경우 |
 
@@ -36,6 +38,10 @@ Dalfox는 여러 계열로부터 페이로드를 구성합니다:
 - 알 수 없음 → HTML, 속성, mXSS, DOM 클로버링, URL 프로토콜 페이로드를 번갈아 섞은 조합
 
 컨텍스트에 맞는 페이로드만 보내므로 요청 수가 줄어듭니다.
+
+서버가 값을 올바르게 이스케이프해도 페이지가 그 값을 실행하는 경우가 있습니다. 스크립트가 자기 문자열이나 `<input>`에서 값을 읽어 `location.href`에 넣거나, 프레임워크가 값이 든 속성을 코드로 컴파일하는 경우입니다. Dalfox는 탐색에 쓴 무해한 값이 페이지의 스크립트와 프레임워크 속성을 거쳐 어디로 가는지 따라갑니다. 그런 곳에 닿으면 그 자리에 맞는 페이로드 하나를 다른 것보다 먼저 보냅니다.
+
+반대로 핸들러의 문자열 안에 있는 값(`onclick="show('…')"`)은, 문자열을 벗어날 수 없고 페이지의 스크립트도 그 값으로 아무것도 하지 않으면 데이터일 뿐입니다. Dalfox는 스크립트를 읽어 이를 확인하고, 그럴 때는 보고하지 않습니다. 함수가 외부 파일에 있는 등 확인할 수 없으면 낮은 신뢰도로 보고합니다.
 
 ## CSP 우회 페이로드
 

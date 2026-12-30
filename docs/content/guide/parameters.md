@@ -272,8 +272,19 @@ Some pages reflect a value only if it looks right: it has to start with a number
 | `?id=12` | `12<payload>` or `<payload>12` |
 | `?next=https://example.com/` | `https://example.com/<payload>` |
 | `?mail=me@example.com` | `"<payload>"@example.com` |
+| `?id=12`, checked line by line (`/^\d+$/` in Ruby) | `12`, a line feed, `<payload>` |
+| `id=12` in a form body, checked line by line | `<payload>`, CR LF, `12` |
 
-So scan a URL with a real value in it. An empty parameter gets a sample value only when its name says what belongs there (`mail`, `url`, `link`), or the `type` of its form field does. A value the server refuses or cuts because of its length is found with a shorter marker, and the shortest payloads go first. The check costs two or three requests for each such parameter, and `--skip-discovery` turns it off.
+A value with parts is taken apart. If the page shows one of the parts, the payload replaces only that one:
+
+| Original request | Payloads are sent as |
+|------------------|----------------------|
+| form field `data={"id":7,"name":"ann"}` | `{"id":7,"name":"<payload>"}` |
+| cookie `prefs={"theme":"dark"}` | `{"theme":"<payload>"}` |
+| `?u=https://example.com/x?name=ann` | `https://example.com/x?name=<payload>` |
+| `/user/ann.html` | `/user/<payload>.html` |
+
+So scan a URL with a real value in it. An empty parameter gets a sample value only when its name says what belongs there (`mail`, `url`, `link`), or the `type` of its form field does. A value the server refuses or cuts because of its length is found with a shorter marker, and the shortest payloads go first. The check costs up to four requests for each such parameter, and `--skip-discovery` turns it off.
 
 ### Values shown more than once
 

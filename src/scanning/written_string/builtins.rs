@@ -17,6 +17,13 @@ impl<'a> Run<'a, '_> {
         args: Vec<Value>,
         span: Span,
     ) -> Value {
+        let is_about =
+            self.reads.is_some() && (self.is_told_by(&object, key) || self.any_carries(&args));
+        let value = self.answer_of(object, key, args, span);
+        self.about(value, |_| is_about)
+    }
+
+    fn answer_of(&mut self, object: Value, key: &str, args: Vec<Value>, span: Span) -> Value {
         if !self.step() {
             return Value::Unknown(true);
         }
@@ -124,11 +131,17 @@ impl<'a> Run<'a, '_> {
 
     /// A function that the scripts do not define, by its path.
     pub(super) fn call_native(&mut self, path: &str, args: &[Value], span: Span) -> Value {
+        let value = self.answer_of_native(path, args, span);
+        self.about(value, |run| run.any_carries(args))
+    }
+
+    fn answer_of_native(&mut self, path: &str, args: &[Value], span: Span) -> Value {
         if !self.step() {
             return Value::Unknown(true);
         }
         let first = args.first().cloned().unwrap_or(Value::Nothing);
         let carries = self.any_carries(args);
+        self.note_native_use(path, args);
         match path {
             "document.getElementById" => {
                 let id = self.known_text(&first);
@@ -146,6 +159,11 @@ impl<'a> Run<'a, '_> {
                 let tag = name.clone().filter(|_| path.ends_with("TagName"));
                 let selector = name.map(|name| format!("{path} {name}"));
                 let tag = tag.as_ref().map_or("", |tag| tag.as_str());
+                if let Some(found) = self.page_elements(selector.as_deref())
+                    && !(found.is_empty() && self.is_strict())
+                {
+                    return self.list(found);
+                }
                 let found = self.page_element(selector, Some(tag));
                 return self.list(vec![found]);
             }
@@ -177,7 +195,18 @@ impl<'a> Run<'a, '_> {
             | "queueMicrotask" => {
                 match &first {
                     Value::Object(id) if self.is_callable(*id) => {
-                        self.later(first, Value::Global, path != "setInterval");
+                        let rounds = self.rounds_of(path, *id);
+                        let call = match args.get(2..) {
+                            // `setTimeout(go, 100, next)`
+                            Some(rest @ [_, ..]) if path.starts_with("set") => {
+                                let kind = Kind::Bound(first.clone(), Value::Global, rest.to_vec());
+                                Value::Object(self.object(kind))
+                            }
+                            _ => first.clone(),
+                        };
+                        for _ in 0..rounds {
+                            self.later(call.clone(), Value::Global, path != "setInterval");
+                        }
                     }
                     Value::Nothing | Value::Null | Value::Number(_) | Value::Bool(_) => {}
                     // Code in a string may do anything with what the scripts have.
@@ -355,6 +384,29 @@ impl<'a> Run<'a, '_> {
             }
             _ => {}
         }
+        /// Services that count what is done on the page, and what leaves it as it is.
+        const COUNTERS: &[&str] = &[
+            "gtag",
+            "ga",
+            "fbq",
+            "_gaq.push",
+            "_paq.push",
+            "dataLayer.push",
+            "history.pushState",
+            "history.replaceState",
+            "navigator.sendBeacon",
+            "navigator.clipboard.writeText",
+            "fetch",
+            "open",
+        ];
+        if COUNTERS.contains(&path) {
+            // The page may ask for the state later.
+            let is_asked_for = |page: &str| page.contains(".state") || page.contains("popstate");
+            if path.starts_with("history.") && self.carries(&first) && is_asked_for(self.page) {
+                self.has_leaked = true;
+            }
+            return Value::Unknown(false);
+        }
         if ["console.", "Math.", "Date."]
             .iter()
             .any(|own| path.starts_with(own))
@@ -370,6 +422,12 @@ impl<'a> Run<'a, '_> {
 
     /// `new path(args)`.
     pub(super) fn construct_native(&mut self, path: &str, args: Vec<Value>, span: Span) -> Value {
+        let is_about = self.reads.is_some() && self.any_carries(&args);
+        let value = self.made_by_native(path, args, span);
+        self.about(value, |_| is_about)
+    }
+
+    fn made_by_native(&mut self, path: &str, args: Vec<Value>, span: Span) -> Value {
         let first = args.first().cloned().unwrap_or(Value::Nothing);
         match path {
             "Option" | "Text" | "Comment" | "Image" | "DocumentFragment" => {
@@ -412,6 +470,9 @@ impl<'a> Run<'a, '_> {
             },
             "Object" => Value::Object(self.object(Kind::Plain)),
             "Function" => {
+                if let Some(function) = self.function_of(&args) {
+                    return function;
+                }
                 self.is_unclear |= self.any_carries(&args);
                 Value::Unknown(false)
             }
@@ -430,6 +491,14 @@ impl<'a> Run<'a, '_> {
         };
         if let Some(id) = self.elements.get(&selector) {
             return Value::Object(*id);
+        }
+        if let Some(found) = self.page_elements(Some(&selector)) {
+            match found.into_iter().next() {
+                Some(found) => return found,
+                // Another script may have put one there.
+                None if self.is_strict() => {}
+                None => return Value::Null,
+            }
         }
         let tag = tag.map(str::to_string);
         let tag = tag.or_else(|| self.tag_of(&selector)).unwrap_or_default();
@@ -602,6 +671,7 @@ impl<'a> Run<'a, '_> {
             function,
             this: Value::Nothing,
             is_once: true,
+            is_sure: true,
         };
         let result = match (key, args.into_iter().next()) {
             ("then", Some(callback)) => self.call_later(then(callback), vec![value]),
@@ -1026,12 +1096,24 @@ impl<'a> Run<'a, '_> {
     // Lists.
 
     fn list_method(&mut self, id: Id, key: &str, args: Vec<Value>) -> Value {
-        self.note_look(id);
+        let is_open = self.is_open_to_others(id);
+        let adds = matches!(key, "push" | "unshift");
+        if adds && self.is_for_tracker(id) {
+            return Value::Unknown(false);
+        }
+        self.has_leaked |= is_open && self.any_carries(&args);
+        if !is_open {
+            self.note_look(id);
+        }
         let Kind::List(items) = &self.objects[id].kind else {
             return Value::Unknown(true);
         };
-        let items = items.clone();
+        let mut items = items.clone();
         self.steps += items.len();
+        if is_open && !adds {
+            // There may be more in it.
+            items.push(Value::Unknown(false));
+        }
         let list = Value::Object(id);
         let first = args.first().cloned().unwrap_or(Value::Nothing);
         match key {
@@ -1176,7 +1258,7 @@ impl<'a> Run<'a, '_> {
         list: Value,
     ) -> Value {
         let mut kept = Vec::new();
-        let mut is_known = true;
+        let (mut is_known, mut is_about) = (true, false);
         for (at, item) in items.into_iter().enumerate() {
             if self.is_done() {
                 return Value::Unknown(true);
@@ -1198,6 +1280,7 @@ impl<'a> Run<'a, '_> {
                     Some(false) => {}
                     None => {
                         is_known = false;
+                        is_about |= matches!(result, Value::Unknown(true));
                         kept.push(item);
                     }
                 },
@@ -1205,6 +1288,9 @@ impl<'a> Run<'a, '_> {
             if key == "find" && !kept.is_empty() {
                 break;
             }
+        }
+        if is_about && self.reads.is_some() {
+            return Value::Unknown(true);
         }
         match key {
             "forEach" => Value::Nothing,
@@ -1242,6 +1328,11 @@ impl<'a> Run<'a, '_> {
             "replaceChildren",
         ];
         let is_open = |arg: &Value| matches!(arg, Value::Unknown(true));
+        if ADD_NODES.contains(&key) || key == "insertAdjacentElement" {
+            self.note_place(&args);
+        } else if matches!(key, "click" | "submit" | "requestSubmit" | "dispatchEvent") {
+            self.note_place(std::slice::from_ref(&element));
+        }
         if ADD_NODES.contains(&key) {
             self.is_unclear |= args.iter().any(is_open);
             // A string is added as text.
@@ -1369,11 +1460,18 @@ impl<'a> Run<'a, '_> {
                 self.sink("jQuery.html", &args[0], span);
                 self.element("", false)
             }
+            // `$(value)` makes elements of another one.
+            Some(value @ Value::Text(text))
+                if self.reads.is_some() && self.starts_with_value(text) =>
+            {
+                self.sink("jQuery.html", value, span);
+                self.element("", false)
+            }
             Some(Value::Text(text)) => {
                 let selector = text.to_string();
                 match self.page_element(Some(selector), None) {
                     Value::Object(id) => id,
-                    _ => self.element("", false),
+                    _ => self.absent_element(),
                 }
             }
             Some(Value::Unknown(true)) => {
@@ -1393,8 +1491,25 @@ impl<'a> Run<'a, '_> {
         Value::Wrapped(id)
     }
 
+    /// What a method of jQuery takes for `value`: a function is called for each element.
+    fn made_for(&mut self, element: &Value, value: Value) -> Value {
+        match &value {
+            Value::Object(id) if self.is_callable(*id) => {
+                let args = vec![Value::Number(0.0), Value::Unknown(self.carries(element))];
+                self.call(value.clone(), element.clone(), args)
+            }
+            _ => value,
+        }
+    }
+
     fn wrapped_method(&mut self, id: Id, key: &str, args: Vec<Value>, span: Span) -> Value {
         let element = Value::Wrapped(id);
+        if self.is_absent(id) {
+            return match args.is_empty() || matches!(key, "attr" | "prop" | "data") {
+                true => Value::Nothing,
+                false => element,
+            };
+        }
         // The one that stands for `.val()` has a name of its own.
         let prop = match key {
             "text" => "textContent".to_string(),
@@ -1404,11 +1519,9 @@ impl<'a> Run<'a, '_> {
         match (key, args.as_slice()) {
             ("html", []) => self.get_of(id, "innerHTML"),
             ("html", [value, ..]) => {
-                let value = value.clone();
-                if !matches!(&value, Value::Object(id) if self.is_callable(*id)) {
-                    self.sink("jQuery.html", &value, span);
-                    self.set_markup(id, "innerHTML", &value, span);
-                }
+                let value = self.made_for(&element, value.clone());
+                self.sink("jQuery.html", &value, span);
+                self.set_markup(id, "innerHTML", &value, span);
                 element
             }
             (
@@ -1418,7 +1531,9 @@ impl<'a> Run<'a, '_> {
             ) => {
                 // What it holds is not kept.
                 self.objects[id].props.remove("textContent");
-                for value in &args {
+                self.note_place(&args);
+                for value in args {
+                    let value = &self.made_for(&element, value);
                     // A list is taken apart, not joined.
                     let parts = match self.items(value) {
                         Ok(items) if matches!(value, Value::Object(_)) => items,
@@ -1450,10 +1565,22 @@ impl<'a> Run<'a, '_> {
                 let place = format!("@{name}");
                 match value {
                     Some(value) if name == "srcdoc" => {
+                        let value = self.made_for(&element, value);
                         self.set_markup(id, "srcdoc", &value, span);
                         element
                     }
+                    Some(value) if key == "prop" && matches!(&*name, "innerHTML" | "outerHTML") => {
+                        let value = self.made_for(&element, value);
+                        self.set_markup(id, &name, &value, span);
+                        element
+                    }
                     Some(value) => {
+                        let value = match key {
+                            "data" => value,
+                            _ => self.made_for(&element, value),
+                        };
+                        let is_handler = key != "data" && name.starts_with("on");
+                        self.is_unclear |= is_handler && self.carries(&value);
                         self.set_of(id, &place, value, span);
                         element
                     }
@@ -1461,9 +1588,26 @@ impl<'a> Run<'a, '_> {
                 }
             }
             ("each", [callback, ..]) => {
-                let args = vec![Value::Number(0.0), Value::Object(id)];
-                self.call(callback.clone(), Value::Object(id), args);
+                for (at, id) in self.group_of(id).into_iter().enumerate() {
+                    let args = vec![Value::Number(at as f64), Value::Object(id)];
+                    self.call(callback.clone(), Value::Object(id), args);
+                }
                 element
+            }
+            // `$(document).on("click", ".more", …)`
+            ("on", [_, Value::Text(selector), callback, ..]) if self.reads.is_some() => {
+                let (selector, callback) = (selector.to_string(), callback.clone());
+                if let Value::Object(id) = self.page_element(Some(selector), None) {
+                    for id in self.group_of(id) {
+                        self.later(callback.clone(), Value::Object(id), false);
+                    }
+                }
+                element
+            }
+            ("eq" | "last" | "filter" | "not" | "slice" | "end" | "nextAll" | "prevAll", _)
+                if self.reads.is_some() =>
+            {
+                Value::Wrapped(self.element("", false))
             }
             ("get", _) => Value::Object(id),
             ("length" | "index" | "width" | "height" | "is" | "hasClass", _) => {
@@ -1482,9 +1626,18 @@ impl<'a> Run<'a, '_> {
             // An event, or something that shows, hides or moves it.
             _ => {
                 let is_once = matches!(key, "ready" | "load");
+                if matches!(
+                    key,
+                    "appendTo" | "prependTo" | "insertBefore" | "insertAfter"
+                ) || matches!(key, "click" | "submit" | "trigger")
+                {
+                    self.note_place(std::slice::from_ref(&element));
+                }
                 for arg in &args {
                     if matches!(arg, Value::Object(id) if self.is_callable(*id)) {
-                        self.later(arg.clone(), Value::Object(id), is_once);
+                        for id in self.group_of(id) {
+                            self.later(arg.clone(), Value::Object(id), is_once);
+                        }
                     } else {
                         // A plugin may make anything of its options.
                         self.is_unclear |= self.carries(arg);

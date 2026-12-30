@@ -136,7 +136,8 @@ pub(crate) fn monitoring_enabled(args: &ScanArgs, target: &Target) -> bool {
     if args.session_check.is_some() || args.session_check_url.is_some() {
         return true;
     }
-    if !target.cookies.is_empty() {
+    let origin = target.session.origin();
+    if !origin.map_or(&target.cookies, |o| &o.cookies).is_empty() {
         return true;
     }
     target
@@ -778,7 +779,7 @@ pub(crate) fn report_baseline_advisory(target: &Target, note: &str) {
 /// weak half of the token list (`auth`, `sso`, `oauth`, …) safe here: moving
 /// from `/dashboard` to `/oauth2/authorize` mid-scan really is a logout.
 /// A rule with no such comparison must use [`is_login_endpoint_url`].
-fn is_login_url(raw: &str) -> bool {
+pub(super) fn is_login_url(raw: &str) -> bool {
     const LOGIN_TOKENS: &[&str] = &[
         "login",
         "signin",

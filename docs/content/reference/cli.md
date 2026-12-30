@@ -167,7 +167,7 @@ Monitoring turns itself on whenever credentials are present (`--cookies`,
 | `--retry-delay` | `1000` | Base delay (ms) for the exponential backoff between `--retries` attempts (doubles each attempt, capped internally; max `60000`). A server `Retry-After` header takes precedence on 429. |
 | `--proxy` |  | Proxy URL. Accepted schemes: `http`, `https`, `socks4`, `socks4a`, `socks5`, `socks5h`. Any other scheme (e.g. `ftp://`) is rejected at startup, because the scan would otherwise skip the proxy without telling you. `socks4` and `socks5` resolve target host names on your machine; use `socks4a` or `socks5h` (Tor, for example) to have the proxy resolve them |
 | `--insecure` | `true` | Skip TLS/SSL certificate verification (accept self-signed, expired, or hostname-mismatched certs). On by default for scanner use; pass `--insecure=false` to enforce certificate validation. Applies to the scan target and to an OAST server you named with `--blind-oob=`; the public interactsh mesh is always verified. |
-| `-F`, `--follow-redirects` | false | Follow 3xx responses |
+| `-F`, `--follow-redirects` | false | Follow 3xx responses. Without it, only [a target that moved](../../guide/scanning-modes/#targets-that-redirect) is followed |
 | `--ignore-return` |  | HTTP status codes to ignore (comma-separated, e.g. `302,403,404`) |
 
 ### Engine

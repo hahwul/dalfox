@@ -645,6 +645,10 @@ pub struct Param {
     /// shows the value elsewhere. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
     pub plain_ways_out: Option<PlainWays>,
+    /// What the scripts of the page do with the plain value that the parameter was found
+    /// with. Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub script_uses: Vec<crate::scanning::written_string::UseKind>,
     /// An element the filter lets through with its attributes, although it
     /// removes or escapes other `<` (`strip_tags($v, '<b><i>')`).
     /// Scan-internal, like `marker_echoed`.
@@ -835,6 +839,7 @@ impl Param {
             length_limit: None,
             ways_out: None,
             plain_ways_out: None,
+            script_uses: Vec::new(),
             allowed_tag: None,
             changes_first_lt: false,
             inert_closer: None,
@@ -888,6 +893,7 @@ impl Param {
         self.js_breakout = analysis.js_breakout.clone();
         self.in_js_exec_sink = analysis.in_js_exec_sink;
         self.plain_ways_out = analysis.ways_out;
+        self.script_uses = analysis.script_uses.clone();
         self
     }
 
@@ -904,6 +910,7 @@ impl Param {
         self.js_breakout = detect_js_breakout(body);
         self.in_js_exec_sink = crate::scanning::js_context_verify::detect_js_exec_sink(body);
         self.plain_ways_out = copies::ways_out_of_plain(body);
+        self.script_uses = script_uses(body, crate::scanning::markers::open_marker());
         self
     }
 
@@ -979,6 +986,12 @@ pub(crate) struct ReflectionAnalysis {
     js_breakout: Option<String>,
     in_js_exec_sink: bool,
     ways_out: Option<PlainWays>,
+    script_uses: Vec<crate::scanning::written_string::UseKind>,
+}
+
+/// See [`Param::script_uses`]. `marker` starts the value.
+fn script_uses(body: &str, marker: &str) -> Vec<crate::scanning::written_string::UseKind> {
+    crate::scanning::written_string::kinds_of_use(body, marker)
 }
 
 impl ReflectionAnalysis {
@@ -1012,6 +1025,7 @@ impl ReflectionAnalysis {
                 body, marker,
             ),
             ways_out: copies::ways_out_of_plain(body),
+            script_uses: script_uses(body, marker),
         }
     }
 }
@@ -1205,7 +1219,7 @@ pub(crate) struct ProbeResponse {
     /// an `--ignore-return` status.
     text: Option<String>,
     /// The response is one an injection would be judged on: not an inert-data
-    /// or `text/plain` content-type. Mirrors the non-Path half of
+    /// or `text/plain` content-type, nor one that runs no script. Mirrors the non-Path half of
     /// `check_reflection::injection_response_suppressed`, which is what the
     /// scan worker's Stage-0 probe applies to its own response — so a marker
     /// echoed in a JSON API body is *not* evidence Stage 0 can be skipped on.
@@ -1289,6 +1303,7 @@ async fn send_probe_request_detailed(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    let runs_no_script = crate::utils::http::runs_no_script(resp.headers());
     let redirect_text = if resp.status().is_redirection() {
         resp.headers()
             .get(reqwest::header::LOCATION)
@@ -1316,6 +1331,7 @@ async fn send_probe_request_detailed(
     let actionable = !matches!(param.location, Location::Path)
         && !(300..400).contains(&status_code)
         && !crate::utils::http::content_type_is_never_markup(&content_type)
+        && !runs_no_script
         && markup_document;
     let xml_candidate_response = !matches!(param.location, Location::Path)
         && !(300..400).contains(&status_code)

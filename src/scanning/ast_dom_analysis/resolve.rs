@@ -504,7 +504,7 @@ pub(super) fn is_trust_bypass_sink(method: &str) -> bool {
 /// known HTML element or a custom element (`my-card`), other than the ones
 /// whose content is text (`style`, `textarea`, `title`). An arbitrary word
 /// (`"click"`, `"welcome"`) is an event name or a message key, not a tag.
-pub(super) fn is_markup_element_name(tag: &str) -> bool {
+pub(crate) fn is_markup_element_name(tag: &str) -> bool {
     const ELEMENTS: &[&str] = &[
         "a",
         "abbr",

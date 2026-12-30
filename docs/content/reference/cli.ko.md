@@ -166,7 +166,7 @@ dalfox scan [TARGETS]... [FLAGS]
 | `--retry-delay` | `1000` | `--retries` 시도 사이의 지수 백오프 기본 지연(ms) (시도마다 두 배로 증가, 내부적으로 상한 적용; 최대 `60000`). 429에서는 서버의 `Retry-After` 헤더가 우선합니다. |
 | `--proxy` |  | 프록시 URL. 허용하는 스킴은 `http`, `https`, `socks4`, `socks4a`, `socks5`, `socks5h`입니다. 그 밖의 스킴(예: `ftp://`)은 프록시 없이 직접 스캔하게 되므로 시작할 때 거부합니다. `socks4`와 `socks5`는 대상 호스트 이름을 내 컴퓨터에서 조회합니다. Tor처럼 프록시가 조회해야 하면 `socks4a`나 `socks5h`를 씁니다 |
 | `--insecure` | `true` | TLS/SSL 인증서 검증을 건너뜁니다 (자체 서명, 만료, 호스트명 불일치 인증서 허용). 스캐너 사용을 위해 기본적으로 켜져 있으며, 인증서 검증을 강제하려면 `--insecure=false`를 전달합니다. 스캔 대상과 `--blind-oob=`로 직접 지정한 OAST 서버에 적용되며, 공개 interactsh 메시는 항상 검증합니다. |
-| `-F`, `--follow-redirects` | false | 3xx 응답을 따라갑니다 |
+| `-F`, `--follow-redirects` | false | 3xx 응답을 따라갑니다. 이 플래그가 없으면 [주소가 옮겨진 대상](../../guide/scanning-modes/#리다이렉트하는-대상)만 따라갑니다 |
 | `--ignore-return` |  | 무시할 HTTP 상태 코드 (쉼표로 구분, 예: `302,403,404`) |
 
 ### 엔진
