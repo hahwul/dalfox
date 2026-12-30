@@ -1,7 +1,18 @@
 use super::*;
 use crate::job::{Job, JobStatus};
-use rmcp::model::{CustomNotification, ErrorData, JsonRpcMessage, ServerNotification};
-use tokio::io::{AsyncWriteExt, duplex};
+use rmcp::model::{
+    CustomNotification, ErrorData, JsonRpcMessage, ProgressNotification, ProgressNotificationParam,
+    ProgressToken, RequestId, ServerNotification,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+
+fn progress_notification() -> TxJsonRpcMessage<RoleServer> {
+    let mut progress = ProgressNotificationParam::new(ProgressToken(RequestId::Number(1)), 0.0);
+    progress.message = Some("x".repeat(1024));
+    JsonRpcMessage::notification(ServerNotification::ProgressNotification(
+        ProgressNotification::new(progress),
+    ))
+}
 
 fn session_with_job() -> DalfoxMcp {
     let session = DalfoxMcp::new();
@@ -102,6 +113,96 @@ async fn dropping_an_unpolled_send_records_a_drain_failure() {
     assert_eq!(error.to_string(), DRAIN_DEADLINE_MESSAGE);
 }
 
+#[tokio::test]
+async fn dropping_an_unpolled_progress_send_keeps_the_transport_clean() {
+    let mut transport =
+        SessionTransport::new(tokio::io::empty(), tokio::io::sink(), DalfoxMcp::new());
+    drop(transport.send(progress_notification()));
+    assert!(transport.errors().borrow().is_none());
+    transport
+        .close()
+        .await
+        .expect("no progress frame was buffered");
+    assert!(transport.errors().borrow().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_with_a_cancelled_partial_progress_frame_reports_the_deadline() {
+    let (write, mut output) = duplex(64);
+    let mut transport = SessionTransport::new(tokio::io::empty(), write, DalfoxMcp::new());
+    let mut send = Box::pin(transport.send(progress_notification()));
+    assert!(futures::poll!(send.as_mut()).is_pending());
+    output
+        .read_u8()
+        .await
+        .expect("part of the frame was written");
+    drop(send);
+    assert!(
+        transport.errors().borrow().is_none(),
+        "the SDK may cancel a progress write while the session stays open"
+    );
+
+    let error = transport
+        .close()
+        .await
+        .expect_err("the remaining frame never finished flushing");
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(error.to_string(), DRAIN_DEADLINE_MESSAGE);
+    assert_eq!(
+        transport.errors().borrow().as_ref().unwrap().to_string(),
+        error.to_string()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_close_that_cannot_flush_is_reported_even_without_a_previous_write() {
+    let mut transport = SessionTransport::new(tokio::io::empty(), PendingFlush, DalfoxMcp::new());
+    let error = transport
+        .close()
+        .await
+        .expect_err("the SDK's bounded close flush did not complete");
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(error.to_string(), DRAIN_DEADLINE_MESSAGE);
+}
+
+struct BrokenFlush;
+
+impl AsyncWrite for BrokenFlush {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "test stdout flush failed",
+        )))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn close_propagates_an_immediate_flush_error_without_a_previous_write() {
+    let mut transport = SessionTransport::new(tokio::io::empty(), BrokenFlush, DalfoxMcp::new());
+    let error = transport
+        .close()
+        .await
+        .expect_err("close must preserve the immediate flush failure");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(error.to_string(), "test stdout flush failed");
+    assert_eq!(
+        transport.errors().borrow().as_ref().unwrap().to_string(),
+        error.to_string()
+    );
+}
+
 #[test]
 fn later_errors_preserve_the_first_cause() {
     let (errors, failure) = watch::channel(None);
@@ -149,6 +250,7 @@ async fn flushing_and_shutdown_each_have_a_stall_deadline() {
             write: PendingFlush,
             errors,
             stalled: None,
+            unflushed_output: Arc::new(AtomicBool::new(false)),
         };
         let started = tokio::time::Instant::now();
         let error = if shutdown {

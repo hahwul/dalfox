@@ -3,6 +3,18 @@ use crate::mcp::DalfoxMcp;
 use rmcp::model::{ProgressToken, RequestId, RequestMetaObject};
 use rmcp::service::RequestContext;
 
+#[test]
+fn a_stale_initial_reporter_follows_a_competing_first_value() {
+    let gate = MonotonicGate::default();
+    let initial_snapshot = gate.next_milli.load(Ordering::Relaxed);
+
+    // Resume the initial reporter after another reporter publishes first.
+    // Its failed compare-exchange must adopt the newer value and advance it.
+    assert_eq!(gate.next_value(7), 7.0);
+    assert_eq!(gate.next_value_from(0, initial_snapshot), 7.001);
+    assert_eq!(gate.next_value(0), 7.002);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_completed_operation_interrupts_a_stalled_heartbeat() {
     let (started, writing) = tokio::sync::oneshot::channel();
