@@ -1,10 +1,9 @@
 require "file_utils"
 require "spec"
-require "../lib/sh"
+require "./tool"
 
 describe "docs_lint.cr" do
   it "ignores links inside code examples and reports live links at their original lines" do
-    script = File.expand_path("../docs_lint.cr", __DIR__)
     fixture = File.tempname("dalfox-docs-lint-", nil)
     Dir.mkdir(fixture, 0o700)
     begin
@@ -35,7 +34,7 @@ describe "docs_lint.cr" do
         Example: ``[example](../quoted-before-close/)\`` [real link](../live-after-close/)
         MD
 
-      result = Sh.run("crystal", ["run", script], env: {"DOCS_DIR" => fixture, "DOCS_LINT_ONLY" => "links"})
+      result = SpecTool.run("docs_lint", env: {"DOCS_DIR" => fixture, "DOCS_LINT_ONLY" => "links"})
       result.status.should eq(1)
       fences.each_key do |name|
         result.stdout.should_not contain("../quoted-#{name}/")
@@ -54,7 +53,6 @@ describe "docs_lint.cr" do
   end
 
   it "keeps inline code in heading slugs and ignores anchors inside examples" do
-    script = File.expand_path("../docs_lint.cr", __DIR__)
     fixture = File.tempname("dalfox-docs-headings-", nil)
     Dir.mkdir(fixture, 0o700)
     begin
@@ -81,7 +79,7 @@ describe "docs_lint.cr" do
         [Flag in a heading](#print-all)
         MD
 
-      result = Sh.run("crystal", ["run", script], env: {"DOCS_DIR" => fixture, "DOCS_LINT_ONLY" => "links"})
+      result = SpecTool.run("docs_lint", env: {"DOCS_DIR" => fixture, "DOCS_LINT_ONLY" => "links"})
       result.status.should eq(1)
       %w[open-spec status real-id user-profile literal-nameurl print-all].each do |slug|
         result.stdout.should_not contain("#" + slug)

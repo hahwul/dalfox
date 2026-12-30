@@ -1,3 +1,2 @@
-# CI builds this runner once so the compiler exits before the specs launch
-# their own Crystal subprocesses. Locally, use `crystal spec scripts/spec`.
+# Run the same suite locally with `crystal spec scripts/spec`.
 require "./spec/**"
