@@ -995,6 +995,7 @@
   var countEl = document.getElementById('fox-count');
 
   var paused = reduced.matches;
+  var manuallyPaused = false;
 
   function measureContent() {
     var cr = rect = canvas.getBoundingClientRect();
@@ -1109,9 +1110,12 @@
   new ResizeObserver(resize).observe(canvas);
   new IntersectionObserver(function (entries) { visible = entries[0].isIntersecting; schedule(); }).observe(canvas);
   document.addEventListener('visibilitychange', schedule);
-  reduced.addEventListener('change', function () { setPaused(reduced.matches); });
+  reduced.addEventListener('change', function () { setPaused(manuallyPaused || reduced.matches); });
   if (document.fonts) document.fonts.ready.then(redraw);
-  toggle.addEventListener('click', function () { setPaused(!paused); });
+  toggle.addEventListener('click', function () {
+    manuallyPaused = !paused;
+    setPaused(manuallyPaused);
+  });
   toggle.hidden = false;
 
   readPalette();

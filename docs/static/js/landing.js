@@ -98,18 +98,20 @@
 (function () {
   var field = document.querySelector('.field');
   if (!field) return;
-  var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  var header = document.querySelector('.site-header');
   // On short screens, let readers reach the last link before pinning the field.
-  var overflow = 0, ticking = false, lastP = '';
+  var overflow = 0, coveredAt = 0, ticking = false, lastP = '';
   function sizeField() {
     overflow = Math.max(0, field.offsetHeight - window.innerHeight);
+    coveredAt = field.offsetHeight - (header ? header.offsetHeight : 0);
     field.style.top = -overflow + 'px';
-    if (!reduced) update();
+    update();
   }
   new ResizeObserver(sizeField).observe(field);
   window.addEventListener('resize', sizeField);
+  reduced.addEventListener('change', update);
   sizeField();
-  if (reduced) return;
   // is-sinking gates the costly blur filter to the transition itself;
   // is-covered hides the field entirely (no paint, no compositing) and tells
   // fox.js to stop its loop. Writes are skipped when nothing changed, since
@@ -117,13 +119,14 @@
   function update() {
     ticking = false;
     var h = field.offsetHeight - overflow || 1;
-    var p = Math.min(1, Math.max(0, (window.scrollY - overflow) / (h * 0.85)));
+    var p = reduced.matches ? 0 : Math.min(1, Math.max(0, (window.scrollY - overflow) / (h * 0.85)));
+    // Even without the fade, the sticky canvas can be playing behind the strips.
+    field.classList.toggle('is-covered', reduced.matches ? window.scrollY >= coveredAt : p >= 1);
     var ps = p.toFixed(3);
     if (ps === lastP) return;
     lastP = ps;
     field.style.setProperty('--field-p', ps);
     field.classList.toggle('is-sinking', p > 0);
-    field.classList.toggle('is-covered', p >= 1);
   }
   window.addEventListener('scroll', function () {
     if (!ticking) { ticking = true; requestAnimationFrame(update); }
@@ -132,7 +135,11 @@
   if (!('IntersectionObserver' in window)) return;
   var strips = document.querySelectorAll('.strip');
   if (!strips.length) return;
-  document.documentElement.classList.add('motion-on');
+  function syncReveals() {
+    document.documentElement.classList.toggle('motion-on', !reduced.matches);
+  }
+  reduced.addEventListener('change', syncReveals);
+  syncReveals();
   var io = new IntersectionObserver(function (entries) {
     entries.forEach(function (e) {
       if (!e.isIntersecting) return;
