@@ -886,12 +886,12 @@
     w: 1440, h: 900,
     stars: [[255, 190], [821, 103], [182, 369], [1329, 330], [151, 444],
             [942, 500], [386, 545], [1365, 298], [22, 359], [1022, 532]],
-    tracks: [[270, 265, 167, 310], [1132, 113, 1042, 153], [1337, 428, 1267, 459]]
+    tracks: [[312, 237, 102, 340], [1172, 99, 932, 199], [1320, 375, 1165, 486]]
   };
   var portrait = {
     w: 648, h: 1280,
     stars: [[123, 177], [357, 147], [208, 217], [612, 315], [44, 327], [413, 235]],
-    tracks: [[118, 167, 48, 198]]
+    tracks: [[205, 142, 35, 234], [448, 135, 298, 205]]
   };
 
   Renderer.prototype.drawLights = function (world) {
@@ -899,10 +899,13 @@
     var sx = world.w / art.w, sy = world.h / art.h, t = world.time;
     var scale = clamp(Math.min(sx, sy), 0.7, 1.4);
     var fade = smooth(t), grid = this;
-    function light(sprite, x, y, radius, alpha) {
+    function brightness(x, y) {
       // Honour the same text and control exclusion zones as the foxes.
       var cell = Math.floor(y / grid.ch) * grid.cols + Math.floor(x / grid.cw);
-      alpha *= fade * grid.dim[cell];
+      return fade * grid.dim[cell];
+    }
+    function light(sprite, x, y, radius, alpha) {
+      alpha *= brightness(x, y);
       if (alpha < 0.02) return;
       var r = radius * scale;
       ctx.globalAlpha = alpha;
@@ -914,12 +917,22 @@
       var pulse = 0.5 + 0.5 * Math.sin(t * (1 + hash(i, 0, 1)) + i * 2.4);
       light(glint, star[0] * sx, star[1] * sy, 7 + 10 * pulse, 0.8 * pulse * pulse);
     }
-    // Occasionally catch the light along one of the painted streaks.
-    var u = (t % 7) / 1.6;
-    if (u < 1) {
+    // The tail follows the head, growing on entry and fading as it passes.
+    var u = (t % 7 - 0.8) / 1.2;
+    if (u > 0 && u < 1) {
       var track = art.tracks[Math.floor(t / 7) % art.tracks.length];
-      light(glint, lerp(track[0], track[2], u) * sx, lerp(track[1], track[3], u) * sy,
-            12, 0.9 * Math.sin(Math.PI * u));
+      var headX = lerp(track[0], track[2], u) * sx;
+      var headY = lerp(track[1], track[3], u) * sy;
+      var tail = Math.max(0, u - 0.42);
+      var intensity = Math.sin(Math.PI * u);
+      ctx.fillStyle = palette[C_MOON];
+      ctx.globalAlpha = 0.78 * intensity * brightness(headX, headY);
+      ctx.beginPath();
+      ctx.moveTo(lerp(track[0], track[2], tail) * sx, lerp(track[1], track[3], tail) * sy);
+      ctx.lineTo(headX, headY - 0.75 * scale);
+      ctx.lineTo(headX, headY + 0.75 * scale);
+      ctx.fill();
+      light(glint, headX, headY, 12, intensity);
     }
 
     // Fireflies drift up from the same ridge the foxes walk on.

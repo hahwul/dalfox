@@ -565,6 +565,23 @@ body.is-landing {
 .field-sky {
     background: var(--bg) var(--field-landscape) center / 100% 100% no-repeat;
 }
+/* Cover the illustration's fixed streaks with nearby sky at the same height.
+   Only the passing meteors drawn by fox.js should leave a trail. */
+@supports (mask-image: radial-gradient(black, transparent)) {
+    .field-sky::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: inherit;
+        background-position: 50vw 0;
+        background-repeat: repeat-x;
+        clip-path: inset(0 7.6% 0 0); /* Keep the rightmost treetop. */
+        mask-image:
+            radial-gradient(ellipse 6.4% 6% at 15.1% 32%, black 85%, transparent),
+            radial-gradient(ellipse 6% 5.5% at 75.5% 14.8%, black 85%, transparent),
+            radial-gradient(ellipse 4.5% 4.6% at 90.4% 49.3%, black 85%, transparent);
+    }
+}
 .field-moon {
     position: absolute;
     top: 24%;
@@ -2623,6 +2640,9 @@ html[data-theme="light"] .search-results mark {
     }
     .field-sky {
         background-image: var(--field-portrait);
+    }
+    .field-sky::before {
+        mask-image: radial-gradient(ellipse 10% 3.5% at 12.8% 14.3%, black 85%, transparent);
     }
     .field-moon {
         top: min(14.3%, calc(0.14 * var(--scene-h)));
