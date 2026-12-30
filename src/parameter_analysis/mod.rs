@@ -640,6 +640,10 @@ pub struct Param {
     /// `marker_echoed`.
     #[serde(default, skip)]
     pub ways_out: Option<WaysOut>,
+    /// Every copy on the page that answers the probe stands in a string of the code that an
+    /// attribute has. Scan-internal, like `marker_echoed`.
+    #[serde(default, skip)]
+    pub in_code_string: bool,
     /// The same for the page of the plain value that the parameter was found with, if
     /// that one was looked at. Another page may answer the probe: an error page, which
     /// shows the value elsewhere. Scan-internal, like `marker_echoed`.
@@ -648,7 +652,7 @@ pub struct Param {
     /// What the scripts of the page do with the plain value that the parameter was found
     /// with. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
-    pub script_uses: Vec<crate::scanning::written_string::UseKind>,
+    pub script_uses: Vec<crate::scanning::written_string::Trial>,
     /// An element the filter lets through with its attributes, although it
     /// removes or escapes other `<` (`strip_tags($v, '<b><i>')`).
     /// Scan-internal, like `marker_echoed`.
@@ -838,6 +842,7 @@ impl Param {
             length_limited: false,
             length_limit: None,
             ways_out: None,
+            in_code_string: false,
             plain_ways_out: None,
             script_uses: Vec::new(),
             allowed_tag: None,
@@ -986,12 +991,12 @@ pub(crate) struct ReflectionAnalysis {
     js_breakout: Option<String>,
     in_js_exec_sink: bool,
     ways_out: Option<PlainWays>,
-    script_uses: Vec<crate::scanning::written_string::UseKind>,
+    script_uses: Vec<crate::scanning::written_string::Trial>,
 }
 
 /// See [`Param::script_uses`]. `marker` starts the value.
-fn script_uses(body: &str, marker: &str) -> Vec<crate::scanning::written_string::UseKind> {
-    crate::scanning::written_string::kinds_of_use(body, marker)
+fn script_uses(body: &str, marker: &str) -> Vec<crate::scanning::written_string::Trial> {
+    crate::scanning::written_string::trials_of_use(body, marker)
 }
 
 impl ReflectionAnalysis {
@@ -1825,6 +1830,10 @@ async fn active_probe_param_shared(
         Some(script) if is_script => copies::ways_out_of_strings(script),
         _ => None,
     };
+    param.in_code_string = match batched_response.as_deref() {
+        Some(page) if is_page => copies::are_in_code_strings(page),
+        _ => false,
+    };
     // The close marker: `str.capitalize()` touches only the first letter.
     param.case_folded = batched_response.as_deref().is_some_and(|text| {
         let close = crate::scanning::markers::close_marker();
@@ -2191,6 +2200,7 @@ async fn active_probe_param_shared(
             outside.refusal = fixed.map(|page| copies::page_hash(page));
         }
         param.ways_out = copies::ways_out_of_all(page);
+        param.in_code_string = copies::are_in_code_strings(page);
     }
 
     if param.ways_out.is_some() {
@@ -2205,6 +2215,10 @@ async fn active_probe_param_shared(
             param.ways_out = param.ways_out.zip(plain).map(|(a, b)| a.with(b));
         }
     }
+
+    // Where the answer to a plain value has it, a payload counts as well.
+    let is_elsewhere = param.plain_ways_out.is_some_and(|ways| ways.page.is_some());
+    param.in_code_string &= !is_elsewhere;
 
     let iv = invalid.clone();
     // Fold in the characters the transport itself forbids, so payload

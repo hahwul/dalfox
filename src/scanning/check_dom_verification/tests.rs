@@ -2932,3 +2932,21 @@ fn a_script_within_a_value_runs_nothing() {
         );
     }
 }
+
+#[test]
+fn an_address_runs_in_no_frame_without_scripts() {
+    let payload = "javascript:alert(1)";
+    for (flags, runs) in [
+        ("", true),
+        ("sandbox=\"allow-forms allow-scripts\"", true),
+        ("sandbox", false),
+        ("sandbox=\"allow-same-origin\"", false),
+    ] {
+        let page = format!("<html><body><iframe {flags} src=\"{payload}\"></iframe></body></html>");
+        assert_eq!(
+            classify_dom_evidence(payload, &page).is_some(),
+            runs,
+            "{flags}"
+        );
+    }
+}

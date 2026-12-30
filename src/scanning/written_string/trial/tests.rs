@@ -1,0 +1,585 @@
+use super::super::page::{kinds_of_use, trials_of_use};
+use super::*;
+
+/// The trials of `page`, with the harmless value in place of `@`.
+fn trials_on(page: &str) -> Vec<Trial> {
+    let page = page.replace('@', markers::bracketed_marker());
+    trials_of_use(&page, markers::inner_marker())
+}
+
+fn ways_on(page: &str) -> Vec<(Kind, Way)> {
+    let trials = trials_on(page).into_iter();
+    trials.map(|trial| (trial.kind, trial.way)).collect()
+}
+
+const OUT: &str = "<p id=o></p>";
+
+/// A page whose script is `code`, with `out` for an element of it.
+fn script(code: &str) -> String {
+    format!("{OUT}<script>var out=document.getElementById('o');{code}</script>")
+}
+
+const VUE: &str = "<script src=\"/vue/3.5.1/vue.global.js\"></script>";
+const VUE_2: &str = "<script src=\"/vue/2.7.16/vue.js\"></script>";
+const ALPINE: &str = "<script src=\"/alpinejs/dist/cdn.min.js\" defer></script>";
+const KNOCKOUT: &str = "<script src=\"/knockout/knockout-latest.js\"></script>";
+const JQUERY: &str = "<script src=\"/jquery-3.7.1.min.js\"></script>";
+
+#[test]
+fn the_payload_that_gets_through_the_script_is_found() {
+    let markup = Kind::Markup(None);
+    let mut wrong = Vec::new();
+    for (code, kind, way) in [
+        ("out.innerHTML='@'", markup, Way::Plain),
+        (
+            "out.innerHTML='@'.replace(/<img/gi,'')",
+            markup,
+            Way::OtherTag,
+        ),
+        (
+            "out.innerHTML='@'.replace('<','&lt;').replace('>','&gt;')",
+            markup,
+            Way::BehindSigns,
+        ),
+        (
+            "out.innerHTML='@'.split(' ').map(t=>'<i>'+t+'</i>').join(' ')",
+            markup,
+            Way::NoSpace,
+        ),
+        ("out.innerHTML='@'.toUpperCase()", markup, Way::NoLetters),
+        ("out.innerHTML='@'.substring(0,30)", markup, Way::Short),
+        (
+            "out.innerHTML='<a href=\"'+'@'.replace(/[<>\"]/g,'')+'\">x</a>'",
+            Kind::Markup(Some('"')),
+            Way::Scheme,
+        ),
+        (
+            "out.innerHTML='<b title=\"'+'@'.replace(/[<>]/g,'')+'\">x</b>'",
+            Kind::Markup(Some('"')),
+            Way::Handler,
+        ),
+        (
+            "var u='@';if(u.indexOf('javascript:')!==0)location.href=u",
+            Kind::Address,
+            Way::MixedCase,
+        ),
+        (
+            "var u='@';if(u.includes('example.com'))location.href=u",
+            Kind::Address,
+            Way::WithWord("example.com".into()),
+        ),
+        (
+            "var u='@';if(u.includes('//example.com/'))location.href=u",
+            Kind::Address,
+            Way::WithWord("//example.com/".into()),
+        ),
+        ("out.innerHTML=atob('@')", markup, Way::Base64),
+    ] {
+        let ways = ways_on(&script(code));
+        if !ways.contains(&(kind, way.clone())) {
+            wrong.push(format!("{code}: no {way:?} in {ways:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn nothing_is_tried_where_nothing_runs() {
+    let mut wrong = Vec::new();
+    for page in [
+        script("out.textContent='@'"),
+        script("out.innerHTML='@'.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')"),
+        script("out.innerHTML='@'.replace(/<[^>]*>?/g,'').replace(/[<>]/g,'')"),
+        script("location.href='/go/'+'@'"),
+        script("var u='@';if(u.startsWith('/'))location.href=u"),
+        script("out.textContent=atob('@')"),
+        script("console.log('@')"),
+        // The function that decodes it throws, whatever it gets.
+        script("out.innerHTML=JSON.parse('@').q.r"),
+        // A comment is no script.
+        format!("{OUT}<!--<script>document.getElementById('o').innerHTML='@'</script>-->"),
+        // The word is there, and no use of it.
+        script("var u='@';u.includes('example.com');"),
+        // The scripts are too long to be read again for each.
+        script("'@'") + &" ".repeat(MAX_PAGE),
+    ] {
+        let ways = ways_on(&page);
+        if !ways.is_empty() {
+            wrong.push(format!("{}: {ways:?}", &page[..page.len().min(200)]));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_framework_reads_its_own_attributes() {
+    let markup = Kind::Markup(None);
+    let vue = |own: &str, page: &str| {
+        format!(
+            "{VUE}<div id=app>{page}</div><script>Vue.createApp({{{own}}}).mount('#app')</script>"
+        )
+    };
+    let vue_2 = |own: &str, page: &str| {
+        format!("{VUE_2}<div id=app>{page}</div><script>new Vue({{el:'#app',{own}}})</script>")
+    };
+    let data = "data(){return{q:'@'}}";
+    let mut wrong = Vec::new();
+    for (page, kind) in [
+        (vue(data, "<p v-html=\"q\"></p>"), Some(markup)),
+        (vue(data, "<p v-text=\"q\"></p>{{ q }}"), None),
+        (vue(data, "<a :href=\"q\">x</a>"), Some(Kind::Address)),
+        (vue(data, "<a :title=\"q\">x</a>"), None),
+        // The parser makes `:innerhtml` of it.
+        (vue(data, "<p :innerHTML=\"q\"></p>"), None),
+        (vue(data, "<p :inner-html.prop=\"q\"></p>"), None),
+        (vue(data, "<iframe sandbox :src=\"q\"></iframe>"), None),
+        (
+            vue_2("data:{user:{bio:'@'}}", "<p v-html=\"user.bio\"></p>"),
+            Some(markup),
+        ),
+        (
+            vue_2("data:{q:'@',h:'<b>x</b>'}", "<p v-html=\"h\"></p>"),
+            None,
+        ),
+        (
+            vue_2(
+                "data:{q:'@'},mounted(){this.$el.innerHTML=this.q}",
+                "<p>x</p>",
+            ),
+            Some(markup),
+        ),
+        (
+            vue_2(
+                "methods:{go(u){location.href=u}}",
+                "<p v-on:click=\"go('@')\">x</p>",
+            ),
+            Some(Kind::Address),
+        ),
+        (
+            vue_2(
+                "methods:{go(u){console.log(u)}}",
+                "<p v-on:click=\"go('@')\">x</p>",
+            ),
+            None,
+        ),
+        (
+            format!(
+                "{ALPINE}<script>function box(q){{return{{q:q}}}}</script><div x-data=\"box('@')\"><p x-html=\"q\"></p></div>"
+            ),
+            Some(markup),
+        ),
+        (
+            format!(
+                "{ALPINE}<script>function box(q){{return{{q:q}}}}</script><div x-data=\"box('@')\"><p x-text=\"q\"></p></div>"
+            ),
+            None,
+        ),
+        (
+            format!(
+                "{KNOCKOUT}<p data-bind=\"html: q\"></p><script>ko.applyBindings({{q:ko.observable('@')}})</script>"
+            ),
+            Some(markup),
+        ),
+        (
+            format!(
+                "{KNOCKOUT}<p data-bind=\"text: q\"></p><script>ko.applyBindings({{q:ko.observable('@')}})</script>"
+            ),
+            None,
+        ),
+        // Without the library, nobody reads the attribute.
+        (
+            "<div id=app><p v-html=\"q\"></p></div><script>var q='@'</script>".to_string(),
+            None,
+        ),
+    ] {
+        let kinds: Vec<Kind> = trials_on(&page).iter().map(|trial| trial.kind).collect();
+        if kinds.first().copied() != kind {
+            wrong.push(format!("{page}: {kinds:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_handler_gives_its_string_to_a_function() {
+    let markup = Some(Kind::Markup(None));
+    let code = Some(Kind::Code(None));
+    let handler = |scripts: &str| {
+        format!(
+            "{JQUERY}{OUT}<a id=l>x</a><button onclick=\"go('@')\">x</button><script>{scripts}</script>"
+        )
+    };
+    let go = |body: &str| handler(&format!("function go(s){{{body}}}"));
+    let own = |code: &str| format!("{OUT}<button onclick=\"{code}\">x</button>");
+    let mut wrong = Vec::new();
+    for (page, kind) in [
+        (go("document.getElementById('o')['innerHTML']=s"), markup),
+        (
+            go("Object.assign(document.getElementById('o'),{innerHTML:s})"),
+            markup,
+        ),
+        (
+            go("Object.assign(document.getElementById('o'),{title:s})"),
+            None,
+        ),
+        (go("var x=Object.assign({},{innerHTML:s})"), None),
+        (go("(0,eval)(s)"), code),
+        (own("eval.call(null,'@')"), code),
+        (own("setTimeout.apply(window,['@',1])"), code),
+        (own("console.log.call(null,'@')"), None),
+        (
+            go("var o=document.getElementById('o');o.setAttribute('onclick',s);o.click()"),
+            code,
+        ),
+        // Nobody clicks it.
+        (
+            go("var o=document.createElement('p');o.setAttribute('onclick',s)"),
+            None,
+        ),
+        (
+            go(
+                "var b=document.createElement('b');b.setAttribute('onclick','p(\\''+s+'\\')');document.body.append(b);b.click()",
+            ),
+            Some(Kind::Code(Some('\''))),
+        ),
+        (
+            go(
+                "var d=new DOMParser().parseFromString(s,'text/html');document.body.append(...d.body.childNodes)",
+            ),
+            markup,
+        ),
+        (
+            go(
+                "document.getElementById('o').append(document.importNode(new DOMParser().parseFromString(s,'text/html').body,true))",
+            ),
+            markup,
+        ),
+        // It stays in the other document.
+        (
+            go("var d=new DOMParser().parseFromString(s,'text/html');d.body.firstChild"),
+            None,
+        ),
+        (
+            go(
+                "var t=document.createElement('template');t.innerHTML=s;document.body.append(t.content)",
+            ),
+            markup,
+        ),
+        (
+            go("var t=document.createElement('template');t.innerHTML=s"),
+            None,
+        ),
+        // The element itself keeps what is in it.
+        (
+            go("var t=document.createElement('template');t.innerHTML=s;document.body.append(t)"),
+            None,
+        ),
+        (
+            go("var t=document.createElement('textarea');t.innerHTML=s;document.body.append(t)"),
+            None,
+        ),
+        (
+            go(
+                "document.body.append(new DOMParser().parseFromString(s,'text/xml').documentElement)",
+            ),
+            None,
+        ),
+        (
+            go(
+                "var f=document.createElement('iframe');f.setAttribute('src',s);document.body.append(f)",
+            ),
+            Some(Kind::Address),
+        ),
+        // The function is made when the page is ready, before anyone clicks.
+        (
+            handler("$(function(){window.go=function(s){$('#o').html(s)}})"),
+            markup,
+        ),
+        (
+            handler("$('#o').on('click',function(){window.go=function(s){$('#o').html(s)}})"),
+            None,
+        ),
+        (
+            "<a href=\"javascript:go('@')\">x</a><script>function go(){}</script>".to_string(),
+            Some(Kind::Code(Some('\''))),
+        ),
+        (
+            "<iframe sandbox src=\"javascript:go('@')\"></iframe><script>function go(){}</script>"
+                .to_string(),
+            None,
+        ),
+        (
+            "<script src=\"@\"></script>".to_string(),
+            Some(Kind::Script),
+        ),
+        ("<script src=\"/js/@.js\"></script>".to_string(), None),
+    ] {
+        let page = page.replace('@', markers::bracketed_marker());
+        let kinds = kinds_of_use(&page, markers::inner_marker());
+        if kinds.first().copied() != kind {
+            wrong.push(format!("{page}: {kinds:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_query_keeps_an_escape_so_it_is_escaped_once_more() {
+    let trial = Trial {
+        kind: Kind::Markup(None),
+        way: Way::Percent,
+    };
+    let param = |location| Param::new("q", "1", location);
+    let as_is = trial.payload(1);
+    assert!(as_is.starts_with("%3Cimg%20"), "{as_is}");
+    let in_query = trial.payload_for(&param(Location::Query), 1);
+    assert_eq!(in_query, as_is.replace('%', "%25"));
+    assert_eq!(trial.payload_for(&param(Location::Body), 1), as_is);
+    let plain = Trial::plain(Kind::Markup(None));
+    assert_eq!(
+        plain.payload_for(&param(Location::Query), 1),
+        plain.payload(1)
+    );
+}
+
+#[test]
+fn a_filter_that_refused_a_sign_is_not_asked_again() {
+    let trial = |way| Trial {
+        kind: Kind::Markup(None),
+        way,
+    };
+    assert!(trial(Way::Plain).is_refused_with("<>"));
+    assert!(!trial(Way::Escapes).is_refused_with("<>"));
+    assert!(!Trial::plain(Kind::Address).is_refused_with("<>"));
+    // It was refused for a word.
+    assert!(!trial(Way::OtherTag).is_refused_with("<>"));
+    // No sign is in it before a script has decoded it.
+    let hidden = trial(Way::Base64);
+    assert!(hidden.signs().is_empty(), "{}", hidden.payload(1));
+    for number in 1..=1000 {
+        assert!(!hidden.payload(number).contains(['=', '+', '/']));
+    }
+}
+
+#[test]
+fn a_library_writes_a_value_as_the_page_tells_it_to() {
+    let lib = |name: &str, code: &str| {
+        let code = script(code);
+        format!("<script src=\"/{name}.min.js\"></script>{code}")
+    };
+    let markdown = |code: &str| lib("marked", &format!("out.innerHTML={code}"));
+    let lodash = |code: &str| lib("lodash", &format!("out.innerHTML={code}"));
+    let template = |code: &str, with: &str| {
+        lib(
+            "mustache",
+            &format!("out.innerHTML=Mustache.render('{code}',{with})"),
+        )
+    };
+    let mut wrong = Vec::new();
+    for (page, runs) in [
+        (markdown("marked.parse('@')"), true),
+        (markdown("marked.parse('@',{sanitize:true})"), false),
+        (
+            lib(
+                "marked",
+                "marked.setOptions({sanitize:true});out.innerHTML=marked('@')",
+            ),
+            false,
+        ),
+        (
+            lib(
+                "marked",
+                "var r=new marked.Renderer();r.html=function(){return ''};marked.use({renderer:r});out.innerHTML=marked('@')",
+            ),
+            false,
+        ),
+        (markdown("markdownit().render('@')"), false),
+        (markdown("markdownit({html:true}).render('@')"), true),
+        (markdown("markdownit('commonmark').render('@')"), true),
+        (lodash("_.escape('@')"), false),
+        (lodash("_.get({a:[{b:'@'}]},'a[0].b')"), true),
+        (lodash("_.template('<b><%= q %></b>')({q:'@'})"), true),
+        (lodash("_.template('<b><%- q %></b>')({q:'@'})"), false),
+        // Nobody reads the condition.
+        (
+            lodash("_.template('<% if(a){ %><%= q %><% } %>')({q:'@'})"),
+            false,
+        ),
+        (template("<b>{{{q}}}</b>", "{q:'@'}"), true),
+        (template("<b>{{q}}</b>", "{q:'@'}"), false),
+        (template("{{#a}}{{{q}}}{{/a}}", "{a:true,q:'@'}"), true),
+        (template("{{#a}}{{{q}}}{{/a}}", "{a:false,q:'@'}"), false),
+        (template("{{^a}}{{{q}}}{{/a}}", "{a:false,q:'@'}"), true),
+        (template("{{#L}}{{{n}}}{{/L}}", "{L:[{n:'@'}]}"), true),
+        (template("{{#L}}{{{.}}}{{/L}}", "{L:['a','@']}"), true),
+        (
+            template("{{#each L}}{{{this.n}}}{{/each}}", "{L:[{n:'@'}]}"),
+            true,
+        ),
+        (
+            template("{{#if a}}x{{else}}{{{q}}}{{/if}}", "{a:1,q:'@'}"),
+            false,
+        ),
+        (
+            template("{{#if a}}x{{else}}{{{q}}}{{/if}}", "{a:0,q:'@'}"),
+            true,
+        ),
+        // A helper of the page.
+        (template("{{#own q}}{{{q}}}{{/own}}", "{q:'@'}"), false),
+        (
+            "<script id=t type=\"text/x-template\"><b>{{{q}}}</b></script>".to_string()
+                + &lib(
+                    "handlebars",
+                    "out.innerHTML=Handlebars.compile(document.getElementById('t').innerHTML)({q:'@'})",
+                ),
+            true,
+        ),
+        (lib("toastr", "toastr.success('@')"), true),
+        (
+            lib(
+                "toastr",
+                "toastr.options.escapeHtml=true;toastr.success('@')",
+            ),
+            false,
+        ),
+        (lib("sweetalert2", "Swal.fire({html:'@'})"), true),
+        (lib("sweetalert2", "Swal.fire({text:'@'})"), false),
+        (lib("bootbox", "bootbox.alert('@')"), true),
+        (
+            lib("tippy", "tippy('#o',{content:'@',allowHTML:true})"),
+            true,
+        ),
+        (lib("tippy", "tippy('#o',{content:'@'})"), false),
+        // The page has a function of its own by this name.
+        (
+            lib(
+                "toastr",
+                "toastr={success:function(){}};toastr.success('@')",
+            ),
+            false,
+        ),
+        (
+            script("localStorage.setItem('q','@');out.innerHTML=localStorage.getItem('q')"),
+            true,
+        ),
+        (
+            script("localStorage.setItem('q','@');out.innerHTML=localStorage.getItem('p')"),
+            false,
+        ),
+    ] {
+        let ways = ways_on(&page);
+        if ways.is_empty() == runs {
+            wrong.push(format!("{page}: {ways:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn an_address_is_asked_for_its_parts() {
+    let page = |code: &str| {
+        script(&format!(
+            "var u=new URL('@',location.href);{code};location.href=u.href"
+        ))
+    };
+    let mut wrong = Vec::new();
+    for (page, runs) in [
+        (page(""), true),
+        (page("if(u.hostname==='evil.example')u=0"), true),
+        (page("if(u.protocol!=='https:')throw 1"), false),
+        (page("if(u.protocol!==location.protocol)throw 1"), false),
+        (page("if(u.protocol==='javascript:')throw 1"), false),
+        (page("if(u.origin!==location.origin)throw 1"), false),
+        (page("if(u.host!=location.host)throw 1"), false),
+        (
+            script("var u=new URL('@',location.href);location.href=u"),
+            true,
+        ),
+        (
+            script("var u=new URL('@',location.href);location.href='/'+u.pathname"),
+            false,
+        ),
+        (script("var u='@';if(URL.canParse(u))location.href=u"), true),
+        (
+            script("var u='@';if(!/https?:\\/\\//.test(u))u='/';location.href=u"),
+            true,
+        ),
+        (
+            script("var u='@';if(!/^https?:\\/\\//.test(u))u='/';location.href=u"),
+            false,
+        ),
+    ] {
+        let ways = ways_on(&page);
+        if ways.is_empty() == runs {
+            wrong.push(format!("{page}: {ways:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn an_element_with_a_class_reads_its_attributes() {
+    let page = |body: &str, attrs: &str| {
+        let class = format!("class X extends HTMLElement{{{body}}}");
+        format!("<script>{class}customElements.define('x-q',X)</script><x-q {attrs}></x-q>")
+    };
+    let mut wrong = Vec::new();
+    for (page, runs) in [
+        (
+            page(
+                "connectedCallback(){this.innerHTML=this.getAttribute('q')}",
+                "q=\"@\"",
+            ),
+            true,
+        ),
+        (
+            page(
+                "connectedCallback(){this.show()}show(){this.innerHTML='<b>'+this.dataset.q}",
+                "data-q=\"@\"",
+            ),
+            true,
+        ),
+        (
+            page(
+                "connectedCallback(){this.textContent=this.getAttribute('q')}",
+                "q=\"@\"",
+            ),
+            false,
+        ),
+        // Nobody calls it.
+        (
+            page("show(){this.innerHTML=this.getAttribute('q')}", "q=\"@\""),
+            false,
+        ),
+    ] {
+        let ways = ways_on(&page);
+        if ways.is_empty() == runs {
+            wrong.push(format!("{page}: {ways:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn code_in_the_markup_that_a_script_writes() {
+    let link = |value: &str| {
+        script(&format!(
+            "out.innerHTML='<a onclick=\"go(\\''+{value}+'\\')\">x</a>'"
+        ))
+    };
+    let ways = ways_on(&link("'@'.replace(/[<>\"]/g,'')"));
+    assert!(
+        ways.contains(&(Kind::Markup(Some('"')), Way::Call('\''))),
+        "{ways:?}"
+    );
+    let ways = ways_on(&link("'@'.replace(/[<>\"'&]/g,'')"));
+    assert!(ways.is_empty(), "{ways:?}");
+}
+
+#[test]
+fn a_value_that_an_attribute_has_encoded_is_known() {
+    let page = "<i id=c data-q=\"@\"></i>".to_string()
+        + &script("out.innerHTML=atob(document.getElementById('c').dataset.q)");
+    let ways = ways_on(&page);
+    assert_eq!(ways, [(Kind::Markup(None), Way::Base64)]);
+}

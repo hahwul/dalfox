@@ -186,6 +186,11 @@ pub fn base64_encode(payload: &str) -> String {
     STANDARD.encode(payload)
 }
 
+/// What `text` stands for, or `None` if it is no base64.
+pub(crate) fn base64_decoded(text: &str) -> Option<Vec<u8>> {
+    STANDARD.decode(text.trim()).ok()
+}
+
 /// HTML entity-encodes the given payload string using hex entities.
 /// Example: "<" becomes "&#x003c;"
 pub fn html_entity_encode(payload: &str) -> String {

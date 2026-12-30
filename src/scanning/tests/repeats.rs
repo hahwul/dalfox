@@ -188,7 +188,7 @@ async fn a_filter_that_has_answered_everything_gets_only_what_is_new() {
     };
     let strict = || {
         let mut repeats = ctx.repeats();
-        repeats.be_strict(false);
+        repeats.be_strict(false, false);
         repeats
     };
     assert_eq!(sent(&mut ctx.repeats(), &alike).len(), 65);
@@ -231,17 +231,37 @@ async fn a_filter_that_has_answered_everything_gets_only_what_is_new() {
     let mut args = ctx;
     Arc::make_mut(&mut args.args).deep_scan = true;
     let mut repeats = args.repeats();
-    repeats.be_strict(false);
+    repeats.be_strict(false, false);
     assert!(!repeats.is_strict());
+}
+
+/// In a string of the code that an attribute has, few payloads are unlike the others.
+#[test]
+fn a_string_of_code_has_a_smaller_budget() {
+    let sent = |in_code_string: bool| {
+        let mut repeats = Repeats::default();
+        repeats.be_strict(true, in_code_string);
+        // Not after a search, which has the smallest one.
+        repeats.is_searched = false;
+        let mut sent = 0;
+        while !repeats.is_used_up() && sent < 1000 {
+            repeats.asked += 1;
+            sent += 1;
+        }
+        let next = repeats.next_phase(Repeats::default(), true);
+        assert_eq!(next.in_code_string, in_code_string);
+        sent
+    };
+    assert!(sent(true) < sent(false));
 }
 
 /// Behind a WAF nothing is left out, unless a search has shown that no spelling gets past it.
 #[test]
 fn a_search_makes_it_strict_behind_a_waf() {
     let mut repeats = Repeats::default();
-    repeats.be_strict(false);
+    repeats.be_strict(false, false);
     assert!(!repeats.is_strict());
-    repeats.be_strict(true);
+    repeats.be_strict(true, false);
     assert!(repeats.is_strict());
     // The DOM phase starts with one that is off as well.
     let next = repeats.next_phase(Repeats::default(), true);

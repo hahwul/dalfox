@@ -449,6 +449,16 @@ const TRUE: &[&str] = &[
     "'abcabc'.indexOf('c')===2",
     "'abcabc'.lastIndexOf('c')===5",
     "'abc'.indexOf('x')===-1",
+    "'abcabc'.indexOf('c',3)===5",
+    "'abc'.indexOf('a',-2)===0",
+    "'abc'.indexOf('a',9)===-1",
+    "'abc'.includes('a',1)===false",
+    "'abc'.startsWith('b',1)",
+    "'a1b2'.search(/[0-9]/)===1",
+    "'abc'.search(/[0-9]/)===-1",
+    "'abc'.search(/c/g)===2",
+    "Array.isArray('a')===false",
+    "Array.isArray([])",
     "'abc'.includes('bc')",
     "'abc'.startsWith('ab')",
     "'abc'.endsWith('bc')",
@@ -1084,7 +1094,9 @@ fn a_payload_runs_only_if_it_gets_there_whole() {
     let number = 7;
     let runs = |kind: UseKind, page: &str, write: fn(&str) -> String| {
         let page = page.replace('@', &write(&kind.payload(number)));
-        kind.runs(&page, number).map(|found| found.sink)
+        Trial::plain(kind)
+            .runs(&page, number)
+            .map(|found| found.sink)
     };
     let as_json = |payload: &str| {
         let text = serde_json::to_string(payload).unwrap();

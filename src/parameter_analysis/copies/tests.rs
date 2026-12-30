@@ -508,3 +508,69 @@ fn a_handler_may_keep_its_string_and_not_its_attribute() {
     let value = value.replace('\'', "&#39;");
     assert_eq!(context(format!("<b onclick='go(\"{value}\")'>x</b>")), None);
 }
+
+#[test]
+fn a_string_in_the_code_of_an_attribute_is_told_from_other_places() {
+    let marker = crate::scanning::markers::bracketed_marker();
+    for (page, expected) in [
+        (r#"<b onclick="go('@')">x</b>"#, true),
+        (
+            r#"<b onclick="go('@')">x</b><i onclick='to("@")'>y</i>"#,
+            true,
+        ),
+        (r#"<b x-data="{q:&quot;@&quot;}">x</b>"#, true),
+        (r#"<b @click="go('@')">x</b>"#, true),
+        (r#"<a href="javascript:go('@')">x</a>"#, true),
+        (r#"<b onclick="go(@)">x</b>"#, false),
+        // A `${` is enough there.
+        (r#"<b onclick="go(`@`)">x</b>"#, false),
+        (r#"<b title="go('@')">x</b>"#, false),
+        (r#"<a href="/go?to='@'">x</a>"#, false),
+        // Markup, which may have code of its own.
+        (r#"<iframe srcdoc="<b title='@'>"></iframe>"#, false),
+        (r#"<b onclick="go('@')">x</b><p>@</p>"#, false),
+        (
+            r#"<b onclick="go('@')">x</b><script>var q='@'</script>"#,
+            false,
+        ),
+        ("<p>x</p>", false),
+    ] {
+        let page_with_value = page.replace("@click", "v-on:click").replace('@', marker);
+        assert_eq!(are_in_code_strings(&page_with_value), expected, "{page}");
+    }
+}
+
+#[test]
+fn no_scheme_runs_in_a_frame_without_scripts() {
+    let marker = crate::scanning::markers::bracketed_marker();
+    let takes_scheme = |page: &str| {
+        let ways = ways_out_of_all(&page.replace('@', marker));
+        // `None`: a payload may do without any sign.
+        ways.is_none_or(|ways| ways.in_address)
+    };
+    for (page, expected) in [
+        (r#"<iframe src="@"></iframe>"#, true),
+        (
+            r#"<iframe sandbox="allow-forms allow-scripts" src="@"></iframe>"#,
+            true,
+        ),
+        (r#"<iframe sandbox src="@"></iframe>"#, false),
+        (
+            r#"<iframe src="@" class="a>b" sandbox="allow-forms"></iframe>"#,
+            false,
+        ),
+        (r#"<iframe sandbox src="/go/@"></iframe>"#, false),
+        // The flag is of another element.
+        (
+            r#"<iframe sandbox></iframe><iframe src="@"></iframe>"#,
+            true,
+        ),
+        (
+            r#"<iframe src="@"></iframe><iframe sandbox></iframe>"#,
+            true,
+        ),
+        (r#"<a sandbox href="@">x</a>"#, true),
+    ] {
+        assert_eq!(takes_scheme(page), expected, "{page}");
+    }
+}

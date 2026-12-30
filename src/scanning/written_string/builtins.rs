@@ -44,6 +44,13 @@ impl<'a> Run<'a, '_> {
             Some(_) => return self.unknown_call(&object, &args),
             None => {}
         }
+        // `new FormData(form).get("q")`
+        if let (Value::Object(id), "get", Some(Value::Text(name))) = (&object, key, args.first())
+            && let Some(Value::Object(form)) = self.find_prop(*id, "@form")
+        {
+            let field = self.field_of(form, name);
+            return field.map_or(Value::Null, |field| self.get(&field, "value"));
+        }
         match &object {
             Value::Text(text) => {
                 let text = Rc::clone(text);
@@ -72,6 +79,20 @@ impl<'a> Run<'a, '_> {
                     }
                     _ => self.unknown_method(&object, key, &args, span),
                 }
+            }
+            // `eval.call(null, code)`
+            Value::Native(path)
+                if self.asks_for_uses()
+                    && matches!(key, "call" | "apply")
+                    && matches!(&**path, "eval" | "setTimeout" | "setInterval" | "open") =>
+            {
+                let path = path.to_string();
+                let args = match (key, args.get(1)) {
+                    ("apply", Some(list)) => self.items(list).unwrap_or_default(),
+                    ("apply", None) => Vec::new(),
+                    _ => args.get(1..).unwrap_or_default().to_vec(),
+                };
+                self.call_native(&path, &args, span)
             }
             Value::Native(path) => {
                 let path = format!("{path}.{key}");
@@ -112,6 +133,14 @@ impl<'a> Run<'a, '_> {
                 }
                 return object.clone();
             }
+            // XML has no elements of HTML.
+            ("parseFromString", [value, Value::Text(kind), ..])
+                if self.asks_for_uses() && kind.eq_ignore_ascii_case("text/html") =>
+            {
+                let document = self.element("body", true);
+                self.set_markup(document, "innerHTML", value, span);
+                return Value::Object(document);
+            }
             ("parseFromString" | "createHTMLDocument", _) => {
                 // Any part of it may have the value.
                 return match self.any_carries(args) {
@@ -122,6 +151,9 @@ impl<'a> Run<'a, '_> {
             // Text for an element, markup for jQuery.
             ("append" | "prepend" | "before" | "after" | "replaceWith", _) => {
                 self.is_unclear |= self.any_carries(args);
+                if self.asks_for_uses() {
+                    self.note_place(args);
+                }
                 return object.clone();
             }
             _ => {}
@@ -142,7 +174,26 @@ impl<'a> Run<'a, '_> {
         let first = args.first().cloned().unwrap_or(Value::Nothing);
         let carries = self.any_carries(args);
         self.note_native_use(path, args);
+        if path.starts_with("$sink_") {
+            return Value::Nothing;
+        }
         match path {
+            "$.parseHTML" | "document.importNode" | "document.adoptNode"
+                if self.asks_for_uses() =>
+            {
+                return first;
+            }
+            "URL.canParse" if self.asks_for_uses() && args.len() == 1 => {
+                return match self.known_text(&first) {
+                    Some(text) => Value::Bool(url::Url::parse(&text).is_ok()),
+                    None => Value::Unknown(carries),
+                };
+            }
+            "customElements.define" if self.asks_for_uses() => {
+                let class = args.get(1).cloned().unwrap_or(Value::Nothing);
+                self.upgrade(&first, &class);
+                return Value::Nothing;
+            }
             "document.getElementById" => {
                 let id = self.known_text(&first);
                 return self.page_element(id.map(|id| format!("#{id}")), None);
@@ -227,6 +278,12 @@ impl<'a> Run<'a, '_> {
                 let Some((Value::Object(to), others)) = args.split_first() else {
                     return Value::Unknown(carries);
                 };
+                if self.asks_for_uses() && self.is_element(*to) {
+                    for from in others {
+                        self.set_all(&args[0], from, span);
+                    }
+                    return Value::Object(*to);
+                }
                 for from in others {
                     self.copy_props(*to, from);
                 }
@@ -252,10 +309,13 @@ impl<'a> Run<'a, '_> {
             }
             "Array" | "Array.of" => return self.list(args.to_vec()),
             "Array.isArray" => {
-                let Value::Object(id) = first else {
-                    return Value::Unknown(false);
+                return match first {
+                    Value::Object(id) => {
+                        Value::Bool(matches!(self.objects[id].kind, Kind::List(_)))
+                    }
+                    Value::Unknown(_) | Value::Native(_) => Value::Unknown(false),
+                    _ => Value::Bool(false),
                 };
-                return Value::Bool(matches!(self.objects[id].kind, Kind::List(_)));
             }
             "Promise.resolve" => {
                 let value = self.awaited(first);
@@ -339,6 +399,21 @@ impl<'a> Run<'a, '_> {
                     }
                     Ok(out) => self.text(out.into_owned()),
                     Err(_) => Value::Unknown(true),
+                };
+            }
+            "atob" if self.asks_for_uses() => {
+                let text = self.known_text(&first);
+                let bytes = text.and_then(|text| crate::encoding::base64_decoded(&text));
+                return match bytes {
+                    // One byte for a sign.
+                    Some(bytes) if bytes.is_ascii() => {
+                        self.text(String::from_utf8_lossy(&bytes).into_owned())
+                    }
+                    Some(_) => Value::Unknown(true),
+                    None => {
+                        self.has_thrown = true;
+                        Value::Nothing
+                    }
                 };
             }
             "JSON.parse" => {
@@ -469,6 +544,15 @@ impl<'a> Run<'a, '_> {
                 Err(carries) => Value::Unknown(carries),
             },
             "Object" => Value::Object(self.object(Kind::Plain)),
+            "FormData" if self.asks_for_uses() => {
+                let data = self.object(Kind::Plain);
+                self.objects[data].props.insert("@form".into(), first);
+                Value::Object(data)
+            }
+            "URL" if self.asks_for_uses() => match self.address_of(&first) {
+                Some(address) => address,
+                None => self.unknown_call(&Value::Nothing, &args),
+            },
             "Function" => {
                 if let Some(function) = self.function_of(&args) {
                     return function;
@@ -480,6 +564,72 @@ impl<'a> Run<'a, '_> {
             _ => {
                 let _ = span;
                 self.unknown_call(&Value::Nothing, &args)
+            }
+        }
+    }
+
+    /// `new URL(value)` for one with a scheme of its own.
+    fn address_of(&mut self, value: &Value) -> Option<Value> {
+        let text = self.known_text(value)?;
+        let url = url::Url::parse(&text).ok()?;
+        let made = self.object(Kind::Plain);
+        let part = |sign: &str, part: Option<&str>| match part {
+            Some(part) if !part.is_empty() => format!("{sign}{part}"),
+            _ => String::new(),
+        };
+        let port = url.port().map(|port| port.to_string());
+        let parts = [
+            ("href", url.to_string()),
+            ("protocol", format!("{}:", url.scheme())),
+            ("origin", url.origin().ascii_serialization()),
+            (
+                "host",
+                part("", url.host_str()) + &part(":", port.as_deref()),
+            ),
+            ("hostname", part("", url.host_str())),
+            ("port", part("", port.as_deref())),
+            ("pathname", url.path().to_string()),
+            ("search", part("?", url.query())),
+            ("hash", part("#", url.fragment())),
+        ];
+        for (name, text) in parts {
+            let text = self.text(text);
+            self.objects[made].props.insert(name.into(), text);
+        }
+        let href = self.text(url.to_string());
+        let write = Kind::Bound(Value::Native("String".into()), Value::Nothing, vec![href]);
+        let write = Value::Object(self.object(write));
+        for name in ["toString", "toJSON"] {
+            self.objects[made].props.insert(name.into(), write.clone());
+        }
+        let params = Value::Unknown(true);
+        self.objects[made]
+            .props
+            .insert("searchParams".into(), params);
+        Some(Value::Object(made))
+    }
+
+    /// `customElements.define(name, class)`: each of them on the page becomes one.
+    fn upgrade(&mut self, name: &Value, class: &Value) {
+        let (Some(name), Value::Object(class)) = (self.known_text(name), class) else {
+            return;
+        };
+        let Kind::Class(..) = self.objects[*class].kind else {
+            return;
+        };
+        let proto = self.get_of(*class, "prototype");
+        let found = self.page_elements(Some(&name)).unwrap_or_default();
+        for element in found {
+            let (Value::Object(id), Value::Object(proto)) = (&element, &proto) else {
+                continue;
+            };
+            if !self.step() {
+                return;
+            }
+            self.objects[*id].proto = Some(*proto);
+            self.construct_class(*class, *id, Vec::new());
+            if let Some(connected) = self.find_prop(*id, "connectedCallback") {
+                self.call(connected, element.clone(), Vec::new());
             }
         }
     }
@@ -508,7 +658,7 @@ impl<'a> Run<'a, '_> {
     }
 
     /// The tag of what `selector` finds, if the selector or the page says it.
-    fn tag_of(&mut self, selector: &str) -> Option<String> {
+    pub(super) fn tag_of(&mut self, selector: &str) -> Option<String> {
         static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             let tag = r#"(?i)<([a-z][a-z0-9-]*)\s(?:[^<>]*?\s)?id\s*=\s*["']?([^"'\s<>]+)"#;
             regex::Regex::new(tag).expect("static regex")
@@ -766,7 +916,14 @@ impl<'a> Run<'a, '_> {
             },
             "indexOf" | "lastIndexOf" | "includes" | "startsWith" | "endsWith" => {
                 let wanted = first.and_then(|first| self.known_text(&first));
-                let Some(wanted) = wanted.filter(|_| is_known && args.len() == 1) else {
+                let from = match args.len() {
+                    1 => Some(0),
+                    2 if !matches!(key, "lastIndexOf" | "endsWith") => {
+                        count(1).and_then(|from| byte_at(text, from.max(0.0) as usize))
+                    }
+                    _ => None,
+                };
+                let (Some(wanted), Some(from), true) = (wanted, from, is_known) else {
                     return Value::Unknown(false);
                 };
                 let wanted = wanted.as_str();
@@ -774,10 +931,10 @@ impl<'a> Run<'a, '_> {
                     Value::Number(at.map_or(-1.0, |at| length_of(&text[..at]) as f64))
                 };
                 match key {
-                    "indexOf" => index(text.find(wanted)),
+                    "indexOf" => index(text[from..].find(wanted).map(|at| from + at)),
                     "lastIndexOf" => index(text.rfind(wanted)),
-                    "includes" => Value::Bool(text.contains(wanted)),
-                    "startsWith" => Value::Bool(text.starts_with(wanted)),
+                    "includes" => Value::Bool(text[from..].contains(wanted)),
+                    "startsWith" => Value::Bool(text[from..].starts_with(wanted)),
                     _ => Value::Bool(text.ends_with(wanted)),
                 }
             }
@@ -785,15 +942,15 @@ impl<'a> Run<'a, '_> {
                 Some((pattern, flags)) => {
                     let method = match key {
                         "match" if flags.contains('g') => "match",
-                        "match" => "exec",
-                        _ => "test",
+                        _ => "exec",
                     };
                     let text = Value::Text(Rc::clone(text));
                     let found = self.pattern_method(&pattern, &flags, method, &[text]);
-                    if key == "match" {
-                        found
-                    } else {
-                        Value::Unknown(false)
+                    match found {
+                        found if key == "match" => found,
+                        Value::Null => Value::Number(-1.0),
+                        Value::Object(_) => self.get(&found, "index"),
+                        _ => Value::Unknown(false),
                     }
                 }
                 None => Value::Unknown(carries),
@@ -1333,6 +1490,11 @@ impl<'a> Run<'a, '_> {
         } else if matches!(key, "click" | "submit" | "requestSubmit" | "dispatchEvent") {
             self.note_place(std::slice::from_ref(&element));
         }
+        if key == "click"
+            && let Some(code) = self.objects[id].props.get("@onclick").cloned()
+        {
+            self.note_use(super::page::Kind::Code(None), "onclick", &code);
+        }
         if ADD_NODES.contains(&key) {
             self.is_unclear |= args.iter().any(is_open);
             // A string is added as text.
@@ -1356,6 +1518,10 @@ impl<'a> Run<'a, '_> {
                     self.set_markup(id, "srcdoc", &value, span);
                 } else if name.to_ascii_lowercase().starts_with("on") {
                     self.is_unclear |= self.carries(&value);
+                    if name.eq_ignore_ascii_case("onclick") {
+                        let props = &mut self.objects[id].props;
+                        props.insert("@onclick".into(), value);
+                    }
                 } else {
                     self.set_of(id, &format!("@{name}"), value, span);
                 }
@@ -1448,8 +1614,25 @@ impl<'a> Run<'a, '_> {
     fn wrap(&mut self, args: &[Value], span: Span) -> Value {
         let id = match args.first() {
             Some(Value::Object(id)) if self.is_callable(*id) => {
-                self.later(Value::Object(*id), Value::Native("document".into()), true);
+                let document = Value::Native("document".into());
+                // It gets jQuery itself.
+                let own = vec![Value::Native("$".into())];
+                let call = Kind::Bound(Value::Object(*id), document.clone(), own);
+                let call = Value::Object(self.object(call));
+                self.later(call, document, true);
                 return Value::Unknown(false);
+            }
+            // `$(location)`, `$(window)`
+            Some(Value::Native(path)) if self.asks_for_uses() && path.ends_with("location") => {
+                let id = self.element("", false);
+                let place = Value::Native("location".into());
+                self.objects[id].props.insert("@of".into(), place);
+                id
+            }
+            Some(Value::Global) if self.asks_for_uses() => {
+                let id = self.element("", false);
+                self.objects[id].props.insert("@of".into(), Value::Global);
+                id
             }
             Some(Value::Object(id) | Value::Wrapped(id))
                 if matches!(self.objects[*id].kind, Kind::Element { .. }) =>
@@ -1457,8 +1640,12 @@ impl<'a> Run<'a, '_> {
                 *id
             }
             Some(Value::Text(text)) if text.trim_start().starts_with('<') => {
+                let tag = text.trim_start()[1..].to_string();
+                let is_name = |c: char| c.is_ascii_alphanumeric() || c == '-';
+                let tag = &tag[..tag.find(|c| !is_name(c)).unwrap_or(tag.len())];
                 self.sink("jQuery.html", &args[0], span);
-                self.element("", false)
+                let tag = if self.asks_for_uses() { tag } else { "" };
+                self.element(tag, false)
             }
             // `$(value)` makes elements of another one.
             Some(value @ Value::Text(text))
@@ -1574,6 +1761,7 @@ impl<'a> Run<'a, '_> {
                         self.set_markup(id, &name, &value, span);
                         element
                     }
+                    Some(value) if self.sets_place(id, &name, &value) => element,
                     Some(value) => {
                         let value = match key {
                             "data" => value,
@@ -1613,6 +1801,13 @@ impl<'a> Run<'a, '_> {
             ("length" | "index" | "width" | "height" | "is" | "hasClass", _) => {
                 Value::Unknown(false)
             }
+            ("find" | "children", [Value::Text(selector)]) if self.asks_for_uses() => {
+                let selector = selector.to_string();
+                match self.page_element(Some(selector), None) {
+                    Value::Object(id) => Value::Wrapped(id),
+                    _ => Value::Wrapped(self.element("", false)),
+                }
+            }
             (
                 "find" | "children" | "parent" | "parents" | "closest" | "next" | "prev"
                 | "siblings" | "contents" | "clone",
@@ -1621,6 +1816,23 @@ impl<'a> Run<'a, '_> {
             // What is at the address becomes markup.
             ("load", _) => {
                 self.is_unclear |= self.any_carries(&args);
+                element
+            }
+            // `$(".tip").tooltip({html: true, sanitize: false})`
+            ("tooltip" | "popover", [Value::Object(with), ..]) if self.asks_for_uses() => {
+                let is = |run: &Self, name: &str, wanted: bool| {
+                    let value = run.find_prop(*with, name);
+                    value.is_some_and(|value| run.is_true(&value) == Some(wanted))
+                };
+                if is(self, "html", true) && is(self, "sanitize", false) {
+                    for id in self.group_of(id) {
+                        for name in ["@title", "@data-content", "@data-bs-content"] {
+                            if let Some(shown) = self.find_prop(id, name) {
+                                self.sink("jQuery.html", &shown, span);
+                            }
+                        }
+                    }
+                }
                 element
             }
             // An event, or something that shows, hides or moves it.

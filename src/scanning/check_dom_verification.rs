@@ -497,13 +497,7 @@ fn srcdoc_evidence(payload: &str, document: &scraper::Html) -> Option<DomEvidenc
     document
         .select(selectors::universal())
         .filter(|node| node.value().name() == "iframe")
-        .filter(|node| {
-            node.value().attr("sandbox").is_none_or(|flags| {
-                flags
-                    .split_ascii_whitespace()
-                    .any(|flag| flag.eq_ignore_ascii_case("allow-scripts"))
-            })
-        })
+        .filter(|node| !crate::scanning::live_code::is_shut_frame(node.value()))
         .filter(|node| !is_in_inert_template(*node))
         .filter_map(|node| node.value().attr("srcdoc"))
         .filter(|inner| inner.contains('<'))

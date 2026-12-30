@@ -74,6 +74,48 @@ fn useless_is_left_out(param: &Param, args: &EngineOptions) -> bool {
         && !param.in_js_exec_sink
 }
 
+/// Without any of these a payload stays in the string and the attribute that it is put into.
+const ENDS_STRING: [char; 3] = ['\'', '"', '\\'];
+
+/// Whether `payload` has a sign that may lead out of a string and that the page shows, or one
+/// that is encoded. Where the page takes the quotes out of `'-alert(1)-'`, its own stand there.
+pub(super) fn may_end_string(param: &Param, payload: &str) -> bool {
+    let refused = param.invalid_specials.as_deref().unwrap_or_default();
+    let is_encoded = |form: String| form != payload;
+    payload.contains(|sign| ENDS_STRING.contains(&sign) && !refused.contains(&sign))
+        || is_encoded(crate::scanning::check_reflection::decode_html_entities(
+            payload,
+        ))
+        || urlencoding::decode(payload).is_ok_and(|text| is_encoded(text.into_owned()))
+}
+
+/// Leave out all but the first few of the `payloads` that stay in a string of code. What they
+/// do there is up to the function that gets the string, and hangs on what they are, an address
+/// or markup, not on how that is spelled.
+pub(super) fn keep_few_that_stay(payloads: &mut Vec<String>) {
+    /// Of each kind.
+    const KEPT: usize = 6;
+    let (mut addresses, mut others) = (0, 0);
+    payloads.retain(|payload| {
+        let decoded = crate::scanning::check_reflection::decode_html_entities(payload);
+        let text: String = decoded
+            .chars()
+            .filter(|c| !c.is_whitespace() && !c.is_control())
+            .collect();
+        let text = urlencoding::decode(&text).map_or(text.clone(), |text| text.into_owned());
+        let is_address = text
+            .split_once(':')
+            .is_some_and(|(scheme, _)| scheme.chars().all(|c| c.is_ascii_alphabetic()));
+        let count = match text.contains(ENDS_STRING) {
+            _ if is_address => &mut addresses,
+            true => return true,
+            false => &mut others,
+        };
+        *count += 1;
+        *count <= KEPT
+    });
+}
+
 /// Whether the HTTP scan phase will actually test `param`.
 ///
 /// URL fragments are client-side only — HTTP servers never see them — so
@@ -222,6 +264,7 @@ fn payload_shape(param: &Param) -> Param {
         length_limited: param.length_limited,
         length_limit: param.length_limit,
         ways_out: param.ways_out,
+        in_code_string: param.in_code_string && param.sealed.copies > 0,
         keeps_fullwidth: param.keeps_fullwidth,
         allowed_tag: param.allowed_tag,
         inert_closer: param.inert_closer.clone(),
@@ -427,6 +470,10 @@ impl PayloadLists {
 
         reflection_payloads.retain(|p| !is_undecoded(p));
         dom_payloads.retain(|p| !is_undecoded(p));
+        if is_judged && param.in_code_string {
+            keep_few_that_stay(&mut reflection_payloads);
+            keep_few_that_stay(&mut dom_payloads);
+        }
 
         // Cap the *base* reflection and DOM catalogs independently (each to
         // `cap`) BEFORE WAF-bypass expansion and the shared-payload append below.
