@@ -433,6 +433,15 @@ fn a_run_ends() {
 /// Each of these is true in a browser, so it has to be known and true here.
 #[rustfmt::skip]
 const TRUE: &[&str] = &[
+    // What helpers of a bundler use.
+    "({a:1}).hasOwnProperty('a')&&!({a:1}).hasOwnProperty('b')",
+    "Object.hasOwn({a:1},'a')&&!Object.hasOwn({a:1},'b')",
+    "Object.prototype.hasOwnProperty.call({a:1},'a')",
+    "['a'].hasOwnProperty(0)&&!['a'].hasOwnProperty(1)&&['a'].hasOwnProperty('length')",
+    "(function(){return [].slice.call(arguments,1).join('')})('a','b','c')==='bc'",
+    "(function(){return Array.prototype.slice.apply(arguments,[1]).join('')})('a','b')==='b'",
+    "[].map.call(['a','b'],function(x){return x+1}).join('')==='a1b1'",
+    "Array.prototype.concat.apply(['a'],[['b'],'c']).join('')==='abc'",
     // Texts.
     "' ab '.trim()+'|'==='ab|'",
     "' ab '.trimStart()==='ab '",

@@ -2413,3 +2413,24 @@ async fn multipart_form_discovery_sends_field_names_as_a_browser_does() {
             .any(|p| p.name == "x y\"z" && p.location == Location::MultipartBody)
     );
 }
+
+/// The page of a harmless value is only kept if no use of the value is known.
+#[test]
+fn a_known_use_survives_the_fold() {
+    let marker = crate::scanning::markers::open_marker();
+    let of_page = |script: &str| {
+        let page = format!("<p id=o></p><script>var q=\"{marker}\";{script}</script>");
+        Param::new("q".to_string(), "1".to_string(), Location::Query)
+            .with_reflection_analysis(&page)
+    };
+    let in_file = of_page("</script><script src=\"/app.js\">");
+    let inline = of_page("document.getElementById('o').innerHTML=q");
+    assert!(in_file.plain_page.is_some() && in_file.script_uses.is_empty());
+    assert!(inline.plain_page.is_none() && !inline.script_uses.is_empty());
+    for pair in [[&in_file, &inline], [&inline, &in_file]] {
+        let mut params: Vec<Param> = pair.into_iter().cloned().collect();
+        dedupe_reflection_params(&mut params, &page_url());
+        assert_eq!(params.len(), 1);
+        assert!(params[0].plain_page.is_none() && !params[0].script_uses.is_empty());
+    }
+}

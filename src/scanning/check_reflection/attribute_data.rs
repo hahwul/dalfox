@@ -253,7 +253,9 @@ fn is_component(element: &str) -> bool {
 
 fn do_nothing(echo: &Echo, more: &[&str], code: &str) -> bool {
     let (marker, value) = shown(code, echo.variants());
-    written_string::do_nothing(echo.body, more, value, marker)
+    let is_shown_by = |page: &str| written_string::do_nothing(page, more, value, marker);
+    // The files may have a library, of which not all is understood.
+    is_shown_by(echo.body) || echo.whole().is_some_and(is_shown_by)
 }
 
 /// `code` without the payload.

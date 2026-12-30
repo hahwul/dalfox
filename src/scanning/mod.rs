@@ -106,6 +106,7 @@ pub(crate) mod framework_code;
 mod length_watch;
 pub(crate) mod live_code;
 mod lone_ways;
+pub(crate) mod page_files;
 mod param_jobs;
 mod payload_families;
 mod progress;
@@ -581,6 +582,11 @@ struct CodeFinding {
     evidence: String,
     message: String,
     grade: (crate::scanning::result::Confidence, String),
+}
+
+/// Whether the probe of `param` got out of no place on the page.
+fn is_shut_in(param: &Param) -> bool {
+    param.sealed.copies > 0 || param.in_code_string
 }
 
 /// What a call of `param` is given to tell it from that of another one.
@@ -1618,8 +1624,9 @@ impl ScanWorkerCtx {
         reflection_payloads: impl Into<PayloadList>,
         dom_payloads: impl Into<PayloadList>,
     ) {
-        let reflection_payloads = reflection_payloads.into();
-        let dom_payloads = dom_payloads.into();
+        let mut param = param;
+        let mut reflection_payloads = reflection_payloads.into();
+        let mut dom_payloads = dom_payloads.into();
         // `acquire()` only errors if the semaphore has been closed. Nothing
         // closes this one today (it lives for the whole scan), so the error
         // path is currently unreachable — but `expect` would turn any future
@@ -1683,6 +1690,20 @@ impl ScanWorkerCtx {
             None
         };
 
+        if let Some(ways) = self.ways_out_of_data(&param).await {
+            param.ways_out = Some(ways);
+            if let Some(page) = param
+                .plain_page
+                .as_ref()
+                .filter(|_| param.sealed.copies > 0)
+            {
+                param.sealed = param.sealed.in_handlers(&page.text, ways);
+            }
+            let leads_out = |payload: &str| shape_proof::leads_out(payload, ways);
+            let dropped = reflection_payloads.retain(leads_out) + dom_payloads.retain(leads_out);
+            self.resize_progress(dropped, 0);
+        }
+
         let phases = async {
             // Stored-XSS store-probe (baseline-gated). Stage 0 above is
             // deliberately *not* baseline-gated, so a sibling field that never
@@ -1742,7 +1763,7 @@ impl ScanWorkerCtx {
 
             let payload_phases = async {
                 // The probe got out of no place on the page, so markup hardly will.
-                Box::pin(self.run_script_phase(&param, &mut state, &waf_streak)).await;
+                Box::pin(self.run_script_phase(&param, &mut state, &waf_streak, false)).await;
                 if param.sealed.copies > 0 {
                     Box::pin(self.run_framework_phase(&param, &mut state, &waf_streak)).await;
                 }
@@ -1804,6 +1825,7 @@ impl ScanWorkerCtx {
                         return;
                     }
                 }
+                Box::pin(self.run_script_phase(&param, &mut state, &waf_streak, true)).await;
                 self.run_hpp_phase(&param, hpp_payloads, &mut state).await;
 
                 self.flush_results(&mut state.local_results).await;
@@ -2731,15 +2753,26 @@ impl ScanWorkerCtx {
         param: &Param,
         state: &mut ParamScanState,
         waf_streak: &std::sync::atomic::AtomicU32,
+        is_late: bool,
     ) {
         use crate::scanning::result::Confidence;
         use written_string::UseKind;
         let is_found = state.reflection_found_locally
             || (!self.args.deep_scan && self.shared_reflection_found(param).await);
         let is_off = self.args.only_custom_payload || self.args.skip_ast_analysis;
-        if param.script_uses.is_empty() || is_off || is_found {
+        if is_off || is_found || self.cancelled() {
             return;
         }
+        let of_files;
+        let uses = match &param.plain_page {
+            // A value that gets out of its place needs no script.
+            Some(page) if is_late != is_shut_in(param) => {
+                of_files = self.uses_in_files(param, page).await;
+                &of_files
+            }
+            _ if is_late => return,
+            _ => &param.script_uses,
+        };
         // A page with a history shows the calls of the other parameters as well.
         let number = match self.target.session.shows_others() && !self.args.sxss {
             true => own_number(param),
@@ -2748,7 +2781,7 @@ impl ScanWorkerCtx {
         /// Requests for all of them.
         const MAX_SENT: usize = 4;
         let mut failed: Vec<(UseKind, String)> = Vec::new();
-        for trial in &param.script_uses {
+        for trial in uses {
             let kind = trial.kind;
             // The server or a filter changed one of the signs that this one needs as well.
             let has_failed =
@@ -2765,7 +2798,16 @@ impl ScanWorkerCtx {
             let Some((page, inline_blocked)) = page else {
                 continue;
             };
-            let Some(found) = trial.runs(&page, number) else {
+            // A file may have more than is understood, a library of its own for example.
+            let alone = trial.runs(&page, number);
+            let found = match alone {
+                Some(found) if !found.guarded => Some(found),
+                alone => match self.with_files(param, &page) {
+                    std::borrow::Cow::Owned(whole) => trial.runs(&whole, number).or(alone),
+                    std::borrow::Cow::Borrowed(_) => alone,
+                },
+            };
+            let Some(found) = found else {
                 continue;
             };
             let sink = found.sink;
@@ -2808,6 +2850,58 @@ impl ScanWorkerCtx {
             self.report_code(param, finding, page, state).await;
             return;
         }
+    }
+
+    /// What the scripts of `page` do with the value of `param` that it has, those in files
+    /// among them.
+    async fn uses_in_files(
+        &self,
+        param: &Param,
+        page: &crate::parameter_analysis::PlainPage,
+    ) -> Vec<written_string::Trial> {
+        match self.read_files(param, &page.text).await {
+            std::borrow::Cow::Owned(whole) => written_string::trials_of_use(&whole, &page.marker),
+            // There is none that is of use.
+            std::borrow::Cow::Borrowed(_) => Vec::new(),
+        }
+    }
+
+    /// [`Self::with_files`], with those of `page` that nobody has read yet.
+    async fn read_files<'p>(&self, param: &Param, page: &'p str) -> std::borrow::Cow<'p, str> {
+        let base = url_inject::effective_query_base(&self.target.url, param);
+        let files = self.target.session.files(&self.target);
+        let (client, from) = (self.client.as_ref(), (&*self.target, &base));
+        Box::pin(files.read(client, from, page, &self.args, &self.req_budget)).await;
+        files.inline(page, &base)
+    }
+
+    /// What leads out of the value of `param`, if that is in strings that handlers give to
+    /// functions which do nothing with them.
+    async fn ways_out_of_data(&self, param: &Param) -> Option<crate::parameter_analysis::WaysOut> {
+        let page = param.plain_page.as_ref()?;
+        let is_judged = param.in_code_string
+            && param.ways_out.is_none()
+            && !self.args.sxss
+            && !self.args.deep_scan
+            && !self.args.skip_ast_analysis
+            && !self.args.only_custom_payload
+            && self.args.custom_payload.is_none();
+        let ways = page.ways_out_of_handlers().filter(|_| is_judged)?;
+        let is_data = |page: &str, marker| written_string::is_data(page, marker);
+        let is_proven = is_data(&page.text, &page.marker) || {
+            let whole = self.read_files(param, &page.text).await;
+            is_data(&whole, &page.marker)
+        };
+        is_proven.then_some(ways)
+    }
+
+    /// `page`, which answered a request for `param`, with the script files that are known.
+    fn with_files<'p>(&self, param: &Param, page: &'p str) -> std::borrow::Cow<'p, str> {
+        let Some(files) = self.target.session.known_files() else {
+            return page.into();
+        };
+        let base = url_inject::effective_query_base(&self.target.url, param);
+        files.inline(page, &base)
     }
 
     /// Whether the policy of the target keeps a script from running a string as code.

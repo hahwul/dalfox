@@ -344,6 +344,9 @@ pub(crate) fn dedupe_reflection_params(params: &mut Vec<Param>, target_url: &url
             }
             if base.script_uses.is_empty() {
                 base.script_uses = other.script_uses.clone();
+                // It is for a value of which no use is known.
+                let page = base.plain_page.take().or(other.plain_page.clone());
+                base.plain_page = page.filter(|_| base.script_uses.is_empty());
             }
             if other.in_js_exec_sink {
                 base.in_js_exec_sink = true;

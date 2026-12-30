@@ -258,6 +258,8 @@ pub struct Outside {
     refused: bool,
     /// A `<` comes back, but no start tag: then only those count.
     names_only: bool,
+    /// The strings are those of handlers, where a reference to a quote is one.
+    in_handlers: bool,
     /// The hash of the page that refuses a value and is the same for all of them.
     refusal: Option<u64>,
 }
@@ -356,8 +358,27 @@ impl Sealed {
                 counts: Outside::count_in(page, true),
                 refused: false,
                 names_only: true,
+                in_handlers: false,
                 refusal: None,
             }),
+        }
+    }
+
+    /// For a value that is in strings of the handlers of `page` alone, which `ways` lead out
+    /// of. The page is the answer to a harmless value.
+    pub(crate) fn in_handlers(self, page: &str, ways: WaysOut) -> Self {
+        let mut outside = Outside {
+            needed: ways,
+            counts: Default::default(),
+            refused: false,
+            names_only: false,
+            in_handlers: true,
+            refusal: None,
+        };
+        outside.counts = outside.counts_of(page);
+        Self {
+            outside: Some(outside),
+            ..self
         }
     }
 }
@@ -417,8 +438,20 @@ impl Outside {
 
     /// Whether `page` has no way out that the page of the probe had not.
     pub(crate) fn is_all_of(&self, page: &str) -> bool {
-        let counts = Self::count_in(page, self.names_only);
+        let counts = self.counts_of(page);
         (0..counts.len()).all(|i| !self.needed.needed[i] || self.counts[i] == counts[i])
+    }
+
+    fn counts_of(&self, page: &str) -> [usize; WayOut::COUNT] {
+        let mut counts = Self::count_in(page, self.names_only);
+        if self.in_handlers {
+            let decoded = crate::scanning::check_reflection::decode_html_entities(page);
+            let decoded = Self::count_in(&decoded, false);
+            for way in [WayOut::StringDoubleQuote, WayOut::StringSingleQuote] {
+                counts[way as usize] = decoded[way as usize];
+            }
+        }
+        counts
     }
 
     fn count_in(text: &str, names_only: bool) -> [usize; WayOut::COUNT] {
@@ -653,6 +686,10 @@ pub struct Param {
     /// with. Scan-internal, like `marker_echoed`.
     #[serde(default, skip)]
     pub script_uses: Vec<crate::scanning::written_string::Trial>,
+    /// That page, if a script in a file may do more with the value. Scan-internal, like
+    /// `marker_echoed`.
+    #[serde(default, skip)]
+    pub plain_page: Option<PlainPage>,
     /// An element the filter lets through with its attributes, although it
     /// removes or escapes other `<` (`strip_tags($v, '<b><i>')`).
     /// Scan-internal, like `marker_echoed`.
@@ -845,6 +882,7 @@ impl Param {
             in_code_string: false,
             plain_ways_out: None,
             script_uses: Vec::new(),
+            plain_page: None,
             allowed_tag: None,
             changes_first_lt: false,
             inert_closer: None,
@@ -899,6 +937,7 @@ impl Param {
         self.in_js_exec_sink = analysis.in_js_exec_sink;
         self.plain_ways_out = analysis.ways_out;
         self.script_uses = analysis.script_uses.clone();
+        self.plain_page = analysis.plain_page.clone();
         self
     }
 
@@ -915,7 +954,9 @@ impl Param {
         self.js_breakout = detect_js_breakout(body);
         self.in_js_exec_sink = crate::scanning::js_context_verify::detect_js_exec_sink(body);
         self.plain_ways_out = copies::ways_out_of_plain(body);
-        self.script_uses = script_uses(body, crate::scanning::markers::open_marker());
+        let marker = crate::scanning::markers::open_marker();
+        self.script_uses = script_uses(body, marker);
+        self.plain_page = PlainPage::of(body, marker, &self.script_uses);
         self
     }
 
@@ -992,7 +1033,46 @@ pub(crate) struct ReflectionAnalysis {
     in_js_exec_sink: bool,
     ways_out: Option<PlainWays>,
     script_uses: Vec<crate::scanning::written_string::Trial>,
+    plain_page: Option<PlainPage>,
 }
+
+/// See [`Param::plain_page`].
+#[derive(Debug, Clone)]
+pub struct PlainPage {
+    pub(crate) text: Arc<str>,
+    /// What the value starts with.
+    pub(crate) marker: String,
+}
+
+impl PlainPage {
+    /// The largest page that is kept, in bytes.
+    const MAX: usize = 128 << 10;
+
+    /// `body`, if its own scripts are not known to do something with the value (`uses`), and
+    /// more may be learned about that.
+    fn of(
+        body: &str,
+        marker: &str,
+        uses: &[crate::scanning::written_string::Trial],
+    ) -> Option<Self> {
+        let is_kept = uses.is_empty()
+            && body.len() <= Self::MAX
+            && (crate::scanning::page_files::may_have_value(body, marker)
+                || copies::ways_out_of_handlers(body, marker).is_some());
+        is_kept.then(|| Self {
+            text: body.into(),
+            marker: marker.to_string(),
+        })
+    }
+
+    /// See [`copies::ways_out_of_handlers`].
+    pub(crate) fn ways_out_of_handlers(&self) -> Option<WaysOut> {
+        copies::ways_out_of_handlers(&self.text, &self.marker)
+    }
+}
+
+/// Of so many parameters the page is kept. The others are seldom of a page of their own.
+const MAX_PLAIN_PAGES: usize = 64;
 
 /// See [`Param::script_uses`]. `marker` starts the value.
 fn script_uses(body: &str, marker: &str) -> Vec<crate::scanning::written_string::Trial> {
@@ -1021,7 +1101,9 @@ impl ReflectionAnalysis {
     /// the same response.
     pub(crate) fn of_with_marker(body: &str, marker: &str) -> Self {
         let (valid_specials, invalid_specials) = classify_special_chars(body);
+        let script_uses = script_uses(body, marker);
         Self {
+            plain_page: PlainPage::of(body, marker, &script_uses),
             injection_context: detect_injection_context_with_marker(body, marker),
             valid_specials,
             invalid_specials,
@@ -1030,7 +1112,7 @@ impl ReflectionAnalysis {
                 body, marker,
             ),
             ways_out: copies::ways_out_of_plain(body),
-            script_uses: script_uses(body, marker),
+            script_uses,
         }
     }
 }
@@ -2548,6 +2630,10 @@ pub async fn analyze_parameters(
             observed::pair_script_strings(target, &mut probed).await;
         }
     }
+    let with_page = probed.iter_mut().filter(|p| p.plain_page.is_some());
+    with_page
+        .skip(MAX_PLAIN_PAGES)
+        .for_each(|p| p.plain_page = None);
     target.reflection_params = probed;
 
     // Logging parameter analysis (stderr). When an indicatif spinner is active,

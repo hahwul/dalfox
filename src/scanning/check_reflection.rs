@@ -4070,7 +4070,7 @@ async fn fetch_injection_response(
                     let html_document =
                         !followed_redirect && !is_js_content_type && !xml_content_type;
                     let shown = in_sent_case(&body, payload);
-                    let mut echo = Echo::new(&shown, payload);
+                    let mut echo = Echo::new(&shown, payload).with_files(target, param);
                     // Body-aware Path suppression for 4xx/5xx: keep the
                     // finding when the marker reflects somewhere other than
                     // URL-valued attributes (genuine error-page XSS, e.g. a
@@ -4248,11 +4248,14 @@ pub(crate) async fn check_reflection_with_dom_outcome(
     if let Some(body) = body {
         let kind = kind.unwrap_or_else(|| {
             let html_document = body.renderable && !body.js_content_type && !xml_content_type;
-            reportable_kind_as(
-                &Echo::new(&in_sent_case(&body.text, payload), payload),
-                html_document,
-                xml_content_type,
-            )
+            let shown = in_sent_case(&body.text, payload);
+            let echo = Echo::new(&shown, payload);
+            // A page that shows a stored value has another address.
+            let echo = match args.sxss {
+                true => echo,
+                false => echo.with_files(target, param),
+            };
+            reportable_kind_as(&echo, html_document, xml_content_type)
         });
         let kind = match kind {
             // Under `--sxss` a body only counts when this parameter's injection

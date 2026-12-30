@@ -159,3 +159,19 @@ fn a_page_cannot_flood_the_refusal_report() {
     assert_eq!(listed.last().unwrap(), "95 more");
     assert!(listed.join(", ").len() < 2000);
 }
+
+#[test]
+fn targets_that_read_a_site_alike_share_its_files() {
+    let target = |address: &str| crate::target_parser::parse_target(address).unwrap();
+    let one = target("https://site.example/a");
+    let files = one.session.files(&one);
+    let shares = |other: &Target| Arc::ptr_eq(files, other.session.files(other));
+    assert!(shares(&target("https://site.example/b?q=1")));
+    assert!(!shares(&target("https://other.example/a")));
+    let mut other = target("https://site.example/a");
+    other.user_agent = Some("other".to_string());
+    assert!(!shares(&other));
+    let mut other = target("https://site.example/a");
+    other.insecure = !one.insecure;
+    assert!(!shares(&other));
+}

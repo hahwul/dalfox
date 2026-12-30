@@ -466,7 +466,10 @@ pub(crate) async fn fetch_and_analyze_external_js(
             }
             None => continue,
         };
-        if module_urls.contains(&url_str) {
+        let is_module = module_urls.contains(&url_str);
+        let files = target.session.files(target);
+        files.note(&script_url, &target.url, &body, is_module);
+        if is_module {
             let mut imported_urls = Vec::new();
             let import_slots = MAX_EXTERNAL_JS_FILES.saturating_sub(script_urls.len());
             skips.limit += crate::scanning::ast_integration::push_same_origin_module_dependencies(
@@ -545,7 +548,7 @@ pub(crate) async fn fetch_and_analyze_external_js(
 
 /// A fetched external script: its body, or why there is none to analyze, which
 /// is worth reporting.
-enum ExternalJs {
+pub(super) enum ExternalJs {
     Body(String),
     Oversized,
     /// The request failed, or the body did not arrive before the timeout.
@@ -555,7 +558,7 @@ enum ExternalJs {
 /// GET one external script, `None` when the server has none (404) or `url` is
 /// not on the target's origin. The URL comes from the page and the request carries the
 /// operator's headers and cookies, so the check is repeated here.
-async fn fetch_external_js(
+pub(super) async fn fetch_external_js(
     client: &reqwest::Client,
     target: &Target,
     url: url::Url,

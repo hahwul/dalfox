@@ -334,6 +334,8 @@ pub(crate) enum JsScope {
 pub(crate) struct JsBlock {
     pub(crate) code: String,
     pub(crate) scope: JsScope,
+    /// Which script of the document it is, if it runs while the rest is not there yet.
+    pub(crate) nth_script: Option<usize>,
 }
 
 impl JsBlock {
@@ -342,6 +344,7 @@ impl JsBlock {
         Self {
             code,
             scope: JsScope::Own,
+            nth_script: None,
         }
     }
 
@@ -409,7 +412,7 @@ pub(crate) fn js_blocks_with_scope(document: &Html) -> Vec<JsBlock> {
     // Extract from <script> tags
     {
         let selector = selectors::script();
-        for element in document.select(selector) {
+        for (nth, element) in document.select(selector).enumerate() {
             // With src present the browser ignores child text, even when src
             // is empty or fails to load. Data blocks are not JavaScript.
             if !script_type_is_javascript(element.value()) || element.value().attr("src").is_some()
@@ -433,6 +436,7 @@ pub(crate) fn js_blocks_with_scope(document: &Html) -> Vec<JsBlock> {
                 js_code.push(JsBlock {
                     code: text,
                     scope: JsScope::Shared,
+                    nth_script: Some(nth),
                 });
             } else {
                 // A repeat of a classic body, or the classic copy of a
@@ -442,6 +446,7 @@ pub(crate) fn js_blocks_with_scope(document: &Html) -> Vec<JsBlock> {
                 js_code.push(JsBlock {
                     code: if walk { text } else { String::new() },
                     scope: JsScope::Repeat,
+                    nth_script: Some(nth),
                 });
             }
         }

@@ -831,3 +831,243 @@ fn a_script_reads_the_value_out_of_the_page() {
         ),
     ]);
 }
+
+#[test]
+fn bundlers_and_their_helpers_are_read() {
+    let page = |code: &str| script(&code.replace("OUT", "out.innerHTML"));
+    let markup = Some(Kind::Markup(None));
+    let mut pages = Vec::new();
+    for (code, found) in [
+        // An object or a class that computes a property.
+        ("var o={get h(){return '<b>'+'@'}};OUT=o.h", markup),
+        ("var o={get h(){return 1}};OUT=o.h", None),
+        (
+            "class C{constructor(q){this.q=q}get h(){return this.q}}OUT=new C('@').h",
+            markup,
+        ),
+        ("class C{get h(){return this.q}}OUT=new C('@').h", None),
+        ("class C{static get h(){return '@'}}OUT=C.h", markup),
+        (
+            "var o={};Object.defineProperty(o,'h',{get:function(){return '@'}});OUT=o.h",
+            markup,
+        ),
+        (
+            "var o={};Object.defineProperty(o,'h',{value:'@'});OUT=o.h",
+            markup,
+        ),
+        (
+            "var o={};Object.defineProperty(o,'h',{set:function(){}});OUT=o.h||''",
+            None,
+        ),
+        (
+            "var o={};Object.defineProperties(o,{h:{get(){return '@'}}});OUT=o.h",
+            markup,
+        ),
+        (
+            "var o={};Object.defineProperties(o,{h:{get(){return '@'}}});OUT=o.i",
+            None,
+        ),
+        // The runtime of webpack.
+        (
+            concat!(
+                "(()=>{var m={7:(e,t,n)=>{n.d(t,{s:()=>r});var r=function(q){OUT=q}}},c={};",
+                "function n(i){var o=c[i];if(void 0!==o)return o.exports;",
+                "var a=c[i]={exports:{}};return m[i](a,a.exports,n),a.exports}",
+                "n.d=(e,t)=>{for(var r in t)n.o(t,r)&&!n.o(e,r)&&",
+                "Object.defineProperty(e,r,{enumerable:!0,get:t[r]})};",
+                "n.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t);(0,n(7).s)('@')})()"
+            ),
+            markup,
+        ),
+        (
+            "class C{get h(){return '@'}set h(v){}}OUT=new C().h",
+            markup,
+        ),
+        (
+            "var o={get f(){return function(){return '@'}}};OUT=o.f()",
+            markup,
+        ),
+        // Lists of arguments.
+        (
+            "function f(){var a=[].slice.apply(arguments);OUT=a[0]}f('@')",
+            markup,
+        ),
+        (
+            "function f(){var a=[].slice.call(arguments);OUT=a[1]}f(1,'@')",
+            markup,
+        ),
+        (
+            "function f(){var a=[].slice.call(arguments,1);OUT=a[1]||''}f(1,'@')",
+            None,
+        ),
+        // Maps.
+        ("OUT=new Map(Object.entries({t:'@',u:1})).get('t')", markup),
+        ("OUT=new Map(Object.entries({t:'@',u:1})).get('u')", None),
+        (
+            "var m=new Map;m.set('t',1);m.set('t','@');OUT=m.has('t')?m.get('t'):1",
+            markup,
+        ),
+        (
+            "var m=new Map([['t','@']]);m.set('t',1);OUT=m.get('t')",
+            None,
+        ),
+        ("new Map([['t','@']]).forEach(function(v,k){OUT=v})", markup),
+        ("new Map([['t','@']]).forEach(function(v,k){OUT=k})", None),
+        ("OUT=[...new Map([['t','@']]).values()].join('')", markup),
+        ("OUT=[...new Map([['t','@']]).keys()].join('')", None),
+        ("for(const [k,v] of new Map([['t','@']]))OUT=v", markup),
+        (
+            "for(const [k,v] of new Map([['t','@']]).entries())OUT=k",
+            None,
+        ),
+        (
+            "var m=new Map([['t','@']]);m.delete('t');OUT=m.get('t')||''",
+            None,
+        ),
+        (
+            "var m=new Map([['t','@']]);if(!m.delete('u'))OUT=m.get('t')",
+            markup,
+        ),
+        (
+            "var m=new Map([['t','@']]);m.clear();if(m.size)OUT='@'",
+            None,
+        ),
+        ("var m=new WeakMap,o={};m.set(o,'@');OUT=m.get(o)", markup),
+        ("var m=new Map([['t','@']]);OUT=JSON.stringify(m)", None),
+        (
+            "var m=new Map([['t','@']]);OUT=JSON.stringify({m:[...m]})",
+            markup,
+        ),
+        (
+            "var m=new Map([['t','@']]);OUT=Object.values(m).join()",
+            None,
+        ),
+    ] {
+        pages.push((page(code), found));
+    }
+    check_kinds(pages);
+}
+
+#[test]
+fn a_script_knows_the_element_that_it_is_in() {
+    let page = |kind: &str, code: &str| {
+        format!("<p id=out></p><script {kind} data-q=\"@\">{code}</script>")
+    };
+    let write = "document.getElementById('out').innerHTML=document.currentScript.dataset.q";
+    let markup = Some(Kind::Markup(None));
+    check_kinds(vec![
+        (page("", write), markup),
+        (page("", &format!("{write}.length")), None),
+        (page("type=module", write), None),
+        // There is none once the script is over.
+        (
+            page("", &format!("setTimeout(function(){{{write}}})")),
+            None,
+        ),
+    ]);
+}
+
+#[test]
+fn an_element_behind_a_script_is_not_there_yet() {
+    let put = "document.getElementById('t').innerHTML='@'";
+    let behind = |code: &str| format!("<script>{code}</script><p id=t></p>");
+    let markup = Some(Kind::Markup(None));
+    check_kinds(vec![
+        (behind(put), None),
+        (format!("<p id=t></p><script>{put}</script>"), markup),
+        // The script itself is.
+        (
+            format!(
+                "<p id=out></p><script id=t>{}</script>",
+                "out.innerHTML=document.getElementById('t')?'@':''"
+            ),
+            markup,
+        ),
+        (
+            behind(&format!("window.onload=function(){{{put}}}")),
+            markup,
+        ),
+        (
+            behind(&format!(
+                "document.addEventListener('DOMContentLoaded',function(){{{put}}})"
+            )),
+            markup,
+        ),
+        (
+            behind(&format!("function f(){{{put}}}")) + "<a onclick=\"f()\">x</a>",
+            markup,
+        ),
+        (
+            behind(&format!("function f(){{{put}}}")) + "<script>f()</script>",
+            markup,
+        ),
+        // What waits for something runs later.
+        (
+            behind(&format!("(async function(){{await fetch('/x');{put}}})()")),
+            markup,
+        ),
+        (
+            behind(&format!(
+                "new Promise(r=>setTimeout(r,9)).then(function(){{{put}}})"
+            )),
+            markup,
+        ),
+        (behind(&format!("(async function(){{{put}}})()")), None),
+        (
+            behind(&format!("(async function(){{await fetch('/x')}})();{put}")),
+            None,
+        ),
+        (
+            behind("if(document.querySelectorAll('p').length){document.body.innerHTML='@'}"),
+            None,
+        ),
+    ]);
+}
+
+#[test]
+fn a_handler_is_proven_to_do_nothing() {
+    let marker = markers::inner_marker();
+    let page = |code: &str| {
+        let value = markers::bracketed_marker();
+        let handler = "<p id=out></p><a href=# onclick=\"show(&quot;@&quot;)\">x</a>";
+        handler.replace('@', value) + "<script>" + code + "</script>"
+    };
+    for (code, is_it) in [
+        (
+            "function show(m){document.getElementById('out').textContent=m}",
+            true,
+        ),
+        ("function show(m){}", true),
+        (
+            "function show(m){fetch('/t?n='+encodeURIComponent(m))}",
+            true,
+        ),
+        (
+            "function show(m){location.href='/items/'+encodeURIComponent(m)}",
+            true,
+        ),
+        (
+            "function show(m){document.getElementById('out').innerHTML=m}",
+            false,
+        ),
+        ("function show(m){location=m}", false),
+        // It looks for something in the value.
+        (
+            "function show(m){if(m.startsWith('java'))location=m}",
+            false,
+        ),
+        ("function show(m){if(m.includes('/news/'))eval(m)}", false),
+        // Nobody knows.
+        ("", false),
+        ("function show(m){other(m)}", false),
+        ("function show(m){window.last=m}", false),
+        (
+            "function show(m){var o={};if(window.x)o.a=1;\
+             if(!o.hasOwnProperty('a'))document.getElementById('out').innerHTML=m}",
+            false,
+        ),
+    ] {
+        assert_eq!(is_data(&page(code), marker), is_it, "{code}");
+    }
+    assert!(!is_data("<p>x</p>", marker));
+}
