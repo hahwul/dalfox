@@ -79,9 +79,10 @@
         </nav>
       </div>
       <div class="header-right">
-        <button class="search-trigger" type="button" title="{% if ko %}검색{% else %}Search{% endif %}" aria-label="{% if ko %}검색{% else %}Search{% endif %}">
+        {% set search_label = "Search docs" %}{% if ko %}{% set search_label = "문서 검색" %}{% endif %}
+        <button class="search-trigger" type="button" title="{{ search_label }}" aria-label="{{ search_label }}" aria-keyshortcuts="Meta+K Control+K">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-          <span>{% if ko %}검색{% else %}search{% endif %}</span>
+          <span>{% if landing %}{% if ko %}검색{% else %}search{% endif %}{% else %}{{ search_label }}{% endif %}</span>
           <kbd>⌘K</kbd>
         </button>
         {% if page.translations and page.translations | length > 1 %}

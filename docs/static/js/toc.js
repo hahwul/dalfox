@@ -14,6 +14,10 @@ document.addEventListener('DOMContentLoaded', function () {
         .filter(heading => links.has(heading.id));
     if (!headings.length) return;
 
+    // Keep the title and its introduction together above the sticky outline.
+    const intro = mobile.nextElementSibling;
+    if (intro && intro.matches('p')) intro.after(mobile);
+    const currentTitle = mobile.querySelector('.toc-current');
     let active;
     function revealActive() {
         if (!active || (compact.matches && !mobile.open)) return;
@@ -36,6 +40,7 @@ document.addEventListener('DOMContentLoaded', function () {
             active.removeAttribute('aria-current');
         }
         active = next;
+        currentTitle.textContent = active.textContent;
         active.classList.add('active');
         active.setAttribute('aria-current', 'location');
         revealActive();

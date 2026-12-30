@@ -1,0 +1,16 @@
+<header class="article-head">
+  <div>
+    <p class="article-eyebrow">
+      <a href="{{ base_url }}{% if ko %}/ko{% endif %}/">dalfox</a>
+      {% if page.ancestors %}{% for a in page.ancestors %}
+      <span class="sep" aria-hidden="true">/</span> <a href="{{ base_url }}{{ a.url }}">{{ a.title | e | lower }}</a>
+      {% endfor %}{% else %}
+      <span class="sep" aria-hidden="true">/</span> {% if ko %}문서{% else %}docs{% endif %}
+      {% endif %}
+    </p>
+    <h1>{{ page.title | e }}</h1>
+  </div>
+  <svg class="article-field" aria-hidden="true" viewBox="0 0 108 44">
+    <use href="{{ base_url }}/images/meadow.svg#meadow"/>
+  </svg>
+</header>

@@ -17,6 +17,8 @@
     --bg-3: #161a29;
     --bg-elev: #131726;
     --bg-code: #0a0c14;
+    --code-bar: rgba(143, 153, 239, 0.06);
+    --code-divider: rgba(167, 175, 198, 0.16);
     --fg: #e9ecf4;
     --fg-2: #a7afc6;
     --fg-3: #8b94ad;
@@ -52,9 +54,9 @@
 
     /* Layout */
     --header-h: 56px;
-    --sidebar-w: 256px;
+    --sidebar-w: 264px;
     --toc-w: 208px;
-    --measure: 72ch;
+    --measure: 74ch;
     --gutter: clamp(16px, 4vw, 40px);
 
     /* Two mono label sizes, nothing in between. */
@@ -204,8 +206,6 @@ kbd {
 .field-stat,
 .hero-links,
 .mode-tab,
-.docs-toc .toc-title,
-.sidebar-title,
 .article-eyebrow,
 .docs-pager,
 .footer-links,
@@ -227,6 +227,32 @@ kbd {
     -webkit-backdrop-filter: blur(14px) saturate(1.2);
     backdrop-filter: blur(14px) saturate(1.2);
     border-bottom: 1px solid var(--line);
+}
+body:has(.docs-sidebar) {
+    --header-h: 64px;
+}
+body:has(.docs-sidebar) .site-nav a {
+    font: 500 0.89rem var(--font-sans);
+    padding: 0.65rem 0.85rem;
+}
+body:has(.docs-sidebar) .site-nav a.active {
+    color: var(--accent-2);
+    font-weight: 650;
+}
+body:has(.docs-sidebar) .site-nav a.active::before {
+    content: none;
+}
+@media (width > 900px) {
+    body:has(.docs-sidebar) .search-trigger {
+        width: clamp(10rem, 16vw, 15rem);
+        height: 36px;
+        font: 0.85rem var(--font-sans);
+        border-color: var(--line-2);
+    }
+    body:has(.docs-sidebar) .search-trigger kbd {
+        margin-left: auto;
+        font-size: var(--mono-xs);
+    }
 }
 /* On the landing the header sits on the field: no ground, no rule. */
 body.is-landing .site-header:not(.is-scrolled) {
@@ -1286,39 +1312,68 @@ body:has(.docs-sidebar) .site-footer {
 .sidebar-nav {
     flex: 1;
     overflow-y: auto;
-    padding: 1.5rem 0.9rem 1rem 1.25rem;
+    padding: 1.65rem 1rem 1rem;
     scrollbar-width: thin;
 }
 .sidebar-section + .sidebar-section {
-    margin-top: 1.4rem;
+    margin-top: 0.35rem;
+}
+.sidebar-title,
+.mobile-toc summary {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    list-style: none;
+    font-size: 0.92rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+.sidebar-title::-webkit-details-marker,
+.mobile-toc summary::-webkit-details-marker {
+    display: none;
 }
 .sidebar-title {
-    display: flex;
-    font-size: 0.82rem;
-    font-weight: 600;
-    align-items: center;
-    gap: 0.45rem;
+    padding: 0.6rem 0.75rem;
     color: var(--fg-2);
-    margin-bottom: 0.35rem;
-    text-transform: lowercase;
+    border-radius: 7px;
 }
-.sidebar-title::before {
-    content: "//";
+.sidebar-title:hover {
+    background: var(--bg-2);
+}
+.sidebar-section[open] .sidebar-title,
+.sidebar-title:hover {
+    color: var(--fg);
+}
+.sidebar-section:has(.active) .sidebar-title svg {
     color: var(--accent);
-    opacity: 0.8;
+}
+.sidebar-title::after,
+.mobile-toc summary::after {
+    content: "";
+    flex: none;
+    width: 0.44rem;
+    height: 0.44rem;
+    margin-left: auto;
+    border: solid var(--fg-3);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(-45deg);
+}
+.sidebar-section[open] > summary::after,
+.mobile-toc[open] > summary::after {
+    transform: translateY(-2px) rotate(45deg);
 }
 .sidebar-links {
     list-style: none;
-    border-left: 1px solid var(--line);
-    margin-left: 0.2rem;
+    border-left: 1px solid var(--line-2);
+    margin: 0.25rem 0 0.85rem 1.27rem;
 }
 .sidebar-links a {
     display: block;
-    padding: 0.28rem 0.75rem;
+    padding: 0.5rem 0.85rem 0.5rem 1.25rem;
     margin-left: -1px;
     border-left: 1px solid transparent;
     color: var(--fg-2);
-    font-size: 0.88rem;
+    font-size: 0.9rem;
     line-height: 1.5;
     transition: color 0.12s, border-color 0.12s;
 }
@@ -1382,7 +1437,7 @@ html[data-theme="light"] .sidebar-links a.active {
     flex: 1;
     min-width: 0;
     margin-left: var(--sidebar-w);
-    padding: 2.5rem var(--gutter) 4rem;
+    padding: 2.25rem var(--gutter) 4rem;
     transition: margin-left 0.25s ease;
     position: relative;
     isolation: isolate;
@@ -1390,14 +1445,20 @@ html[data-theme="light"] .sidebar-links a.active {
 
 .docs-content-container {
     display: flex;
-    gap: 3rem;
-    max-width: calc(var(--measure) + var(--toc-w) + 3rem);
+    --toc-gap: clamp(2rem, 4vw, 4rem);
+    gap: var(--toc-gap);
+    max-width: calc(var(--measure) + var(--toc-w) + var(--toc-gap));
     margin: 0 auto;
 }
 .docs-article {
     flex: 1;
     min-width: 0;
     max-width: var(--measure);
+    overflow-wrap: anywhere;
+}
+.docs-article:lang(ko) {
+    word-break: keep-all;
+    line-height: 1.8;
 }
 .docs-toc {
     position: sticky;
@@ -1410,10 +1471,23 @@ html[data-theme="light"] .sidebar-links a.active {
     align-self: flex-start;
 }
 .toc-title {
-    color: var(--fg-2);
+    display: flex;
+    gap: 0.55rem;
+    align-items: center;
+    color: var(--fg);
+    font-size: 0.9rem;
     font-weight: 600;
-    margin-bottom: 0.6rem;
-    text-transform: lowercase;
+    white-space: nowrap;
+}
+.toc-title::before {
+    content: "";
+    width: 0.9rem;
+    height: 0.7rem;
+    border-block: 1.5px solid var(--fg-3);
+    background: linear-gradient(var(--fg-3), var(--fg-3)) left center / 70% 1.5px no-repeat;
+}
+.docs-toc .toc-title {
+    margin-bottom: 0.9rem;
 }
 .toc-content {
     overflow-y: auto;
@@ -1425,17 +1499,17 @@ html[data-theme="light"] .sidebar-links a.active {
 }
 .toc-content a {
     display: block;
-    padding: 0.34rem 0.75rem;
+    padding: 0.45rem 0.9rem;
     font-size: 0.88rem;
     line-height: 1.45;
-    color: var(--fg-3);
+    color: var(--fg-2);
     transition: color 0.12s, border-color 0.12s;
 }
 .toc-content a:hover {
     color: var(--fg);
 }
 .toc-content a.active {
-    color: var(--accent);
+    color: var(--accent-2);
     box-shadow: inset 3px 0 var(--accent);
     font-weight: 600;
 }
@@ -1466,64 +1540,50 @@ html[data-theme="light"] .sidebar-links a.active {
 /* --------------------------------------------------------------------------
    Article typography
    -------------------------------------------------------------------------- */
-/* The page opens like a strip: a `// section / 04` eyebrow, a short
-   hairline, the title, and the same big outlined numeral in the right-hand
-   air. */
 .article-head {
-    position: relative;
-    margin-bottom: 1.5rem;
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    align-items: center;
+    margin-bottom: 1.1rem;
 }
-.article-head::before {
-    content: attr(data-n);
-    position: absolute;
-    right: 0;
-    top: -1.1rem;
-    z-index: -1;
-    font-family: var(--font-mono);
-    font-weight: 600;
-    font-size: clamp(5rem, 4rem + 4vw, 8rem);
-    line-height: 1;
-    letter-spacing: -0.06em;
-    color: transparent;
-    -webkit-text-stroke: 1px var(--line-2);
-    pointer-events: none;
-    user-select: none;
+/* Let the illustration yield to long, unbroken titles at narrow widths. */
+.article-head > div {
+    overflow-wrap: break-word;
 }
-.article-eyebrow {
-    color: var(--fg-3);
-    margin-bottom: 1rem;
+.article-field {
+    min-width: 0;
+    width: min(30%, 13.5rem);
+    align-self: flex-end;
+}
+.docs-article .article-eyebrow {
+    margin-bottom: 0.85rem;
+    color: var(--fg-2);
 }
 .article-eyebrow::before {
     content: "// ";
     color: var(--accent);
 }
 .article-eyebrow .sep {
-    opacity: 0.5;
-    margin: 0 0.15em;
+    color: var(--fg-3);
+    margin: 0 0.3em;
 }
-.article-eyebrow a:hover {
-    color: var(--fg);
+.docs-article .article-eyebrow a:not(.btn) {
+    color: inherit;
+    text-decoration: none;
 }
-.article-eyebrow .here {
-    color: var(--fg-2);
-}
-.article-eyebrow::after {
-    content: "";
-    display: block;
-    width: 2.5rem;
-    height: 1px;
-    margin-top: 0.8rem;
-    background: var(--line-2);
+.docs-article .article-eyebrow a:not(.btn):hover {
+    color: var(--accent-2);
 }
 .docs-article h1 {
     font-size: clamp(2rem, 1.4rem + 1.8vw, 2.7rem);
     font-weight: 700;
     letter-spacing: -0.028em;
-    line-height: 1.1;
+    line-height: 1.2;
     text-wrap: balance;
 }
 .docs-article .article-head + p,
-.docs-article .mobile-toc + p {
+.docs-article .article-head + .mobile-toc + p {
     font-size: 1.08rem;
     line-height: 1.7;
     color: var(--fg-2);
@@ -1534,17 +1594,10 @@ html[data-theme="light"] .sidebar-links a.active {
     font-weight: 600;
     letter-spacing: -0.018em;
     line-height: 1.32;
-    margin: clamp(1.8rem, 3vw, 2.25rem) 0 1rem;
+    margin: 2.2rem 0 0.75rem;
+    padding-top: 1.65rem;
+    border-top: 1px solid var(--line);
     scroll-margin-top: calc(var(--header-h) + 1.5rem);
-}
-/* The strip-label hairline, carried into the body. */
-.docs-article h2::before {
-    content: "";
-    display: block;
-    width: 2.5rem;
-    height: 1px;
-    margin-bottom: 0.82rem;
-    background: var(--line-2);
 }
 .docs-article h3 {
     font-size: 1.08rem;
@@ -1654,13 +1707,12 @@ html[data-theme="light"] .sidebar-links a.active {
 /* Keep controls outside the horizontal scroll area. */
 .code-block {
     margin: 1.25rem 0;
-    border: 1px solid var(--line);
+    border: 1px solid var(--line-2);
     border-radius: 10px;
     background: var(--bg-code);
 }
 .code-block pre {
     margin: 0;
-    padding-top: 0.35rem;
     border: 0;
 }
 .code-toolbar {
@@ -1668,7 +1720,10 @@ html[data-theme="light"] .sidebar-links a.active {
     align-items: center;
     justify-content: space-between;
     min-height: 2.25rem;
-    padding: 0.25rem 0.55rem 0 1.1rem;
+    padding: 0.25rem 0.55rem 0.25rem 1.1rem;
+    border-bottom: 1px solid var(--code-divider);
+    border-radius: 10px 10px 0 0;
+    background: var(--code-bar);
     font-family: var(--font-mono);
     font-size: var(--mono-xs);
     color: #a7afc6;
@@ -1727,6 +1782,9 @@ html[data-theme="light"] .sidebar-links a.active {
     padding: 0.55rem 0.75rem;
     border-bottom: 1px solid var(--line);
 }
+.docs-article tbody tr:hover {
+    background: var(--accent-soft);
+}
 .docs-article th {
     font-family: var(--font-mono);
     font-weight: 600;
@@ -1737,91 +1795,140 @@ html[data-theme="light"] .sidebar-links a.active {
     white-space: nowrap;
 }
 
-/* Logo samples always use their intended surface, independent of theme. */
+/* Preview the original artwork on each intended surface in either theme. */
 .brand-marks {
     container-type: inline-size;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.8rem;
-    margin: 1.5rem 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.85rem;
+    margin: 1.35rem 0;
 }
 .brand-marks figure {
     display: grid;
-    grid-template-rows: 1fr auto;
-    align-items: center;
-    gap: 1rem;
-    padding: 1rem 0.65rem;
-    background: var(--paper);
-    color: var(--accent-ink);
+    grid-template-columns: 44% 1fr;
+    min-width: 0;
+    background: var(--bg-2);
     border: 1px solid var(--line-2);
     border-radius: 10px;
+    overflow: hidden;
 }
-.brand-marks .brand-dark {
+.brand-marks figure > a {
+    display: grid;
+    place-items: center;
+    background: var(--paper);
+    border-right: 1px solid var(--line);
+    min-height: 8.5rem;
+}
+.brand-marks figure > a:focus-visible {
+    outline-offset: -3px;
+}
+.brand-marks .brand-dark > a {
     background: var(--night);
-    color: var(--paper);
-}
-.brand-marks figure > a,
-.brand-symbols {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    min-height: 9.4rem;
 }
 .brand-marks figure img {
+    max-width: 80%;
+    height: auto;
     margin: 0;
     border: 0;
     border-radius: 0;
 }
-.brand-marks figure > a img {
-    width: 83%;
-    max-height: 9rem;
-    object-fit: contain;
-}
-.brand-symbols {
-    gap: 0.75rem;
-}
-.brand-symbols a {
-    padding: 0.25rem;
-    border-radius: 8px;
-}
-.brand-symbols a:last-child {
-    background: var(--night);
-}
-.brand-marks + .table-wrap td {
-    word-break: keep-all;
-}
 .brand-marks figcaption {
-    min-height: 4.5em;
-    text-align: center;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 1rem 1.1rem;
     font-size: 0.875rem;
-    line-height: 1.5;
-    word-break: keep-all;
+    line-height: 1.6;
+    color: var(--fg-2);
 }
-.brand-marks figcaption span {
-    display: block;
-    text-wrap: balance;
+.brand-marks strong {
+    color: var(--fg);
+    font-size: 1rem;
+    margin-bottom: 0.1rem;
 }
-.brand-marks figcaption a:not(.btn) {
+.brand-downloads {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.15rem 0.8rem;
+    margin-top: 0.6rem;
+    font: 0.8rem/2 var(--font-mono);
+}
+.brand-downloads a {
     white-space: nowrap;
-    color: inherit;
-    text-decoration-color: currentColor;
 }
-@container (max-width: 39rem) {
+.docs-article .brand-palette {
+    container-type: inline-size;
+    list-style: none;
+    padding: 0;
+    border-block: 1px solid var(--line-2);
+    margin: 1.35rem 0;
+}
+.brand-palette li {
+    display: grid;
+    grid-template-columns: 5rem 1fr 5rem 1.75fr;
+    align-items: center;
+    gap: 1.2rem;
+    margin: 0;
+    padding: 0.7rem 0;
+    font-size: 0.91rem;
+    line-height: 1.5;
+}
+.brand-palette li + li {
+    border-top: 1px solid var(--line);
+}
+.brand-palette li::before {
+    content: "";
+    height: 2.5rem;
+    border-radius: 6px;
+    border: 1px solid var(--line-2);
+    background: var(--swatch);
+}
+.brand-palette span {
+    color: var(--fg-2);
+}
+.docs-article .brand-palette code {
+    justify-self: start;
+    background: none;
+    padding: 0;
+    font-size: 0.82rem;
+    color: var(--fg-2);
+    user-select: all;
+}
+@container (max-width: 41rem) {
     .brand-marks figure {
-        grid-column: 1 / -1;
-        grid-template: auto / repeat(2, minmax(0, 1fr));
-        padding: 0.85rem;
+        grid-template-columns: 1fr;
+        grid-template-rows: 7.5rem 1fr;
     }
-    .brand-marks figure > a,
-    .brand-symbols {
-        min-height: 6rem;
-    }
-    .brand-marks figure > a img {
-        width: 90%;
-        max-height: 6.25rem;
+    .brand-marks figure > a {
+        min-height: 0;
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
     }
     .brand-marks figcaption {
-        min-height: 0;
+        padding: 0.75rem;
+        justify-content: flex-start;
+    }
+    .brand-downloads {
+        gap: 0.1rem 0.6rem;
+        margin-top: 0.3rem;
+    }
+    .brand-palette li {
+        grid-template-columns: 3.5rem 1fr auto;
+        gap: 0.25rem 0.9rem;
+    }
+    .brand-palette li::before {
+        grid-row: 1 / 3;
+    }
+    .brand-palette span {
+        grid-column: 2 / -1;
+        font-size: 0.86rem;
+    }
+}
+@container (max-width: 21rem) {
+    .brand-marks figure {
+        grid-column: 1 / -1;
+        grid-template: auto / 42% 1fr;
     }
 }
 
@@ -1869,20 +1976,25 @@ html[data-theme="light"] .sidebar-links a.active {
 
 /* Section indexes use the space normally reserved for the page outline.
    Keep prose at the same reading width as an individual article. */
-.docs-article:has(.section-list),
-.docs-main:has(.section-list) .docs-tail > * {
+.docs-article:has(.section-list) {
     max-width: 100%;
 }
 .docs-article:has(.section-list) > p {
     max-width: var(--measure);
 }
 .docs-article .section-children-heading {
-    font-size: 0.94rem;
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    font-size: 1rem;
     letter-spacing: normal;
     margin: 2rem 0 0.85rem;
+    border: 0;
+    padding-top: 0;
 }
-.docs-article .section-children-heading::before {
-    display: none;
+.section-children-heading span {
+    font: var(--mono-s) var(--font-mono);
+    color: var(--fg-3);
 }
 .docs-article .section-list {
     container-type: inline-size;
@@ -1896,7 +2008,7 @@ html[data-theme="light"] .sidebar-links a.active {
 }
 .docs-article .section-list a {
     display: grid;
-    grid-template-columns: 2.2rem minmax(11rem, 1fr) 2.35fr 1.5rem;
+    grid-template-columns: 2rem minmax(11rem, 1fr) 3fr 1.5rem;
     align-items: center;
     gap: 1.15rem;
     padding: 1.18rem 0.65rem 1.18rem 0.25rem;
@@ -1953,14 +2065,19 @@ html[data-theme="light"] .sidebar-links a.active {
     font-family: var(--font-mono);
     font-size: 0.8rem;
 }
-/* Pager + edit link sit in the same centred column as the article. */
+/* Resolve ch on the article font so the pager and edit link align with it. */
 .docs-tail {
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: minmax(0, var(--measure));
     gap: 0;
 }
-.docs-tail > * {
-    max-width: var(--measure);
-    width: 100%;
+.docs-main:has(.section-list) .docs-tail {
+    grid-template-columns: minmax(0, 1fr);
+}
+@media (width > 1100px) {
+    .docs-main:has(.docs-toc) .docs-tail {
+        padding-right: calc(var(--toc-w) + var(--toc-gap));
+    }
 }
 .docs-pager {
     display: grid;
@@ -1976,17 +2093,26 @@ html[data-theme="light"] .sidebar-links a.active {
 .docs-pager[hidden] {
     display: none;
 }
-.docs-pager a,
-.docs-pager .docs-pager-empty {
+.docs-pager a:only-child {
+    grid-column: 1 / -1;
+}
+.docs-pager a {
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
     padding: 1rem 1.2rem 1.1rem;
     background: var(--bg);
     min-width: 0;
-}
-.docs-pager a {
     transition: background-color 0.2s;
+}
+.docs-pager a:focus-visible {
+    outline-offset: -2px;
+}
+.docs-pager .is-prev .docs-pager-label::before {
+    content: "←  " / "";
+}
+.docs-pager .is-next .docs-pager-label::after {
+    content: "  →" / "";
 }
 .docs-pager a:hover {
     background: var(--bg-elev);
@@ -2199,10 +2325,17 @@ html[data-theme="light"] .search-results mark {
         border-block: 1px solid var(--line-2);
     }
     .mobile-toc summary {
-        cursor: pointer;
-        padding: 0.65rem 0.25rem;
-        font-size: 0.9rem;
-        font-weight: 600;
+        padding: 0.65rem 0.5rem 0.65rem 0;
+    }
+    .toc-current {
+        border-left: 1px solid var(--line-2);
+        padding-left: 0.7rem;
+        font-size: 0.86rem;
+        font-weight: 500;
+        color: var(--accent-2);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
     .mobile-toc .toc-content {
         position: absolute;
@@ -2228,13 +2361,22 @@ html[data-theme="light"] .search-results mark {
         color: var(--fg);
         background: var(--accent-soft);
     }
+    .docs-article .mobile-toc + h2 {
+        margin-top: 0;
+        padding-top: 0.5rem;
+        border-top: 0;
+    }
     .docs-article:has(.mobile-toc) :is(h2, h3, h4) {
         scroll-margin-top: calc(var(--header-h) + 3.75rem);
     }
 }
 @media (max-width: 900px) {
+    body:has(.docs-sidebar) {
+        --header-h: 56px;
+    }
     body:has(.docs-sidebar) .hamburger {
         display: flex;
+        flex: none;
     }
     .site-nav {
         display: none;
@@ -2302,6 +2444,9 @@ html[data-theme="light"] .search-results mark {
     .header-logo {
         margin-right: 0.4rem;
     }
+    .docs-article .article-eyebrow {
+        font-size: var(--mono-xs);
+    }
     .search-hint {
         display: none;
     }
@@ -2359,7 +2504,8 @@ html[data-theme="light"] .search-results mark {
         padding-left: 0.4rem;
         padding-right: 0.4rem;
     }
-    .docs-article .mobile-toc + p {
+    .docs-article .article-head + p,
+    .docs-article .article-head + .mobile-toc + p {
         font-size: 1.02rem;
     }
     .docs-article:has(.section-list) .article-head + p {
@@ -2369,18 +2515,30 @@ html[data-theme="light"] .search-results mark {
         margin-top: 1.7rem;
     }
     .docs-article table {
-        font-size: 0.82rem;
+        font-size: 0.85rem;
     }
-    .article-head::before {
-        font-size: 4.5rem;
-        top: -0.6rem;
+    .docs-article h2 {
+        margin-top: 1.65rem;
+        padding-top: 1.3rem;
     }
     .docs-pager {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
     .docs-pager a.is-next {
         text-align: left;
         align-items: flex-start;
+    }
+}
+
+@media (max-width: 355px) {
+    .article-field {
+        width: 22%;
+    }
+    body:has(.docs-sidebar) .header-logo-text {
+        display: none;
+    }
+    body:has(.docs-sidebar) .header-right {
+        gap: 0.15rem;
     }
 }
 
@@ -2407,6 +2565,7 @@ html[data-theme="light"] .search-results mark {
     .site-header,
     .docs-sidebar,
     .docs-toc,
+    .article-field,
     .mobile-toc,
     .site-footer,
     .docs-footer,
