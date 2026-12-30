@@ -1,3 +1,30 @@
+// The landing shares the header with docs, but its mobile menu is the top nav.
+(function () {
+  var button = document.querySelector('[aria-controls="landing-nav"]');
+  var menu = document.getElementById('landing-nav');
+  if (!button || !menu) return;
+  function isOpen() { return button.getAttribute('aria-expanded') === 'true'; }
+  function close() { button.setAttribute('aria-expanded', 'false'); }
+  button.addEventListener('click', function () {
+    button.setAttribute('aria-expanded', String(!isOpen()));
+    if (isOpen()) menu.querySelector('a').focus({ preventScroll: true });
+  });
+  function closeOutside(event) {
+    if (isOpen() && !button.contains(event.target) && !menu.contains(event.target)) close();
+  }
+  menu.addEventListener('click', close);
+  document.addEventListener('click', closeOutside);
+  document.addEventListener('focusin', closeOutside);
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && isOpen()) {
+      close();
+      button.focus({ preventScroll: true });
+      event.preventDefault();
+    }
+  });
+  window.matchMedia('(max-width: 900px)').addEventListener('change', close);
+})();
+
 // Landing page install widget (copy button + package-manager dropdown).
 // Extracted from the inline <script> in landing.html so the page can ship a
 // strict `script-src 'self'` Content-Security-Policy (no 'unsafe-inline').

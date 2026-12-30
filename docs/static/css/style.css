@@ -28,7 +28,7 @@
     --accent-2: #b1b8f5;
     --accent-ink: #30365e;
     --accent-soft: rgba(143, 153, 239, 0.12);
-    --ember: #d99a63;         /* the fox */
+    --ember: #d99a63;
     --ember-soft: rgba(217, 154, 99, 0.14);
     --warn: #e2b65b;
     --ok: #67c9a2;
@@ -36,21 +36,25 @@
     --selection: rgba(143, 153, 239, 0.35);
     --shadow: 0 1px 0 rgba(0, 0, 0, 0.3), 0 20px 50px -20px rgba(0, 0, 0, 0.6);
 
-    /* Field (canvas) palette — read by fox.js via getComputedStyle. */
-    --fox-body: #d99a63;
-    --fox-tip: #f3e9db;
-    --fox-sock: #7a5a4a;
-    --fox-shadow: rgba(0, 0, 0, 0.35);
-    --fox2-body: #7f8ff0;      /* the big one, moonlight blue */
-    --fox2-tip: #e3e7ff;
-    --fox2-sock: #4651a0;
-    --field-grass: #2f3a60;
-    --field-grass-2: #46528a;
-    --field-star: #7b86b8;
-    --field-moon: #cfd6ee;
-    --field-lure: #b1b8f5;
-    --field-prey: #f07a7a;      /* the XSS the visitor drops */
-    --field-trail: #4a5480;
+    /* The illustrated field and the glyphs in fox.js. */
+    --field-landscape: url("../images/field-night.webp");
+    --field-portrait: url("../images/field-night-mobile.webp");
+    --field-ink: #f5f6ff;
+    --field-muted: #c0c9e1;
+    --field-quote: #abb8dc;
+    --field-emphasis: #9fb8ff;
+    --field-button: #bfceff;
+    --field-moon: #e4ecff;
+    --fox-body: #83aaff;
+    --fox-tip: #ecf5ff;
+    --fox-sock: #608efb;
+    --fox-shadow: #08112c;
+    --fox2-body: #9abbff;
+    --fox2-tip: #f4f8ff;
+    --fox2-sock: #83a8ff;
+    --field-grass: #46528a;
+    --field-prey: #ffafb3;
+    --field-trail: #7796e9;
 
     /* Layout */
     --header-h: 56px;
@@ -96,20 +100,18 @@ html[data-theme="light"] {
     --selection: rgba(48, 54, 94, 0.2);
     --shadow: 0 1px 0 rgba(29, 32, 48, 0.04), 0 16px 40px -24px rgba(29, 32, 48, 0.35);
 
-    --fox-body: #30365e;
-    --fox-tip: #9aa2d6;
-    --fox-sock: #1a1d33;
-    --fox-shadow: rgba(29, 32, 48, 0.12);
-    --fox2-body: #4a66b4;
-    --fox2-tip: #b3c1ea;
-    --fox2-sock: #2c3d78;
-    --field-grass: #cdc6b5;
-    --field-grass-2: #b9b19e;
-    --field-star: transparent;
-    --field-moon: #d9d2c1;
-    --field-lure: #30365e;
-    --field-prey: #b84a4a;
-    --field-trail: #c9c2b0;
+    --field-landscape: url("../images/field-paper.webp");
+    --field-portrait: url("../images/field-paper-mobile.webp");
+    --field-ink: #101d47;
+    --field-muted: #304166;
+    --field-quote: #465880;
+    --field-emphasis: #385bb0;
+    --field-button: #273f8f;
+    --field-moon: #5577bc;
+    --fox-shadow: #162e67;
+    --field-grass: #8da2d6;
+    --field-prey: #8b233c;
+    --field-trail: #657fc0;
 }
 
 /* --------------------------------------------------------------------------
@@ -203,8 +205,6 @@ kbd {
 .mono,
 .site-nav a,
 .strip-label,
-.field-stat,
-.hero-links,
 .mode-tab,
 .article-eyebrow,
 .docs-pager,
@@ -437,119 +437,235 @@ a.lang-switch-item:hover {
 /* --------------------------------------------------------------------------
    Landing — the field
    -------------------------------------------------------------------------- */
+body.is-landing {
+    --header-h: clamp(4.125rem, 6.3vw, 6.5rem);
+    --field-edge: max(6.1vw, (100vw - 100rem) / 2);
+    --field-ui: clamp(0.84rem, 1.07vw, 1.06rem);
+}
+.is-landing .header-inner {
+    font-size: var(--field-ui);
+    padding-inline: var(--field-edge);
+}
+.is-landing .header-logo {
+    gap: 0.64em;
+    margin-right: 2.5vw;
+}
+.is-landing .header-logo-mark {
+    width: 2.3em;
+    height: 2.3em;
+    flex-basis: 2.3em;
+}
+.is-landing .header-logo-text {
+    font-size: 1.36em;
+    font-weight: 650;
+    letter-spacing: -0.035em;
+}
+.is-landing .site-nav {
+    gap: 0.45em;
+}
+.is-landing .site-nav a {
+    font: 500 1em var(--font-sans);
+    padding: 0.65em 0.85em;
+    text-transform: capitalize;
+}
+.is-landing .header-right {
+    gap: 0.84em;
+}
+.is-landing .lang-switch {
+    font-size: 0.86em;
+    text-transform: uppercase;
+}
+.is-landing .lang-switch-item.is-active {
+    font-weight: 700;
+}
+.is-landing .site-header:not(.is-scrolled) {
+    --fg: var(--field-ink);
+    --fg-2: var(--field-muted);
+}
+.is-landing .search-trigger {
+    color: var(--fg-2);
+    font: 450 0.91em var(--font-sans);
+    text-transform: capitalize;
+}
+.is-landing .search-trigger svg,
+.is-landing .header-iconbtn svg {
+    width: 1.2em;
+    height: 1.2em;
+}
+.is-landing .header-iconlink svg {
+    width: 1.35em;
+    height: 1.35em;
+}
+@media (width > 900px) {
+    .is-landing .search-trigger {
+        height: 2.68em;
+        margin-right: 0.35em;
+        gap: 0.7em;
+        border-color: var(--line-2);
+    }
+    .is-landing .search-trigger kbd {
+        margin-left: 2.5em;
+    }
+}
 .landing {
     position: relative;
 }
 .field {
+    /* Keep room for the header above and the ridge below even on short screens. */
+    --scene-h: max(100svh, 39rem);
+    --ridge-scale: 1;
     position: sticky;
     min-height: 100vh;
-    min-height: 100svh;
-    z-index: 0;
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-end;
+    min-height: var(--scene-h);
+    padding: calc(0.185 * var(--scene-h)) 3vw calc(0.445 * var(--scene-h));
+    display: grid;
+    place-items: center;
     overflow: hidden;
     isolation: isolate;
+    color: var(--field-ink);
+    z-index: 0;
 }
+.field-sky,
 .field-canvas {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
-    z-index: 0;
-    cursor: crosshair;
-}
-/* Scroll-linked sink: landing.js writes --field-p (0 at top, 1 once the first
-   strip has covered the field). The canvas blurs and recedes, the hero lifts
-   away a little faster than the page, so the strips feel like they slide over
-   a scene rather than after it. */
-.field-canvas,
-.hero {
-    will-change: transform, opacity;
-}
-.field-canvas {
+    z-index: -1;
     transform: scale(calc(1 + var(--field-p, 0) * 0.06));
     opacity: calc(1 - var(--field-p, 0) * 0.9);
 }
-/* A full-viewport blur is the most expensive thing on the page, so it only
-   exists during the hand-off, and the field leaves the compositor entirely
-   once the strips cover it. */
-.field.is-sinking .field-canvas {
+.field-sky {
+    background: var(--bg) var(--field-landscape) center / 100% 100% no-repeat;
+}
+.field-moon {
+    position: absolute;
+    top: 24%;
+    left: 85.6%;
+    transform: translate(-50%, -50%);
+    width: min(4.3vw, 4.5rem);
+    color: var(--field-moon);
+    filter: drop-shadow(0 0 1rem currentColor);
+}
+.field-canvas {
+    font-family: var(--font-mono);
+    cursor: crosshair;
+}
+.field-canvas.is-still {
+    cursor: default;
+}
+/* Only allocate the blur during the transition to the next section. */
+.field.is-sinking :is(.field-canvas, .field-sky) {
     filter: blur(calc(var(--field-p, 0) * 10px));
 }
 .field.is-covered > * {
     visibility: hidden;
 }
 .hero {
+    text-align: center;
     transform: translateY(calc(var(--field-p, 0) * -14vh));
     opacity: calc(1 - var(--field-p, 0) * 1.6);
 }
-.field-stat,
-.field-scroll {
-    opacity: calc(1 - var(--field-p, 0) * 3);
-}
-.field-canvas.is-still {
-    cursor: default;
-}
-.hero {
-    position: relative;
-    z-index: 1;
-    pointer-events: none;
-    padding: calc(var(--header-h) + 3rem) var(--gutter) 4.5rem;
-    max-width: 44rem;
-    margin: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 1.6rem;
-}
-.hero > * {
-    pointer-events: auto;
-}
 .hero-quote {
-    font-family: var(--font-serif);
-    font-style: italic;
-    font-size: 1.05rem;
-    line-height: 1.6;
-    color: var(--fg-2);
-    max-width: 30rem;
-}
-.hero-quote::after {
-    content: "";
-    display: block;
-    width: 2.5rem;
-    height: 1px;
-    margin-top: 1.1rem;
-    background: var(--line-2);
+    font: 400 clamp(0.82rem, 1.14vw, 1.25rem)/1.6 var(--font-serif);
+    letter-spacing: -0.01em;
+    color: var(--field-quote);
+    margin-bottom: 1.55em;
 }
 .hero-title {
-    font-family: var(--font-sans);
+    font-size: clamp(2.5rem, 5.1vw, 5.6rem);
     font-weight: 700;
-    font-size: clamp(2rem, 1.2rem + 3.2vw, 3.4rem);
-    line-height: 1.08;
-    letter-spacing: -0.028em;
-    text-wrap: balance;
+    line-height: 1.22;
+    letter-spacing: -0.058em;
+}
+.hero-title span {
+    color: var(--field-emphasis);
 }
 html:lang(ko) :is(.hero-title, .hero-prose, .docs-article p, .docs-article h1, .section-list-desc) {
     word-break: keep-all;
     overflow-wrap: anywhere;
 }
-.hero-title .ember {
-    color: var(--fox2-body);
-}
 .hero-prose {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-    font-size: 1.05rem;
+    margin: 1.1em auto 0;
+    color: var(--field-muted);
+    font-size: clamp(0.94rem, 1.32vw, 1.375rem);
     line-height: 1.7;
-    color: var(--fg-2);
-    max-width: 36rem;
+    letter-spacing: -0.025em;
+    text-wrap: balance;
 }
-.hero-prose strong {
-    color: var(--fg);
-    font-weight: 500;
+.hero-links {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.9em;
+    font-size: clamp(0.875rem, 1.12vw, 1.125rem);
+    font-weight: 600;
+    letter-spacing: -0.012em;
+    margin-top: 2.35em;
 }
-.hero-prose a,
+.hero-links a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.68em;
+    padding-inline: 1.38em;
+    min-height: max(44px, 3.16em);
+    border-radius: 0.55em;
+    transition: background-color 0.2s, color 0.2s;
+}
+.hero-links svg {
+    width: 1.22em;
+    height: 1.22em;
+}
+.hero-links .hero-start {
+    gap: 1.2em;
+    background: var(--field-button);
+    color: var(--bg);
+    padding-inline: 1.5em;
+}
+.hero-start:hover {
+    background: var(--field-ink);
+}
+.hero-github {
+    background: color-mix(in srgb, var(--field-ink) 4%, transparent);
+    border: 1px solid var(--line-2);
+}
+.hero-github:hover {
+    background: var(--line-2);
+}
+.field-tools {
+    position: absolute;
+    inset: auto var(--field-edge) calc(5.75% - 22px);
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    font: 450 clamp(0.7rem, 0.95vw, 0.94rem)/1 var(--font-mono);
+    color: var(--field-muted);
+    opacity: calc(1 - var(--field-p, 0) * 3);
+}
+.field-tools > :not([hidden]) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75em;
+    min-height: 44px;
+    min-width: 44px;
+}
+.field-version {
+    justify-self: start;
+}
+.field-toggle {
+    justify-self: end;
+}
+.field-tools > :hover {
+    color: var(--field-ink);
+}
+.field-toggle.is-paused .pause,
+.field-toggle:not(.is-paused) .play {
+    display: none;
+}
+#overview {
+    scroll-margin-top: var(--header-h);
+}
 .strip-prose a {
     color: var(--fg);
     text-decoration: underline;
@@ -558,96 +674,9 @@ html:lang(ko) :is(.hero-title, .hero-prose, .docs-article p, .docs-article h1, .
     text-decoration-thickness: 1px;
     transition: text-decoration-color 0.15s, color 0.15s;
 }
-.hero-prose a:hover,
 .strip-prose a:hover {
     text-decoration-color: var(--accent);
     color: var(--accent-2);
-}
-.hero-links,
-.hero-more {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem 0.78rem;
-    color: var(--fg-2);
-    font-size: 0.82rem;
-}
-.hero-links a:hover {
-    color: var(--fg);
-    text-decoration: underline;
-    text-underline-offset: 0.25em;
-}
-.hero-links .sep {
-    color: var(--fg-3);
-    user-select: none;
-}
-.hero-start {
-    display: inline-flex;
-    align-items: center;
-    gap: 1.1rem;
-    min-height: 44px;
-    margin-right: 0.6rem;
-    padding: 0.55rem 1rem;
-    border-radius: 6px;
-    font: 600 0.94rem/1.35 var(--font-sans);
-    letter-spacing: normal;
-    color: var(--bg);
-    background: var(--accent-2);
-}
-html[data-theme="light"] .hero-start {
-    background: var(--accent);
-}
-.hero-links .hero-start:hover {
-    color: var(--bg);
-    background: var(--fg);
-    text-decoration: none;
-}
-.hero-start span {
-    font: 500 1.2rem/1 var(--font-sans);
-}
-.field-stat {
-    position: absolute;
-    right: var(--gutter);
-    bottom: 1.1rem;
-    z-index: 1;
-    color: var(--fg-3);
-    display: inline-flex;
-    gap: 0.6rem;
-    align-items: baseline;
-    pointer-events: none;
-}
-.field-stat b {
-    font-weight: 600;
-    color: var(--fg-2);
-    font-size: 1.35rem;
-    line-height: 1;
-    font-variant-numeric: tabular-nums;
-}
-.field-stat .hint {
-    opacity: 0;
-    transition: opacity 0.4s;
-}
-.field-stat.show-hint .hint {
-    opacity: 1;
-}
-.field-scroll {
-    position: absolute;
-    left: var(--gutter);
-    bottom: 1.2rem;
-    z-index: 1;
-    color: var(--fg-3);
-    font-family: var(--font-mono);
-    font-size: var(--mono-xs);
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-}
-.field-scroll::before {
-    content: "";
-    display: inline-block;
-    width: 1px;
-    height: 2rem;
-    background: linear-gradient(var(--fg-3), transparent);
 }
 
 /* ----- Strips below the field --------------------------------------------- */
@@ -1021,8 +1050,7 @@ html.motion-on .strip.in-view .strip-inner::before {
     line-height: 1.65;
 }
 .facts dd code,
-.strip-prose code,
-.hero-prose code {
+.strip-prose code {
     font-family: var(--font-mono);
     font-size: 0.85em;
     color: var(--fg);
@@ -2381,9 +2409,6 @@ html[data-theme="light"] .search-results mark {
     .site-nav {
         display: none;
     }
-    body.is-landing .site-nav {
-        display: flex;
-    }
     .search-trigger span {
         display: none;
     }
@@ -2438,9 +2463,6 @@ html[data-theme="light"] .search-results mark {
     }
 }
 @media (max-width: 640px) {
-    body.is-landing .site-nav {
-        display: none;
-    }
     .header-logo {
         margin-right: 0.4rem;
     }
@@ -2449,50 +2471,6 @@ html[data-theme="light"] .search-results mark {
     }
     .search-hint {
         display: none;
-    }
-    .field-canvas {
-        mask-image: linear-gradient(
-            #000 28%, rgb(0 0 0 / 62%) 43%,
-            rgb(0 0 0 / 35%) 79%, rgb(0 0 0 / 65%)
-        );
-    }
-    .hero {
-        padding-top: calc(var(--header-h) + 2.5rem);
-        padding-bottom: 4.6rem;
-        gap: 1.1rem;
-    }
-    .hero-title {
-        font-size: clamp(2rem, 9.7vw, 2.5rem);
-        line-height: 1.16;
-    }
-    .hero-links,
-    .hero-more {
-        font-size: var(--mono-s);
-        gap: 0.5rem clamp(0.5rem, 2.4vw, 0.85rem);
-    }
-    .hero-links .sep {
-        display: none;
-    }
-    .hero-start {
-        gap: 0.55rem;
-        padding-inline: 0.75rem;
-        margin-right: 0;
-        font-size: 0.9rem;
-    }
-    .hero-prose {
-        font-size: 1rem;
-    }
-    .field-scroll {
-        display: none;
-    }
-    .field-stat {
-        right: var(--gutter);
-        left: var(--gutter);
-        white-space: nowrap;
-    }
-    .field-stat .hint {
-        overflow: hidden;
-        text-overflow: ellipsis;
     }
     .hero-install {
         width: 100%;
@@ -2545,11 +2523,142 @@ html[data-theme="light"] .search-results mark {
     }
 }
 
-@media (max-height: 44rem) {
-    .hero {
-        padding-top: calc(var(--header-h) + 1.25rem);
-        padding-bottom: 4rem;
-        gap: 0.95rem;
+@media (max-width: 900px) {
+    body.is-landing {
+        --field-edge: 5.65vw;
+    }
+    .is-landing .header-logo {
+        gap: 0.52em;
+        margin: 0;
+    }
+    .is-landing .header-logo-mark {
+        width: 1.75rem;
+        height: 1.75rem;
+        flex-basis: 1.75rem;
+    }
+    .is-landing .header-logo-text {
+        font-size: 1.05rem;
+    }
+    .is-landing .header-right {
+        margin-right: 2.2rem;
+        gap: 0.25rem;
+    }
+    .is-landing .header-iconlink {
+        display: none;
+    }
+    .is-landing .hamburger {
+        display: flex;
+        position: absolute;
+        right: calc(var(--field-edge) - 0.5rem);
+    }
+    .is-landing .hamburger[aria-expanded="true"] ~ .site-nav {
+        display: grid;
+        position: absolute;
+        inset: calc(100% - 0.25rem) var(--field-edge) auto;
+        background: var(--bg-elev);
+        border: 1px solid var(--line-2);
+        border-radius: 12px;
+        box-shadow: var(--shadow);
+        padding: 0.6rem;
+        max-height: calc(100svh - var(--header-h) - 0.5rem);
+        overflow: auto;
+    }
+    .is-landing .site-nav a {
+        padding: 0.85rem;
+    }
+}
+@media (max-width: 720px) and (height > 520px), (width < 560px) {
+    .field {
+        --ridge-scale: 0.76;
+        padding-block: calc(0.18 * var(--scene-h)) calc(0.41 * var(--scene-h));
+    }
+    .field-sky {
+        background-image: var(--field-portrait);
+    }
+    .field-moon {
+        top: min(14.3%, calc(0.14 * var(--scene-h)));
+        left: 81%;
+        width: min(9vw, 2.4rem);
+    }
+    .hero-quote {
+        font-size: clamp(0.75rem, min(3.3vw, 1.9svh), 1rem);
+        letter-spacing: -0.03em;
+    }
+    .hero-title {
+        font-size: clamp(2.4rem, min(10.9vw, 6.35svh), 4rem);
+        max-width: 7.15em;
+        margin: auto;
+        line-height: 1.16;
+        letter-spacing: -0.064em;
+    }
+    html:lang(en) .hero-title {
+        max-width: none;
+        font-size: min(10.35vw, 4rem);
+    }
+    .hero-prose {
+        max-width: 21em;
+        font-size: clamp(0.875rem, min(3.88vw, 2.18svh), 1.063rem);
+        margin-top: 1.45em;
+    }
+    .hero-links {
+        margin-top: 2.1em;
+        font-size: 0.82rem;
+    }
+    .hero-links a {
+        padding-inline: 1.3em;
+    }
+}
+@media (max-width: 720px) and (max-height: 700px) {
+    .hero-quote {
+        margin-bottom: 1.3em;
+    }
+    .hero-prose {
+        margin-top: 1.2em;
+    }
+    .hero-links {
+        margin-top: 1.8em;
+    }
+}
+@media (max-width: 355px) {
+    .is-landing .header-right {
+        gap: 0;
+    }
+    .is-landing .lang-switch {
+        padding: 0;
+    }
+    .field {
+        padding-block: calc(0.19 * var(--scene-h)) calc(0.39 * var(--scene-h));
+    }
+}
+/* A phone turned sideways still needs space for the two foxes. */
+@media (min-width: 560px) and (max-height: 520px) {
+    body.is-landing {
+        --header-h: 3.25rem;
+    }
+    .field {
+        --scene-h: max(100svh, 23.125rem);
+        padding-block: calc(0.15 * var(--scene-h)) calc(0.38 * var(--scene-h));
+    }
+    .field-moon {
+        left: 88%;
+        width: min(4.25vw, 2.25rem);
+    }
+    .hero-quote {
+        font-size: 0.75rem;
+        margin-bottom: 0.6em;
+    }
+    .hero-title {
+        font-size: min(5.1vw, 2.5rem);
+    }
+    .hero-prose {
+        font-size: min(2.16vw, 0.875rem);
+        margin-top: 0.6em;
+    }
+    .hero-links {
+        margin-top: 1.25em;
+    }
+    .field-tools {
+        bottom: 0;
     }
 }
 

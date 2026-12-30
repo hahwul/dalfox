@@ -2,31 +2,13 @@
 title = "Dalfox: 오픈소스 XSS 스캐너"
 description = "Dalfox는 반사형, 저장형, DOM 기반 XSS를 탐지하고 AST 수준으로 검증하는 오픈소스 스캐너이자 자동화 도구입니다."
 template = "landing"
+
+[extra]
+quote = "메아리 가득한 들판에서, 달아나는 하나만 쫓는다."
+summary = "반사형, 저장형, DOM 기반 XSS를 찾고 결과마다 검증 근거를 보여줍니다."
 +++
 
-<section class="field">
-  <canvas id="field" class="field-canvas" aria-hidden="true"></canvas>
-  <div class="hero" data-fox-avoid>
-    <blockquote class="hero-quote">메아리 가득한 들판에서,<br>달아나는 하나만 쫓는다.</blockquote>
-    <h1 class="hero-title">Dalfox는 <span class="ember">XSS</span>를 사냥합니다.</h1>
-    <div class="hero-prose">
-      <p>Rust로 작성한 <strong>반사형, 저장형, DOM 기반 XSS</strong> 오픈소스 스캐너입니다. 파라미터를 찾아내고, 컨텍스트마다 탐침을 보내고, 파싱한 HTML과 JavaScript에서 실행을 확인한 뒤에야 결과로 보고합니다.</p>
-      <p><a href="./getting-started/quick-start/">명령줄</a>, <a href="./integrations/server/">REST 서버</a>, <a href="./integrations/mcp/">MCP 도구</a> 어느 쪽으로 실행해도 같은 엔진이 돌고, 모든 결과에는 근거 등급이 붙습니다.</p>
-    </div>
-    <p class="hero-links">
-      <a class="hero-start" href="./getting-started/">시작하기<span aria-hidden="true">→</span></a>
-      <span class="hero-more">
-        <a href="https://github.com/hahwul/dalfox" target="_blank" rel="noopener">github</a><span class="sep">/</span>
-        <a href="https://github.com/hahwul/dalfox/releases" target="_blank" rel="noopener">릴리스</a><span class="sep">/</span>
-        <a href="./reference/cli/">cli 레퍼런스</a>
-      </span>
-    </p>
-  </div>
-  <p class="field-stat" data-fox-avoid aria-hidden="true"><span>여우</span><b id="fox-count">0</b><span>마리가 들판에</span><span class="hint">· 클릭해서 XSS를 떨어뜨려 보세요</span></p>
-  <span class="field-scroll" aria-hidden="true">scroll</span>
-</section>
-
-<section class="strip">
+<section class="strip" id="overview">
   <div class="strip-inner" data-n="01">
     <p class="strip-label">install</p>
     <div class="strip-body">
