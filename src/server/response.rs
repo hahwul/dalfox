@@ -28,7 +28,7 @@ pub(crate) fn validate_jsonp_callback(cb: &str) -> Option<String> {
 /// Build the final HTTP response body, applying JSONP wrapping when a valid callback is present.
 /// Returns `(content_type_override, body_string)`.  When `jsonp_cb` is `Some`, the body is
 /// wrapped as `callback(json);` and the content-type is set to `application/javascript`.
-fn build_response_body(json: String, jsonp_cb: Option<&str>) -> (Option<&'static str>, String) {
+fn build_response_body(mut json: String, jsonp_cb: Option<&str>) -> (Option<&'static str>, String) {
     match jsonp_cb {
         Some(cb) => {
             // serde_json leaves U+2028 (LINE SEPARATOR) and U+2029 (PARAGRAPH
@@ -39,13 +39,36 @@ fn build_response_body(json: String, jsonp_cb: Option<&str>) -> (Option<&'static
             // one would break the wrapped `callback(...)` into a syntax error or
             // split its string literal. Escape them so the JS stays valid
             // regardless of finding content.
-            let safe = json
-                .replace('\u{2028}', "\\u2028")
-                .replace('\u{2029}', "\\u2029");
-            (
-                Some("application/javascript; charset=utf-8"),
-                format!("{}({});", cb, safe),
-            )
+            let separators = json.matches(['\u{2028}', '\u{2029}']).count();
+            let body = if separators == 0 {
+                // Reuse the serialized page instead of holding extra full-size
+                // copies just to add a small callback prefix and suffix.
+                let prefix = format!("{cb}(");
+                json.reserve_exact(prefix.len() + 2);
+                json.insert_str(0, &prefix);
+                json.push_str(");");
+                json
+            } else {
+                // Each three-byte separator becomes a six-byte escape. Reserve
+                // once and copy unchanged spans directly into the final body.
+                let mut body = String::with_capacity(json.len() + cb.len() + 3 + separators * 3);
+                body.push_str(cb);
+                body.push('(');
+                let mut start = 0;
+                for (index, separator) in json.match_indices(['\u{2028}', '\u{2029}']) {
+                    body.push_str(&json[start..index]);
+                    body.push_str(if separator == "\u{2028}" {
+                        "\\u2028"
+                    } else {
+                        "\\u2029"
+                    });
+                    start = index + separator.len();
+                }
+                body.push_str(&json[start..]);
+                body.push_str(");");
+                body
+            };
+            (Some("application/javascript; charset=utf-8"), body)
         }
         None => (None, json),
     }
@@ -210,5 +233,43 @@ impl<'a> Reply<'a> {
         }
         purge_expired_jobs(self.state).await;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_response_body;
+
+    #[test]
+    fn jsonp_escaping_preserves_the_wire_bytes() {
+        for (value, expected) in [
+            ("plain ASCII", r#"callback("plain ASCII");"#),
+            ("\u{2028}", r#"callback("\u2028");"#),
+            ("\u{2029}", r#"callback("\u2029");"#),
+            (
+                "前\u{2028}\u{2029}🙂\\u2028",
+                r#"callback("前\u2028\u2029🙂\\u2028");"#,
+            ),
+        ] {
+            let json = serde_json::to_string(value).unwrap();
+            let (content_type, body) = build_response_body(json, Some("callback"));
+            assert_eq!(content_type, Some("application/javascript; charset=utf-8"));
+            assert_eq!(body, expected);
+        }
+    }
+
+    #[test]
+    fn jsonp_reuses_the_page_allocation_when_no_escaping_is_needed() {
+        let mut json = String::with_capacity(64 * 1024 + 64);
+        json.push('"');
+        json.extend(std::iter::repeat_n('x', 64 * 1024));
+        json.push('"');
+        let page_allocation = json.as_ptr();
+
+        let (_, body) = build_response_body(json, Some("callback"));
+
+        assert_eq!(body.as_ptr(), page_allocation);
+        assert!(body.starts_with("callback(") && body.ends_with(");"));
+        assert_eq!(body.len(), 64 * 1024 + 2 + "callback();".len());
     }
 }

@@ -412,7 +412,9 @@ fn test_jsonp_body_escapes_line_and_paragraph_separators() {
     let resp = ApiResponse::<serde_json::Value> {
         code: 200,
         msg: "ok".to_string(),
-        data: Some(serde_json::json!({ "evidence": "a\u{2028}b\u{2029}c" })),
+        data: Some(
+            serde_json::json!({ "evidence": "한글\u{2028}\u{2029}\u{2028}literal \\u2028🙂" }),
+        ),
     };
     let state = make_state(None, None, false, true, "callback");
     let headers = HeaderMap::new();
@@ -428,6 +430,16 @@ fn test_jsonp_body_escapes_line_and_paragraph_separators() {
         "raw separators must not survive into the JS body: {body}"
     );
     assert!(body.contains("\\u2028") && body.contains("\\u2029"));
+    let json = body
+        .strip_prefix("cb(")
+        .unwrap()
+        .strip_suffix(");")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(json).unwrap(),
+        serde_json::to_value(&resp).unwrap(),
+        "escaping must preserve adjacent separators, literal escapes and other Unicode"
+    );
 
     // The non-JSONP path is unchanged: plain JSON is a superset and modern
     // parsers accept the raw separators, so they pass through untouched.
