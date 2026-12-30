@@ -12,6 +12,12 @@ repo-root-relative:
 crystal run scripts/<name>.cr        # or: just <recipe>
 ```
 
+Run `crystal spec scripts/spec` to test the documentation and release tools.
+CI builds each tool once and runs the same executable against isolated
+fixtures. When a check starts reading another file, add that input to
+[`ci-tooling.yml`](../.github/workflows/ci-tooling.yml) so a change to it
+runs the check on both pull requests and pushes to `main`.
+
 ## Layout
 
 ```

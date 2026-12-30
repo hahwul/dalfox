@@ -3,24 +3,32 @@ name: Extended CI
 on:
   push:
     branches: [main]
-    # tests/** carries the mock-case corpus the effectiveness gate scores and
-    # the fixtures the ignored functional tests load; skills/** is one of the
-    # surfaces the parity gate compares; the snap and AUR recipes carry a
-    # version the lockstep check reads. docs/** is deliberately absent: a
-    # docs-only change should not run the Rust jobs here, so the docs lint
-    # also runs on its own in ci-docs.yml.
-    paths: [Cargo.toml, Cargo.lock, "**/*.rs", "src/**/*.toml", "src/**/*.txt", "tests/**", "skills/**", "scripts/**", "docs/data/**", snap/snapcraft.yaml, packaging/aur/PKGBUILD,
-            ".github/actions/test-suite/**", .github/workflows/ci-extended.yml, .github/workflows/cd-dockerhub.yml, .github/workflows/cd-snapcraft.yml, .github/workflows/cd-release.yml, .github/workflows/cd-release-asset.yml]
+    # ci-tooling.yml covers version files and release workflow specs.
+    # Docs Lint and Contributors cover the other excluded scripts.
+    paths: &extended-inputs
+      - Cargo.toml
+      - Cargo.lock
+      - "**/*.rs"
+      - "src/**/*.toml"
+      - "src/**/*.txt"
+      - "tests/**"
+      - "skills/**"
+      - "scripts/**"
+      - "!scripts/README.md"
+      - "!scripts/docs_lint.cr"
+      - "!scripts/filter_contributor_mural.py"
+      - "!scripts/spec/test_filter_contributor_mural.py"
+      - "!scripts/spec/**/*.cr"
+      - "!scripts/tooling_specs.cr"
+      - "!scripts/version_check.cr"
+      - "!scripts/version_update.cr"
+      - "docs/data/**"
+      - "!docs/data/dalfox.json"
+      - ".github/actions/test-suite/**"
+      - .github/workflows/ci-extended.yml
   pull_request:
     branches: [main]
-    # tests/** carries the mock-case corpus the effectiveness gate scores and
-    # the fixtures the ignored functional tests load; skills/** is one of the
-    # surfaces the parity gate compares; the snap and AUR recipes carry a
-    # version the lockstep check reads. docs/** is deliberately absent: a
-    # docs-only change should not run the Rust jobs here, so the docs lint
-    # also runs on its own in ci-docs.yml.
-    paths: [Cargo.toml, Cargo.lock, "**/*.rs", "src/**/*.toml", "src/**/*.txt", "tests/**", "skills/**", "scripts/**", "docs/data/**", snap/snapcraft.yaml, packaging/aur/PKGBUILD,
-            ".github/actions/test-suite/**", .github/workflows/ci-extended.yml, .github/workflows/cd-dockerhub.yml, .github/workflows/cd-snapcraft.yml, .github/workflows/cd-release.yml, .github/workflows/cd-release-asset.yml]
+    paths: *extended-inputs
   schedule:
     # Weekly: exercise the slower, normally-#[ignore]d functional suite so it
     # can't silently rot between releases.
@@ -37,6 +45,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 jobs:
+  tooling:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/ci-tooling.yml
   msrv:
     name: MSRV (rust-version in Cargo.toml)
     runs-on: ubuntu-latest
@@ -142,19 +153,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # install-crystal apt-installs its build deps without refreshing the
-      # index; a stale runner image then 404s on superseded .debs.
-      - run: sudo apt-get update -q
       - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
-      # Reads files only (no binary needed), so it runs first and fails fast:
-      # every version-bearing file must agree, catching a partial bump before
-      # a release rather than after publishing.
-      - name: Version lockstep (Cargo / snap / AUR / docs incl. KO)
-        run: crystal run scripts/version_check.cr
-      - name: Release tooling and docs regressions
-        run: |
-          crystal build scripts/tooling_specs.cr -o "$RUNNER_TEMP/tooling-specs"
-          "$RUNNER_TEMP/tooling-specs" --verbose
       # The harnesses look for target/release/dalfox. Artifacts do not keep
       # the executable bit. Running it once makes a binary this runner image
       # cannot execute fail here instead of inside a harness.
@@ -175,7 +174,7 @@ jobs:
       - name: Surface parity (CLI / config / REST / MCP / skills / docs)
         run: crystal run scripts/surface_parity.cr
       - name: Docs lint (EN/KO pairing, links, CSP, markers)
-        run: crystal run scripts/docs_lint.cr
+        run: crystal run --single-module scripts/docs_lint.cr
       - name: Replay corpus (benign pages must yield no findings)
         run: crystal run scripts/replay_corpus.cr
   harness-smoke:
@@ -184,9 +183,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # install-crystal apt-installs its build deps without refreshing the
-      # index; a stale runner image then 404s on superseded .debs.
-      - run: sudo apt-get update -q
       - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
       # The harnesses look for target/release/dalfox. Artifacts do not keep
       # the executable bit. Running it once makes a binary this runner image

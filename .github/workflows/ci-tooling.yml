@@ -1,0 +1,64 @@
+---
+name: Tooling
+# These checks read the checkout and their own fixtures. They can report
+# failures immediately, without waiting for a release build.
+on:
+  push:
+    branches: [main]
+    paths: &tooling-inputs
+      - Cargo.toml
+      - Cargo.lock
+      - snap/snapcraft.yaml
+      - packaging/aur/PKGBUILD
+      - docs/data/dalfox.json
+      - docs/content/getting-started/installation.md
+      - docs/content/getting-started/installation.ko.md
+      - docs/content/guide/output.md
+      - docs/content/guide/output.ko.md
+      - scripts/version_check.cr
+      - scripts/version_update.cr
+      - scripts/docs_lint.cr
+      - scripts/lib/report.cr
+      - scripts/lib/sh.cr
+      - scripts/tooling_specs.cr
+      - "scripts/spec/**/*.cr"
+      - .github/workflows/cd-dockerhub.yml
+      - .github/workflows/cd-snapcraft.yml
+      - .github/workflows/cd-release.yml
+      - .github/workflows/cd-release-asset.yml
+      - .github/workflows/ci-tooling.yml
+  pull_request:
+    branches: [main]
+    paths: *tooling-inputs
+  # Weekly and manual runs come from Extended CI.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-tooling-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  tooling:
+    name: Release tooling and docs regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
+      # These small, one-off builds use less memory as a single LLVM module.
+      - name: Version lockstep (Cargo / snap / AUR / docs incl. KO)
+        run: |
+          crystal build --single-module scripts/version_check.cr -o "$RUNNER_TEMP/version_check"
+          "$RUNNER_TEMP/version_check"
+      # Each fixture gets a fresh process, but compiles no code of its own.
+      - name: Test the tooling
+        run: |
+          crystal build --single-module scripts/version_update.cr -o "$RUNNER_TEMP/version_update"
+          crystal build --single-module scripts/docs_lint.cr -o "$RUNNER_TEMP/docs_lint"
+          crystal build --single-module scripts/tooling_specs.cr -o "$RUNNER_TEMP/tooling-specs"
+          DALFOX_TOOLING_BIN_DIR="$RUNNER_TEMP" "$RUNNER_TEMP/tooling-specs" --verbose
+      - name: Lint the checkout with the tested binary
+        run: '"$RUNNER_TEMP/docs_lint"'
