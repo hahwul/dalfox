@@ -4,7 +4,6 @@ description = "Dalfox is an open-source XSS scanner and automation tool for refl
 template = "landing"
 
 [extra]
-quote = "in a field of echoes, follow the one that runs."
 summary = "Dalfox finds reflected, stored, and DOM-based XSS and shows the evidence for each finding."
 +++
 

@@ -4,8 +4,7 @@ description = "Dalfox는 Reflected, Stored, DOM XSS를 탐지하고 AST 수준�
 template = "landing"
 
 [extra]
-quote = "메아리 가득한 들판에서, 달아나는 하나만 쫓는다."
-summary = "Reflected, Stored, DOM XSS를 찾고 각 결과의 검증 근거를 보여줍니다."
+summary = "Reflected, Stored, DOM XSS 등 다양한 XSS를 찾습니다."
 +++
 
 <section class="strip" id="overview">

@@ -41,7 +41,6 @@
     --field-portrait: url("../images/field-night-mobile.webp");
     --field-ink: #f5f6ff;
     --field-muted: #c0c9e1;
-    --field-quote: #abb8dc;
     --field-emphasis: #9fb8ff;
     --field-button: #bfceff;
     --field-moon: #e4ecff;
@@ -104,7 +103,6 @@ html[data-theme="light"] {
     --field-portrait: url("../images/field-paper-mobile.webp");
     --field-ink: #101d47;
     --field-muted: #304166;
-    --field-quote: #465880;
     --field-emphasis: #385bb0;
     --field-button: #273f8f;
     --field-moon: #5577bc;
@@ -594,12 +592,6 @@ body.is-landing {
     text-align: center;
     transform: translateY(calc(var(--field-p, 0) * -14vh));
     opacity: calc(1 - var(--field-p, 0) * 1.6);
-}
-.hero-quote {
-    font: 400 clamp(0.82rem, 1.14vw, 1.25rem)/1.6 var(--font-serif);
-    letter-spacing: -0.01em;
-    color: var(--field-quote);
-    margin-bottom: 1.55em;
 }
 .hero-title {
     font-size: clamp(2.5rem, 5.1vw, 5.6rem);
@@ -2637,10 +2629,6 @@ html[data-theme="light"] .search-results mark {
         left: 81%;
         width: min(9vw, 2.4rem);
     }
-    .hero-quote {
-        font-size: clamp(0.75rem, min(3.3vw, 1.9svh), 1rem);
-        letter-spacing: -0.03em;
-    }
     .hero-title {
         font-size: clamp(2.4rem, min(10.9vw, 6.35svh), 4rem);
         max-width: 7.15em;
@@ -2666,9 +2654,6 @@ html[data-theme="light"] .search-results mark {
     }
 }
 @media (max-width: 720px) and (max-height: 700px) {
-    .hero-quote {
-        margin-bottom: 1.3em;
-    }
     .hero-prose {
         margin-top: 1.2em;
     }
@@ -2699,10 +2684,6 @@ html[data-theme="light"] .search-results mark {
     .field-moon {
         left: 88%;
         width: min(4.25vw, 2.25rem);
-    }
-    .hero-quote {
-        font-size: 0.75rem;
-        margin-bottom: 0.6em;
     }
     .hero-title {
         font-size: min(5.1vw, 2.5rem);

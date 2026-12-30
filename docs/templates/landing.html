@@ -12,7 +12,6 @@
       </div>
       <canvas id="field" class="field-canvas" aria-hidden="true"></canvas>
       <div class="hero" data-fox-avoid>
-        <p class="hero-quote">{{ page.extra.quote | e }}</p>
         <h1 class="hero-title" id="hero-title">Dalfox{% if ko %}는 <span>XSS</span>를 사냥합니다.{% else %} hunts <span>XSS</span>.{% endif %}</h1>
         <p class="hero-prose">{{ page.extra.summary | e }}</p>
         <div class="hero-links">
