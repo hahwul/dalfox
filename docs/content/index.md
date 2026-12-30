@@ -2,31 +2,12 @@
 title = "Dalfox: Open-Source XSS Scanner"
 description = "Dalfox is an open-source XSS scanner and automation tool for reflected, stored, and DOM-based XSS, with parameter discovery and AST-level verification."
 template = "landing"
+
+[extra]
+summary = "Dalfox finds reflected, stored, and DOM-based XSS and shows the evidence for each finding."
 +++
 
-<section class="field">
-  <canvas id="field" class="field-canvas" aria-hidden="true"></canvas>
-  <div class="hero" data-fox-avoid>
-    <blockquote class="hero-quote">in a field of echoes,<br>follow the one that runs.</blockquote>
-    <h1 class="hero-title">Dalfox hunts <span class="ember">XSS</span>.</h1>
-    <div class="hero-prose">
-      <p>An open-source scanner for <strong>reflected, stored, and DOM-based XSS</strong>, written in Rust. It finds the parameters, probes each context, and proves every hit in the parsed HTML and JavaScript before it reports it.</p>
-      <p>Run it as a <a href="./getting-started/quick-start/">command</a>, a <a href="./integrations/server/">REST server</a>, or an <a href="./integrations/mcp/">MCP tool</a>. One engine underneath, and every finding graded by the evidence behind it.</p>
-    </div>
-    <p class="hero-links">
-      <a class="hero-start" href="./getting-started/">get started<span aria-hidden="true">→</span></a>
-      <span class="hero-more">
-        <a href="https://github.com/hahwul/dalfox" target="_blank" rel="noopener">github</a><span class="sep">/</span>
-        <a href="https://github.com/hahwul/dalfox/releases" target="_blank" rel="noopener">releases</a><span class="sep">/</span>
-        <a href="./reference/cli/">cli reference</a>
-      </span>
-    </p>
-  </div>
-  <p class="field-stat" data-fox-avoid aria-hidden="true"><b id="fox-count">0</b><span>foxes in the field</span><span class="hint">· click the field to drop an XSS</span></p>
-  <span class="field-scroll" aria-hidden="true">scroll</span>
-</section>
-
-<section class="strip">
+<section class="strip" id="overview">
   <div class="strip-inner" data-n="01">
     <p class="strip-label">install</p>
     <div class="strip-body">

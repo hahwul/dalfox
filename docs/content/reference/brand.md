@@ -5,11 +5,11 @@ weight = 5
 toc = true
 +++
 
-Dalfox pairs a fox-and-crescent mark with deep navy, moonlit indigo, and warm fox accents. This page documents the artwork and design tokens used by the project site.
+The Dalfox mark pairs a blue fox with a crescent moon. Download the logo and explore the colours and typefaces used on the site.
 
 ## The mark
 
-Use the full wordmark in documents and presentations. For avatars, favicons and other small or square spaces, choose the standalone mark that contrasts with the background.
+Use the wordmark in documents and presentations. For avatars and favicons, choose a standalone mark that contrasts with the background.
 
 <div class="brand-marks">
   <figure>
@@ -62,14 +62,14 @@ The standalone raster files are 512 × 512. The full wordmark raster files are 1
 
 ## Colours
 
-The logo uses brand navy and white. The site adds moonlit indigo and fox-coloured accents, with separate dark and light theme values.
+The logo uses navy and white. The fox in the chapter illustrations appears in a lighter blue on the night theme and a deeper blue on paper.
 
 <ul class="brand-palette">
   <li style="--swatch: #30365E"><strong>Brand navy</strong><code>#30365E</code><span>Mark and primary accent on light surfaces</span></li>
   <li style="--swatch: #8F99EF"><strong>Moonlight</strong><code>#8F99EF</code><span>Primary accent on dark surfaces</span></li>
   <li style="--swatch: #B1B8F5"><strong>Moonlight highlight</strong><code>#B1B8F5</code><span>Emphasis and active details on dark surfaces</span></li>
-  <li style="--swatch: #D99A63"><strong>Fox ember</strong><code>#D99A63</code><span>Fox artwork and warm accent on dark surfaces</span></li>
-  <li style="--swatch: #B8743F"><strong>Paper ember</strong><code>#B8743F</code><span>Fox artwork and warm accent on light surfaces</span></li>
+  <li style="--swatch: #83ACFF"><strong>Moonlit blue</strong><code>#83ACFF</code><span>Chapter fox on the night theme</span></li>
+  <li style="--swatch: #375FBD"><strong>Ink blue</strong><code>#375FBD</code><span>Chapter fox on the paper theme</span></li>
   <li style="--swatch: #0B0D16"><strong>Night</strong><code>#0B0D16</code><span>Documentation site's dark canvas</span></li>
   <li style="--swatch: #F4F1EA"><strong>Paper</strong><code>#F4F1EA</code><span>Documentation site's light canvas</span></li>
 </ul>

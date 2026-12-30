@@ -2,8 +2,8 @@
 // monospace glyphs on a <canvas>. Loaded on the landing page only.
 //
 // How it works
-//   world    : a handful of foxes live on the ground plane (lower = nearer
-//              = bigger). Between trots they idle, sit and watch the cursor,
+//   world    : two foxes follow the ridge. The nearer one appears larger.
+//              Between trots they idle, sit and watch the cursor,
 //              curl up to sleep, stretch, hop, or crouch and pounce on a mouse
 //              in the grass. They turn at the edges, steer clear of any
 //              element marked [data-fox-avoid], and dash to the <XSS> the
@@ -15,15 +15,16 @@
 //              a dense glyph). Colours come from CSS custom
 //              properties so the light/dark themes restyle the field for free.
 //
-// Respect for the reader: prefers-reduced-motion renders one still frame and
-// never animates; the loop also stops while the canvas is scrolled out of
-// view or the tab is hidden. No inline script, no network — CSP is
+// Respect for the reader: start paused under prefers-reduced-motion. The
+// loop also stops when paused manually, scrolled out of view, or hidden
+// in a background tab. No inline script, no network — CSP is
 // `script-src 'self'`.
 (function () {
   'use strict';
 
   var canvas = document.getElementById('field');
-  if (!canvas || !canvas.getContext) return;
+  var toggle = document.querySelector('.field-toggle');
+  if (!canvas || !canvas.getContext || !toggle) return;
   var ctx = canvas.getContext('2d');
   if (!ctx) return;
 
@@ -36,7 +37,7 @@
   function lerp(a, b, t) { return a + (b - a) * t; }
   function rand(lo, hi) { return lo + Math.random() * (hi - lo); }
   function smooth(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
-  // Deterministic per-cell noise so ambient glyphs never flicker between frames.
+  // Deterministic per-cell noise for the fur.
   function hash(i, j, k) {
     var h = (Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(k | 0, 2246822519)) | 0;
     h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -46,66 +47,56 @@
   // ---------------------------------------------------------------------------
   // Palette — read from the CSS tokens on the canvas, re-read on theme change.
   // ---------------------------------------------------------------------------
-  var PART_BODY = 0, PART_TIP = 1, PART_SOCK = 2;
-  var C_BODY = 0, C_TIP = 1, C_SOCK = 2, C_SHADOW = 3, C_GRASS = 4, C_GRASS2 = 5,
-      C_STAR = 6, C_MOON = 7, C_LURE = 8, C_TRAIL = 9, C_EYE = 10,
-      C_BODY2 = 11, C_TIP2 = 12, C_SOCK2 = 13, C_PREY = 14;
+  var C_BODY = 0, C_TIP = 1, C_SOCK = 2, C_SHADOW = 3, C_GRASS = 4,
+      C_MOON = 5, C_TRAIL = 6, C_BODY2 = 7, C_TIP2 = 8, C_SOCK2 = 9, C_PREY = 10;
   var palette = [];
   function readPalette() {
     var cs = getComputedStyle(canvas);
-    function v(name, fallback) {
-      var val = cs.getPropertyValue(name).trim();
-      return val || fallback;
-    }
     palette = [
-      v('--fox-body', '#d99a63'), v('--fox-tip', '#f3e9db'), v('--fox-sock', '#7a5a4a'),
-      v('--fox-shadow', 'rgba(0,0,0,0.35)'), v('--field-grass', '#2a3352'), v('--field-grass-2', '#3a4470'),
-      v('--field-star', '#7b86b8'), v('--field-moon', '#cfd6ee'), v('--field-lure', '#b1b8f5'),
-      v('--field-trail', '#4a5480'), v('--bg', '#0b0d16'),
-      v('--fox2-body', '#7f8ff0'), v('--fox2-tip', '#e3e7ff'), v('--fox2-sock', '#4651a0'),
-      v('--field-prey', '#f07a7a')
-    ];
+      '--fox-body', '--fox-tip', '--fox-sock', '--fox-shadow', '--field-grass',
+      '--field-moon', '--field-trail', '--fox2-body', '--fox2-tip', '--fox2-sock', '--field-prey'
+    ].map(function (name) { return cs.getPropertyValue(name).trim(); });
   }
 
   // ---------------------------------------------------------------------------
   // World
   // ---------------------------------------------------------------------------
-  function World() {
-    this.w = 0; this.h = 0; this.time = 0;
+  function World(w, h) {
+    this.w = w; this.h = h; this.time = 0;
+    this.ridgeScale = parseFloat(getComputedStyle(canvas).getPropertyValue('--ridge-scale')) || 1;
     this.foxes = []; this.lures = []; this.trails = []; this.puffs = []; this.embers = []; this.zs = [];
     this.avoid = [];
     this.pointer = { x: -1e9, y: -1e9, active: false, speed: 0 };
     this.luresDropped = 0;
+    this.spawn();
+    this.spawn();
   }
 
-  World.prototype.resize = function (w, h) {
-    this.w = w; this.h = h;
-    var want = (w * h) < 350000 ? 2 : 3;
-    while (this.foxes.length < want) this.spawn();
-    while (this.foxes.length > want) this.foxes.pop();
-    for (var i = 0; i < this.foxes.length; i++) {
-      var f = this.foxes[i];
-      f.y = clamp(f.y, this.groundMin(), this.groundMax());
-      f.lane = clamp(f.lane, this.groundMin(), this.groundMax());
-    }
+  // Keep the simulation on level lanes. Project them onto the two grassy
+  // rises of the artwork when drawing, and invert that mapping for input.
+  World.prototype.rise = function (x) {
+    var u = x / this.w;
+    var left = (u - 0.216) * 6, right = (u - 0.772) * 4.67;
+    return this.h * this.ridgeScale *
+      (0.054 * Math.exp(-left * left) + 0.069 * Math.exp(-right * right));
   };
-  World.prototype.groundMin = function () { return this.h * 0.3; };
-  World.prototype.groundMax = function () { return this.h * 0.97; };
+  World.prototype.groundMin = function () { return this.h * (1 - 0.147 * this.ridgeScale); };
+  World.prototype.groundMax = function () { return this.groundMin() + this.h * 0.025; };
 
   World.prototype.spawn = function () {
     var i = this.foxes.length;
-    var y = rand(i === 0 ? lerp(this.groundMin(), this.groundMax(), 0.45) : this.groundMin(), this.groundMax());
+    var y = lerp(this.groundMin(), this.groundMax(), i === 0 ? 0.55 : 0.15);
     this.foxes.push({
       id: i,
-      seed: Math.random() * 1000,
-      x: (i + 0.5) * (this.w / 3) + rand(-80, 80),
+      seed: i + 1,
+      x: this.w * (i === 0 ? 0.755 : 0.26),
       y: y, lane: y,
-      dir: Math.random() < 0.5 ? -1 : 1,
+      dir: i === 0 ? -1 : 1,
       big: i === 0,
       size: i === 0 ? 1.2 : 1,
       speed: 0, cruise: i === 0 ? rand(45, 80) : rand(55, 105),
       targetSpeed: 0,
-      phase: Math.random() * TAU,
+      phase: 1.5,
       state: 'trot', timer: 0,
       nextLane: rand(3, 9),
       avoidUntil: 0,
@@ -122,12 +113,13 @@
       hopsLeft: 0, hopT: 0, hopPause: 0,
       mPhase: '', leapT: 0, leapFrom: 0, leapTo: 0, leapAngle: 0
     });
-    // Open on a mix of moods so even the still frame has character: the
-    // alpha sits, the others trot, sit, or nap.
+    // Always open on the same pair, even with reduced motion.
     var f = this.foxes[i];
-    var r = Math.random();
-    this.enter(f, i === 0 ? 'sit' : r < 0.45 ? 'trot' : r < 0.75 ? 'curl' : 'sit');
-    if (f.state === 'trot') f.timer = rand(1, 5);
+    this.enter(f, f.big ? 'sit' : 'trot');
+    if (!f.big) {
+      f.speed = this.foxL(f, y) * 0.8;
+      f.timer = 3.2;
+    }
     for (var k in f.pw) f.pw[k] = 0;
     f.pw[poseFor(f)] = 1;
   };
@@ -192,9 +184,9 @@
   // The big one keeps to the near half of the field so its size reads.
   World.prototype.laneMin = function (f) { return f.big ? lerp(this.groundMin(), this.groundMax(), 0.45) : this.groundMin(); };
   World.prototype.scaleFor = function (y) {
-    var depth = clamp((y - this.h * 0.25) / (this.h * 0.75), 0, 1);
-    var base = this.w < 640 ? 0.78 : 1;
-    return lerp(112, 225, depth) * base;
+    var depth = (y - this.groundMin()) / (this.groundMax() - this.groundMin());
+    var base = Math.min(this.w * (this.ridgeScale < 1 ? 0.165 : 0.085), this.h * 0.137, 168);
+    return base * lerp(0.94, 1.06, clamp(depth, 0, 1));
   };
 
   // A lane whose fox silhouette (here and a couple of seconds ahead) misses
@@ -202,10 +194,10 @@
   World.prototype.laneClear = function (f, x, y) {
     var L = this.foxL(f, y);
     for (var k = 0; k < 2; k++) {
-      var cx = x + f.dir * f.cruise * 2 * k;
+      var cx = x + f.dir * f.cruise * 2 * k, cy = y - this.rise(cx);
       for (var b = 0; b < this.avoid.length; b++) {
         var r = this.avoid[b];
-        if (cx + 0.95 * L > r.left - 10 && cx - 0.6 * L < r.right + 10 && y > r.top - 10 && y - 0.98 * L < r.bottom + 10) return false;
+        if (cx + 0.95 * L > r.left - 10 && cx - 0.6 * L < r.right + 10 && cy > r.top - 10 && cy - 0.98 * L < r.bottom + 10) return false;
       }
     }
     return true;
@@ -220,7 +212,7 @@
 
   World.prototype.feed = function (x, y) {
     if (this.lures.length >= 8) this.lures.shift();
-    var lure = { x: x, y: clamp(y, this.groundMin() * 0.8, this.groundMax()), born: this.time, taken: false };
+    var lure = { x: x, y: clamp(y, this.groundMin(), this.groundMax()), born: this.time, taken: false };
     this.lures.push(lure);
     this.luresDropped++;
     // The nearest fox always comes; the curious ones follow.
@@ -379,7 +371,7 @@
           f.air = 0; f.flying = false; f.mPhase = 'dive'; f.timer = 0.65;
           var hx = f.x + f.dir * 0.55 * L;
           for (var gp = 0; gp < 8; gp++) {
-            this.puffs.push({ x: hx, y: f.y - 4, a: Math.PI + (gp / 7) * Math.PI + rand(-0.15, 0.15), born: t, r: rand(0.6, 1.1), g: ",'`\"".charAt(gp % 4), col: C_GRASS2 });
+            this.puffs.push({ x: hx, y: f.y - 4, a: Math.PI + (gp / 7) * Math.PI + rand(-0.15, 0.15), born: t, r: rand(0.6, 1.1), g: ",'`\"".charAt(gp % 4), col: C_GRASS });
           }
         }
       } else if (f.timer <= 0) {
@@ -392,7 +384,7 @@
         var dx = l.x - f.x;
         if (Math.abs(dx) > 0.2 * L) f.dir = dx > 0 ? 1 : -1;
         f.targetSpeed = lerp(170, 260, f.curiosity) * (L / 170) * (f.big ? 0.8 : 1);
-        f.lane = clamp(l.y, this.groundMin() * 0.8, this.groundMax());
+        f.lane = clamp(l.y, this.groundMin(), this.groundMax());
         var closeX = Math.abs(dx) < 0.9 * L && (dx > 0) === (f.dir > 0);
         var closeY = Math.abs(l.y - f.y) < 0.18 * L;
         if (closeX && closeY) {
@@ -460,14 +452,15 @@
     var moving = f.state === 'trot' || f.state === 'chase';
     var ahead = f.x + f.dir * f.speed * 0.7;
     var left = Math.min(f.x, ahead) - 0.55 * L, right = Math.max(f.x, ahead) + 0.9 * L;
-    var top = f.y - 0.95 * L, bottom = f.y + 0.04 * L;
+    var rise = this.rise(f.x);
+    var top = f.y - rise - 0.95 * L, bottom = f.y - rise + 0.04 * L;
     for (var b = 0; moving && b < this.avoid.length; b++) {
       var r = this.avoid[b];
       if (right < r.left || left > r.right || bottom < r.top || top > r.bottom) continue;
-      var below = r.bottom + 0.98 * L;
-      var above = r.top - 0.08 * L;
+      var below = r.bottom + rise + 0.98 * L;
+      var above = r.top + rise - 0.08 * L;
       var canBelow = below <= this.groundMax();
-      var canAbove = above >= this.groundMin() * 0.85;
+      var canAbove = above >= this.groundMin();
       var target;
       if (canBelow && canAbove) target = (below - f.y) < (f.y - above) ? below : above;
       else if (canBelow) target = below;
@@ -476,7 +469,7 @@
         if (f.state !== 'pounce') f.dir = -f.dir;
         continue;
       }
-      f.lane = target;
+      f.lane = clamp(target, this.groundMin(), this.groundMax());
       f.avoidUntil = t + 2.5;
       // Already overlapping (resize, or a box that grew): hurry.
       var overlapping = f.x + 0.9 * L > r.left && f.x - 0.55 * L < r.right && bottom > r.top && top < r.bottom;
@@ -570,7 +563,7 @@
     var phi = f.phase, nod = f.nod;
     var bob = 0.045 * amp * Math.max(0, Math.sin(phi));
     var P = { bx: 0, by: 0.47 + bob, ba: ang, bsx: 1, bsy: 1, arch: 0.1 + 0.05 * Math.max(0, Math.sin(phi + 0.6)) * amp,
-      ht: 0.5 * nod - ang, eb: nod, eye: 1, tw: 1 };
+      ht: 0.5 * nod - ang - 0.13, eb: nod, eye: 1, tw: 1 };
     var head = bodyPt(P, 0.52 + 0.1 * nod, 0.21 - 0.27 * nod);
     P.hx = head[0]; P.hy = head[1];
     // tail: drops from the rump and curls up at rest, streams back at a run
@@ -586,13 +579,13 @@
     P.t3x = T[4] * c - T[5] * s; P.t3y = T[4] * s + T[5] * c;
     // legs: swing from the gait phase (or tuck in the air); the FK knee
     // becomes the IK hint so the blend reproduces it exactly
-    var A = 0.8 * amp, K = 1.15 * amp;
-    var phases = [phi, phi + 0.5, phi + Math.PI + 0.45, phi + Math.PI];
+    var A = 0.92 * amp, K = 1.15 * amp;
+    var phases = [phi, phi - 1.23, phi + Math.PI - 1.15, phi + Math.PI];
     for (var i = 0; i < 4; i++) {
       var rear = i >= 2, pv = bodyPt(P, PIVOTS[i][0], PIVOTS[i][1]);
       var up = airborne ? (rear ? 0.9 : -0.6) : A * Math.sin(phases[i]);
       var bend = airborne ? 1.5 : K * Math.max(0, -Math.sin(phases[i] + 0.3));
-      var low = airborne ? up + (rear ? 1.3 : -1.6) : up - bend * (rear ? -0.9 : 1);
+      var low = airborne ? up + (rear ? 1.3 : -1.6) : up - bend * (rear ? -0.39 : 1);
       var kx = pv[0] + Math.sin(up) * LU, ky = pv[1] - Math.cos(up) * LU;
       var fx = kx + Math.sin(low) * LL, fy = ky - Math.cos(low) * LL;
       P[FX[i]] = fx; P[FY[i]] = fy;
@@ -610,9 +603,9 @@
   function sitPose(f, t) {
     var swish = Math.sin(t * 2.2 + f.seed);
     return staticPose({ bx: 0.04, by: 0.24, ba: 0.75, bsx: 0.9, bsy: 1.05, arch: 0.06,
-      hx: 0.42, hy: 0.72 + 0.015 * Math.sin(t * 1.3 + f.seed), ht: -0.1 + 0.6 * f.nod, eb: 0.3 * f.nod,
-      t1x: -0.2, t1y: -0.1, t2x: 0.35, t2y: -0.12, t3x: 0.68 + 0.04 * swish, t3y: -0.06 + 0.03 * swish,
-      f0x: 0.29, f0y: 0.03, f1x: 0.24, f1y: 0.03, f2x: 0.06, f2y: 0.03, f3x: 0.02, f3y: 0.03,
+      hx: 0.39, hy: 0.73 + 0.015 * Math.sin(t * 1.3 + f.seed), ht: -0.23 + 0.6 * f.nod, eb: 0.3 * f.nod,
+      t1x: -0.24, t1y: -0.095, t2x: -0.61, t2y: 0.055, t3x: -0.73, t3y: -0.038 + 0.033 * swish,
+      f0x: 0.3, f0y: 0.03, f1x: 0.4, f1y: 0.03, f2x: 0.06, f2y: 0.03, f3x: 0.02, f3y: 0.03,
       k0x: 1, k0y: 0, k1x: 1, k1y: 0, k2x: 0.5, k2y: 1, k3x: 0.5, k3y: 1 });
   }
 
@@ -697,7 +690,7 @@
         g.beginPath(); g.ellipse(fp[0], fp[1], fr, fr * 0.9, 0, 0, TAU); g.fill();
       }
       var n = cp(0.72), n2 = cp(0.86);
-      g.strokeStyle = COL_TIP; g.lineWidth = 0.2 * tw;
+      g.strokeStyle = COL_TIP; g.lineWidth = 0.16 * tw;
       g.beginPath(); g.moveTo(n[0], n[1]); g.quadraticCurveTo(n2[0], n2[1], p3x, p3y); g.stroke();
       g.fillStyle = COL_TIP; g.beginPath(); g.ellipse(n2[0], n2[1], 0.12 * tw, 0.11 * tw, 0, 0, TAU); g.fill();
     }
@@ -726,7 +719,7 @@
     g.quadraticCurveTo(-0.05, -0.13, 0.3, -0.15);
     g.closePath(); g.fill();
     g.beginPath(); g.ellipse(0.25, -0.01, 0.165, 0.16, 0, 0, TAU); g.fill();   // chest
-    g.beginPath(); g.ellipse(-0.24, 0.03, 0.14, 0.135, 0, 0, TAU); g.fill();  // rump
+    g.beginPath(); g.ellipse(-0.24, 0.03, 0.14 + 0.055 * W.sit, 0.135 + 0.04 * W.sit, 0, 0, TAU); g.fill();  // rump
     g.restore();
 
     leg(2); leg(0);   // near legs
@@ -736,23 +729,24 @@
 
     // neck + head (tilt + = nose down; eb leans the ears back)
     var nb = bodyPt(P, 0.27, 0.05), hx = P.hx, hy = P.hy;
-    g.strokeStyle = COL_BODY; g.lineWidth = 0.21;
+    g.strokeStyle = COL_BODY; g.lineWidth = 0.27;
     g.beginPath(); g.moveTo(nb[0], nb[1]); g.lineTo(hx - 0.07, hy - 0.04); g.stroke();
     g.save();
     g.translate(hx, hy); g.rotate(-P.ht);
+    g.scale(1.24, 1.14);
     g.fillStyle = COL_BODY;
-    g.beginPath(); g.ellipse(0, 0, 0.145, 0.115, 0.15, 0, TAU); g.fill();
-    g.fillStyle = COL_TIP; g.beginPath(); g.ellipse(-0.02, -0.08, 0.075, 0.05, 0.2, 0, TAU); g.fill(); // cheek ruff
+    g.beginPath(); g.ellipse(0, 0, 0.158, 0.14, 0.15, 0, TAU); g.fill();
+    g.fillStyle = COL_TIP; g.beginPath(); g.ellipse(-0.025, -0.088, 0.113, 0.07, 0.35, 0, TAU); g.fill(); // cheek ruff
     g.strokeStyle = COL_BODY;
     g.lineWidth = 0.1; g.beginPath(); g.moveTo(0.06, -0.01); g.lineTo(0.18, -0.06); g.stroke();       // muzzle
-    g.lineWidth = 0.055; g.beginPath(); g.moveTo(0.17, -0.06); g.lineTo(0.25, -0.085); g.stroke();
+    g.lineWidth = 0.055; g.beginPath(); g.moveTo(0.17, -0.06); g.lineTo(0.257, -0.054); g.stroke();
     g.strokeStyle = COL_TIP; g.lineWidth = 0.045;
-    g.beginPath(); g.moveTo(0.08, -0.07); g.lineTo(0.2, -0.1); g.stroke();                              // jaw
+    g.beginPath(); g.moveTo(0.08, -0.07); g.lineTo(0.21, -0.085); g.stroke();                              // jaw
     g.fillStyle = COL_BODY;
     var ea = -0.25 * P.eb;
-    g.beginPath(); g.moveTo(-0.12, 0.05); g.lineTo(-0.13 + ea, 0.34); g.lineTo(0.0, 0.09); g.closePath(); g.fill();
-    g.beginPath(); g.moveTo(0.0, 0.06); g.lineTo(0.03 + ea, 0.35); g.lineTo(0.13, 0.07); g.closePath(); g.fill();
-    if (P.eye > 0.5) { g.fillStyle = COL_EYE; g.beginPath(); g.ellipse(0.05, 0.03, 0.034, 0.034, 0, 0, TAU); g.fill(); }
+    g.beginPath(); g.moveTo(-0.145, 0.05); g.lineTo(-0.18 + ea, 0.293); g.lineTo(0.01, 0.09); g.closePath(); g.fill();
+    g.beginPath(); g.moveTo(-0.04, 0.06); g.lineTo(0.088 + ea, 0.264); g.lineTo(0.135, 0.04); g.closePath(); g.fill();
+    if (P.eye > 0.5) { g.fillStyle = COL_EYE; g.beginPath(); g.ellipse(0.077, 0.022, 0.033, 0.032, 0, 0, TAU); g.fill(); }
     g.restore();
 
     if (tailFront) tail();
@@ -766,8 +760,7 @@
   GLYPH[0] = ''; GLYPH[1] = "'"; GLYPH[2] = "'"; GLYPH[4] = '.'; GLYPH[8] = '.';
   GLYPH[3] = '-'; GLYPH[12] = '_'; GLYPH[5] = '|'; GLYPH[10] = '|'; GLYPH[6] = '/'; GLYPH[9] = '\\';
   GLYPH[7] = '%'; GLYPH[11] = '%'; GLYPH[13] = '&'; GLYPH[14] = '&'; GLYPH[15] = '@';
-  var DENSE = ['@', '#', '@', '@', '#', '8', '@', '&'];
-  var SAMPLES = [[-0.25, -0.25], [0.25, -0.25], [-0.25, 0.25], [0.25, 0.25]];
+  var DENSE = ['@', '#', '+', '@', '#', 'x', '0', '%'];
 
   function Renderer() {
     this.cw = 10; this.ch = 13; this.cols = 0; this.rows = 0; this.dpr = 1;
@@ -775,10 +768,10 @@
     this.fontFamily = getComputedStyle(canvas).fontFamily || 'monospace';
   }
 
-  Renderer.prototype.resize = function (w, h, dpr) {
+  Renderer.prototype.resize = function (w, h, dpr, scale) {
     this.dpr = dpr;
-    this.ch = clamp(Math.round(w / 110), 11, 15);
-    this.cw = Math.round(this.ch * 0.6);
+    this.ch = clamp(Math.round(scale / 14), 4, 11);
+    this.cw = Math.round(this.ch * 0.65);
     this.cols = Math.ceil(w / this.cw);
     this.rows = Math.ceil(h / this.ch);
     canvas.width = Math.round(w * dpr);
@@ -823,11 +816,12 @@
     this.alpha[i] = a;
   };
 
-  Renderer.prototype.render = function (world, t) {
+  Renderer.prototype.render = function (world) {
     var cols = this.cols, rows = this.rows;
     if (!cols) return;
     this.glyph.fill(0);
-    this.drawAmbient(world, t);
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, world.w, world.h);
     this.drawTrails(world);
     this.drawLures(world);
     var foxes = world.foxes.slice().sort(function (a, b) { return a.y - b.y; });
@@ -837,11 +831,8 @@
     this.drawEmbers(world);
     this.drawZs(world);
 
-    var c = ctx, dpr = this.dpr, cw = this.cw, ch = this.ch;
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    c.clearRect(0, 0, canvas.width, canvas.height);
-    c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    c.font = '600 ' + (ch * 0.98).toFixed(1) + 'px ' + this.fontFamily;
+    var c = ctx, cw = this.cw, ch = this.ch;
+    c.font = '700 ' + (ch * 1.12).toFixed(1) + 'px ' + this.fontFamily;
     c.textAlign = 'center';
     c.textBaseline = 'middle';
     var lastColor = -1, lastAlpha = -1;
@@ -862,60 +853,11 @@
     c.globalAlpha = 1;
   };
 
-  Renderer.prototype.drawAmbient = function (world, t) {
-    var cols = this.cols, rows = this.rows, cw = this.cw, ch = this.ch;
-    var h = world.h, w = world.w;
-    var horizon = h * 0.42;
-    var starsOn = palette[C_STAR] !== 'transparent';
-    var GR = [',', "'", '`', '.', '"'];
-    for (var r = 0; r < rows; r++) {
-      var y = r * ch + ch / 2;
-      for (var c = 0; c < cols; c++) {
-        var h1 = hash(c, r, 7);
-        if (y > horizon) {
-          var g = (y - horizon) / (h - horizon);
-          var p = g * g * 0.26 + 0.006;
-          if (h1 < p) {
-            var h2 = hash(c, r, 11);
-            var sway = Math.sin(t * 0.9 + c * 0.35 + h2 * 6) > 0.75;
-            var ci = Math.floor(h2 * GR.length);
-            if (sway) ci = (ci + 1) % GR.length;
-            this.put(c, r, GR[ci], h2 < 0.5 ? C_GRASS : C_GRASS2, 0.55 + 0.45 * g);
-          }
-        } else if (starsOn) {
-          var p2 = 0.014 * (1 - y / horizon);
-          if (h1 < p2) {
-            var h3 = hash(c, r, 13);
-            var tw = 0.35 + 0.65 * Math.abs(Math.sin(t * 0.5 + h3 * 20));
-            this.put(c, r, h3 < 0.12 ? '+' : '.', C_STAR, tw * 0.9);
-          }
-        }
-      }
-    }
-    // Crescent moon, top-right, rasterised with the same mask ramp as the foxes.
-    var R = 8.5 * ch, mx = w * 0.64, my = h * 0.2;
-    if (w < 640) { R = 6 * ch; mx = w * 0.7; my = h * 0.13; }
-    var c0 = Math.floor((mx - R) / cw), c1 = Math.ceil((mx + R) / cw);
-    var r0 = Math.floor((my - R) / ch), r1 = Math.ceil((my + R) / ch);
-    for (var rr = r0; rr <= r1; rr++) {
-      for (var cc = c0; cc <= c1; cc++) {
-        var mask = 0;
-        for (var s = 0; s < 4; s++) {
-          var sx = cc * cw + cw * (0.5 + SAMPLES[s][0]), sy = rr * ch + ch * (0.5 + SAMPLES[s][1]);
-          var inA = Math.hypot(sx - mx, sy - my) <= R;
-          var inB = Math.hypot(sx - (mx + 0.5 * R), sy - (my - 0.16 * R)) <= R * 0.93;
-          if (inA && !inB) mask |= 1 << s;
-        }
-        if (mask) this.put(cc, rr, mask === 15 ? DENSE[Math.floor(hash(cc, rr, 3) * DENSE.length)] : GLYPH[mask], C_MOON, mask === 15 ? 0.9 : 0.7);
-      }
-    }
-  };
-
   Renderer.prototype.drawTrails = function (world) {
     for (var i = 0; i < world.trails.length; i++) {
       var p = world.trails[i];
       var age = (world.time - p.born) / 2.6;
-      this.put(Math.floor(p.x / this.cw), Math.floor(p.y / this.ch), age < 0.3 ? ':' : '.', p.blue ? C_BODY2 : C_TRAIL, (p.blue ? 0.6 : 0.8) * (1 - age));
+      this.put(Math.floor(p.x / this.cw), Math.floor((p.y - world.rise(p.x)) / this.ch), age < 0.3 ? ':' : '.', p.blue ? C_BODY2 : C_TRAIL, (p.blue ? 0.6 : 0.8) * (1 - age));
     }
   };
 
@@ -925,7 +867,7 @@
     for (var i = 0; i < world.lures.length; i++) {
       var l = world.lures[i];
       var age = world.time - l.born;
-      var c = Math.floor(l.x / this.cw), r = Math.floor(l.y / this.ch);
+      var c = Math.floor(l.x / this.cw), r = Math.floor((l.y - world.rise(l.x)) / this.ch);
       var fade = clamp((LURE_LIFE - age) / 3, 0, 1);
       var pulse = (0.7 + 0.3 * Math.sin(age * 5)) * fade;
       this.put(c - 1, r, 'X', C_PREY, pulse);
@@ -942,7 +884,7 @@
     for (var i = 0; i < world.zs.length; i++) {
       var p = world.zs[i];
       var age = (world.time - p.born) / 2.6;
-      this.put(Math.floor(p.x / this.cw), Math.floor(p.y / this.ch), age < 0.35 ? 'z' : 'Z', C_MOON, 0.9 * (1 - age * age));
+      this.put(Math.floor(p.x / this.cw), Math.floor((p.y - world.rise(p.x)) / this.ch), age < 0.35 ? 'z' : 'Z', C_MOON, 0.9 * (1 - age * age));
     }
   };
 
@@ -951,7 +893,7 @@
       var p = world.embers[i];
       var age = (world.time - p.born) / p.life;
       var g = age < 0.25 ? '*' : age < 0.6 ? '+' : '.';
-      this.put(Math.floor(p.x / this.cw), Math.floor(p.y / this.ch), g, age < 0.45 ? C_TIP2 : C_BODY2, 0.95 * (1 - age * age));
+      this.put(Math.floor(p.x / this.cw), Math.floor((p.y - world.rise(p.x)) / this.ch), g, age < 0.45 ? C_TIP2 : C_BODY2, 0.95 * (1 - age * age));
     }
   };
 
@@ -961,7 +903,7 @@
       var age = (world.time - p.born) / 0.6;
       var d = (0.5 + age * 2.2) * this.ch * p.r;
       var x = p.x + Math.cos(p.a) * d * 1.4, y = p.y + Math.sin(p.a) * d * 0.6;
-      this.put(Math.floor(x / this.cw), Math.floor(y / this.ch), age < 0.7 ? p.g : '.', p.col !== undefined ? p.col : C_PREY, 1 - age);
+      this.put(Math.floor(x / this.cw), Math.floor((y - world.rise(x)) / this.ch), age < 0.7 ? p.g : '.', p.col !== undefined ? p.col : C_PREY, 1 - age);
     }
   };
 
@@ -969,7 +911,7 @@
     var L = world.foxL(f, f.y);
     var squash = 1 - clamp(f.air / (0.5 * L), 0, 0.7);
     var half = 0.42 * L * squash;
-    var r = Math.floor(f.y / this.ch);
+    var r = Math.floor((f.y - world.rise(f.x)) / this.ch);
     var c0 = Math.floor((f.x - half) / this.cw), c1 = Math.floor((f.x + half) / this.cw);
     for (var c = c0; c <= c1; c++) {
       var k = Math.abs((c * this.cw + this.cw / 2 - f.x) / half);
@@ -981,7 +923,7 @@
     var L = world.foxL(f, f.y);
     f.L = L;
     var cw = this.cw, ch = this.ch, cols = this.cols, rows = this.rows;
-    var ox = f.x, oy = f.y - f.air, dir = f.dir;
+    var ox = f.x, oy = f.y - world.rise(f.x) - f.air, dir = f.dir;
 
     // fox bbox in cells (clamped to the grid)
     var c0 = Math.max(0, Math.floor((ox - 1.15 * L) / cw)), c1 = Math.min(cols - 1, Math.floor((ox + 1.15 * L) / cw));
@@ -1000,7 +942,18 @@
     paintFox(octx, f, world.time);
     var px = octx.getImageData(0, 0, pw, ph).data;
 
-    var eyeIsBg = C_EYE;
+    // A silhouette behind the grid keeps the glyphs readable against
+    // both the pale horizon and the trees. Reuse the coverage mask.
+    octx.globalCompositeOperation = 'source-in';
+    octx.fillStyle = palette[C_SHADOW];
+    octx.setTransform(1, 0, 0, 1, 0, 0);
+    octx.fillRect(0, 0, pw, ph);
+    octx.globalCompositeOperation = 'source-over';
+    ctx.shadowColor = palette[C_SHADOW];
+    ctx.shadowBlur = this.ch * this.dpr * 0.75;
+    ctx.drawImage(off, 0, 0, pw, ph, c0 * cw, r0 * ch, gw * cw, gh * ch);
+    ctx.shadowBlur = 0;
+
     for (var r = 0; r < gh; r++) {
       for (var c = 0; c < gw; c++) {
         var mask = 0, cb = 0, ct = 0, cs = 0, ce = 0;
@@ -1023,7 +976,7 @@
           glyph = DENSE[Math.floor(hash(c + c0, r + r0, salt) * DENSE.length)];
         }
         else glyph = GLYPH[mask];
-        if (ce >= 2) { glyph = 'o'; col = eyeIsBg; }
+        if (ce >= 2) { glyph = '.'; col = C_TIP2; }
         this.put(c + c0, r + r0, glyph, col, 1);
       }
     }
@@ -1032,36 +985,17 @@
   // ---------------------------------------------------------------------------
   // Controller — sizing, loop, input, stats
   // ---------------------------------------------------------------------------
-  var world = new World();
+  var world;
   var renderer = new Renderer();
   var reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   var raf = 0, last = 0, acc = 0, frames = 0, visible = true, lastPointerT = 0;
-  var statEl = document.querySelector('.field-stat');
+  var statEl = toggle.querySelector('.field-stat');
   var fieldEl = canvas.parentElement;
   var rect = { left: 0, top: 0, width: 0, height: 0 };
   var countEl = document.getElementById('fox-count');
 
-  function settle() {
-    for (var i = 0; i < world.foxes.length; i++) {
-      var f = world.foxes[i];
-      var best = null, bestScore = -1;
-      for (var tries = 0; tries < 24; tries++) {
-        var y = tries === 0 ? f.y : rand(world.laneMin(f), world.groundMax());
-        var L = world.foxL(f, y);
-        var x = tries === 0 ? f.x : rand(0.4 * L, world.w - 0.4 * L);
-        if (!world.laneClear(f, x, y)) continue;
-        var score = Infinity;
-        for (var j = 0; j < world.foxes.length; j++) {
-          if (j === i) continue;
-          var o = world.foxes[j];
-          score = Math.min(score, Math.hypot((x - o.x) / 1.6, y - o.y) / L);
-        }
-        if (score > bestScore) { bestScore = score; best = { x: x, y: y }; }
-        if (tries === 0 && score > 1.2) break;
-      }
-      if (best) { f.x = best.x; f.y = f.lane = best.y; }
-    }
-  }
+  var paused = reduced.matches;
+  var manuallyPaused = false;
 
   function measureContent() {
     var cr = rect = canvas.getBoundingClientRect();
@@ -1081,21 +1015,16 @@
   }
 
   function resize() {
-    var r = canvas.getBoundingClientRect();
-    if (r.width < 1 || r.height < 1) return;
-    renderer.resize(r.width, r.height, Math.min(window.devicePixelRatio || 1, 2));
-    world.resize(r.width, r.height);
+    // Do not size the bitmap from the temporary transform during a scroll.
+    var w = canvas.clientWidth, h = canvas.clientHeight;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (!w || !h) return;
+    if (world && w === world.w && h === world.h && dpr === renderer.dpr) return;
+    world = new World(w, h);
+    renderer.resize(w, h, dpr, world.scaleFor(world.groundMin()));
     measureContent();
-    settle();
     report();
-    if (reduced.matches) drawStill();
-  }
-
-  function drawStill() {
-    canvas.classList.add('is-still');
-    if (world.time < 6) for (var i = 0; i < 420; i++) world.step(DT);
-    measureContent();
-    renderer.render(world, world.time);
+    renderer.render(world);
   }
 
   function frame(now) {
@@ -1107,28 +1036,39 @@
     while (acc >= DT && steps < 4) { world.step(DT); acc -= DT; steps++; }
     if (steps === 4) acc = 0;
     if (++frames % 30 === 0) measureContent();
-    renderer.render(world, world.time);
+    renderer.render(world);
     raf = requestAnimationFrame(frame);
   }
 
-  function running() { return visible && !document.hidden && !(fieldEl && fieldEl.classList.contains('is-covered')); }
+  function running() {
+    return world && !paused && visible && !document.hidden && !fieldEl.classList.contains('is-covered');
+  }
 
   function schedule() {
     cancelAnimationFrame(raf);
     raf = 0;
     if (!running()) return;
-    if (reduced.matches) { drawStill(); return; }
-    canvas.classList.remove('is-still');
     last = performance.now();
     raf = requestAnimationFrame(frame);
+  }
+
+  function setPaused(value) {
+    paused = value;
+    canvas.classList.toggle('is-still', paused);
+    toggle.classList.toggle('is-paused', paused);
+    toggle.title = paused ? toggle.dataset.play : toggle.dataset.pause;
+    toggle.setAttribute('aria-label', statEl ? statEl.textContent + ' · ' + toggle.title : toggle.title);
+    pointerLeave();
+    schedule();
   }
 
   // Uses the rect cached by measureContent (refreshed every ~30 frames and on
   // resize), so pointer events never force a synchronous layout. The field is
   // sticky at the top of the viewport, so the rect barely moves.
   function toLocal(e) {
-    var x = e.clientX - rect.left, y = e.clientY - rect.top;
-    return { x: x, y: y, inside: x >= 0 && y >= 0 && x <= rect.width && y <= rect.height };
+    var x = (e.clientX - rect.left) * world.w / rect.width;
+    var y = (e.clientY - rect.top) * world.h / rect.height;
+    return { x: x, y: y + world.rise(x), inside: x >= 0 && y >= 0 && x <= world.w && y <= world.h };
   }
 
   window.addEventListener('pointermove', function (e) {
@@ -1141,45 +1081,44 @@
     ptr.x = p.x; ptr.y = p.y;
     ptr.active = p.inside && e.pointerType !== 'touch';
   }, { passive: true });
-  function pointerLeave() { world.pointer.active = false; world.pointer.speed = 0; }
+  function pointerLeave() {
+    if (!world) return;
+    world.pointer.active = false;
+    world.pointer.speed = 0;
+  }
   document.documentElement.addEventListener('pointerleave', pointerLeave);
   window.addEventListener('blur', pointerLeave);
 
-  window.addEventListener('click', function (e) {
-    if (reduced.matches) return;
-    var path = e.composedPath ? e.composedPath() : [];
-    for (var i = 0; i < path.length; i++) {
-      var el = path[i];
-      if (el instanceof Element && el.matches('a, button, input, textarea, select, label, [role="button"], [data-fox-ignore], [data-fox-avoid]')) return;
-    }
-    if (!raf) return;
+  fieldEl.addEventListener('click', function (e) {
+    if (!raf || e.target.closest('a, button, input, textarea, select, label, [role="button"], [data-fox-ignore], [data-fox-avoid]')) return;
     var sel = window.getSelection && window.getSelection();
     if (sel && sel.toString()) return;
     measureContent();
     var p = toLocal(e);
     if (!p.inside) return;
     world.feed(p.x, p.y);
-    if (statEl) statEl.classList.remove('show-hint');
     report();
   });
 
-  if (statEl && !reduced.matches) {
-    setTimeout(function () { if (world.luresDropped === 0) statEl.classList.add('show-hint'); }, 2600);
-  }
-
-  // theme changes re-colour the field
-  new MutationObserver(function () { readPalette(); if (reduced.matches) drawStill(); })
+  // Redraw in place when paused. A theme or font change must not advance time.
+  function redraw() { if (world) renderer.render(world); }
+  new MutationObserver(function () { readPalette(); redraw(); })
     .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
-  if (fieldEl) new MutationObserver(function () { if (running() !== !!raf) schedule(); })
+  new MutationObserver(function () { if (running() !== !!raf) schedule(); })
     .observe(fieldEl, { attributes: true, attributeFilter: ['class'] });
   new ResizeObserver(resize).observe(canvas);
   new IntersectionObserver(function (entries) { visible = entries[0].isIntersecting; schedule(); }).observe(canvas);
   document.addEventListener('visibilitychange', schedule);
-  reduced.addEventListener('change', schedule);
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { if (reduced.matches) drawStill(); });
+  reduced.addEventListener('change', function () { setPaused(manuallyPaused || reduced.matches); });
+  if (document.fonts) document.fonts.ready.then(redraw);
+  toggle.addEventListener('click', function () {
+    manuallyPaused = !paused;
+    setPaused(manuallyPaused);
+  });
+  toggle.hidden = false;
 
   readPalette();
   resize();
-  schedule();
+  setPaused(reduced.matches);
 })();
