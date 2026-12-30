@@ -507,16 +507,18 @@ pub(crate) async fn begin_shutdown(state: &AppState) -> usize {
 /// Wait until no scan worker is running, or `grace` runs out. `true` when
 /// every worker finished.
 pub(crate) async fn wait_for_workers(state: &AppState, grace: Duration) -> bool {
-    let deadline = tokio::time::Instant::now() + grace;
-    loop {
-        if !state.jobs.lock().await.values().any(Job::worker_alive) {
-            return true;
+    // The grace covers acquiring the map as well as waiting for workers.
+    // A handler holding the lock must not prevent shutdown from timing out.
+    tokio::time::timeout(grace, async {
+        loop {
+            if !state.jobs.lock().await.values().any(Job::worker_alive) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        if tokio::time::Instant::now() >= deadline {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await
+    .is_ok()
 }
 
 /// How long graceful shutdown waits for in-flight HTTP requests.
