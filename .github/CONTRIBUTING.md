@@ -71,6 +71,18 @@ The man page is **not** committed. Every packaging path (`.deb`/`.rpm`, AUR, Hom
 
 Before opening a PR, please run `just fix` (runs `cargo fmt` + `cargo clippy --fix`) and `just test`. To check formatting and lints without modifying files, run `just lint`.
 
+### Reclaim local disk space
+
+Run `just clean-debug` to preview the size of this checkout's `target/debug`.
+After stopping local builds, use `just clean-debug apply` to remove that entire
+directory, including test binaries, compiled dependencies, incremental state
+and any files you placed there. The next debug build or test run will take longer.
+
+The task always targets the local `target/debug`, even if Cargo normally writes
+elsewhere. It leaves `target/release` and `target/man` intact, rejects symlinked
+roots and requires a valid cache tag. Do not apply it to shared or mounted
+directories. It never runs automatically.
+
 ## Reporting Issues
 
 * Bugs and feature requests: [GitHub Issues](https://github.com/hahwul/dalfox/issues)
