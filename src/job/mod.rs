@@ -1036,8 +1036,11 @@ pub(crate) struct Job {
     /// A `done` scan with zero findings is only "clean" if this is empty.
     /// Bounded and deduplicated by [`push_job_warning`].
     pub warnings: Vec<String>,
-    /// The original target URL submitted for scanning.
+    /// The original target URL, fixed at admission with its cached origin.
     pub target_url: String,
+    /// Canonical origin for metadata-only descriptors. Computed once so a
+    /// listing never needs to copy or parse the full target's path and query.
+    target_origin: String,
     /// Optional webhook URL to POST results to. REST-server only.
     pub callback_url: Option<String>,
     /// How to render findings read before the scan settles. REST-server only.
@@ -1104,7 +1107,15 @@ pub(crate) const WORKER_DRAIN_GRACE_SECS: i64 = 300;
 impl Job {
     /// Construct a freshly-queued Job for `target_url`, with timestamps and
     /// flags set to their initial "just enqueued" state.
+    #[cfg(test)]
     pub(crate) fn new_queued(target_url: String) -> Self {
+        let origin = url::Url::parse(&target_url)
+            .map(|url| url.origin().ascii_serialization())
+            .unwrap_or_else(|_| "unknown origin".to_string());
+        Self::new_queued_with_origin(target_url, origin)
+    }
+
+    fn new_queued_with_origin(target_url: String, target_origin: String) -> Self {
         Self {
             status: JobStatus::Queued,
             results: None,
@@ -1113,6 +1124,7 @@ impl Job {
             error_message: None,
             warnings: Vec::new(),
             target_url,
+            target_origin,
             callback_url: None,
             result_view: ResultView::default(),
             queued_at_ms: now_ms(),
@@ -1122,6 +1134,10 @@ impl Job {
             worker_lease: None,
             lifecycle: Arc::default(),
         }
+    }
+
+    pub(crate) fn target_origin(&self) -> &str {
+        &self.target_origin
     }
 
     /// Mint the liveness handle for the worker about to run this job and record
@@ -1402,12 +1418,14 @@ pub(crate) fn enforce_retention_cap(jobs: &mut HashMap<String, Job>, cap: usize)
 /// The scan_id is regenerated on collision so a same-target resubmission in
 /// the same nanosecond cannot clobber an in-flight job. The returned
 /// [`WorkerLease`] must be moved into the scan task (see [`Job::is_evictable`]).
+/// `origin` is the canonical URL origin, parsed before acquiring the jobs lock.
 /// Retained finished scans are then capped at `max_retained`: admission counts
 /// only active jobs, so without it every quick scan's results would be held
 /// until the retention TTL. The job just added is active, never a candidate.
 pub(crate) fn admit_job(
     jobs: &mut HashMap<String, Job>,
     url: &str,
+    origin: &str,
     callback_url: Option<String>,
     max_active: usize,
     max_retained: usize,
@@ -1419,7 +1437,7 @@ pub(crate) fn admit_job(
         }
     }
     let id = crate::utils::make_unique_scan_id(url, |id| jobs.contains_key(id));
-    let mut job = Job::new_queued(url.to_string());
+    let mut job = Job::new_queued_with_origin(url.to_string(), origin.to_string());
     job.callback_url = callback_url;
     let lease = job.issue_worker_lease();
     jobs.insert(id.clone(), job);

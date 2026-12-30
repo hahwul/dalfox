@@ -77,7 +77,7 @@ pub(super) fn scan_id_from_uri(uri: &str) -> Option<&str> {
 /// One row of the scan index: what `resources/list` needs to describe a job.
 struct ScanRow {
     scan_id: String,
-    target: String,
+    origin: String,
     status: JobStatus,
     findings: usize,
 }
@@ -89,7 +89,10 @@ struct ScanRow {
 /// No status here: the result this rides on already carries the live one, and
 /// the two disagreeing would be worse than saying nothing.
 pub(super) fn scan_link(scan_id: &str, target: &str) -> rmcp::model::ContentBlock {
-    rmcp::model::ContentBlock::ResourceLink(resource_for(scan_id, target, ""))
+    let origin = url::Url::parse(target)
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|_| "unknown origin".to_string());
+    rmcp::model::ContentBlock::ResourceLink(resource_for(scan_id, &origin, ""))
 }
 
 /// The `Resource` descriptor for one listed scan.
@@ -99,14 +102,11 @@ pub(super) fn scan_link(scan_id: &str, target: &str) -> rmcp::model::ContentBloc
 /// the one confusion this whole surface is built to avoid.
 fn scan_resource(row: &ScanRow) -> Resource {
     let summary = format!(" — {}, {} findings so far", row.status, row.findings);
-    resource_for(&row.scan_id, &row.target, &summary)
+    resource_for(&row.scan_id, &row.origin, &summary)
 }
 
-fn resource_for(scan_id: &str, target: &str, summary: &str) -> Resource {
+fn resource_for(scan_id: &str, origin: &str, summary: &str) -> Resource {
     // Hosts can display or persist these labels without opening the resource.
-    let origin = url::Url::parse(target)
-        .map(|url| url.origin().ascii_serialization())
-        .unwrap_or_else(|_| "unknown origin".to_string());
     let title = format!("Scan {}: {origin}", crate::utils::short_scan_id(scan_id));
     Resource::new(scan_uri(scan_id), format!("scan_{scan_id}"))
         .with_title(title)
@@ -158,7 +158,10 @@ pub(super) fn list_page(
             .iter()
             .map(|&(id, job)| ScanRow {
                 scan_id: id.clone(),
-                target: job.target_url.clone(),
+                // Labels need only the canonical origin prepared at admission.
+                // Retaining each full path/query here could duplicate hundreds
+                // of MiB for one metadata-only page of long target URLs.
+                origin: job.target_origin().to_string(),
                 status: job.status.clone(),
                 // Findings are stored once the job settles. Until then use the live tally.
                 findings: job.results.as_ref().map_or_else(
@@ -227,15 +230,18 @@ mod tests {
 
     #[test]
     fn scan_descriptors_use_only_the_target_origin() {
+        let target = "https://user:secret@example.test:8443/private?a=token#session";
         let scan = ScanRow {
             scan_id: "abc1234".to_string(),
-            target: "https://user:secret@example.test:8443/private?a=token#session".to_string(),
+            origin: url::Url::parse(target)
+                .unwrap()
+                .origin()
+                .ascii_serialization(),
             status: JobStatus::Done,
             findings: 2,
         };
         let listed = scan_resource(&scan);
-        let rmcp::model::ContentBlock::ResourceLink(link) = scan_link(&scan.scan_id, &scan.target)
-        else {
+        let rmcp::model::ContentBlock::ResourceLink(link) = scan_link(&scan.scan_id, target) else {
             panic!("expected a resource link");
         };
         for descriptor in [listed, link] {

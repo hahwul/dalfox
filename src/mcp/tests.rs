@@ -295,7 +295,15 @@ fn get_params(scan_id: &str) -> GetResultsDalfoxParams {
 
 /// Build a synthetic Job for tests with the given status and optional results.
 fn test_job(status: JobStatus, results: Option<Vec<SanitizedResult>>) -> Job {
-    let mut job = Job::new_queued(String::new());
+    test_job_with_target(status, results, String::new())
+}
+
+fn test_job_with_target(
+    status: JobStatus,
+    results: Option<Vec<SanitizedResult>>,
+    target: impl Into<String>,
+) -> Job {
+    let mut job = Job::new_queued(target.into());
     job.status = status.clone();
     job.results = results.map(Arc::new);
     if matches!(
@@ -1109,8 +1117,11 @@ async fn test_list_scans_orders_newest_first_and_paginates() {
     {
         let mut jobs = mcp.jobs.lock().expect("jobs mutex poisoned");
         for (id, q) in [("oldest", 1_000_i64), ("middle", 2_000), ("newest", 3_000)] {
-            let mut job = test_job(JobStatus::Done, Some(vec![]));
-            job.target_url = format!("https://example.com/{id}");
+            let mut job = test_job_with_target(
+                JobStatus::Done,
+                Some(vec![]),
+                format!("https://example.com/{id}"),
+            );
             job.queued_at_ms = q;
             jobs.insert(id.to_string(), job);
         }
@@ -1156,11 +1167,9 @@ async fn test_list_scans_filters_by_status() {
     // Manually insert a done job
     {
         let mut jobs = mcp.jobs.lock().expect("jobs mutex poisoned");
-        let mut done = test_job(JobStatus::Done, Some(vec![]));
-        done.target_url = "https://example.com/done".to_string();
+        let done = test_job_with_target(JobStatus::Done, Some(vec![]), "https://example.com/done");
         jobs.insert("done-job".to_string(), done);
-        let mut queued = test_job(JobStatus::Queued, None);
-        queued.target_url = "https://example.com/queued".to_string();
+        let queued = test_job_with_target(JobStatus::Queued, None, "https://example.com/queued");
         jobs.insert("queued-job".to_string(), queued);
     }
 
@@ -1485,8 +1494,7 @@ async fn test_delete_scan_removes_terminal_job() {
     let mcp = DalfoxMcp::new();
     {
         let mut jobs = mcp.jobs.lock().expect("jobs mutex poisoned");
-        let mut job = test_job(JobStatus::Done, Some(vec![]));
-        job.target_url = "https://example.com/?q=x".to_string();
+        let job = test_job_with_target(JobStatus::Done, Some(vec![]), "https://example.com/?q=x");
         jobs.insert("done-del".to_string(), job);
     }
     let resp = mcp
@@ -4238,9 +4246,9 @@ fn resource_pages_stay_honest_about_what_is_left() {
     {
         let mut jobs = scans.lock_jobs();
         for i in 0..120 {
-            let mut job = test_job(JobStatus::Done, None);
+            let mut job =
+                test_job_with_target(JobStatus::Done, None, format!("http://example.com/{i}"));
             job.queued_at_ms = 120 - i;
-            job.target_url = format!("http://example.com/{i}");
             jobs.insert(format!("id{i}"), job);
         }
     }
@@ -4909,6 +4917,80 @@ async fn resource_cursor_survives_job_insertions_and_deletions() {
 }
 
 #[tokio::test]
+async fn resource_listing_of_large_targets_preserves_cached_origin_labels() {
+    let session = DalfoxMcp::new();
+    {
+        let mut jobs = session.lock_jobs();
+        for i in 0..3 {
+            let target = format!(
+                "HTTPS://user:secret@EXAMPLE.test:443/private?session={}#credentials",
+                "x".repeat(2 * 1024 * 1024)
+            );
+            let mut job = test_job_with_target(JobStatus::Done, Some(Vec::new()), target);
+            job.queued_at_ms = i;
+            jobs.insert(format!("scan{i}"), job);
+        }
+    }
+    let mut client = WireClient::start_with_session(session).await;
+    for id in [2, 3] {
+        client
+            .send(rpc(id, "resources/list", serde_json::json!({})))
+            .await;
+        let response = client.response(id).await;
+        let resources = response["result"]["resources"].as_array().unwrap();
+        assert_eq!(resources.len(), 4);
+        assert_eq!(resources[0]["uri"], resources::SCANS_URI);
+        for (resource, scan_id) in resources.iter().skip(1).zip(["scan2", "scan1", "scan0"]) {
+            assert_eq!(resource["uri"], resources::scan_uri(scan_id));
+            assert_eq!(
+                resource["title"],
+                format!("Scan {scan_id}: https://example.test")
+            );
+            assert_eq!(
+                resource["description"],
+                "Dalfox scan of https://example.test — done, 0 findings so far"
+            );
+        }
+        let encoded = response.to_string();
+        assert!(encoded.len() < 4096, "resource descriptors remain small");
+        for secret in ["user", "secret", "private", "session", "credentials"] {
+            assert!(!encoded.contains(secret), "resource label leaked {secret}");
+        }
+        assert!(response["result"].get("nextCursor").is_none());
+    }
+}
+
+#[test]
+fn scan_links_borrow_body_targets_and_keep_the_missing_target_fallback() {
+    for (target, origin) in [
+        (None, "unknown origin"),
+        (Some(serde_json::Value::Null), "unknown origin"),
+        (Some(serde_json::json!(42)), "unknown origin"),
+        (
+            Some(serde_json::json!(
+                "https://user:secret@example.test:443/private?session=value"
+            )),
+            "https://example.test",
+        ),
+    ] {
+        let mut body = serde_json::json!({"scan_id": "scan"});
+        if let Some(target) = target {
+            body["target"] = target;
+        }
+        let result = structured_linking_scan(body.clone(), "scan");
+        assert_eq!(parse_result_json(&result), body);
+        let rmcp::model::ContentBlock::ResourceLink(link) = result.content.last().unwrap() else {
+            panic!("the default scope includes a resource link");
+        };
+        assert_eq!(
+            link.title.as_deref(),
+            Some(format!("Scan scan: {origin}").as_str())
+        );
+        assert_eq!(link.uri, resources::scan_uri("scan"));
+    }
+}
+
+#[tokio::test]
 async fn closing_mcp_input_cancels_active_work_and_preserves_finished_jobs() {
     use std::sync::atomic::Ordering;
     use tokio::io::AsyncWriteExt;
@@ -5119,7 +5201,7 @@ fn waited_job(mcp: &DalfoxMcp) -> crate::job::WorkerLease {
 async fn wait_on_scan(mcp: &DalfoxMcp, budget_sec: u64) -> (serde_json::Value, Duration) {
     let started = tokio::time::Instant::now();
     let result = mcp
-        .wait_for_scan("scan", "http://t/", budget_sec)
+        .wait_for_scan("scan", budget_sec)
         .await
         .expect("the wait returns a result");
     (parse_result_json(&result), started.elapsed())
@@ -5287,7 +5369,7 @@ async fn a_record_removed_under_a_waiter_ends_the_wait() {
     let mcp = DalfoxMcp::new();
     let _lease = waited_job(&mcp);
     let started = tokio::time::Instant::now();
-    let (result, ()) = tokio::join!(mcp.wait_for_scan("scan", "http://t/", 300), async {
+    let (result, ()) = tokio::join!(mcp.wait_for_scan("scan", 300), async {
         sleep(Duration::from_millis(100)).await;
         mcp.lock_jobs().remove("scan");
     });
@@ -5564,20 +5646,25 @@ async fn the_scan_index_resource_bounds_large_rows_on_the_wire() {
     {
         let mut jobs = mcp.lock_jobs();
         for i in 0..3 {
-            let mut job = test_job(JobStatus::Done, None);
+            let mut job = test_job_with_target(
+                JobStatus::Done,
+                None,
+                format!("https://example.test/?q={}", "a".repeat(1024 * 1024)),
+            );
             job.queued_at_ms = i;
-            job.target_url = format!("https://example.test/?q={}", "a".repeat(1024 * 1024));
             jobs.insert(format!("scan{i}"), job);
         }
     }
     let mut client = WireClient::start_with_session(mcp.clone()).await;
     for (request_id, expected_rows) in [(2, 1), (3, 0)] {
         if expected_rows == 0 {
-            mcp.lock_jobs()
-                .get_mut("scan2")
-                .unwrap()
-                .target_url
-                .push_str(&"a".repeat(1024 * 1024));
+            let mut job = test_job_with_target(
+                JobStatus::Done,
+                None,
+                format!("https://example.test/?q={}", "a".repeat(2 * 1024 * 1024)),
+            );
+            job.queued_at_ms = 2;
+            mcp.lock_jobs().insert("scan2".into(), job);
         }
         client
             .send(rpc(
@@ -5608,9 +5695,12 @@ async fn list_scans_tool_pages_large_rows_instead_of_serializing_every_job() {
     {
         let mut jobs = mcp.lock_jobs();
         for i in 0..3 {
-            let mut job = test_job(JobStatus::Done, None);
+            let mut job = test_job_with_target(
+                JobStatus::Done,
+                None,
+                format!("https://example.test/?q={}", "a".repeat(1024 * 1024)),
+            );
             job.queued_at_ms = i;
-            job.target_url = format!("https://example.test/?q={}", "a".repeat(1024 * 1024));
             jobs.insert(format!("scan{i}"), job);
         }
     }

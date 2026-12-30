@@ -78,13 +78,13 @@ async fn queue_scan(r: &Reply<'_>, url: String, mut opts: ScanOptions) -> ApiRep
     // in-flight job (see make_scan_id's nonce), and so the concurrency cap is
     // checked race-free against the live job count. 503 when at capacity.
     let callback_url = opts.callback_url.clone();
-    let Some((id, lease)) = try_admit_and_queue(r.state, &url, callback_url).await else {
+    let origin = crate::utils::log::target_log_origin(&url);
+    let Some((id, lease)) = try_admit_and_queue(r.state, &url, &origin, callback_url).await else {
         if *r.state.shutting_down.borrow() {
             return r.err(StatusCode::SERVICE_UNAVAILABLE, SERVER_SHUTTING_DOWN);
         }
         return r.busy(at_capacity_message(r.state));
     };
-    let origin = crate::utils::log::target_log_origin(&url);
     log(r.state, "JOB", &format!("queued id={id} origin={origin}"));
 
     // `limits` is what the scan actually runs with once the server-wide

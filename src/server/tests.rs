@@ -6677,10 +6677,14 @@ async fn test_cancelled_but_draining_scan_survives_the_retention_cap() {
     // candidates — the cancelled job is the only one the old code could take.
     let mut _leases = Vec::new();
     for i in 0..3 {
-        let (_id, lease) =
-            try_admit_and_queue(&state, &format!("http://example.com/filler{i}"), None)
-                .await
-                .expect("admission succeeds");
+        let (_id, lease) = try_admit_and_queue(
+            &state,
+            &format!("http://example.com/filler{i}"),
+            "http://example.com",
+            None,
+        )
+        .await
+        .expect("admission succeeds");
         _leases.push(lease);
     }
 
@@ -6732,9 +6736,10 @@ async fn test_retention_cap_evicts_oldest_finished_scans_only() {
         jobs.insert("running".to_string(), running);
     }
 
-    let (id, _lease) = try_admit_and_queue(&state, "http://example.com/new", None)
-        .await
-        .expect("admission succeeds");
+    let (id, _lease) =
+        try_admit_and_queue(&state, "http://example.com/new", "http://example.com", None)
+            .await
+            .expect("admission succeeds");
 
     let jobs = state.jobs.lock().await;
     assert!(jobs.contains_key(&id), "the new scan is retained");
