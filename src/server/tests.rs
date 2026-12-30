@@ -4344,6 +4344,37 @@ async fn test_wait_for_workers_gives_up_after_the_grace() {
     assert!(wait_for_workers(&state, Duration::from_millis(150)).await);
 }
 
+#[tokio::test(start_paused = true)]
+async fn test_worker_drain_grace_includes_the_jobs_lock_wait() {
+    let state = make_state(None, None, false, false, "cb");
+    let jobs = state.jobs.lock().await;
+    let started = tokio::time::Instant::now();
+    let grace = Duration::from_millis(150);
+
+    let drained = tokio::time::timeout(grace * 2, wait_for_workers(&state, grace))
+        .await
+        .expect("the worker grace also bounds waiting for the jobs lock");
+    assert!(!drained);
+    assert_eq!(started.elapsed(), grace);
+    drop(jobs);
+    assert!(wait_for_workers(&state, Duration::ZERO).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_worker_drain_does_not_outlive_a_short_grace() {
+    let state = make_state(None, None, false, false, "cb");
+    let mut job = test_job(JobStatus::Running, None, "");
+    let lease = job.issue_worker_lease();
+    state.jobs.lock().await.insert("draining".to_string(), job);
+    let started = tokio::time::Instant::now();
+    let grace = Duration::from_millis(25);
+
+    assert!(!wait_for_workers(&state, grace).await);
+    assert_eq!(started.elapsed(), grace);
+    drop(lease);
+    assert!(wait_for_workers(&state, Duration::ZERO).await);
+}
+
 #[tokio::test]
 async fn test_webhook_carries_the_error_message_for_error_and_timeout() {
     crate::ensure_crypto_provider();

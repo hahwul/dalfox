@@ -5237,6 +5237,35 @@ async fn a_worker_that_keeps_its_lease_holds_the_response_only_for_the_grace() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_waiting_call_returns_the_findings_stored_when_its_worker_drains() {
+    let mcp = DalfoxMcp::new();
+    let lease = waited_job(&mcp);
+    {
+        let mut jobs = mcp.lock_jobs();
+        let job = jobs.get_mut("scan").expect("job");
+        job.cancel();
+        job.results = Some(Arc::new(vec![bulky_finding(0, 1024 * 1024)]));
+    }
+
+    let ((body, waited), ()) = tokio::join!(wait_on_scan(&mcp, 300), async {
+        sleep(Duration::from_millis(1200)).await;
+        {
+            let mut jobs = mcp.lock_jobs();
+            let job = jobs.get_mut("scan").expect("job");
+            job.results = Some(Arc::new(vec![dummy_finding(1), dummy_finding(2)]));
+        }
+        drop(lease);
+    });
+
+    assert_eq!(waited, Duration::from_millis(1200));
+    assert_eq!(body["status"], "cancelled");
+    assert_eq!(body["settled"], true);
+    assert_eq!(body["results"].as_array().unwrap().len(), 2);
+    assert_eq!(body["pagination"]["total"], 2);
+    assert!(body.get("wait_timed_out").is_none(), "{body}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_expired_wait_budget_leaves_the_scan_running() {
     let mcp = DalfoxMcp::new();
     let _lease = waited_job(&mcp);
@@ -5717,4 +5746,176 @@ fn get_results_exposes_warnings_only_when_present() {
     for body in [out, clean] {
         serde_json::from_value::<outputs::ScanStatusOut>(body).expect("matches outputSchema");
     }
+}
+
+#[tokio::test]
+async fn cancelled_workers_keep_the_mcp_admission_capacity_until_they_drain() {
+    let mcp = DalfoxMcp::new();
+    let mut leases = Vec::with_capacity(MAX_ACTIVE_SCANS_MCP);
+    {
+        let mut jobs = mcp.lock_jobs();
+        for i in 0..MAX_ACTIVE_SCANS_MCP {
+            let mut job = test_job(JobStatus::Running, None);
+            leases.push(job.issue_worker_lease());
+            assert!(job.cancel());
+            jobs.insert(format!("draining{i}"), job);
+        }
+    }
+
+    let error = mcp
+        .scan_with_dalfox(Parameters(default_scan_params("http://127.0.0.1:1/")))
+        .await
+        .expect_err("cancelled workers still occupy every slot");
+    assert_eq!(error.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+    assert!(error.message.contains("at capacity"), "{error}");
+    assert_eq!(mcp.lock_jobs().len(), MAX_ACTIVE_SCANS_MCP);
+    drop(leases);
+    assert!(mcp.lock_jobs().values().all(Job::is_settled));
+}
+
+#[tokio::test]
+async fn a_poisoned_jobs_lock_keeps_status_cancel_and_delete_available() {
+    let mcp = DalfoxMcp::new();
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut jobs = mcp.jobs.lock().expect("initially healthy mutex");
+        jobs.insert("scan".to_string(), test_job(JobStatus::Running, None));
+        panic!("simulate a failure while updating the jobs map");
+    }));
+    assert!(poisoned.is_err());
+    assert!(mcp.jobs.is_poisoned());
+
+    let status = mcp
+        .get_results_dalfox(Parameters(get_params("scan")))
+        .await
+        .expect("status remains readable");
+    assert_eq!(parse_result_json(&status)["status"], "running");
+    let cancelled = mcp
+        .cancel_scan_dalfox(Parameters(CancelScanDalfoxParams {
+            scan_id: "scan".to_string(),
+        }))
+        .await
+        .expect("cancellation recovers the lock");
+    assert_eq!(parse_result_json(&cancelled)["cancelled"], true);
+    let deleted = mcp
+        .delete_scan_dalfox(Parameters(DeleteScanDalfoxParams {
+            scan_id: "scan".to_string(),
+        }))
+        .await
+        .expect("deletion recovers the lock");
+    assert_eq!(parse_result_json(&deleted)["deleted"], true);
+    assert!(mcp.lock_jobs().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_stalled_progress_notification_keeps_the_session_usable() {
+    use rmcp::model::{
+        CallToolRequestParams, CallToolResponse, ProgressNotificationParam, ServerCapabilities,
+        ServerConfig,
+    };
+    use rmcp::service::RequestContext;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, duplex};
+
+    struct ProgressOnly {
+        returned: Arc<AtomicBool>,
+    }
+
+    impl rmcp::ServerHandler for ProgressOnly {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        }
+
+        async fn call_tool(
+            &self,
+            _request: CallToolRequestParams,
+            context: RequestContext<rmcp::RoleServer>,
+        ) -> Result<CallToolResponse, ErrorData> {
+            let token = context.meta.get_progress_token().expect("a progress token");
+            let _ = context
+                .peer
+                .notify_progress(ProgressNotificationParam::new(token, 1.0))
+                .await;
+            self.returned.store(true, Ordering::Relaxed);
+            Ok(CallToolResult::success(Vec::new()).into())
+        }
+    }
+
+    let session = DalfoxMcp::new();
+    let returned = Arc::new(AtomicBool::new(false));
+    let (mut input, read) = duplex(1024);
+    let (write, mut output) = duplex(64);
+    let transport = session_transport::SessionTransport::new(read, write, session.clone());
+    let errors = transport.errors();
+    let running = rmcp::service::serve_directly(
+        ProgressOnly {
+            returned: returned.clone(),
+        },
+        transport,
+        None,
+    );
+    let request = rpc(
+        2,
+        "tools/call",
+        serde_json::json!({
+            "name": "progress-only",
+            "arguments": {},
+            "_meta": {"progressToken": "blocked-progress"}
+        }),
+    );
+    input
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    // A progress frame is larger than this pipe. Leave it partially flushed
+    // while rmcp reads the cancellation from the independent input stream.
+    let first = tokio::time::timeout(Duration::from_secs(1), output.read_u8())
+        .await
+        .expect("the progress notification reaches stdout")
+        .expect("the progress write started");
+    let cancellation = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {"requestId": 2, "reason": "cancel the blocked progress"}
+    });
+    input
+        .write_all(format!("{cancellation}\n").as_bytes())
+        .await
+        .unwrap();
+    sleep(Duration::from_millis(10)).await;
+    assert!(
+        returned.load(Ordering::Relaxed),
+        "the SDK dropped the progress send"
+    );
+    assert!(
+        errors.borrow().is_none(),
+        "a request cancellation must not become a fatal stdout error"
+    );
+    assert!(!*session.disconnected.borrow());
+
+    let ping = rpc(3, "ping", serde_json::json!({}));
+    input
+        .write_all(format!("{ping}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut output = BufReader::new(output);
+    let mut line = String::from(char::from(first));
+    let response = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            assert!(output.read_line(&mut line).await.unwrap() > 0);
+            let message: serde_json::Value = serde_json::from_str(&line).expect("whole JSON frame");
+            if message["id"] == 3 {
+                break message;
+            }
+            line.clear();
+        }
+    })
+    .await
+    .expect("a later ping still succeeds");
+    assert!(response.get("result").is_some(), "{response}");
+    drop(input);
+    tokio::time::timeout(Duration::from_secs(1), running.waiting())
+        .await
+        .expect("the session closes after EOF")
+        .expect("the service task exits normally");
+    assert!(errors.borrow().is_none());
 }

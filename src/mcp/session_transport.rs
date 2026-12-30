@@ -1,7 +1,10 @@
 use std::{
     io,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
@@ -23,6 +26,7 @@ pub(super) struct SessionTransport<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> 
     io: AsyncRwTransport<RoleServer, SessionInput<R>, SessionOutput<W>>,
     errors: watch::Sender<Option<Arc<io::Error>>>,
     failure: watch::Receiver<Option<Arc<io::Error>>>,
+    unflushed_output: Arc<AtomicBool>,
     session: DalfoxMcp,
 }
 
@@ -33,6 +37,7 @@ where
 {
     pub(super) fn new(read: R, write: W, session: DalfoxMcp) -> Self {
         let (errors, failure) = watch::channel(None);
+        let unflushed_output = Arc::new(AtomicBool::new(false));
         Self {
             io: AsyncRwTransport::new(
                 SessionInput {
@@ -43,10 +48,12 @@ where
                     write,
                     errors: errors.clone(),
                     stalled: None,
+                    unflushed_output: unflushed_output.clone(),
                 },
             ),
             errors,
             failure,
+            unflushed_output,
             session,
         }
     }
@@ -67,12 +74,23 @@ where
         &mut self,
         message: TxJsonRpcMessage<RoleServer>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
-        // Armed before the first poll, so a send dropped before it ever runs
-        // is reported as well.
-        let unfinished = UnfinishedSend(Some(self.errors.clone()));
+        // rmcp deliberately drops optional progress writes when their request
+        // is cancelled. Required replies are guarded even before their first
+        // poll. Any buffered progress is flushed by the next send or close.
+        let progress = matches!(
+            &message,
+            rmcp::model::JsonRpcMessage::Notification(notification)
+                if notification.notification.method() == "notifications/progress"
+        );
+        let unfinished = UnfinishedSend((!progress).then(|| self.errors.clone()));
+        let errors = self.errors.clone();
         let send = self.io.send(message);
         async move {
-            let result = send.await;
+            // Encoding and an already-closed transport can fail before the
+            // writer is polled. They must stop the session just like I/O errors.
+            let result = send
+                .await
+                .map_err(|error| record_transport_error(&errors, error));
             unfinished.finish();
             result
         }
@@ -108,7 +126,30 @@ where
                     DRAIN_DEADLINE_MESSAGE,
                 ))
             })
+            .and_then(|()| {
+                // The SDK also swallows immediate close-flush I/O errors.
+                if let Some(error) = self.errors.borrow().clone() {
+                    return Err(io::Error::new(error.kind(), error));
+                }
+                // The SDK's shorter best-effort close flush swallows its own
+                // timeout. A write or flush still pending must remain visible.
+                if self.unflushed_output.load(Ordering::Relaxed) {
+                    Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        DRAIN_DEADLINE_MESSAGE,
+                    ))
+                } else {
+                    Ok(())
+                }
+            })
             .map_err(|error| record_transport_error(&self.errors, error))
+    }
+}
+
+impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Drop for SessionTransport<R, W> {
+    fn drop(&mut self) {
+        // Initialization errors and an aborted service task can bypass close.
+        self.session.disconnect();
     }
 }
 
@@ -177,6 +218,9 @@ struct SessionOutput<W> {
     write: W,
     errors: watch::Sender<Option<Arc<io::Error>>>,
     stalled: Option<Pin<Box<Sleep>>>,
+    /// A cancelled progress send may leave a partial frame buffered in rmcp.
+    /// Only a successful flush establishes that all output reached the writer.
+    unflushed_output: Arc<AtomicBool>,
 }
 
 impl<W: AsyncWrite + Unpin> SessionOutput<W> {
@@ -214,7 +258,11 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for SessionOutput<W> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        self.get_mut().poll_output(cx, |write, cx| {
+        let this = self.get_mut();
+        if !buf.is_empty() {
+            this.unflushed_output.store(true, Ordering::Relaxed);
+        }
+        this.poll_output(cx, |write, cx| {
             match write.poll_write(cx, buf) {
                 // The framed transport would report this as WriteZero above
                 // this wrapper. Record it here so the shared failure signal
@@ -228,10 +276,20 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for SessionOutput<W> {
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.get_mut().poll_output(cx, AsyncWrite::poll_flush)
+        let this = self.get_mut();
+        let result = this.poll_output(cx, AsyncWrite::poll_flush);
+        match &result {
+            Poll::Ready(Ok(())) => this.unflushed_output.store(false, Ordering::Relaxed),
+            Poll::Pending => this.unflushed_output.store(true, Ordering::Relaxed),
+            Poll::Ready(Err(_)) => {}
+        }
+        result
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.get_mut().poll_output(cx, AsyncWrite::poll_shutdown)
     }
 }
+
+#[cfg(test)]
+mod tests;

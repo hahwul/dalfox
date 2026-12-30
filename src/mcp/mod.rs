@@ -630,16 +630,30 @@ blind_callback_url, or include_* settings of a later call."
             .map(|job| job.lifecycle.clone())
             .ok_or_else(disappeared)?;
         let mut finished = false;
+        let mut wait_timed_out = false;
         loop {
             // Before the read; see `Job::lifecycle`.
             let changed = lifecycle.notified();
-            let out = self
-                .results_json_for_scan(scan_id, 0, 0)
-                .ok_or_else(disappeared)?;
-            let status = out.get("status").and_then(|v| v.as_str()).unwrap_or("");
-            if matches!(status, "done" | "error" | "cancelled") {
-                if out["settled"] == true {
-                    return Ok(structured_linking_scan(out, scan_id, target));
+            // Heartbeats need only the lifecycle and counters. In particular,
+            // a terminal worker can still hold its lease while a large page
+            // of findings is already stored. Serialize that page once, when
+            // returning, instead of rebuilding it on every drain poll.
+            let (terminal, settled, out) = {
+                let jobs = self.lock_jobs();
+                let job = jobs.get(scan_id).ok_or_else(disappeared)?;
+                let settled = job.is_settled();
+                (
+                    job.is_terminal(),
+                    settled,
+                    serde_json::json!({
+                        "status": job.status,
+                        "progress": job.progress_payload(settled),
+                    }),
+                )
+            };
+            if terminal {
+                if settled {
+                    break;
                 }
                 if !finished {
                     finished = true;
@@ -668,13 +682,12 @@ blind_callback_url, or include_* settings of a later call."
                 // told the scan continues.
                 _ = call_scope::cancelled() => {
                     self.cancel_job(scan_id, "the client cancelled the tool call");
-                    return Ok(structured_linking_scan(
-                        self.results_json_for_scan(scan_id, 0, 0).unwrap_or(out),
-                        scan_id,
-                        target,
-                    ));
+                    break;
                 }
-                _ = tokio::time::sleep_until(wake_at) => break,
+                _ = tokio::time::sleep_until(wake_at) => {
+                    wait_timed_out = true;
+                    break;
+                }
                 _ = changed => {}
                 _ = async {
                     // An optional heartbeat must respect cancellation and the wait budget.
@@ -684,12 +697,13 @@ blind_callback_url, or include_* settings of a later call."
             }
         }
 
-        // Budget exhausted while still non-terminal — leave job running. A
-        // terminal scan gets here when its worker outlasts the settle grace.
+        // Read the findings only for the response, after the worker may have
+        // stored its final partial results. An expired budget leaves a still
+        // active scan running; the settle grace is not a scan timeout.
         let mut out = self
             .results_json_for_scan(scan_id, 0, 0)
             .ok_or_else(disappeared)?;
-        if matches!(out["status"].as_str(), Some("queued" | "running")) {
+        if wait_timed_out && matches!(out["status"].as_str(), Some("queued" | "running")) {
             out["wait_timed_out"] = serde_json::json!(true);
             out["wait_timeout_sec"] = serde_json::json!(wait_timeout_sec);
         }
@@ -1160,22 +1174,21 @@ so partial results can still be retrieved via get_results_dalfox."
             return Err(ErrorData::invalid_params("scan_id must not be empty", None));
         }
         let mut jobs = self.lock_jobs();
-        match jobs.get_mut(&pid) {
-            Some(job) => {
-                let previous_status = job.status.clone();
-                // `cancelled` is false for an already-terminal job: that cancel
-                // was a no-op, so reporting `true` would misdescribe it.
-                let was_active = job.cancel();
-                let out = serde_json::json!({
-                    "scan_id": pid,
-                    "target": job.target_url,
-                    "cancelled": was_active,
-                    "previous_status": previous_status
-                });
-                Ok(structured(out))
-            }
-            None => Err(ErrorData::invalid_params("scan_id not found", None)),
-        }
+        let job = jobs
+            .get_mut(&pid)
+            .ok_or_else(|| ErrorData::invalid_params("scan_id not found", None))?;
+        let previous_status = job.status.clone();
+        // `cancelled` is false for an already-terminal job: that cancel
+        // was a no-op, so reporting `true` would misdescribe it.
+        let was_active = job.cancel();
+        let target_url = job.target_url.clone();
+        drop(jobs);
+        Ok(structured(serde_json::json!({
+            "scan_id": pid,
+            "target": target_url,
+            "cancelled": was_active,
+            "previous_status": previous_status
+        })))
     }
 
     /// Delete a scan entry from the in-memory store.
@@ -1241,7 +1254,11 @@ auto-purged after 1 hour."
             }
             None => return Err(ErrorData::invalid_params("scan_id not found", None)),
         };
-        jobs.remove(&pid);
+        let removed = jobs.remove(&pid);
+        // Releasing a large findings vector or serializing the reply must not
+        // keep unrelated status and cancellation calls behind the jobs lock.
+        drop(jobs);
+        drop(removed);
         let out = serde_json::json!({
             "scan_id": pid,
             "target": target_url,
@@ -1548,10 +1565,15 @@ fn check_arguments_for(
     fn check<T: serde::de::DeserializeOwned>(
         arguments: &Option<rmcp::model::JsonObject>,
     ) -> Result<(), ErrorData> {
-        let value = serde_json::Value::Object(arguments.clone().unwrap_or_default());
-        serde_json::from_value::<T>(value).map(|_| ()).map_err(|e| {
-            ErrorData::invalid_params(format!("failed to deserialize parameters: {e}"), None)
-        })
+        // Borrow the existing object: this validation pass discards the parsed
+        // arguments, so cloning its entire JSON tree only duplicates memory
+        // before the router parses the same request again.
+        let empty = rmcp::model::JsonObject::new();
+        T::deserialize(arguments.as_ref().unwrap_or(&empty))
+            .map(|_| ())
+            .map_err(|e| {
+                ErrorData::invalid_params(format!("failed to deserialize parameters: {e}"), None)
+            })
     }
 
     Some(match name {

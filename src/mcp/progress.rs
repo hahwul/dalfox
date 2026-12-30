@@ -61,13 +61,10 @@ const PROGRESS_SEND_TIMEOUT: Duration = Duration::from_millis(250);
 /// testable without a live peer to send through.
 #[derive(Default)]
 pub(super) struct MonotonicGate {
-    /// Last published value, in thousandths. Integer arithmetic rather than
-    /// `f64`: repeated nudging of a float accumulates error, and a client
-    /// rendering the raw number would print `0.009000000000000001`.
-    last_milli: AtomicU64,
-    /// Set once something has been published, so the opening tick goes out at
-    /// its true value even when that is `0`.
-    started: std::sync::atomic::AtomicBool,
+    /// Smallest value the next notification may publish, in thousandths.
+    /// Starting at zero admits an opening zero without a separate flag that
+    /// could race the counter. Integer arithmetic keeps repeated nudges exact.
+    next_milli: AtomicU64,
 }
 
 impl MonotonicGate {
@@ -75,25 +72,23 @@ impl MonotonicGate {
     /// otherwise the smallest number that does (one thousandth more), so the
     /// published figure is still the request count to three decimals.
     pub(super) fn next_value(&self, progress: u64) -> f64 {
+        self.next_value_from(progress, self.next_milli.load(Ordering::Relaxed))
+    }
+
+    fn next_value_from(&self, progress: u64, mut next: u64) -> f64 {
         let desired = progress.saturating_mul(1000);
-        let first = !self.started.swap(true, Ordering::Relaxed);
-        let mut current = self.last_milli.load(Ordering::Relaxed);
         loop {
-            let candidate = if first {
-                desired
-            } else {
-                desired.max(current.saturating_add(1))
-            };
+            let candidate = desired.max(next);
             // CAS rather than a plain store: two reporters racing must not
             // both publish the same value.
-            match self.last_milli.compare_exchange_weak(
-                current,
-                candidate,
+            match self.next_milli.compare_exchange_weak(
+                next,
+                candidate.saturating_add(1),
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
                 Ok(_) => return candidate as f64 / 1000.0,
-                Err(observed) => current = observed,
+                Err(observed) => next = observed,
             }
         }
     }
@@ -149,8 +144,7 @@ pub(super) fn wanted() -> bool {
     call_scope::progress_sink().is_some()
 }
 
-/// Publish one tick for a scan, derived from the body
-/// `results_json_for_scan` just built.
+/// Publish one tick for a scan, derived from its current status and counters.
 ///
 /// No notification is sent for the terminal state: the tool's own result is
 /// the completion signal.
@@ -232,12 +226,20 @@ pub(super) async fn tick_while<F: std::future::Future>(label: &str, fut: F) -> F
             out = &mut fut => return out,
             _ = heartbeat.tick() => {
                 ticks += 1;
-                report(
-                    ticks,
-                    format!("{label} ({}s elapsed)", started.elapsed().as_secs()),
-                )
-                .await;
+                // Keep polling the work while this optional write is pending.
+                // A reply that is ready must not wait for a slow heartbeat.
+                tokio::select! {
+                    biased;
+                    out = &mut fut => return out,
+                    _ = report(
+                        ticks,
+                        format!("{label} ({}s elapsed)", started.elapsed().as_secs()),
+                    ) => {}
+                }
             }
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
