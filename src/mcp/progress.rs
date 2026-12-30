@@ -149,8 +149,7 @@ pub(super) fn wanted() -> bool {
     call_scope::progress_sink().is_some()
 }
 
-/// Publish one tick for a scan, derived from the body
-/// `results_json_for_scan` just built.
+/// Publish one tick for a scan, derived from its current status and counters.
 ///
 /// No notification is sent for the terminal state: the tool's own result is
 /// the completion signal.
@@ -232,12 +231,20 @@ pub(super) async fn tick_while<F: std::future::Future>(label: &str, fut: F) -> F
             out = &mut fut => return out,
             _ = heartbeat.tick() => {
                 ticks += 1;
-                report(
-                    ticks,
-                    format!("{label} ({}s elapsed)", started.elapsed().as_secs()),
-                )
-                .await;
+                // Keep polling the work while this optional write is pending.
+                // A reply that is ready must not wait for a slow heartbeat.
+                tokio::select! {
+                    biased;
+                    out = &mut fut => return out,
+                    _ = report(
+                        ticks,
+                        format!("{label} ({}s elapsed)", started.elapsed().as_secs()),
+                    ) => {}
+                }
             }
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

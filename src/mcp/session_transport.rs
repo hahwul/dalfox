@@ -70,9 +70,14 @@ where
         // Armed before the first poll, so a send dropped before it ever runs
         // is reported as well.
         let unfinished = UnfinishedSend(Some(self.errors.clone()));
+        let errors = self.errors.clone();
         let send = self.io.send(message);
         async move {
-            let result = send.await;
+            // Encoding and an already-closed transport can fail before the
+            // writer is polled. They must stop the session just like I/O errors.
+            let result = send
+                .await
+                .map_err(|error| record_transport_error(&errors, error));
             unfinished.finish();
             result
         }
@@ -109,6 +114,13 @@ where
                 ))
             })
             .map_err(|error| record_transport_error(&self.errors, error))
+    }
+}
+
+impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Drop for SessionTransport<R, W> {
+    fn drop(&mut self) {
+        // Initialization errors and an aborted service task can bypass close.
+        self.session.disconnect();
     }
 }
 
@@ -235,3 +247,6 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for SessionOutput<W> {
         self.get_mut().poll_output(cx, AsyncWrite::poll_shutdown)
     }
 }
+
+#[cfg(test)]
+mod tests;
