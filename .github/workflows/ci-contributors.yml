@@ -24,19 +24,21 @@ concurrency:
   cancel-in-progress: true
 jobs:
   filter-tests:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 scripts/spec/test_filter_contributor_mural.py -v
   contributors:
     if: github.event_name != 'pull_request'
-    needs: filter-tests
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Validate the filter on this runner before generating or publishing.
+      - run: python3 scripts/spec/test_filter_contributor_mural.py -v
       - uses: crystal-actions/contributor-mural@21ba2673606ab7a3d0557c8c35ace4bb3124f414 # v1.8.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
