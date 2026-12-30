@@ -4,28 +4,36 @@ on:
   push:
     branches:
       - main
-    paths:
+    paths: &site-inputs
       - "docs/**"
+      - "!docs/AGENTS.md"
+      - "!docs/archetypes/**"
       - ".github/workflows/hwaro.yml"
   pull_request:
     branches:
       - main
-    paths:
-      - "docs/**"
-      - ".github/workflows/hwaro.yml"
+    paths: *site-inputs
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# Supersede stale PR previews and serialize writes to the Pages branch.
+concurrency:
+  group: hwaro-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     name: Build only
     if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: docs
 
       - name: Build site
         uses: hahwul/hwaro@main
@@ -39,9 +47,12 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: docs
 
       - name: Build and deploy to GitHub Pages
         uses: hahwul/hwaro@main
