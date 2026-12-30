@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn counting_json_stops_visiting_fields_after_the_byte_budget_is_spent() {
+    use serde::ser::SerializeSeq;
+    use std::cell::Cell;
+
+    struct LargeSequence<'a>(&'a Cell<usize>);
+
+    impl Serialize for LargeSequence<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut sequence = serializer.serialize_seq(Some(10_000))?;
+            let escaped = "\"".repeat(1024);
+            for _ in 0..10_000 {
+                self.0.set(self.0.get() + 1);
+                sequence.serialize_element(&escaped)?;
+            }
+            sequence.end()
+        }
+    }
+
+    let visited = Cell::new(0);
+    let mut counter = JsonByteCount {
+        bytes: 0,
+        limit: 4096,
+    };
+    assert!(serde_json::to_writer(&mut counter, &LargeSequence(&visited)).is_err());
+    assert!(
+        visited.get() < 3,
+        "oversized candidate was fully serialized"
+    );
+    assert!(counter.bytes <= counter.limit);
+}
+
+#[test]
+fn scan_list_byte_budget_counts_escaped_text_before_materializing_a_row() {
+    let mut large = Job::new_queued("\u{0001}".repeat(1024));
+    large.queued_at_ms = 0;
+    let mut small = Job::new_queued("https://example.test/".to_string());
+    small.queued_at_ms = 1;
+    let jobs = HashMap::from([("large".to_string(), large), ("small".to_string(), small)]);
+    let listing = scan_list_json(&jobs, None, 0, 0, true, Some(1024), false);
+
+    assert_eq!(listing["scans"][0]["scan_id"], "small");
+    assert_eq!(listing["pagination"]["returned"], 1);
+    assert_eq!(listing["pagination"]["has_more"], true);
+    assert_eq!(listing["pagination"]["truncated_by_size"], true);
+    assert!(serde_json::to_vec(&listing["scans"]).unwrap().len() <= 1024);
+}
+
+#[test]
 fn page_results_counts_the_complete_json_array() {
     use crate::scanning::result::{FindingType, Result};
 
@@ -20,6 +68,37 @@ fn page_results_counts_the_complete_json_array() {
     let (page, pagination) = page_results(&findings, 0, 0, exact_size);
     assert_eq!(page, 0..2);
     assert!(pagination.get("truncated_by_size").is_none());
+}
+
+#[test]
+fn page_results_does_not_construct_candidates_after_the_budget_is_full() {
+    use crate::scanning::result::{FindingType, Result};
+
+    let finding = Result::builder(FindingType::Informational)
+        .evidence("x".repeat(4096))
+        .build()
+        .to_sanitized(false, false);
+    let exact_size = serde_json::to_vec(std::slice::from_ref(&finding))
+        .unwrap()
+        .len();
+    for budget in [0, exact_size - 1, exact_size] {
+        let mut constructed = 0;
+        let (range, pagination) = page_results_from(
+            10,
+            0,
+            0,
+            budget,
+            |_| {
+                constructed += 1;
+                finding.clone()
+            },
+            |_| {},
+        );
+        assert_eq!(range, 0..1);
+        assert_eq!(constructed, 1, "budget {budget}");
+        assert_eq!(pagination["has_more"], true);
+        assert_eq!(pagination["truncated_by_size"], true);
+    }
 }
 
 #[test]

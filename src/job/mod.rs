@@ -1534,20 +1534,26 @@ pub(crate) fn scan_list_json(
         };
         if let Some(max_page_bytes) = max_page_bytes {
             // Count the borrowed row before materializing any large strings.
-            let mut bytes = JsonByteCount(usize::from(!scans.is_empty()));
+            let allow_oversized = allow_oversized_first && scans.is_empty();
+            let mut bytes = JsonByteCount {
+                bytes: usize::from(!scans.is_empty()),
+                limit: if allow_oversized {
+                    usize::MAX
+                } else {
+                    max_page_bytes.saturating_sub(used)
+                },
+            };
             let measured = serde_json::to_writer(&mut bytes, &row).is_ok();
             // A tool/API page must make progress even when one row alone is
             // larger than its budget. The index resource has no offset and
             // keeps its strict byte cap, so only its paged counterparts opt in.
             // Serialization failure also stops the page instead of counting
             // an unmeasurable row as free.
-            if !measured
-                || (used.saturating_add(bytes.0) > max_page_bytes
-                    && (!allow_oversized_first || !scans.is_empty()))
+            if !measured || (used.saturating_add(bytes.bytes) > max_page_bytes && !allow_oversized)
             {
                 break;
             }
-            used += bytes.0;
+            used = used.saturating_add(bytes.bytes);
         }
         scans.push(row);
     }
@@ -1571,12 +1577,20 @@ pub(crate) fn scan_list_json(
     })
 }
 
-/// Count the encoded bytes without holding a copy of the JSON.
-struct JsonByteCount(usize);
+/// Count encoded bytes without holding a copy of the JSON. Stop the serializer
+/// once a candidate cannot fit, so discarded fields do not keep consuming CPU.
+struct JsonByteCount {
+    bytes: usize,
+    limit: usize,
+}
 
 impl std::io::Write for JsonByteCount {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.saturating_add(bytes.len());
+        let total = self
+            .bytes
+            .checked_add(bytes.len())
+            .filter(|&total| total <= self.limit);
+        self.bytes = total.ok_or_else(|| std::io::Error::other("JSON byte budget exceeded"))?;
         Ok(bytes.len())
     }
 
@@ -1631,14 +1645,20 @@ fn page_results_from<T: std::borrow::Borrow<SanitizedResult>>(
     let mut used = 2usize;
     let mut end = start;
     for index in start..requested_end {
+        if end > start && used >= max_page_bytes {
+            break;
+        }
         let result = result_at(index);
-        let mut bytes = JsonByteCount(usize::from(end > start));
+        let mut bytes = JsonByteCount {
+            bytes: usize::from(end > start),
+            limit: max_page_bytes.saturating_sub(used),
+        };
         let bytes = match serde_json::to_writer(&mut bytes, result.borrow()) {
-            Ok(()) => bytes.0,
+            Ok(()) => bytes.bytes,
             // `SanitizedResult` has no serialization failure mode today — no
             // non-string map keys, no non-finite floats. Should one ever
             // appear, charge the whole budget rather than counting the finding
-            // as free: an unmeasurable page must not become an unbounded one.
+            // as free. The counting writer also stops once the budget is spent.
             Err(_) => max_page_bytes,
         };
         // Always emit at least one finding, however oversized. A page that came
