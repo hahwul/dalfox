@@ -1,16 +1,20 @@
 ---
 name: Contributors
 on:
+  # Batch changes to contributor counts. Refresh immediately when the
+  # renderer or its filter changes, and keep manual refreshes available.
   schedule:
-    - cron: 0 1 * * 0 # At 01:00 on Sunday.
+    - cron: "17 1 * * *"
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
-    paths:
+    paths: &mural-inputs
+      - .github/contributor-mural.yml
       - .github/workflows/ci-contributors.yml
       - scripts/filter_contributor_mural.py
       - scripts/spec/test_filter_contributor_mural.py
+  pull_request:
+    branches: [main]
+    paths: *mural-inputs
   workflow_dispatch:
     inputs:
       logLevel:
@@ -28,6 +32,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/filter_contributor_mural.py
+            /scripts/spec/test_filter_contributor_mural.py
       - run: python3 scripts/spec/test_filter_contributor_mural.py -v
   contributors:
     if: github.event_name != 'pull_request'
@@ -37,6 +46,15 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitattributes
+            /.gitignore
+            /.github/contributor-mural.yml
+            /scripts/filter_contributor_mural.py
+            /scripts/spec/test_filter_contributor_mural.py
+            /docs/static/images/CONTRIBUTORS.svg
       # Validate the filter on this runner before generating or publishing.
       - run: python3 scripts/spec/test_filter_contributor_mural.py -v
       - uses: crystal-actions/contributor-mural@21ba2673606ab7a3d0557c8c35ace4bb3124f414 # v1.8.0
@@ -52,6 +70,7 @@ jobs:
       - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          add-paths: docs/static/images/CONTRIBUTORS.svg
           commit-message: "chore: update contributors"
           title: "chore: update contributors"
           body: Automated update of `docs/static/images/CONTRIBUTORS.svg`.
