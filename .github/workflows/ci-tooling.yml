@@ -26,6 +26,7 @@ on:
       - .github/workflows/cd-snapcraft.yml
       - .github/workflows/cd-release.yml
       - .github/workflows/cd-release-asset.yml
+      - .github/workflows/ci-docs.yml
       - .github/workflows/ci-tooling.yml
   pull_request:
     branches: [main]
@@ -48,17 +49,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
-      # These small, one-off builds use less memory as a single LLVM module.
+      # Keep debug information for the spec runner only. The three temporary
+      # helpers report validation errors themselves.
+      - name: Build docs linter
+        id: linter
+        run: crystal build --single-module --no-debug scripts/docs_lint.cr -o "$RUNNER_TEMP/docs_lint"
       - name: Version lockstep (Cargo / snap / AUR / docs incl. KO)
         run: |
-          crystal build --single-module scripts/version_check.cr -o "$RUNNER_TEMP/version_check"
+          crystal build --single-module --no-debug scripts/version_check.cr -o "$RUNNER_TEMP/version_check"
           "$RUNNER_TEMP/version_check"
       # Each fixture gets a fresh process, but compiles no code of its own.
       - name: Test the tooling
         run: |
-          crystal build --single-module scripts/version_update.cr -o "$RUNNER_TEMP/version_update"
-          crystal build --single-module scripts/docs_lint.cr -o "$RUNNER_TEMP/docs_lint"
+          crystal build --single-module --no-debug scripts/version_update.cr -o "$RUNNER_TEMP/version_update"
           crystal build --single-module scripts/tooling_specs.cr -o "$RUNNER_TEMP/tooling-specs"
           DALFOX_TOOLING_BIN_DIR="$RUNNER_TEMP" "$RUNNER_TEMP/tooling-specs" --verbose
+      # Versioned pages still need lint diagnostics if another check failed.
       - name: Lint the checkout with the tested binary
+        if: ${{ !cancelled() && steps.linter.outcome == 'success' }}
         run: '"$RUNNER_TEMP/docs_lint"'
