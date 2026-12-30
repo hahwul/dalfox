@@ -56,7 +56,7 @@ lint:
 [arg('action', pattern='check|update')]
 [group('release')]
 version action:
-    crystal run scripts/version_{{ action }}.cr
+    crystal run --single-module scripts/version_{{ action }}.cr
 
 # Run tests. Use 'all' to include ignored tests.
 [arg('scope', pattern='default|all')]
@@ -82,9 +82,10 @@ xssmaze mode="score":
 harness gate="all":
     #!/usr/bin/env bash
     set -eu
-    if [[ $1 != docs-lint ]]; then
-        just build
+    if [[ $1 == docs-lint ]]; then
+        exec crystal run --single-module scripts/docs_lint.cr
     fi
+    just build
     if [[ $1 != all ]]; then
         exec crystal run "scripts/${1//-/_}.cr"
     fi
