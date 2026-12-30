@@ -90,7 +90,9 @@
   // ---------------------------------------------------------------------------
   function World(w, h) {
     this.w = w; this.h = h; this.time = 0;
-    this.ridgeScale = parseFloat(getComputedStyle(canvas).getPropertyValue('--ridge-scale')) || 1;
+    var style = getComputedStyle(canvas);
+    this.ridgeScale = parseFloat(style.getPropertyValue('--ridge-scale')) || 1;
+    this.meteors = style.getPropertyValue('--field-meteors').trim() === '1';
     this.foxes = []; this.lures = []; this.trails = []; this.puffs = []; this.embers = []; this.zs = [];
     this.avoid = [];
     this.pointer = { x: -1e9, y: -1e9, active: false, speed: 0 };
@@ -919,7 +921,7 @@
     }
     // The tail follows the head, growing on entry and fading as it passes.
     var u = (t % 7 - 0.8) / 1.2;
-    if (u > 0 && u < 1) {
+    if (world.meteors && u > 0 && u < 1) {
       var track = art.tracks[Math.floor(t / 7) % art.tracks.length];
       var headX = lerp(track[0], track[2], u) * sx;
       var headY = lerp(track[1], track[3], u) * sy;
