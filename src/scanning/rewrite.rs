@@ -885,7 +885,7 @@ impl ScanWorkerCtx {
         }
         // One of several copies may have a filter and a place of its own.
         if all_asked && !asking.copies_differ.load(Ordering::Relaxed) {
-            state.repeats.be_strict(is_searched);
+            state.repeats.be_strict(is_searched, param.in_code_string);
         }
         false
     }

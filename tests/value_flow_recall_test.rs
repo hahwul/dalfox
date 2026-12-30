@@ -86,6 +86,52 @@ const PAGES: &[(&str, &str)] = &[
         "<p id=o></p><button onclick=\"show('[js]')\">x</button>\
          <script>function show(s){document.getElementById('o').textContent=s}</script>",
     ),
+    // The script changes the value, and only some payloads get through it.
+    (
+        "strips-words",
+        "<p id=o></p><script>document.getElementById('o').innerHTML=\
+         [json].replace(/script|onerror|<img/gi,'')</script>",
+    ),
+    (
+        "strips-tags",
+        "<p id=o></p><script>document.getElementById('o').innerHTML=\
+         [json].replace(/<[^>]*>?/g,'').replace(/[<>]/g,'')</script>",
+    ),
+    (
+        "asks-for-host",
+        "<script>var u=[json];if(u.includes('example.com'))location.href=u</script>",
+    ),
+    (
+        "decodes",
+        "<p id=o></p><script>document.getElementById('o').innerHTML=atob([json])</script>",
+    ),
+    (
+        "vue",
+        "<script src=\"/vue/2.7.16/vue.js\"></script><div id=app><p v-html=\"q\"></p></div>\
+         <script>new Vue({el:'#app',data:{q:[json]}})</script>",
+    ),
+    (
+        "vue-as-text",
+        "<script src=\"/vue/2.7.16/vue.js\"></script><div id=app><p v-text=\"q\"></p></div>\
+         <script>new Vue({el:'#app',data:{q:[json]}})</script>",
+    ),
+    (
+        "goes-no-eval",
+        "<script>var c={next:[json]};location.href=c.next;</script>",
+    ),
+    ("script-address-no-eval", "<script src=\"[html]\"></script>"),
+    ("script-address", "<script src=\"[html]\"></script>"),
+    (
+        "link-with-code",
+        "<a href=\"javascript:show('[js]')\">x</a><script>function show(){}</script>",
+    ),
+    ("shut-frame", "<iframe sandbox src=\"[html]\"></iframe>"),
+    // No one knows what the function does.
+    (
+        "handler-elsewhere",
+        "<script src=\"/app.js\"></script><div x-data=\"find('[js]')\"></div>\
+         <script src=\"/alpinejs/dist/cdn.min.js\" defer></script>",
+    ),
     (
         "alpine-data",
         "<div x-data data-q=\"[html]\"><b x-text=\"$el.dataset.q\"></b></div>\
@@ -183,6 +229,14 @@ async fn a_value_that_the_page_itself_runs_is_verified() {
         ("/alpine", "'+alert(1)+'"),
         ("/alpine-link", "javascript:alert(1)"),
         ("/handler", "<img src=x onerror=alert(1)"),
+        ("/strips-words", "<svg onload=alert(1)"),
+        ("/asks-for-host", "javascript:alert(1)"),
+        // `<img src=x on…`
+        ("/decodes", "PGltZyBzcmM9eCBvb"),
+        ("/vue", "<img src=x onerror=alert(1)"),
+        ("/script-address", "data:text/javascript,alert(1)"),
+        // The browser decodes the address.
+        ("/link-with-code", "%2527%252Balert%25281%2529"),
         // The page is behind a redirect that keeps the parameters.
         ("/moved", "<svg onload=alert(1)"),
     ] {
@@ -208,6 +262,17 @@ async fn a_weak_finding_hides_no_better_one() {
     assert_eq!(found["confidence"], "low", "{found}");
     let reason = found["confidence_reason"].as_str().unwrap();
     assert!(reason.contains("evaluate a string"), "{reason}");
+    // The policy takes no script from `data:`, and may have another host that serves one.
+    let (findings, _) = scan("/script-address-no-eval").await;
+    let is_low = |finding: &serde_json::Value| finding["confidence"] == "low";
+    assert!(
+        !findings.is_empty() && findings.iter().all(is_low),
+        "{findings:?}"
+    );
+    // An address with a scheme is no string that a script evaluates.
+    let (findings, _) = scan("/goes-no-eval").await;
+    let found = findings.first().expect("the page goes to the value");
+    assert_eq!(found["confidence"], "high", "{found}");
 
     for path in ["/alpine-and-raw-no-eval", "/guarded-and-raw"] {
         let (findings, _) = scan(path).await;
@@ -229,6 +294,9 @@ async fn a_value_that_the_page_only_shows_is_no_finding() {
         "/field-as-text",
         "/alpine-data",
         "/handler-as-text",
+        "/strips-tags",
+        "/vue-as-text",
+        "/shut-frame",
         "/download",
     ] {
         let (findings, requests) = scan(path).await;
@@ -236,4 +304,12 @@ async fn a_value_that_the_page_only_shows_is_no_finding() {
         // Hundreds, if nothing tells that the payloads do nothing there.
         assert!(requests < 120, "{path}: {requests}");
     }
+}
+
+/// How a payload is spelled is of no use to a string that nothing gets out of.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_string_for_an_unknown_function_costs_few_requests() {
+    let _guard = RUN_SCAN_LOCK.lock().await;
+    let (_, requests) = scan("/handler-elsewhere").await;
+    assert!(requests < 200, "{requests}");
 }

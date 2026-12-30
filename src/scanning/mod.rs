@@ -102,7 +102,7 @@ mod composed;
 mod confidence;
 mod dead_end;
 mod evidence_scan;
-mod framework_code;
+pub(crate) mod framework_code;
 mod length_watch;
 pub(crate) mod live_code;
 mod lone_ways;
@@ -1044,6 +1044,9 @@ impl ScanWorkerCtx {
                 let in_place = || {
                     (body.as_ref()).is_some_and(|b| shape_proof::stays_in_place(&b.text, payload))
                 };
+                // What a function does with the string is the same for all that stay in it.
+                let is_shut_in = is_shut_in
+                    || param.in_code_string && !param_jobs::may_end_string(param, payload);
                 let reported = kind.is_some() && !is_shut_in && !read_back() && !in_place();
                 return (dom, body, reported);
             }
@@ -1739,8 +1742,8 @@ impl ScanWorkerCtx {
 
             let payload_phases = async {
                 // The probe got out of no place on the page, so markup hardly will.
+                Box::pin(self.run_script_phase(&param, &mut state, &waf_streak)).await;
                 if param.sealed.copies > 0 {
-                    Box::pin(self.run_script_phase(&param, &mut state, &waf_streak)).await;
                     Box::pin(self.run_framework_phase(&param, &mut state, &waf_streak)).await;
                 }
                 self.run_paired_phase(&param, &mut state, &waf_streak).await;
@@ -2742,16 +2745,27 @@ impl ScanWorkerCtx {
             true => own_number(param),
             false => 1,
         };
-        for &kind in &param.script_uses {
+        /// Requests for all of them.
+        const MAX_SENT: usize = 4;
+        let mut failed: Vec<(UseKind, String)> = Vec::new();
+        for trial in &param.script_uses {
+            let kind = trial.kind;
+            // The server or a filter changed one of the signs that this one needs as well.
+            let has_failed =
+                |(other, signs): &(UseKind, String)| *other == kind && trial.is_refused_with(signs);
+            if failed.len() >= MAX_SENT || failed.iter().any(has_failed) {
+                continue;
+            }
             if self.cancelled() {
                 return;
             }
-            let payload = kind.payload(number);
+            failed.push((kind, trial.signs()));
+            let payload = trial.payload_for(param, number);
             let page = self.page_with(param, &payload, waf_streak).await;
             let Some((page, inline_blocked)) = page else {
                 continue;
             };
-            let Some(found) = kind.runs(&page, number) else {
+            let Some(found) = trial.runs(&page, number) else {
                 continue;
             };
             let sink = found.sink;
@@ -2759,11 +2773,15 @@ impl ScanWorkerCtx {
                 UseKind::Address => format!("a script goes to the value: {sink}"),
                 UseKind::Code(_) => format!("a script runs the value as code: {sink}"),
                 UseKind::Markup(_) => format!("a script writes the value as HTML: {sink}"),
+                UseKind::Script => format!("the page loads a script from the value: {sink}"),
             };
-            let (is_blocked, reason) = match kind {
-                UseKind::Code(_) => (
-                    self.policy_blocks_eval(),
-                    "CSP does not permit to evaluate a string",
+            let is_eval_blocked = found.needs_eval() && self.policy_blocks_eval();
+            let (is_blocked, reason) = match (is_eval_blocked, kind) {
+                (true, _) => (true, "CSP does not permit to evaluate a string"),
+                (_, UseKind::Code(_)) if found.needs_eval() => (false, ""),
+                (_, UseKind::Script) => (
+                    self.policy_blocks_data_scripts(),
+                    "CSP does not permit a script from `data:`",
                 ),
                 _ => (inline_blocked, "CSP does not permit inline scripts"),
             };
@@ -2796,6 +2814,16 @@ impl ScanWorkerCtx {
     fn policy_blocks_eval(&self) -> bool {
         let csp = self.target.csp_analysis.as_ref();
         csp.is_some_and(|csp| !csp.report_only && !csp.missing_script_src && !csp.has_unsafe_eval)
+    }
+
+    /// Whether the policy of the target keeps a page from loading a script from `data:`.
+    fn policy_blocks_data_scripts(&self) -> bool {
+        let csp = self.target.csp_analysis.as_ref();
+        csp.is_some_and(|csp| {
+            // With that one, the origin of a script that a script loads does not count.
+            let is_allowed = csp.allows_data_scheme || csp.has_strict_dynamic;
+            !csp.report_only && !csp.missing_script_src && !is_allowed
+        })
     }
 
     /// The page that shows `value` as a browser renders it, and whether its policy blocks

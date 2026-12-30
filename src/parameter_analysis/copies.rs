@@ -354,6 +354,37 @@ pub(super) fn ways_out_of_all(body: &str) -> Option<WaysOut> {
     (copies > 0 && copies == on_page).then_some(all)
 }
 
+/// Whether every copy of the value on the page `body` is in a string of the code that an
+/// attribute has: `onclick="go('…')"`. A template literal is none: a `${` is enough there.
+pub(super) fn are_in_code_strings(body: &str) -> bool {
+    let open = crate::scanning::markers::open_marker();
+    let (mut copies, mut others) = (0, 0);
+    for html in segments(body) {
+        let own = &body[html.start..html.end];
+        for (at, _) in own.match_indices(open).take(MAX_COPIES + 1) {
+            let is_code = match &html.kind {
+                SegmentKind::AttrValue { element, name } => {
+                    let holds_markup = name.eq_ignore_ascii_case("srcdoc")
+                        || name.eq_ignore_ascii_case("innerhtml")
+                        || ["set", "animate"]
+                            .iter()
+                            .any(|own| element.eq_ignore_ascii_case(own));
+                    let before = decode_html_entities(&own[..at]);
+                    !holds_markup
+                        && (runs_its_value(element, name)
+                            || mining::attribute_holds_script(name, &before))
+                        && crate::scanning::framework_code::open_string(&before)
+                            .is_some_and(|(quote, _)| quote != '`')
+                }
+                _ => false,
+            };
+            copies += 1;
+            others += usize::from(!is_code);
+        }
+    }
+    copies > 0 && others == 0 && copies == body.matches(open).count()
+}
+
 /// What leads out of the answer to a plain value, if the value is in it.
 pub(super) fn ways_out_of_plain(body: &str) -> Option<PlainWays> {
     let open = crate::scanning::markers::open_marker();
@@ -372,10 +403,30 @@ fn is_inert_address(element: &str, name: &str) -> bool {
     is_media && !name.eq_ignore_ascii_case("data")
 }
 
+/// Whether the value of an attribute in `html` is in a frame that runs no script, whatever its
+/// address is.
+fn is_in_shut_frame(body: &str, html: &Segment, element: &str) -> bool {
+    /// Before and behind the value.
+    const MAX_TAG: usize = 4096;
+    if !element.eq_ignore_ascii_case("iframe") {
+        return false;
+    }
+    let from = body.floor_char_boundary(html.start.saturating_sub(MAX_TAG));
+    let to = body.floor_char_boundary(html.end.saturating_add(MAX_TAG));
+    let Some(open) = body[from..html.start].rfind('<') else {
+        return false;
+    };
+    let before = &body[from + open..html.start];
+    let tag = scraper::Html::parse_fragment(&format!("{before}{}", &body[html.end..to]));
+    let frame = tag.root_element().child_elements().next();
+    frame.is_some_and(|frame| crate::scanning::live_code::is_shut_frame(frame.value()))
+}
+
 /// Whether the value at `at` starts the address in `html`, and may bring a scheme.
 fn starts_address(body: &str, html: &Segment, at: usize, (element, name): (&str, &str)) -> bool {
     mining::is_url_like_attribute(name)
         && !is_inert_address(element, name)
+        && !is_in_shut_frame(body, html, element)
         && body[html.start..at].trim().is_empty()
 }
 
@@ -456,8 +507,10 @@ fn ways_out(body: &str, html: &Segment, at: usize) -> Option<WaysOut> {
                 Some(b'\'') => WayOut::SingleQuote.into(),
                 _ => WaysOut::from(WayOut::White).with(WayOut::ValueGt.into()),
             };
-            ways.in_address =
-                is_address && !is_inert_address(element, name) && !before.contains(['?', '#']);
+            ways.in_address = is_address
+                && !is_inert_address(element, name)
+                && !before.contains(['?', '#'])
+                && !is_in_shut_frame(body, html, element);
             Some(ways)
         }
         _ => None,

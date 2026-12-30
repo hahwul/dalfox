@@ -198,8 +198,9 @@ impl<'a> Element<'a> {
         let attr = |name: &str| attr.eq_ignore_ascii_case(name);
         let takes_document =
             (attr("src") && self.tag_is(&["embed"])) || (attr("data") && self.tag_is(&["object"]));
+        let is_shut = self.attr("sandbox").is_some_and(shuts_scripts);
         let is_frame = !self.svg
-            && ((attr("src") && self.tag_is(&["iframe", "frame"]))
+            && ((attr("src") && self.tag_is(&["iframe", "frame"]) && !is_shut)
                 || (scheme != UrlScheme::JavaScript && takes_document));
         // No one gets to a link that is not shown, but for one with a key of its own.
         if !is_frame && self.attr("accesskey").is_none() && self.is_inside_unrendered() {
@@ -548,6 +549,17 @@ fn executable_url(value: &str) -> Option<(UrlScheme, String)> {
         }
     }
     None
+}
+
+/// Whether a frame with these `flags` in its `sandbox` runs no script, from its address neither.
+fn shuts_scripts(flags: &str) -> bool {
+    let mut flags = flags.split_ascii_whitespace();
+    !flags.any(|flag| flag.eq_ignore_ascii_case("allow-scripts"))
+}
+
+/// Whether nothing runs in this `<iframe>`.
+pub(crate) fn is_shut_frame(frame: &scraper::node::Element) -> bool {
+    frame.name() == "iframe" && frame.attr("sandbox").is_some_and(shuts_scripts)
 }
 
 /// Whether `value`, or the URL that it starts, is script.

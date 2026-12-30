@@ -30,7 +30,7 @@ Primary modules:
 - `src/cmd/analyze.rs`: `dalfox analyze`, the DOM-XSS analyzer run on files on disk (no requests). It shares the per-script walk with the scan (`ast_integration::walk_document_scripts`) and renders through `src/cmd/scan/file_report.rs`
 - `src/engine_options.rs`: `EngineOptions`, the subset of `ScanArgs` the engine (`scanning`, `parameter_analysis`) reads. Built with `EngineOptions::from(&ScanArgs)` where a caller enters the engine (once per run in the scan loop and the job runner); the engine takes no other options type
 - `src/config.rs`: config schema + precedence (`apply_to_scan_args_if_default`)
-- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `rewrite.rs` (writes a payload so that the filter itself makes it one that runs), `waf_search.rs` (looks for a spelling that a WAF does not know), `sheets.rs` (sends the samples of a proof many at a time), `lone_ways.rs` (asks with harmless values what a page does with each way out of a value's place), `written_string.rs` (runs the scripts of a page over a value that the server wrote into a string; its `page.rs` tells what they do with a harmless one), `framework_code.rs` (payloads for the expressions of a framework), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
+- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `rewrite.rs` (writes a payload so that the filter itself makes it one that runs), `waf_search.rs` (looks for a spelling that a WAF does not know), `sheets.rs` (sends the samples of a proof many at a time), `lone_ways.rs` (asks with harmless values what a page does with each way out of a value's place), `written_string.rs` (runs the scripts of a page over a value that the server wrote into a string; its `page.rs` tells what they do with a harmless one, `trial.rs` which spelling of a payload the page would run, `shims.rs` stands in for libraries), `framework_code.rs` (payloads for the expressions of a framework), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
 - `src/parameter_analysis/`: discovery + mining + parameter filtering. `discovery/` is one file per discovery surface (query/header/path/cookie/form/fragment); `copies.rs` judges every copy of the probe on a page, `length_limit.rs` measures how much of a value a server takes; `mining/` is one file per probe strategy (`probe_*.rs`) plus `collapse.rs` and the cross-module `context_detect.rs` (`detect_injection_context` family)
 - `src/payload/`: canonical payloads, dynamic payload generation, remote providers
 - `src/encoding/`: payload encoding pipeline (`apply_encoders_to_payloads`) + pre-encoding detection
@@ -394,8 +394,26 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   with (`Param::script_uses`): do they go to it, run it, or write it as HTML? It is only asked
   what is known for sure, so a condition that nobody knows (`was_vetted`) gives no use. Each
   kind of use costs one request, sent before the catalog if nothing got out (`run_script_phase`).
-  The answer has to show the whole payload in the sink (`Kind::runs`). If the page itself has
+  The answer has to show the payload in the sink (`Trial::runs`). If the page itself has
   the `javascript:`, the value is code, not an address.
+- Which spelling to send is found out without a request: `trial.rs` puts each one into the page
+  at hand, escaped as a server may do it, and runs the scripts over it. Only one that would run
+  there is sent, at most `MAX_SENT` of them. A new `Way` belongs in there, not in the catalog.
+- `shims.rs` has scripts that stand in for Vue, Alpine, Knockout, React, template and Markdown
+  libraries, Lodash, and dialogs that take HTML. An option or a section that one of them does not
+  know has to give `$any(…)`, not the value: `sanitize: true` and `{{#if off}}` were false
+  findings. They are good for a use, which a payload has to prove. The strict mode and the
+  proof of data must never see them (`asks_for_uses`). Check a new one in a browser first.
+- What waits for the page to be ready runs before the first handler (`run_what_is_ready`).
+  Markup in a `<template>` or a parsed document runs once its nodes get onto the page, not the
+  element that holds them.
+- If every copy of a value is in a string of the code of an attribute (`Param::in_code_string`),
+  only what may end that string is worth many requests (`may_end_string`). A few of the others
+  are kept, as the function that gets the string may do something with it. A template literal is
+  no such string.
+- A frame with `sandbox` and without `allow-scripts` runs nothing (`live_code::is_shut_frame`).
+- A `data:` address of a script needs a policy that allows it (`policy_blocks_data_scripts`), a
+  string run as code or a compiling framework needs `unsafe-eval` (`Use::needs_eval`).
 - `framework_code.rs` does the same for attributes and texts that a framework compiles. A
   payload is sent only if the framework of the page is known to run it there; check a new one
   in a browser with the version it is meant for.

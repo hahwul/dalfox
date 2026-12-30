@@ -195,3 +195,43 @@ async fn the_overall_bar_ends_at_its_length_when_lists_are_shared() {
     assert_eq!(overall.length(), Some(120));
     assert_eq!(overall.position(), 120);
 }
+
+/// How a scheme or a tag is spelled does not change what a function does with its string, so a
+/// few of each are enough. What may end the string is all sent.
+#[test]
+fn a_string_of_code_gets_few_payloads_that_stay_in_it() {
+    use super::super::param_jobs::{keep_few_that_stay, may_end_string};
+    let mut payloads: Vec<String> = Vec::new();
+    for number in 0..20 {
+        payloads.push(format!("javascript:alert({number})"));
+        payloads.push(format!("java\tscript:alert({number})"));
+        payloads.push(format!("&#106;avascript:alert({number})"));
+        payloads.push(format!("<svg onload=alert({number})>"));
+        payloads.push(format!("'-alert({number})-'"));
+        payloads.push(format!("&#39;-alert({number})-&#39;"));
+        payloads.push(format!("%27-alert({number})-%27"));
+        payloads.push(format!("\\'-alert({number})//"));
+    }
+    keep_few_that_stay(&mut payloads);
+    let count = |is_kind: fn(&str) -> bool| payloads.iter().filter(|p| is_kind(p)).count();
+    assert_eq!(count(|p| p.contains("script:")), 6);
+    assert_eq!(count(|p| p.contains("<svg")), 6);
+    assert_eq!(count(|p| p.contains("-alert")), 80);
+
+    let mut param = Param::new("q", "1", Location::Query);
+    for (payload, expected) in [
+        ("<svg onload=alert(1)>", false),
+        ("1&&alert(1)", false),
+        ("'-alert(1)-'", true),
+        ("\\", true),
+        ("&#39;-alert(1)", true),
+        ("%27-alert(1)", true),
+    ] {
+        assert_eq!(may_end_string(&param, payload), expected, "{payload}");
+    }
+    // The page takes them out, so the quotes around the code are its own.
+    param.invalid_specials = Some(vec!['\'', '"', '\\']);
+    assert!(!may_end_string(&param, "'-alert(1)-'"));
+    assert!(!may_end_string(&param, "\\'-alert(1)//"));
+    assert!(may_end_string(&param, "&#39;-alert(1)-&#39;"));
+}

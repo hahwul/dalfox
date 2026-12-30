@@ -15,6 +15,8 @@ const MAX_USES: usize = 8;
 const MAX_CODE: usize = 512 << 10;
 /// Elements that are read at most for one selector.
 const MAX_FOUND: usize = 64;
+/// Markup of a template that is known as text, in bytes.
+const MAX_TEMPLATE: usize = 8 << 10;
 /// How often the function of an interval runs: it may count down to something.
 const MAX_ROUNDS_OF_INTERVAL: usize = 10;
 
@@ -26,6 +28,8 @@ pub enum Kind {
     Code(Option<char>),
     /// It is written as HTML, in an attribute if that has a quote. A space stands for none.
     Markup(Option<char>),
+    /// The page loads a script from the address that the value starts.
+    Script,
 }
 
 /// Something that a script does with the value.
@@ -56,34 +60,123 @@ impl Kind {
                 };
                 format!("{end}<img src=x onerror=alert({number}) class={marker}>")
             }
+            // Any origin may be one: this needs no server.
+            Self::Script => format!("data:text/javascript,alert({number})//{marker}"),
         }
     }
+}
 
+impl Trial {
     /// Where a script of `page` runs [`Self::payload`], which stands in it for the value.
-    pub(crate) fn runs(self, page: &str, number: u32) -> Option<Use> {
+    pub(crate) fn runs(&self, page: &str, number: u32) -> Option<Use> {
         let payload = self.payload(number);
-        let mut uses = uses(page, &payload);
-        uses.sort_by_key(|found| found.guarded);
-        uses.into_iter().find(|found| match (self, found.kind) {
-            (Self::Address, Self::Address) => {
-                is_javascript(&found.text) && found.text.contains(&payload)
+        let mut uses = match self.is_hidden() {
+            true => {
+                let plain = self.kind.payload(number);
+                if !may_use(page) || !page.contains(&payload) {
+                    return None;
+                }
+                let read = read(page, &[], &plain, markers::class_marker(), false);
+                read.map_or_else(Vec::new, |(_, uses)| uses)
             }
-            (Self::Code(_), Self::Code(_)) => {
+            false => uses(page, &payload),
+        };
+        uses.sort_by_key(|found| found.guarded);
+        uses.into_iter()
+            .find(|found| self.runs_in(&payload, found, number))
+    }
+
+    fn runs_in(&self, payload: &str, found: &Use, number: u32) -> bool {
+        let call = format!("alert({number})");
+        match (self.kind, found.kind) {
+            (Kind::Address, Kind::Address) => {
+                is_javascript(&found.text) && runs_as_address(&found.text, &call)
+            }
+            (Kind::Script, Kind::Script) => {
+                let text = found.text.trim_start();
+                let code = text.strip_prefix("data:text/javascript,");
+                code.is_some_and(|code| code.starts_with(&call))
+            }
+            (Kind::Code(_), Kind::Code(_)) => {
+                let decoded = urlencoding::decode(payload).unwrap_or(payload.into());
+                let payload = match found.text.contains(payload) {
+                    true => payload,
+                    false => &*decoded,
+                };
                 // The sinks that the parser knows call it with 1.
                 let plain = payload.replace(&format!("({number})"), "(1)");
-                let mut code = found.text.replace(&payload, &plain);
+                let mut code = found.text.replace(payload, &plain);
                 if found.sink == "Function" {
                     code = format!("(function(){{\n{code}\n}})()");
                 }
                 code.contains(&plain) && crate::scanning::framework_code::calls(&code, &plain)
             }
-            (Self::Markup(_), Self::Markup(_)) => {
+            (Kind::Markup(_), Kind::Markup(_)) => {
                 use crate::scanning::check_dom_verification::classify_dom_evidence;
-                classify_dom_evidence(&payload, &found.text).is_some()
+                classify_dom_evidence(payload, &found.text).is_some()
+                    || has_own_call(&found.text, &call)
             }
             _ => false,
-        })
+        }
     }
+}
+
+/// Whether the address `text` makes the call, and not only in a comment.
+fn runs_as_address(text: &str, call: &str) -> bool {
+    let Some((_, code)) = text.split_once(':') else {
+        return false;
+    };
+    // The browser decodes it first.
+    let code = urlencoding::decode(code).map_or_else(|_| code.to_string(), |code| code.into());
+    let plain = code.replace(call, "alert(1)");
+    crate::scanning::framework_code::calls(&plain, "alert(1)")
+}
+
+/// Whether an element of `html` runs `call` by itself: what is left of the payload may have
+/// no marker, or another case.
+fn has_own_call(html: &str, call: &str) -> bool {
+    if html.len() > MAX_SINK_TEXT {
+        return false;
+    }
+    let document = crate::utils::html::parse_document_bounded(html);
+    let mut elements = document.tree.nodes().filter_map(ElementRef::wrap);
+    elements.any(|element| {
+        let element = element.value();
+        let has = |name: &str| element.attr(name).is_some();
+        let runs = |name: &str| element.attr(name).is_some_and(|code| code.trim() == call);
+        let goes = |name: &str| {
+            let address = element.attr(name).filter(|address| is_javascript(address));
+            address.is_some_and(|address| runs_as_address(address, call))
+        };
+        let by_itself = match element.name() {
+            "img" => has("src") && runs("onerror"),
+            "svg" => runs("onload"),
+            "a" | "area" => goes("href"),
+            _ => false,
+        };
+        // `onclick="go('…')"` in the markup that a script writes.
+        let mut attrs = element.attrs();
+        let is_in_code = attrs.any(|(name, code)| {
+            let plain = || code.replace(call, "alert(1)");
+            name.starts_with("on")
+                && code.contains(markers::class_marker())
+                && crate::scanning::framework_code::calls(&plain(), "alert(1)")
+        });
+        if is_in_code {
+            return true;
+        }
+        // What takes the focus needs no more than that.
+        by_itself || has("autofocus") && has("tabindex") && runs("onfocus")
+    })
+}
+
+/// The payloads for what the scripts of `page` do with the value that `marker` starts, the
+/// best ones first.
+pub(crate) fn trials_of_use(page: &str, marker: &str) -> Vec<Trial> {
+    if !may_use(page) {
+        return Vec::new();
+    }
+    super::trial::trials(page, marker, &kinds_of_use(page, marker))
 }
 
 /// How the scripts of `page` use the value that is `marker`, each kind once.
@@ -150,11 +243,87 @@ fn uses(page: &str, value: &str) -> Vec<Use> {
         true => markers::class_marker(),
         false => value,
     };
-    if !may_use(page) || !page.contains(marker) {
+    // One without a marker may be written in another way.
+    let is_there = marker == value && value.contains('<') || page.contains(marker);
+    if !may_use(page) || !is_there {
         return Vec::new();
     }
     let read = read(page, &[], value, marker, false);
-    read.map_or_else(Vec::new, |(_, uses)| uses)
+    let mut uses = read.map_or_else(Vec::new, |(_, uses)| uses);
+    uses.extend(script_of_page(page, value));
+    uses.extend(code_of_link(page, marker));
+    uses
+}
+
+/// `<script src="…">` with an address that the value starts.
+fn script_of_page(page: &str, value: &str) -> Option<Use> {
+    static SOURCE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)<script\b[^>]*\ssrc\s*=").expect("static regex")
+    });
+    let marker = markers::open_marker();
+    let starts = |text: &str| {
+        let text = text.trim_start();
+        [text, text.strip_prefix(marker).unwrap_or(text)]
+            .iter()
+            .any(|text| text.starts_with(value))
+    };
+    SOURCE.find(page)?;
+    let document = crate::utils::html::parse_document_bounded(page);
+    let mut elements = document.tree.nodes().filter_map(ElementRef::wrap);
+    let text = elements.find_map(|element| {
+        let kind = element.value().attr("type").unwrap_or_default().trim();
+        let is_code = kind.is_empty()
+            || kind.eq_ignore_ascii_case("module")
+            || kind.to_ascii_lowercase().contains("javascript");
+        let src = element.value().attr("src")?;
+        // Another integrity would refuse it.
+        let is_open = is_code && element.value().attr("integrity").is_none();
+        (element.value().name() == "script" && is_open && !is_stored(element) && starts(src))
+            .then(|| src.to_string())
+    })?;
+    Some(Use {
+        kind: Kind::Script,
+        sink: "script src",
+        text,
+        guarded: false,
+    })
+}
+
+/// `<a href="javascript:go('…')">` with the value in a string.
+fn code_of_link(page: &str, marker: &str) -> Option<Use> {
+    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)\s(?:href|action|formaction|src)\s*=\s*["']?\s*javascript:"#)
+            .expect("static regex")
+    });
+    LINK.find(page)?;
+    let document = crate::utils::html::parse_document_bounded(page);
+    let elements = document.tree.nodes().filter_map(ElementRef::wrap);
+    let mut links = elements.filter_map(|element| {
+        let name = match element.value().name() {
+            "a" | "area" => "href",
+            "form" => "action",
+            "button" | "input" => "formaction",
+            "iframe" | "frame" if !crate::scanning::live_code::is_shut_frame(element.value()) => {
+                "src"
+            }
+            _ => return None,
+        };
+        let address = element.value().attr(name)?;
+        (is_javascript(address) && !is_stored(element)).then_some(address)
+    });
+    links.find_map(|address| {
+        let (_, code) = address.split_once(':')?;
+        // The browser decodes it before it runs.
+        let code = urlencoding::decode(code).ok()?.into_owned();
+        let at = code.find(marker)?;
+        let (quote, _) = open_string(&code[..at])?;
+        Some(Use {
+            kind: Kind::Code(Some(quote)),
+            sink: "javascript: link",
+            text: code,
+            guarded: false,
+        })
+    })
 }
 
 /// Whether the scripts of `page` are sure to do nothing with `value` but to show it as text,
@@ -202,9 +371,16 @@ fn read(
         .into_iter()
         .filter(|script| !is_left_out(&script.code))
         .collect();
-    let first_handler = first.len();
-    let codes = first.into_iter().chain(late).map(|script| &*script.code);
-    let codes = codes.chain(handlers.iter().copied());
+    // What a library does is only good for a use, which has to be shown by a payload.
+    let (before, behind) = match is_strict {
+        true => Default::default(),
+        false => super::shims::of(page),
+    };
+    let first_handler = first.len() + 2;
+    let first = first.into_iter().map(|script| &*script.code);
+    let late = late.into_iter().map(|script| &*script.code);
+    let codes = [&*before].into_iter().chain(first).chain([&*behind]);
+    let codes = codes.chain(late).chain(handlers.iter().copied());
     let blocks: Vec<(usize, &str)> = codes.enumerate().collect();
     if blocks.iter().map(|(_, code)| code.len()).sum::<usize>() > MAX_CODE {
         return None;
@@ -224,16 +400,39 @@ fn read(
 fn may_use(page: &str) -> bool {
     static WORDS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         let words = concat!(
-            r"\blocation\b|\bopen\s*\(|\beval\s*\(|\bFunction\s*\(|\bset(?:Timeout|Interval)\s*\(",
-            r"|\.(?:src|href|action|srcdoc|innerHTML|outerHTML)\s*\+?=",
+            r"\blocation\b|\bopen\s*\(|\beval\b|\bFunction\s*\(|\bset(?:Timeout|Interval)\b",
+            r"|\.(?:src|href|action|srcdoc|formAction)\s*\+?=|\b(?:inner|outer)HTML\b",
+            r"|createContextualFragment|parseFromString",
             r"|insertAdjacentHTML|document\.write|\.(?:html|append|prepend|before|after|attr|prop)\s*\(",
-            r"|setAttribute\s*\(",
+            r"|setAttribute\s*\(|\bimport\s*\(|\.(?:replaceWith|wrap|wrapAll|wrapInner|appendTo)\s*\(",
+            r"|\bhtml\s*:|\.(?:globalEval|getScript|parseHTML)\s*\(|dangerouslySetInnerHTML",
+            r"|<script\b[^>]*\ssrc\s*=|=\s*[\x22']?\s*javascript:|\.(?:tooltip|popover)\s*\(|\b[vx]-html\b|[\s:](?:href|src|srcdoc)\s*=|\battr\s*:",
         );
         regex::Regex::new(words).expect("static regex")
     });
-    crate::utils::search::find_ascii_case_insensitive(page.as_bytes(), 0, b"<script").is_some()
-        && WORDS.is_match(page)
-        || page.contains("on") && WORDS.is_match(page)
+    let find = crate::utils::search::find_ascii_case_insensitive;
+    let has_code = find(page.as_bytes(), 0, b"<script").is_some()
+        || find(page.as_bytes(), 0, b"javascript:").is_some()
+        || page.contains("on");
+    has_code && (WORDS.is_match(page) || super::shims::has_dialog(page))
+}
+
+impl Use {
+    /// Whether a policy without `unsafe-eval` stops it: a string is run as code, or the
+    /// framework that writes the value cannot read its attributes.
+    pub(crate) fn needs_eval(&self) -> bool {
+        const EVAL: &[&str] = &[
+            "eval",
+            "setTimeout",
+            "setInterval",
+            "Function",
+            "jQuery.globalEval",
+            "v-html",
+            "x-html",
+            "html binding",
+        ];
+        EVAL.contains(&self.sink)
+    }
 }
 
 impl Run<'_, '_> {
@@ -415,6 +614,7 @@ impl Run<'_, '_> {
                 Kind::Code(open_string(&text[code..marker.start]).map(|(quote, _)| quote))
             }
             Kind::Markup(_) => Kind::Markup(open_attribute(&text[..marker.start])),
+            Kind::Script if !self.starts_with_value(&text) => return None,
             kind => kind,
         };
         Some(Use {
@@ -546,6 +746,7 @@ impl Run<'_, '_> {
                 ids = items.take(MAX_FOUND).collect();
             }
             ids.retain(|id| self.is_element(*id));
+            self.note_held(&ids);
             if let Some(reads) = &mut self.reads {
                 reads.placed.extend(ids);
             }
@@ -570,6 +771,12 @@ impl Run<'_, '_> {
         let reads = self.reads.as_ref();
         let group = reads.and_then(|reads| reads.groups.get(&id));
         group.cloned().unwrap_or_else(|| vec![id])
+    }
+
+    /// Whether the first of the handlers is next.
+    pub(super) fn starts_handlers(&self) -> bool {
+        let first = self.reads.as_ref().map(|reads| reads.first_handler);
+        self.asks_for_uses() && first == Some(self.block)
     }
 
     /// The block of a handler starts: `this` is its element.
@@ -640,7 +847,8 @@ impl Run<'_, '_> {
     pub(super) fn goes_to(&mut self, object: &str, key: &str, value: &Value) -> bool {
         let is_place = match object {
             "" | "document" => key == "location",
-            "location" | "document.location" => key == "href",
+            // `$(location).attr("href", …)`
+            "location" | "document.location" => matches!(key, "href" | "@href"),
             _ => false,
         };
         if is_place && self.reads.is_some() {
@@ -648,6 +856,95 @@ impl Run<'_, '_> {
             return true;
         }
         false
+    }
+
+    /// Whether this run asks what may be done with the value, and proves nothing by itself.
+    pub(super) fn asks_for_uses(&self) -> bool {
+        self.reads.is_some() && !self.is_strict()
+    }
+
+    /// The element that a script gets by its `id` alone.
+    pub(super) fn element_named(&mut self, name: &str) -> Option<Value> {
+        /// Those that every page has something of its own for.
+        const OWN: &[&str] = &[
+            "location",
+            "document",
+            "history",
+            "name",
+            "status",
+            "open",
+            "$",
+            "navigator",
+            "screen",
+            "event",
+            "origin",
+            "length",
+            "closed",
+            "external",
+            "performance",
+        ];
+        if !self.asks_for_uses() || OWN.contains(&name) {
+            return None;
+        }
+        let css = format!("#{name}");
+        self.tag_of(&css)?;
+        self.page_elements(Some(&css))?.into_iter().next()
+    }
+
+    pub(super) fn text_of_title(&mut self) -> Value {
+        let title = self.page_elements(Some("title"));
+        let title = title.and_then(|found| found.into_iter().next());
+        title.map_or(Value::Unknown(false), |title| {
+            self.get(&title, "textContent")
+        })
+    }
+
+    /// `$(location).attr("href", value)`, `$(window).attr("location", value)`
+    pub(super) fn sets_place(&mut self, id: Id, name: &str, value: &Value) -> bool {
+        let of = match self.objects[id].props.get("@of") {
+            Some(Value::Global) => "",
+            Some(Value::Native(_)) => "location",
+            _ => return false,
+        };
+        self.goes_to(of, name, value)
+    }
+
+    /// What the element `id` shows once it has the markup `value`, and what a template gives
+    /// for its `content`.
+    pub(super) fn read_markup(&mut self, id: Id, value: &Value) -> (Value, Value) {
+        let unknown = (Value::Unknown(true), Value::Unknown(true));
+        let super::Kind::Element { tag, .. } = &self.objects[id].kind else {
+            return unknown;
+        };
+        let (Value::Text(html), true) = (value, self.asks_for_uses()) else {
+            return unknown;
+        };
+        if html.len() > MAX_SINK_TEXT || html.contains(HOLE) {
+            return unknown;
+        }
+        self.note_read(html.len());
+        let holds_text = matches!(tag.as_str(), "textarea" | "title");
+        let text = match holds_text {
+            true => crate::scanning::check_reflection::decode_html_entities(html),
+            false => {
+                let document = crate::utils::html::parse_document_bounded(html);
+                document.root_element().text().collect()
+            }
+        };
+        let held = self.element("", true);
+        self.objects[held]
+            .props
+            .insert("@held".into(), value.clone());
+        (self.text(text), Value::Object(held))
+    }
+
+    /// The markup of a template gets into the page with its nodes.
+    fn note_held(&mut self, ids: &[Id]) {
+        for id in ids {
+            if let Some(held) = self.objects[*id].props.get("@held").cloned() {
+                self.note_use(Kind::Markup(None), "innerHTML", &held);
+            }
+        }
     }
 
     /// `frame.sandbox.add(…)`: any list of what it may do keeps scripts out.
@@ -682,7 +979,7 @@ impl Run<'_, '_> {
             }
             ("script", "src") => {
                 self.is_unclear |= self.carries(value);
-                return;
+                "script.src"
             }
             ("a" | "area", "href") => "a.href",
             ("form", "action") => "form.action",
@@ -702,7 +999,11 @@ impl Run<'_, '_> {
             let addresses = &mut reads.addresses;
             addresses.retain(|(other, name, _)| !is_sure || is_other(*other, name));
         }
-        let found = self.use_of(Kind::Address, sink, value);
+        let kind = match sink {
+            "script.src" => Kind::Script,
+            _ => Kind::Address,
+        };
+        let found = self.use_of(kind, sink, value);
         if let Some(reads) = &mut self.reads {
             reads.addresses.extend(found.map(|found| (id, sink, found)));
         }
@@ -737,7 +1038,18 @@ impl Run<'_, '_> {
             return;
         };
         let path = path.strip_prefix("document.").unwrap_or(path);
+        let markup = Kind::Markup(None);
         let (kind, sink) = match path {
+            // Of `shims.rs`.
+            "$sink_v_html" => (markup, "v-html"),
+            "$sink_x_html" => (markup, "x-html"),
+            "$sink_ko_html" => (markup, "html binding"),
+            "$sink_react" => (markup, "dangerouslySetInnerHTML"),
+            "$sink_srcdoc" => (markup, "srcdoc"),
+            "$sink_dialog" => (markup, "dialog HTML"),
+            "$sink_href" => (Kind::Address, "href"),
+            "$.globalEval" => (Kind::Code(None), "jQuery.globalEval"),
+            "$.getScript" => (Kind::Script, "jQuery.getScript"),
             "location.assign" => (Kind::Address, "location.assign"),
             "location.replace" => (Kind::Address, "location.replace"),
             "open" => {
@@ -803,6 +1115,12 @@ impl Run<'_, '_> {
             return *id;
         }
         let id = self.element(&read.tag, false);
+        if let Some(text) = read.template.filter(|_| self.asks_for_uses()) {
+            let text = self.text(text);
+            for name in ["innerHTML", "textContent", "text"] {
+                self.objects[id].props.insert(name.into(), text.clone());
+            }
+        }
         for (name, value) in read.props {
             let value = self.text(value);
             self.objects[id].props.insert(name.as_str().into(), value);
@@ -886,6 +1204,8 @@ impl Run<'_, '_> {
 struct Read {
     node: usize,
     tag: String,
+    /// What a script or a template holds.
+    template: Option<String>,
     props: Vec<(String, String)>,
     /// `dataset`
     data: Vec<(String, String)>,
@@ -893,7 +1213,7 @@ struct Read {
 
 impl Read {
     fn of(element: ElementRef<'_>, marker: &str) -> Self {
-        let has_value = |text: &str| find_ascii_ci(text, marker);
+        let has_value = |text: &str| find_ascii_ci(text, marker) || hides(text, marker);
         let (mut props, mut data) = (Vec::new(), Vec::new());
         let kind = element.value().attr("type").unwrap_or("text");
         let kind = kind.trim().to_ascii_lowercase();
@@ -937,6 +1257,12 @@ impl Read {
             props.push(("@sandbox".to_string(), allowed.to_string()));
         }
         let text: String = element.text().collect();
+        // `<script type="text/x-template">`
+        let template = match element.value().name() {
+            "script" if text.len() <= MAX_TEMPLATE => Some(text.clone()),
+            "template" => Some(element.inner_html()).filter(|html| html.len() <= MAX_TEMPLATE),
+            _ => None,
+        };
         if has_value(&text) {
             let names: &[&str] = match element.value().name() {
                 "textarea" => &["value", "textContent", "innerText", "text"],
@@ -947,10 +1273,20 @@ impl Read {
         Self {
             node: address_of(element),
             tag: element.value().name().to_string(),
+            template,
             props,
             data,
         }
     }
+}
+
+/// Whether `text` has `marker` once a script has decoded it.
+fn hides(text: &str, marker: &str) -> bool {
+    let is_hidden = |text: &str| !text.contains([' ', '<', '-', '.', ':']);
+    (32..MAX_TEMPLATE).contains(&text.len())
+        && is_hidden(text)
+        && crate::encoding::base64_decoded(text)
+            .is_some_and(|bytes| find_ascii_ci(&String::from_utf8_lossy(&bytes), marker))
 }
 
 /// Whether `element` is in a template, where no script finds it.

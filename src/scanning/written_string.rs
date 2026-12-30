@@ -10,10 +10,15 @@
 mod builtins;
 mod page;
 mod props;
+mod shims;
 mod sites;
+mod trial;
 
 use super::ast_dom_analysis::{guarded_parse, may_parse_within};
-pub(crate) use page::{Kind as UseKind, Use, do_nothing, kinds_of_use};
+#[cfg(test)]
+pub(crate) use page::kinds_of_use;
+pub(crate) use page::{Kind as UseKind, Use, do_nothing, trials_of_use};
+pub(crate) use trial::Trial;
 
 use super::markers;
 use oxc_allocator::Allocator;
@@ -95,6 +100,17 @@ pub(crate) fn follow(page: &str, scripts: &[&str], payload: &str) -> Outcome {
             })
         })
         .unwrap_or(Outcome::Unclear)
+}
+
+/// Whether the part `path` of the address of a page is never `text`:
+/// `new URL("javascript:…").origin` is `"null"`.
+fn is_of_no_page(path: &str, text: &str) -> bool {
+    let path = path.strip_prefix("document.").unwrap_or(path);
+    match path {
+        "location.origin" | "location.host" | "location.hostname" => matches!(text, "" | "null"),
+        "location.protocol" => !text.starts_with("http") && !text.contains(HOLE),
+        _ => false,
+    }
 }
 
 fn find_ascii_ci(text: &str, word: &str) -> bool {
@@ -409,6 +425,9 @@ impl<'a, 'p> Run<'a, 'p> {
     fn enter(&mut self, block: usize, code: &'a str) {
         self.block = block;
         self.sources.insert(block, code);
+        if self.starts_handlers() {
+            self.run_what_is_ready();
+        }
         self.scope = 0;
         self.has_thrown = false;
         self.has_returned = false;
@@ -418,6 +437,27 @@ impl<'a, 'p> Run<'a, 'p> {
     fn program(&mut self, body: &'a [Statement<'a>]) {
         self.statements(body);
         self.returned = None;
+    }
+
+    /// What waits for the page alone runs before anyone clicks: `$(function(){ window.go = … })`.
+    fn run_what_is_ready(&mut self) {
+        let is_ready = |callback: &Callback| callback.is_once && callback.is_sure;
+        let (ready, rest) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition(is_ready);
+        self.queue = rest;
+        let ready: Vec<Callback> = ready;
+        for callback in ready {
+            if self.is_done() {
+                return;
+            }
+            self.has_thrown = false;
+            let mut args = vec![Value::Unknown(self.has_leaked); 3];
+            if let Some(event) = self.event_of(&callback.this) {
+                args[0] = event;
+            }
+            self.call_later(callback, args);
+        }
     }
 
     fn finish(mut self, is_whole: bool) -> (Outcome, Vec<Use>) {
@@ -953,7 +993,10 @@ impl<'a, 'p> Run<'a, 'p> {
             Some(value) if !is_jquery => value.clone(),
             _ if is_jquery => Value::Native("$".into()),
             _ if name.len() > MAX_PATH => Value::Unknown(false),
-            _ => Value::Native(name.into()),
+            _ => match self.element_named(name) {
+                Some(element) => element,
+                None => Value::Native(name.into()),
+            },
         }
     }
 
@@ -1049,6 +1092,9 @@ impl<'a, 'p> Run<'a, 'p> {
                 }
                 match self.natives.get(&path) {
                     Some(value) => value.clone(),
+                    None if path == "document.title" && self.reads.is_some() => {
+                        self.text_of_title()
+                    }
                     None if path.len() > MAX_PATH => Value::Unknown(false),
                     None => Value::Native(path.into()),
                 }
@@ -1144,6 +1190,16 @@ impl<'a, 'p> Run<'a, 'p> {
                     "nextSibling",
                     "nextElementSibling",
                 ];
+                if is_inert && self.asks_for_uses() {
+                    match key {
+                        "body" | "documentElement" | "firstChild" | "firstElementChild" => {
+                            return Value::Object(id);
+                        }
+                        // What stands for the markup of all.
+                        "childNodes" | "children" => return self.list(vec![Value::Object(id)]),
+                        _ => {}
+                    }
+                }
                 if ELEMENTS.contains(&key) {
                     let child = self.element("", is_inert);
                     let child = Value::Object(child);
@@ -1320,7 +1376,9 @@ impl<'a, 'p> Run<'a, 'p> {
         let Kind::Element { tag, is_inert } = &self.objects[id].kind else {
             return;
         };
-        let holds = *is_inert || HOLD.contains(&tag.as_str()) && key == "innerHTML";
+        // A document of its own, not an element that may be put on the page as it is.
+        let is_parsed = *is_inert;
+        let holds = is_parsed || HOLD.contains(&tag.as_str()) && key == "innerHTML";
         if key == "srcdoc" && self.is_sandboxed(id) {
             // Nothing runs in it, or it is not known what does.
             self.is_unclear |= self.carries(value);
@@ -1335,10 +1393,19 @@ impl<'a, 'p> Run<'a, 'p> {
             self.sink(sink, value, span);
         }
         let carries = self.carries(value);
+        let (shown, held) = match carries {
+            true => self.read_markup(id, value),
+            false => (Value::Nothing, Value::Nothing),
+        };
         let props = &mut self.objects[id].props;
+        if is_parsed && let Value::Object(_) = held {
+            // It runs once its nodes are on the page.
+            props.insert("@held".into(), value.clone());
+        }
         for name in ["textContent", "innerText", "text", "value", "content"] {
             match carries {
-                true => props.insert(name.into(), Value::Unknown(true)),
+                true if name == "content" => props.insert(name.into(), held.clone()),
+                true => props.insert(name.into(), shown.clone()),
                 // What was there before is gone.
                 false => props.remove(name),
             }
@@ -2478,6 +2545,12 @@ impl<'a, 'p> Run<'a, 'p> {
                 }
                 Value::Unknown(false)
             }
+            Expression::ImportExpression(inner) => {
+                let source = self.eval(&inner.source);
+                self.is_unclear |= self.reads.is_none() || self.carries(&source);
+                self.note_use(page::Kind::Script, "import", &source);
+                Value::Unknown(false)
+            }
             Expression::BigIntLiteral(_)
             | Expression::MetaProperty(_)
             | Expression::Super(_)
@@ -2576,6 +2649,17 @@ impl<'a, 'p> Run<'a, 'p> {
             }
         }
         Value::Object(id)
+    }
+
+    /// `Object.assign(element, {innerHTML: value})`: each is set as by the script itself.
+    fn set_all(&mut self, element: &Value, from: &Value, span: Span) {
+        let Value::Object(from) = from else { return };
+        self.note_look(*from);
+        let props = self.objects[*from].props.in_order();
+        self.steps += props.len();
+        for (key, value) in props {
+            self.set(element, &key, value, span);
+        }
     }
 
     /// `Object.assign(to, from)`.
@@ -2695,6 +2779,12 @@ impl<'a, 'p> Run<'a, 'p> {
             Value::Unknown(_) | Value::Native(_) => true,
             _ => false,
         };
+        if let (Value::Native(path), Value::Text(text)) | (Value::Text(text), Value::Native(path)) =
+            (left, right)
+            && is_of_no_page(path, text)
+        {
+            return Some(false);
+        }
         if is_open(left) || is_open(right) {
             return None;
         }

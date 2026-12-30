@@ -219,7 +219,7 @@ pub(super) fn calls(code: &str, payload: &str) -> bool {
 }
 
 /// The quote of the string that `code` ends in, and where that starts.
-pub(super) fn open_string(code: &str) -> Option<(char, usize)> {
+pub(crate) fn open_string(code: &str) -> Option<(char, usize)> {
     let mut open = None;
     let mut chars = code.char_indices();
     while let Some((at, c)) = chars.next() {
@@ -600,7 +600,7 @@ fn knockout_roots(code: &str, is_there: bool) -> Vec<String> {
 }
 
 /// The arguments of the call that `code` has behind its `(`, as far as they are closed.
-fn args_of(code: &str) -> Vec<&str> {
+pub(super) fn args_of(code: &str) -> Vec<&str> {
     const MAX_LEN: usize = 256 << 10;
     let (mut depth, mut open, mut start) = (0_usize, None, 0);
     let mut args = Vec::new();

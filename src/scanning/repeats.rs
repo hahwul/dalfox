@@ -25,6 +25,11 @@ const BUDGET: u32 = 256;
 /// budget of 256 found no more.
 const BUDGET_AFTER_SEARCH: u32 = 64;
 
+/// The same if the value is in a string of the code in an attribute
+/// ([`Param::in_code_string`]): the spellings of a scheme or of a tag are no way out of it, and
+/// those of its quote are few.
+const BUDGET_IN_STRING: u32 = 96;
+
 /// What the payloads with one mark have shown.
 struct Mark {
     sent: u32,
@@ -47,9 +52,10 @@ pub(super) struct Repeats {
     /// One payload with a mark is enough from the first on, and there is a [`BUDGET`].
     is_strict: bool,
     /// The filter was asked for spellings that it does not know, too.
-    is_searched: bool,
+    pub(super) is_searched: bool,
+    pub(super) in_code_string: bool,
     /// Payloads sent since then in this phase.
-    asked: u32,
+    pub(super) asked: u32,
     /// The shapes of all that the reflection phase sent.
     seen: HashSet<u64>,
 }
@@ -105,7 +111,8 @@ impl Repeats {
     /// The filter has answered all questions of [`rewrite`], and no payload came of it: from
     /// here on, only one that is new is sent. After a search ([`waf_search`]) that goes for
     /// the payloads of a WAF bypass as well.
-    pub(super) fn be_strict(&mut self, is_searched: bool) {
+    pub(super) fn be_strict(&mut self, is_searched: bool, in_code_string: bool) {
+        self.in_code_string = in_code_string;
         self.on |= is_searched;
         self.is_strict = self.on;
         self.is_searched = is_searched;
@@ -118,6 +125,7 @@ impl Repeats {
     pub(super) fn is_used_up(&self) -> bool {
         let budget = match self.is_searched {
             true => BUDGET_AFTER_SEARCH,
+            false if self.in_code_string => BUDGET_IN_STRING,
             false => BUDGET,
         };
         self.is_strict && self.asked >= budget
@@ -162,6 +170,7 @@ impl Repeats {
             seen: if counts { self.seen } else { new.seen },
             is_strict: self.is_strict,
             is_searched: self.is_searched,
+            in_code_string: self.in_code_string,
             on: new.on || self.is_strict,
             ..new
         }
