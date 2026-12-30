@@ -114,6 +114,35 @@ html[data-theme="light"] {
     --field-trail: #657fc0;
 }
 
+/* Keep the chapter-art.svg palette independent of the animated field. */
+.article-field {
+    --ember: #83acff;
+    --ember-soft: rgba(112, 165, 255, 0.23);
+    --fox-tip: #f0f7ff;
+    --fox-sock: #3256af;
+    --fox2-body: #667ac1;
+    --fox2-tip: #c4d5ff;
+    --field-grass: #273659;
+    --field-grass-2: #415385;
+    --accent: #9da8ed;
+    --accent-2: #dcdeff;
+    --accent-ink: #222d55;
+    --paper: #eff4ff;
+}
+html[data-theme="light"] .article-field {
+    --ember: #375fbd;
+    --ember-soft: rgba(97, 129, 215, 0.18);
+    --fox-tip: #dceaff;
+    --fox-sock: #1d346c;
+    --fox2-body: #8092c7;
+    --fox2-tip: #f4f6ff;
+    --field-grass: #ced4e8;
+    --field-grass-2: #98a6cb;
+    --accent: #7586bd;
+    --accent-2: #929fd3;
+    --accent-ink: #455683;
+}
+
 /* --------------------------------------------------------------------------
    Base
    -------------------------------------------------------------------------- */
@@ -1579,10 +1608,27 @@ html[data-theme="light"] .sidebar-links a.active {
 .article-head > div {
     overflow-wrap: break-word;
 }
-.article-field {
+.article-sky {
+    position: relative;
+    isolation: isolate;
     min-width: 0;
-    width: min(30%, 13.5rem);
-    align-self: flex-end;
+    width: min(36%, 15rem);
+    margin-right: min(1%, 0.65rem);
+}
+.article-sky::before {
+    content: "";
+    position: absolute;
+    inset: -8% -9% -8% -25%;
+    z-index: -1;
+    background:
+        radial-gradient(circle, var(--accent) 0.7px, transparent 1px) 0 0 / 4px 4px,
+        radial-gradient(circle, var(--accent) 0.7px, transparent 1px) 2px 2px / 4px 4px;
+    mask-image: radial-gradient(ellipse closest-side, black 10%, transparent);
+    opacity: 0.34;
+}
+.article-field {
+    display: block;
+    width: 100%;
 }
 .docs-article .article-eyebrow {
     margin-bottom: 0.85rem;
@@ -1828,8 +1874,8 @@ html[data-theme="light"] .sidebar-links a.active {
     container-type: inline-size;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.85rem;
-    margin: 1.35rem 0;
+    gap: 0.7rem;
+    margin: 1.15rem 0;
 }
 .brand-marks figure {
     display: grid;
@@ -1845,7 +1891,7 @@ html[data-theme="light"] .sidebar-links a.active {
     place-items: center;
     background: var(--paper);
     border-right: 1px solid var(--line);
-    min-height: 8.5rem;
+    min-height: 7.55rem;
 }
 .brand-marks figure > a:focus-visible {
     outline-offset: -3px;
@@ -1864,7 +1910,7 @@ html[data-theme="light"] .sidebar-links a.active {
     display: flex;
     flex-direction: column;
     justify-content: center;
-    padding: 1rem 1.1rem;
+    padding: 0.7rem 0.9rem;
     font-size: 0.875rem;
     line-height: 1.6;
     color: var(--fg-2);
@@ -1878,12 +1924,22 @@ html[data-theme="light"] .sidebar-links a.active {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.15rem 0.8rem;
-    margin-top: 0.6rem;
+    gap: 0.4rem;
+    margin-top: 0.55rem;
     font: 0.8rem/2 var(--font-mono);
 }
-.brand-downloads a {
+.docs-article .brand-downloads a:not(.btn) {
+    padding: 0 0.35rem;
+    border: 1px solid var(--line-2);
+    border-radius: 5px;
+    background: var(--bg);
+    color: var(--accent-2);
+    text-decoration: none;
     white-space: nowrap;
+}
+.docs-article .brand-downloads a:is(:hover, :focus-visible) {
+    border-color: var(--accent);
+    background: var(--accent-soft);
 }
 .docs-article .brand-palette {
     container-type: inline-size;
@@ -1938,7 +1994,8 @@ html[data-theme="light"] .sidebar-links a.active {
         justify-content: flex-start;
     }
     .brand-downloads {
-        gap: 0.1rem 0.6rem;
+        gap: 0.25rem;
+        line-height: 2.6;
         margin-top: 0.3rem;
     }
     .brand-palette li {
@@ -2509,7 +2566,7 @@ html[data-theme="light"] .search-results mark {
 }
 
 @media (max-width: 355px) {
-    .article-field {
+    .article-sky {
         width: 26%;
     }
     .docs-article h1 {
@@ -2677,7 +2734,7 @@ html[data-theme="light"] .search-results mark {
     .site-header,
     .docs-sidebar,
     .docs-toc,
-    .article-field,
+    .article-sky,
     .mobile-toc,
     .site-footer,
     .docs-footer,

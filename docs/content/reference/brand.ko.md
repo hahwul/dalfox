@@ -5,11 +5,11 @@ weight = 5
 toc = true
 +++
 
-Dalfox는 여우와 초승달을 결합한 심볼에 짙은 네이비, 달빛을 닮은 인디고, 따뜻한 여우빛 색상을 사용합니다. 이 페이지에는 프로젝트 사이트에서 사용하는 그래픽과 디자인 토큰을 정리했습니다.
+Dalfox의 심볼에는 푸른 여우와 초승달이 담겨 있습니다. 로고를 내려받고 색상과 서체 사용법을 확인하세요.
 
 ## 심볼과 로고
 
-문서와 발표 자료에는 워드마크를 사용하세요. 아바타와 파비콘처럼 작거나 정사각형인 공간에는 배경과 대비되는 단독 심볼을 사용하세요.
+문서와 발표 자료에는 워드마크를, 아바타와 파비콘에는 배경과 대비되는 단독 심볼을 사용하세요.
 
 <div class="brand-marks">
   <figure>
@@ -58,18 +58,18 @@ Dalfox는 여우와 초승달을 결합한 심볼에 짙은 네이비, 달빛을
   </figure>
 </div>
 
-단독 심볼 래스터 파일은 512 × 512, 워드마크 래스터 파일은 1920 × 902입니다. 로고를 자르지 말고 비율을 유지하세요. 워드마크를 알아보기 어려울 만큼 작게 써야 한다면 단독 심볼을 사용하세요.
+래스터 이미지 크기는 워드마크가 1920 × 902px, 단독 심볼이 512 × 512px입니다. 로고를 자르거나 비율을 바꾸지 마세요. 글자가 잘 보이지 않는 크기에서는 단독 심볼을 사용하세요.
 
 ## 색상
 
-로고는 브랜드 네이비와 흰색을 사용합니다. 문서 사이트는 여기에 달빛 인디고와 여우빛 강조색을 더하며, 어두운 테마와 밝은 테마에서 각각 다른 값을 씁니다.
+로고에는 네이비와 흰색을 사용합니다. 문서 삽화 속 여우는 밤 배경에서는 밝은 파란색, 종이 배경에서는 짙은 파란색으로 표현합니다.
 
 <ul class="brand-palette">
   <li style="--swatch: #30365E"><strong>브랜드 네이비</strong><code>#30365E</code><span>심볼, 밝은 표면의 기본 강조색</span></li>
   <li style="--swatch: #8F99EF"><strong>달빛</strong><code>#8F99EF</code><span>어두운 표면의 기본 강조색</span></li>
   <li style="--swatch: #B1B8F5"><strong>달빛 하이라이트</strong><code>#B1B8F5</code><span>어두운 표면의 강조·활성 상태</span></li>
-  <li style="--swatch: #D99A63"><strong>여우빛 주황</strong><code>#D99A63</code><span>여우 그래픽, 어두운 표면의 따뜻한 강조색</span></li>
-  <li style="--swatch: #B8743F"><strong>종이빛 주황</strong><code>#B8743F</code><span>여우 그래픽, 밝은 표면의 따뜻한 강조색</span></li>
+  <li style="--swatch: #83ACFF"><strong>달빛 블루</strong><code>#83ACFF</code><span>밤 테마의 여우 삽화</span></li>
+  <li style="--swatch: #375FBD"><strong>잉크 블루</strong><code>#375FBD</code><span>종이 테마의 여우 삽화</span></li>
   <li style="--swatch: #0B0D16"><strong>밤</strong><code>#0B0D16</code><span>문서 사이트의 어두운 배경</span></li>
   <li style="--swatch: #F4F1EA"><strong>종이</strong><code>#F4F1EA</code><span>문서 사이트의 밝은 배경</span></li>
 </ul>
