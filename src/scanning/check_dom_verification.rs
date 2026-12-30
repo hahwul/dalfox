@@ -1052,6 +1052,7 @@ async fn verify_normal_dom(
     resp: reqwest::Response,
     payload: &str,
     ignore_return: &[u16],
+    (target, param): (&Target, &Param),
 ) -> DomVerifyEvidenceOutcome {
     let status = resp.status();
     let status_code = status.as_u16();
@@ -1073,7 +1074,8 @@ async fn verify_normal_dom(
         Ok(text) => {
             let blocked = super::confidence::inline_blocked(&headers, payload);
             let shown = in_sent_case(&text, payload);
-            verify_dom_response(status_code, content_type, &mut Echo::new(&shown, payload))
+            let mut echo = Echo::new(&shown, payload).with_files(target, param);
+            verify_dom_response(status_code, content_type, &mut echo)
                 .with_inline_blocked(blocked)
                 .with_evidence_from(&text)
         }
@@ -1264,7 +1266,7 @@ pub(crate) async fn check_dom_verification_with_evidence(
         }
         verify_sxss_dom(client, target, param, payload, args, new_pages).await
     } else if let Ok(resp) = inject_resp {
-        verify_normal_dom(resp, payload, &args.ignore_return).await
+        verify_normal_dom(resp, payload, &args.ignore_return, (target, param)).await
     } else {
         DomVerifyEvidenceOutcome::default()
     }

@@ -212,6 +212,7 @@ fn sealed_copies_between(body: &str, open: &str, close: &str, shown: Shown) -> S
             counts: Outside::count_in(body, false),
             refused: false,
             names_only: false,
+            in_handlers: false,
             refusal: None,
         }),
         ..none
@@ -383,6 +384,32 @@ pub(super) fn are_in_code_strings(body: &str) -> bool {
         }
     }
     copies > 0 && others == 0 && copies == body.matches(open).count()
+}
+
+/// [`ways_out_of_all`] for a value that is in strings of handlers alone (`onclick="go('…')"`),
+/// if nobody does something with these: then a payload has to end one.
+pub(crate) fn ways_out_of_handlers(body: &str, open: &str) -> Option<WaysOut> {
+    let mut all = WaysOut::default();
+    let mut copies = 0;
+    for html in segments(body) {
+        let own = &body[html.start..html.end];
+        for (at, _) in own.match_indices(open).take(MAX_COPIES + 1) {
+            let SegmentKind::AttrValue { name, .. } = &html.kind else {
+                return None;
+            };
+            if !name.get(..2)?.eq_ignore_ascii_case("on") {
+                return None;
+            }
+            all.add(match body.as_bytes().get(html.start.checked_sub(1)?) {
+                Some(b'"') => WayOut::DoubleQuote.into(),
+                Some(b'\'') => WayOut::SingleQuote.into(),
+                _ => return None,
+            });
+            all.add(way_out_of_string(&decode_html_entities(&own[..at]))?.into());
+            copies += 1;
+        }
+    }
+    (copies > 0 && copies == body.matches(open).count()).then_some(all)
 }
 
 /// What leads out of the answer to a plain value, if the value is in it.

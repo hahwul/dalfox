@@ -128,8 +128,8 @@ dalfox scan [TARGETS]... [FLAGS]
 
 | 플래그 | 기본값 | 설명 |
 |------|---------|-------------|
-| `--include-url` |  | 이 정규식에 매칭되는 URL만 스캔합니다(부분 매칭). 패턴을 더 주려면 플래그를 반복하며, URL은 그중 하나 이상에 매칭되어야 합니다. 페이지에서 찾은 폼 action(디스커버리와 블라인드 XSS 폼 주입)과 `--analyze-external-js` 스크립트에도 적용됩니다. 잘못된 정규식은 시작 시 오류입니다 |
-| `--exclude-url` |  | 이 정규식에 매칭되는 URL을 건너뜁니다(부분 매칭). 패턴을 더 주려면 플래그를 반복합니다. 페이지에서 찾은 폼 action(디스커버리와 블라인드 XSS 폼 주입)과 `--analyze-external-js` 스크립트, `--sxss`의 업로드 파일 URL에도 적용되므로, `--exclude-url /unsubscribe`이면 그 폼을 건드리지 않습니다. `-F`로 따라간 리디렉션에는 적용되지 않습니다. 잘못된 정규식은 시작 시 오류입니다 |
+| `--include-url` |  | 이 정규식에 매칭되는 URL만 스캔합니다(부분 매칭). 패턴을 더 주려면 플래그를 반복하며, URL은 그중 하나 이상에 매칭되어야 합니다. 페이지에서 찾은 폼 action(디스커버리와 블라인드 XSS 폼 주입)과 Dalfox가 읽는 스크립트 파일에도 적용됩니다. 잘못된 정규식은 시작 시 오류입니다 |
+| `--exclude-url` |  | 이 정규식에 매칭되는 URL을 건너뜁니다(부분 매칭). 패턴을 더 주려면 플래그를 반복합니다. 페이지에서 찾은 폼 action(디스커버리와 블라인드 XSS 폼 주입)과 Dalfox가 읽는 스크립트 파일, `--sxss`의 업로드 파일 URL에도 적용되므로, `--exclude-url /unsubscribe`이면 그 폼을 건드리지 않습니다. `-F`로 따라간 리디렉션에는 적용되지 않습니다. 잘못된 정규식은 시작 시 오류입니다 |
 | `--ignore-param` |  | 건너뛸 파라미터 이름(정확히 일치). 이름을 더 주려면 플래그를 반복합니다 |
 | `--out-of-scope` |  | 호스트가 이 패턴에 맞는 대상을 건너뜁니다. `*.example.com`은 `example.com`과 모든 하위 도메인에 맞고, 그 밖의 위치에 있는 `*`는 임의의 문자열에 맞으며(`127.0.0.*`, `*.example.*`), `*`가 없는 값은 호스트와 정확히 같아야 합니다(대소문자 무관). 패턴을 더 주려면 플래그를 반복합니다: `--out-of-scope '*.gov' --out-of-scope cdn.example.com`. 쉼표는 구분자가 아닙니다 |
 | `--out-of-scope-file` |  | 스코프 외 패턴을 한 줄에 하나씩 적은 파일(빈 줄과 `#` 줄은 무시). 매칭 방식은 `--out-of-scope`와 같습니다. 읽을 수 없는 경로는 치명적 오류(`FILE_READ_ERROR`)입니다. 제외 목록 없이 계속 진행하면 목록에 적힌 호스트를 전부 공격하게 되기 때문입니다 |
@@ -200,8 +200,8 @@ dalfox scan [TARGETS]... [FLAGS]
 | `--sxss-method` | `GET` | 조회 메서드 |
 | `--sxss-retries` | `3` | 저장된 출력을 가져올 때 조회 URL에 대한 재시도 횟수 (최대 `20`; 재시도마다 500 ms × 시도 횟수만큼 대기, 최대 5초) |
 | `--max-payloads-per-param` | `0` | 파라미터별로 테스트하는 기본 페이로드 수 제한 (`0`은 `--deep-scan`이 없으면 세트당 3000개의 내장 안전 상한을 적용). WAF 우회 변형과 일부 공용 페이로드는 상한 적용 뒤에 추가되므로 실제 개수는 더 많을 수 있습니다 |
-| `--skip-ast-analysis` | false | AST DOM-XSS 분석(`[A]` 결과를 만드는 source→sink 패스)을 건너뜁니다. `--skip-mining-dom`으로는 꺼지지 않습니다 |
-| `--analyze-external-js` | false | 동일 출처의 `<script src>` 번들과 `<link rel="modulepreload">` 청크를 가져와 AST DOM-XSS 분석을 수행합니다 (프리플라이트에서 대상별 1회; 최대 16개 파일, `<script src>` 우선 처리, URL마다 1회, 파일당 4 MiB; `--include-url`/`--exclude-url` 적용). 파라미터마다 `src` URL에 해당 파라미터가 포함된 스크립트(512 KiB 이하)도 최대 4개 가져와, 그 안의 `document.currentScript.src`를 source로 사용합니다. 번들이 참조하는 쿼리 키도 DOM 마이닝에 사용합니다 (최대 64개, 추가 fetch 없음) |
+| `--skip-ast-analysis` | false | AST DOM-XSS 분석(`[A]` 결과를 만드는 source→sink 패스)을 건너뜁니다. 반사된 값이 페이지 스크립트(인라인, 파일)에서 어떻게 쓰이는지도 확인하지 않습니다. `--skip-mining-dom`으로는 꺼지지 않습니다 |
+| `--analyze-external-js` | false | 동일 출처의 `<script src>` 번들과 `<link rel="modulepreload">` 청크를 가져와 AST DOM-XSS 분석을 수행합니다 (프리플라이트에서 대상별 1회; 최대 16개 파일, `<script src>` 우선 처리, URL마다 1회, 파일당 4 MiB; `--include-url`/`--exclude-url` 적용). 파라미터마다 `src` URL에 해당 파라미터가 포함된 스크립트(512 KiB 이하)도 최대 4개 가져와, 그 안의 `document.currentScript.src`를 source로 사용합니다. 번들이 참조하는 쿼리 키도 DOM 마이닝에 사용합니다 (최대 64개, 추가 fetch 없음). 이 플래그가 없으면 반사된 값을 어떻게 쓰는지 볼 때만 스크립트 파일을 읽습니다. [페이로드](../../guide/payloads/)를 참고하세요 |
 | `--hpp` | false | HTTP 파라미터 오염(HPP) |
 | `--detect-outdated-libs` | false | 오래되었거나 알려진 취약점이 있는 JS 라이브러리도 보고합니다 (정보성, CWE-1104; 추가 요청 0회) |
 

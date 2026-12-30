@@ -8,8 +8,12 @@
 //! live only while its response is being judged, never across an `await`.
 
 use super::{ReflectionKind, payload_variants};
+use crate::parameter_analysis::Param;
+use crate::scanning::page_files::PageFiles;
+use crate::target_parser::Target;
 use crate::utils::search::{find_byte, find_str};
 use std::cell::OnceCell;
+use url::Url;
 
 /// The body after one decoding, when that decoding changed it.
 pub(super) struct View {
@@ -42,6 +46,10 @@ pub(crate) struct Echo<'a> {
     form: OnceCell<Option<View>>,
     in_event_handler: OnceCell<bool>,
     in_written_string: OnceCell<bool>,
+    /// See [`Self::with_files`].
+    files: Option<(&'a PageFiles, Url)>,
+    /// `None` if there are no files in it.
+    whole: OnceCell<Option<String>>,
     /// For [`super::attribute_data`].
     pub(super) known: super::attribute_data::Known,
     kind: OnceCell<Option<ReflectionKind>>,
@@ -64,11 +72,35 @@ impl<'a> Echo<'a> {
             form: OnceCell::new(),
             in_event_handler: OnceCell::new(),
             in_written_string: OnceCell::new(),
+            files: None,
+            whole: OnceCell::new(),
             known: Default::default(),
             kind: OnceCell::new(),
             inert_when_escaped: OnceCell::new(),
             inert_everywhere: OnceCell::new(),
         }
+    }
+
+    /// The body answers a request for `param` of `target`, whose script files are known by
+    /// what they do.
+    pub(crate) fn with_files(mut self, target: &'a Target, param: &Param) -> Self {
+        self.files = target.session.known_files().map(|files| {
+            let base = crate::scanning::url_inject::effective_query_base(&target.url, param);
+            (&**files, base)
+        });
+        self
+    }
+
+    /// The body with the script files that are known.
+    pub(super) fn whole(&self) -> Option<&str> {
+        let whole = self.whole.get_or_init(|| {
+            let (files, base) = self.files.as_ref()?;
+            match files.inline(self.body, base) {
+                std::borrow::Cow::Owned(whole) => Some(whole),
+                std::borrow::Cow::Borrowed(_) => None,
+            }
+        });
+        whole.as_deref()
     }
 
     /// [`super::classify_reflection`] for this body and payload.

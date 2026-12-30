@@ -33,6 +33,10 @@ impl<'a> Run<'a, '_> {
             Value::Native(path) => self.natives.get(&format!("{path}.{key}")).cloned(),
             _ => None,
         };
+        let own = match own.as_ref().and_then(|value| self.getter_of(value)) {
+            Some(getter) => Some(self.call(getter, object.clone(), Vec::new())),
+            None => own,
+        };
         match own {
             Some(Value::Native(path)) => {
                 if let Value::Object(id) = object {
@@ -50,6 +54,16 @@ impl<'a> Run<'a, '_> {
         {
             let field = self.field_of(form, name);
             return field.map_or(Value::Null, |field| self.get(&field, "value"));
+        }
+        if key == "hasOwnProperty"
+            && let Some(answer) = self.has_own(&object, args.first())
+        {
+            return answer;
+        }
+        if let Value::Object(id) = object
+            && let Some(answer) = self.map_method(id, key, &args)
+        {
+            return answer;
         }
         match &object {
             Value::Text(text) => {
@@ -95,6 +109,19 @@ impl<'a> Run<'a, '_> {
                 self.call_native(&path, &args, span)
             }
             Value::Native(path) => {
+                if let Some(method) = path.strip_prefix("Array.prototype.")
+                    && matches!(key, "call" | "apply")
+                    && let Some(Value::Object(list)) = args.first()
+                    && matches!(self.objects[*list].kind, Kind::List(_))
+                    && let Some(args) = match (key, args.get(1)) {
+                        ("call", _) => Some(args[1..].to_vec()),
+                        (_, None) => Some(Vec::new()),
+                        (_, Some(all)) => self.items(all).ok(),
+                    }
+                {
+                    let method = method.to_string();
+                    return self.list_method(*list, &method, args);
+                }
                 let path = format!("{path}.{key}");
                 self.call_native(&path, &args, span)
             }
@@ -104,6 +131,135 @@ impl<'a> Run<'a, '_> {
             },
             _ => self.unknown_method(&object, key, &args, span),
         }
+    }
+
+    /// What reads a property with `function`. It is not known what that gives if a payload is
+    /// followed or data has to be proven.
+    pub(super) fn getter(&mut self, function: Value) -> Value {
+        match self.asks_for_uses() {
+            true => Value::Object(self.object(Kind::Getter(function))),
+            false => Value::Unknown(true),
+        }
+    }
+
+    pub(super) fn has_getter(&self, object: Id, key: &str) -> bool {
+        let own = self.objects[object].props.get(key);
+        own.is_some_and(|value| self.getter_of(value).is_some())
+    }
+
+    /// `object.hasOwnProperty(key)`
+    fn has_own(&mut self, object: &Value, key: Option<&Value>) -> Option<Value> {
+        let Value::Object(id) = object else {
+            return None;
+        };
+        let key = self.known_text(key?)?;
+        let object = &self.objects[*id];
+        let has = match (&object.kind, object.props.get(&key)) {
+            _ if object.was_lent => return None,
+            // It may have been set.
+            (_, Some(Value::Unknown(_))) => return None,
+            (Kind::Plain, own) => own.is_some(),
+            (Kind::List(_), _) if *key == "length" => true,
+            (Kind::List(items), _) => key.parse().is_ok_and(|at: usize| at < items.len()),
+            _ => return None,
+        };
+        Some(Value::Bool(has))
+    }
+
+    /// `Object.defineProperty(object, key, with)`
+    fn define(&mut self, object: Id, key: &str, with: &Value) {
+        let Value::Object(with) = with else { return };
+        let props = &self.objects[*with].props;
+        let value = match (props.get("value"), props.get("get")) {
+            (Some(value), _) => value.clone(),
+            (None, Some(getter)) => {
+                let getter = getter.clone();
+                self.getter(getter)
+            }
+            (None, None) => return,
+        };
+        self.objects[object].props.insert(key.into(), value);
+    }
+
+    /// The keys and the values of `new Map()`, if `id` is one.
+    pub(super) fn parts_of_map(&self, id: Id) -> Option<[(Id, &Vec<Value>); 2]> {
+        let Kind::Map(parts) = self.objects[id].kind else {
+            return None;
+        };
+        let [Some(keys), Some(values)] = parts.map(|list| match &self.objects[list].kind {
+            Kind::List(items) => Some((list, items)),
+            _ => None,
+        }) else {
+            return None;
+        };
+        Some([keys, values])
+    }
+
+    /// `[key, value]` for each that a map has.
+    pub(super) fn pairs_of_map(&mut self, id: Id) -> Option<Vec<Value>> {
+        let [(_, keys), (_, values)] = self.parts_of_map(id)?;
+        let pairs: Vec<Vec<Value>> = keys
+            .iter()
+            .zip(values)
+            .map(|(key, value)| vec![key.clone(), value.clone()])
+            .collect();
+        self.steps += pairs.len();
+        Some(pairs.into_iter().map(|pair| self.list(pair)).collect())
+    }
+
+    /// A method of `new Map()`, if `id` is one.
+    fn map_method(&mut self, id: Id, key: &str, args: &[Value]) -> Option<Value> {
+        let first = args.first().cloned().unwrap_or(Value::Nothing);
+        let [(keys, all), (values, held)] = self.parts_of_map(id)?;
+        let at = (all.iter()).position(|key| self.equals(key, &first, true) == Some(true));
+        let found = at.and_then(|at| held.get(at)).cloned();
+        let change = |run: &mut Self, change: &dyn Fn(&mut Vec<Value>, usize)| {
+            for (part, list) in [keys, values].into_iter().enumerate() {
+                if let Kind::List(items) = &mut run.objects[list].kind {
+                    change(items, part);
+                }
+            }
+        };
+        Some(match key {
+            "get" => found.unwrap_or(Value::Nothing),
+            "has" => Value::Bool(found.is_some()),
+            "set" => {
+                let new = [first, args.get(1).cloned().unwrap_or(Value::Nothing)];
+                change(self, &|items, part| match at {
+                    Some(at) => items[at] = new[part].clone(),
+                    None => items.push(new[part].clone()),
+                });
+                Value::Object(id)
+            }
+            "delete" => {
+                if let Some(at) = at {
+                    change(self, &|items, _| drop(items.remove(at)));
+                }
+                Value::Bool(found.is_some())
+            }
+            "clear" => {
+                change(self, &|items, _| items.clear());
+                Value::Nothing
+            }
+            "forEach" => {
+                for pair in self.pairs_of_map(id)? {
+                    if self.is_done() {
+                        break;
+                    }
+                    let args = self.items(&pair).unwrap_or_default();
+                    let args = args.into_iter().rev().collect();
+                    self.call(first.clone(), Value::Nothing, args);
+                }
+                Value::Nothing
+            }
+            "values" => Value::Object(values),
+            "keys" => Value::Object(keys),
+            "entries" => {
+                let pairs = self.pairs_of_map(id)?;
+                self.list(pairs)
+            }
+            _ => return None,
+        })
     }
 
     /// A method of something that is not known: its name may say that it is a sink.
@@ -299,6 +455,27 @@ impl<'a> Run<'a, '_> {
                     Ok(items) if path == "Array.from" => self.list(items),
                     _ => first,
                 };
+            }
+            "Object.hasOwn" | "Object.prototype.hasOwnProperty.call" => {
+                if let Some(answer) = self.has_own(&first, args.get(1)) {
+                    return answer;
+                }
+            }
+            "Object.defineProperty" if self.asks_for_uses() => {
+                if let (Value::Object(object), [_, key, with, ..]) = (&first, args)
+                    && let Some(key) = self.known_text(key)
+                {
+                    self.define(*object, &key, with);
+                    return first;
+                }
+            }
+            "Object.defineProperties" if self.asks_for_uses() => {
+                if let (Value::Object(object), Some(Value::Object(all))) = (&first, args.get(1)) {
+                    for (key, with) in self.objects[*all].props.in_order() {
+                        self.define(*object, &key, &with);
+                    }
+                    return first;
+                }
             }
             "Object.create" => {
                 let made = self.object(Kind::Plain);
@@ -544,6 +721,19 @@ impl<'a> Run<'a, '_> {
                 Err(carries) => Value::Unknown(carries),
             },
             "Object" => Value::Object(self.object(Kind::Plain)),
+            "Map" | "WeakMap" if self.asks_for_uses() => {
+                let (mut keys, mut values) = (Vec::new(), Vec::new());
+                for pair in self.items(&first).unwrap_or_default() {
+                    if let Ok([key, value]) =
+                        <[Value; 2]>::try_from(self.items(&pair).unwrap_or_default())
+                    {
+                        keys.push(key);
+                        values.push(value);
+                    }
+                }
+                let parts = [keys, values].map(|items| self.object(Kind::List(items)));
+                Value::Object(self.object(Kind::Map(parts)))
+            }
             "FormData" if self.asks_for_uses() => {
                 let data = self.object(Kind::Plain);
                 self.objects[data].props.insert("@form".into(), first);
@@ -617,8 +807,13 @@ impl<'a> Run<'a, '_> {
         let Kind::Class(..) = self.objects[*class].kind else {
             return;
         };
-        let proto = self.get_of(*class, "prototype");
-        let found = self.page_elements(Some(&name)).unwrap_or_default();
+        // Those behind the script become one as the parser gets to them.
+        self.with_all_of_page(|run| run.upgrade_all(&name, *class));
+    }
+
+    fn upgrade_all(&mut self, name: &str, class: Id) {
+        let proto = self.get_of(class, "prototype");
+        let found = self.page_elements(Some(name)).unwrap_or_default();
         for element in found {
             let (Value::Object(id), Value::Object(proto)) = (&element, &proto) else {
                 continue;
@@ -627,7 +822,7 @@ impl<'a> Run<'a, '_> {
                 return;
             }
             self.objects[*id].proto = Some(*proto);
-            self.construct_class(*class, *id, Vec::new());
+            self.construct_class(class, *id, Vec::new());
             if let Some(connected) = self.find_prop(*id, "connectedCallback") {
                 self.call(connected, element.clone(), Vec::new());
             }
@@ -775,6 +970,8 @@ impl<'a> Run<'a, '_> {
                     let props = props.into_iter().map(|(key, value)| (Some(key), value));
                     (['{', '}'], props.collect())
                 }
+                // Nothing of it is written.
+                Kind::Map(_) => (['{', '}'], Vec::new()),
                 _ => return None,
             },
             _ => return None,
@@ -823,14 +1020,15 @@ impl<'a> Run<'a, '_> {
             is_once: true,
             is_sure: true,
         };
-        let result = match (key, args.into_iter().next()) {
-            ("then", Some(callback)) => self.call_later(then(callback), vec![value]),
+        // The parser gets on before it runs.
+        let result = self.with_all_of_page(|run| match (key, args.into_iter().next()) {
+            ("then", Some(callback)) => run.call_later(then(callback), vec![value]),
             ("finally", Some(callback)) => {
-                self.call_later(then(callback), Vec::new());
+                run.call_later(then(callback), Vec::new());
                 value
             }
             _ => value,
-        };
+        });
         let result = self.awaited(result);
         Value::Object(self.object(Kind::Promise(result)))
     }

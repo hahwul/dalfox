@@ -219,6 +219,10 @@ pub(super) struct Reads {
     others: HashSet<Id>,
     /// The names that had the value before the first handler ran.
     kept: Option<HashSet<String>>,
+    /// Which script of the document each block is, if it runs before the rest is there.
+    places: HashMap<usize, usize>,
+    /// The one of them that runs now.
+    running: Option<usize>,
 }
 
 impl Reads {
@@ -377,6 +381,10 @@ fn read(
         false => super::shims::of(page),
     };
     let first_handler = first.len() + 2;
+    let places = first.iter().enumerate();
+    // One stands before the scripts of the page.
+    let places = places.filter_map(|(at, script)| Some((at + 1, script.nth_script?)));
+    let places = places.collect();
     let first = first.into_iter().map(|script| &*script.code);
     let late = late.into_iter().map(|script| &*script.code);
     let codes = [&*before].into_iter().chain(first).chain([&*behind]);
@@ -390,6 +398,7 @@ fn read(
         let reads = Reads {
             first_handler,
             is_strict,
+            places,
             ..Reads::default()
         };
         run((page, &blocks), types, value, marker, Some(reads))
@@ -555,6 +564,10 @@ impl Run<'_, '_> {
         let is_led = |text: &str| {
             let start = text.trim_start_matches(|c: char| c <= ' ');
             let is_path = |lead: &str| lead.contains(['/', '?', '#']);
+            // `'/items/' + encodeURIComponent(value)`
+            if start.starts_with('/') && !self.payload.starts_with(['/', '\\']) {
+                return true;
+            }
             let lead = start.find(self.payload).or_else(|| {
                 // Encoded: what stands before the marker has a part of the value.
                 let marker = self.marker_in(start)?.start;
@@ -827,6 +840,45 @@ impl Run<'_, '_> {
         Some(Read::of(element, self.marker))
     }
 
+    /// The script `block` runs now. No element that comes behind it is there yet.
+    pub(super) fn note_script(&mut self, block: Option<usize>) {
+        if let Some(reads) = &mut self.reads {
+            reads.running = block.and_then(|block| reads.places.get(&block).copied());
+        }
+    }
+
+    /// `document.currentScript`, if a script of the page runs now that is no module.
+    pub(super) fn running_script(&mut self) -> Option<Value> {
+        let page = self.page;
+        let reads = self.reads.as_mut()?;
+        let nth = reads.running?;
+        let mut scripts = (reads.document(page)).select(crate::scanning::selectors::script());
+        let script = scripts.nth(nth)?;
+        let node = address_of(script);
+        self.note_read(page.len());
+        let read = self.read_node(node)?;
+        Some(Value::Object(self.element_of(read)))
+    }
+
+    /// Do `what` as if all of the page was there.
+    pub(super) fn with_all_of_page<T>(&mut self, what: impl FnOnce(&mut Self) -> T) -> T {
+        let running = self.running();
+        self.set_running(None);
+        let result = what(self);
+        self.set_running(running);
+        result
+    }
+
+    pub(super) fn running(&self) -> Option<usize> {
+        self.reads.as_ref()?.running
+    }
+
+    pub(super) fn set_running(&mut self, running: Option<usize>) {
+        if let Some(reads) = &mut self.reads {
+            reads.running = running;
+        }
+    }
+
     /// The event that a function for `this` gets.
     pub(super) fn event_of(&mut self, this: &Value) -> Option<Value> {
         self.reads.as_ref()?;
@@ -1076,7 +1128,7 @@ impl Run<'_, '_> {
     /// The elements that the page has for `selector`, with what they show of the value.
     /// `None` if that is not known.
     pub(super) fn page_elements(&mut self, selector: Option<&str>) -> Option<Vec<Value>> {
-        self.reads.as_ref()?;
+        let running = self.reads.as_ref()?.running;
         let css = match selector?.split_once(' ') {
             Some(("document.querySelectorAll" | "document.getElementsByTagName", css)) => {
                 css.to_string()
@@ -1094,7 +1146,14 @@ impl Run<'_, '_> {
         // All of the page may have to be looked at, and for each element those around it.
         self.note_read(page.len().saturating_mul(1 + 4 * steps));
         let document = self.reads.as_mut()?.document(page);
-        let found = document.select(&css).filter(|found| !is_stored(*found));
+        let last = running.and_then(|nth| {
+            let mut scripts = document.select(crate::scanning::selectors::script());
+            scripts.nth(nth).map(address_of)
+        });
+        // The parser has them in the order of the page.
+        let is_there = |found: &ElementRef<'_>| last.is_none_or(|last| address_of(*found) <= last);
+        let found = document.select(&css);
+        let found = found.filter(|found| !is_stored(*found) && is_there(found));
         let found: Vec<Read> = found
             .take(MAX_FOUND)
             .map(|found| Read::of(found, marker))

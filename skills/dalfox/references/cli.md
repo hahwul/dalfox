@@ -131,8 +131,8 @@ Payload batches start small and grow toward `--workers`, so an early hit avoids 
 | `--deep-scan` | false | Keep testing even after first finding |
 | `--max-payloads-per-param` | 0 | Cap on base payloads per parameter (reflection and DOM sets each). `0` = built-in cap of 3000 per set unless `--deep-scan`. WAF/encoder variants are added on top |
 | `--skip-xss-scanning` | false | Discovery only (different from `--only-discovery`) |
-| `--skip-ast-analysis` | false | Disable oxc-based DOM XSS detection |
-| `--analyze-external-js` | false | Fetch same-origin `<script src>` bundles and `<link rel="modulepreload">` chunks and run AST DOM-XSS on them (preflight, once per target; up to 16 files, `<script src>` first and each URL once, 4 MiB each; respects `--include-url`/`--exclude-url`). Per parameter, it also fetches up to 4 scripts of at most 512 KiB whose `src` URL carries the parameter and reads `document.currentScript.src` in them as a source. The query keys the bundles reference also go to DOM mining (at most 64 names, no second fetch) |
+| `--skip-ast-analysis` | false | Disable oxc-based DOM XSS detection, and following reflected values into the page's scripts |
+| `--analyze-external-js` | false | Fetch same-origin `<script src>` bundles and `<link rel="modulepreload">` chunks and run AST DOM-XSS on them (preflight, once per target; up to 16 files, `<script src>` first and each URL once, 4 MiB each; respects `--include-url`/`--exclude-url`). Per parameter, it also fetches up to 4 scripts of at most 512 KiB whose `src` URL carries the parameter and reads `document.currentScript.src` in them as a source. The query keys the bundles reference also go to DOM mining (at most 64 names, no second fetch). Without it, same-origin script files are read only to see what they do with a reflected value (8 per page, 32 per site, 256 KiB each, once; no well-known libraries) |
 | `--detect-outdated-libs` | false | Also report outdated / known-vulnerable JS libraries as informational `[I]` findings (CWE-1104; 0 extra requests — inspects already-fetched script) |
 | `--hpp` | false | HTTP Parameter Pollution (duplicate query params) |
 

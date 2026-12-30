@@ -10,6 +10,7 @@
 
 use super::Target;
 use crate::parameter_analysis::form_context::FormContext;
+use crate::scanning::page_files::PageFiles;
 use reqwest::header::{
     CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, REFERER, SET_COOKIE,
 };
@@ -69,6 +70,8 @@ pub struct TargetSession {
     shows_others: AtomicBool,
     /// See [`Self::keep_origin`].
     origin: OnceLock<Origin>,
+    /// See [`Self::files`].
+    files: OnceLock<Arc<PageFiles>>,
 }
 
 /// See [`TargetSession::keep_origin`].
@@ -83,6 +86,30 @@ pub(crate) struct Origin {
 /// The lock of each login in use, see [`TargetSession::visit`].
 static LOGINS: LazyLock<Mutex<HashMap<u64, Weak<RwLock<()>>>>> = LazyLock::new(Mutex::default);
 
+/// The script files of each site in use, see [`TargetSession::files`].
+static FILES: LazyLock<Mutex<HashMap<u64, Weak<PageFiles>>>> = LazyLock::new(Mutex::default);
+
+/// The files shared by all targets of this site that are read with the same headers.
+fn files_of_site(target: &Target) -> Arc<PageFiles> {
+    let mut site = DefaultHasher::new();
+    target.url.origin().ascii_serialization().hash(&mut site);
+    (&target.headers, &target.cookies, &target.proxy).hash(&mut site);
+    (&target.user_agent, target.insecure).hash(&mut site);
+    of_key(&FILES, site.finish())
+}
+
+/// What all that have `key` share, as long as one of them is there.
+fn of_key<T: Default>(shared: &Mutex<HashMap<u64, Weak<T>>>, key: u64) -> Arc<T> {
+    let mut shared = lock(shared);
+    shared.retain(|_, one| one.strong_count() > 0);
+    let known = shared.entry(key).or_default();
+    known.upgrade().unwrap_or_else(|| {
+        let new = Arc::default();
+        *known = Arc::downgrade(&new);
+        new
+    })
+}
+
 fn operator_cookies(target: &Target) -> impl Iterator<Item = &(String, String)> {
     let is_cookie = |(name, _): &&(String, String)| name.eq_ignore_ascii_case("cookie");
     let headers = target.headers.iter().filter(is_cookie);
@@ -94,14 +121,7 @@ fn login_lock(target: &Target) -> Arc<RwLock<()>> {
     let mut login = DefaultHasher::new();
     target.url.host_str().hash(&mut login);
     operator_cookies(target).for_each(|cookie| cookie.hash(&mut login));
-    let mut logins = lock(&LOGINS);
-    logins.retain(|_, lock| lock.strong_count() > 0);
-    let known = logins.entry(login.finish()).or_default();
-    known.upgrade().unwrap_or_else(|| {
-        let new = Arc::default();
-        *known = Arc::downgrade(&new);
-        new
-    })
+    of_key(&LOGINS, login.finish())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -286,6 +306,16 @@ impl TargetSession {
             None => Arc::default(),
         };
         self.visit.get_or_init(visit).read().await
+    }
+
+    /// The script files of the pages of `target`, which all targets of its site share.
+    pub(crate) fn files(&self, target: &Target) -> &Arc<PageFiles> {
+        self.files.get_or_init(|| files_of_site(target))
+    }
+
+    /// The same, if someone has asked for them.
+    pub(crate) fn known_files(&self) -> Option<&Arc<PageFiles>> {
+        self.files.get()
     }
 
     pub(crate) fn stop_on(&self, cancel: Arc<AtomicBool>) {

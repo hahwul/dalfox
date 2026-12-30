@@ -243,6 +243,26 @@ pub(super) fn trials(page: &str, marker: &str, kinds: &[Kind]) -> Vec<Trial> {
     found.into_iter().map(|(_, trial)| trial).collect()
 }
 
+/// Whether the scripts of `page` do nothing with the value that `marker` starts, whatever it
+/// is: an address, markup, or code, with what they look for in one.
+pub(crate) fn is_data(page: &str, marker: &str) -> bool {
+    let places = places_of(page, marker);
+    if places.is_empty() || page.len() > MAX_PAGE {
+        return false;
+    }
+    let words = words_of(page);
+    let is_decoded = page.contains("atob(");
+    let kinds = [Kind::Address, Kind::Markup(None), Kind::Code(None)];
+    let mut values = kinds
+        .iter()
+        .flat_map(|kind| Trial::all(*kind, &words, is_decoded));
+    values.all(|trial| {
+        let payload = trial.payload(1);
+        let page = with_payload(page, &places, &payload, true);
+        !trial.is_hidden() && super::do_nothing(&page, &[], &payload, markers::class_marker())
+    })
+}
+
 /// The texts that the scripts of `page` look for in an address.
 fn words_of(page: &str) -> Vec<String> {
     static ASKS: LazyLock<Regex> = LazyLock::new(|| {

@@ -14,6 +14,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Requests for script files: those that are being answered, and the most there were at once.
+static OPEN_FILES: AtomicUsize = AtomicUsize::new(0);
+static MOST_FILES: AtomicUsize = AtomicUsize::new(0);
+
 /// `run_scan` resets and reads process-global counters.
 static RUN_SCAN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -139,6 +143,70 @@ const PAGES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Script files, and pages that leave the value to one of them.
+const FILES: &[(&str, &str)] = &[
+    (
+        "/js/app.js",
+        "function show(s){document.getElementById('o').innerHTML=s}\
+         function tell(s){document.getElementById('o').textContent=s}",
+    ),
+    (
+        "/js/cart.mjs",
+        "import {put} from './put.mjs';put(window.cart.title)",
+    ),
+    (
+        "/js/put.mjs",
+        "export function put(s){document.getElementById('o').innerHTML=s}",
+    ),
+    ("/js/broken.js", "<!doctype html><p>gone</p>"),
+    // A library of the site, of which not all is understood.
+    (
+        "/js/core.js",
+        "window.$=function(s){var l=[].filter.call(document.querySelectorAll(s),Boolean);\
+         return {html:function(v){for(var i=0;i<l.length;i++)Reflect.set(l[i],'innerHTML',v)}}}",
+    ),
+];
+
+const FILE_PAGES: &[(&str, &str)] = &[
+    (
+        "file-handler",
+        "<p id=o></p><button onclick=\"show('[js]')\">x</button><script src=\"/js/app.js\"></script>",
+    ),
+    (
+        "file-handler-as-text",
+        "<p id=o></p><button onclick=\"tell('[js]')\">x</button><script src=\"/js/app.js\"></script>",
+    ),
+    (
+        "file-module",
+        "<p id=o></p><script>window.cart={title:[json]}</script>\
+         <script type=module src=\"js/cart.mjs\"></script>",
+    ),
+    (
+        "file-dated",
+        "<p id=o></p><button onclick=\"show('[js]')\">x</button><script src=\"/js/app.js?_=[time]\"></script>",
+    ),
+    (
+        "file-many",
+        "<p id=o></p><button onclick=\"show('[js]')\">x</button><script src=\"/js/app.js\"></script>\
+         <script src=\"/js/app.js?b\"></script><script src=\"/js/app.js?c\"></script>\
+         <script src=\"/js/app.js?d\"></script>",
+    ),
+    (
+        "file-own-library",
+        "<p id=o></p><script src=\"/js/core.js\"></script><script>$('#o').html([json])</script>",
+    ),
+    // Neither says what becomes of the value.
+    (
+        "file-broken",
+        "<p id=o></p><script>window.cart={title:[json]}</script><script src=\"/js/broken.js\"></script>",
+    ),
+    // No script gets at a text without a name.
+    (
+        "file-for-nothing",
+        "<p>[html]</p><script src=\"/js/app.js\"></script>",
+    ),
+];
+
 async fn show(OriginalUri(uri): OriginalUri, query: Query<HashMap<String, String>>) -> Response {
     let path = uri.path().to_string();
     let q = query.get("q").cloned().unwrap_or_default();
@@ -156,12 +224,22 @@ async fn show(OriginalUri(uri): OriginalUri, query: Query<HashMap<String, String
         headers.insert(header::CONTENT_DISPOSITION, name.parse().unwrap());
         return (headers, Html(format!("<p>{q}</p>"))).into_response();
     }
-    let page = PAGES.iter().find(|(name, _)| path[1..] == **name);
+    if let Some((_, code)) = FILES.iter().find(|(name, _)| path == *name) {
+        let open = OPEN_FILES.fetch_add(1, Ordering::SeqCst) + 1;
+        MOST_FILES.fetch_max(open, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        OPEN_FILES.fetch_sub(1, Ordering::SeqCst);
+        return ([(header::CONTENT_TYPE, "text/javascript")], *code).into_response();
+    }
+    let mut pages = PAGES.iter().chain(FILE_PAGES);
+    let page = pages.find(|(name, _)| path[1..] == **name);
     let Some((_, page)) = page else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let json = serde_json::to_string(&q).unwrap();
     let json = json.replace('<', "\\u003c").replace('>', "\\u003e");
+    static ANSWERS: AtomicUsize = AtomicUsize::new(1_767_000_000);
+    let stamp = ANSWERS.fetch_add(1, Ordering::SeqCst);
     let bare = match q.contains(['"', '\'', '`']) {
         true => escape(&q),
         false => q.clone(),
@@ -172,6 +250,7 @@ async fn show(OriginalUri(uri): OriginalUri, query: Query<HashMap<String, String
         .replace("[json]", &json)
         .replace("[html]", &escape(&q))
         .replace("[js]", &escape(&js))
+        .replace("[time]", &stamp.to_string())
         .replace("[bare]", &bare);
     let mut headers = HeaderMap::new();
     if path.ends_with("-no-eval") {
@@ -183,13 +262,22 @@ async fn show(OriginalUri(uri): OriginalUri, query: Query<HashMap<String, String
 
 /// What a scan of `path` finds, best first, and the requests it took.
 async fn scan(path: &str) -> (Vec<serde_json::Value>, usize) {
+    let (findings, requests, _) = scan_with(&format!("{path}?q=abc"), ScanArgs::default()).await;
+    (findings, requests)
+}
+
+/// The same with `args`, and how many requests were for a script file.
+async fn scan_with(target: &str, args: ScanArgs) -> (Vec<serde_json::Value>, usize, usize) {
     let hits = Arc::new(AtomicUsize::new(0));
-    let count = hits.clone();
+    let files = Arc::new(AtomicUsize::new(0));
+    let (count, count_files) = (hits.clone(), files.clone());
     let app = Router::new()
         .fallback(get(show))
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
                 count.fetch_add(1, Ordering::SeqCst);
+                let is_file = request.uri().path().starts_with("/js/");
+                count_files.fetch_add(usize::from(is_file), Ordering::SeqCst);
                 next.run(request)
             },
         ));
@@ -203,13 +291,13 @@ async fn scan(path: &str) -> (Vec<serde_json::Value>, usize) {
         addr.port()
     ));
     let args = ScanArgs {
-        targets: vec![format!("http://{addr}{path}?q=abc")],
+        targets: vec![format!("http://{addr}{target}")],
         format: "json".to_string(),
         output: Some(out.to_string_lossy().into_owned()),
         skip_mining: true,
         silence: true,
         no_color: true,
-        ..Default::default()
+        ..args
     };
     run_scan(&args).await;
     server.abort();
@@ -217,7 +305,99 @@ async fn scan(path: &str) -> (Vec<serde_json::Value>, usize) {
     let _ = std::fs::remove_file(&out);
     let report: serde_json::Value = serde_json::from_str(&report).unwrap();
     let findings = report["findings"].as_array().unwrap().clone();
-    (findings, hits.load(Ordering::SeqCst))
+    let [hits, files] = [hits, files].map(|count| count.load(Ordering::SeqCst));
+    (findings, hits, files)
+}
+
+/// Most pages have their scripts in files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_file_of_the_site_is_read_once() {
+    let _guard = RUN_SCAN_LOCK.lock().await;
+    for (path, files) in [
+        ("/file-handler", 1),
+        ("/file-module", 2),
+        ("/file-dated", 1),
+    ] {
+        let target = format!("{path}?q=abc");
+        let (findings, requests, read) = scan_with(&target, ScanArgs::default()).await;
+        let found = findings.iter().find(|finding| finding["type"] == "V");
+        let found = found.unwrap_or_else(|| panic!("{path}: {findings:?}"));
+        assert_eq!(found["confidence"], "high", "{path}: {found}");
+        assert_eq!(read, files, "{path}");
+        assert!(requests < 60, "{path}: {requests}");
+    }
+    for (path, files) in [
+        ("/file-handler-as-text", 1),
+        ("/file-broken", 1),
+        ("/file-for-nothing", 0),
+    ] {
+        let target = format!("{path}?q=abc");
+        let (findings, requests, read) = scan_with(&target, ScanArgs::default()).await;
+        assert!(findings.is_empty(), "{path}: {findings:?}");
+        assert_eq!(read, files, "{path}");
+        assert!(requests < 80, "{path}: {requests}");
+    }
+}
+
+/// What the operator leaves out is not asked for, and what `--analyze-external-js` has read
+/// is not asked for again.
+#[tokio::test(flavor = "multi_thread")]
+async fn script_files_follow_the_options() {
+    let _guard = RUN_SCAN_LOCK.lock().await;
+    let target = "/file-handler?q=abc";
+    for args in [
+        ScanArgs {
+            skip_ast_analysis: true,
+            ..Default::default()
+        },
+        ScanArgs {
+            exclude_url: vec!["/js/".to_string()],
+            ..Default::default()
+        },
+    ] {
+        let (_, _, read) = scan_with(target, args).await;
+        assert_eq!(read, 0);
+    }
+    // A file that is known hides nothing that the page does by itself.
+    for target in [target, "/file-own-library?q=abc"] {
+        let args = ScanArgs {
+            analyze_external_js: true,
+            ..Default::default()
+        };
+        let (findings, _, read) = scan_with(target, args).await;
+        let is_proven =
+            |finding: &serde_json::Value| finding["type"] == "V" && finding["confidence"] == "high";
+        assert!(findings.iter().any(is_proven), "{target}: {findings:?}");
+        assert_eq!(read, 1, "{target}");
+    }
+}
+
+/// Files are asked for at the pace of the payloads.
+#[tokio::test(flavor = "multi_thread")]
+async fn script_files_keep_the_pace() {
+    let _guard = RUN_SCAN_LOCK.lock().await;
+    let paced = [
+        ScanArgs {
+            waf_evasion: true,
+            ..Default::default()
+        },
+        ScanArgs {
+            delay: 1,
+            ..Default::default()
+        },
+        ScanArgs {
+            workers: 1,
+            ..Default::default()
+        },
+    ];
+    for args in paced {
+        MOST_FILES.store(0, Ordering::SeqCst);
+        let (_, _, read) = scan_with("/file-many?q=abc", args).await;
+        assert_eq!((read, MOST_FILES.load(Ordering::SeqCst)), (4, 1));
+    }
+    MOST_FILES.store(0, Ordering::SeqCst);
+    scan_with("/file-many?q=abc", ScanArgs::default()).await;
+    assert!(MOST_FILES.load(Ordering::SeqCst) > 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

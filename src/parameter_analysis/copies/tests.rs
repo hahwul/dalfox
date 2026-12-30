@@ -574,3 +574,57 @@ fn no_scheme_runs_in_a_frame_without_scripts() {
         assert_eq!(takes_scheme(page), expected, "{page}");
     }
 }
+
+#[test]
+fn a_string_of_a_handler_has_two_ends() {
+    let ways = |page: &str| ways_out_of_handlers(page, "MARK");
+    let page = "<a onclick=\"go(&quot;MARK&quot;)\">x</a>";
+    let found = ways(page).expect("it is in a string");
+    assert!(found.needs(WayOut::DoubleQuote) && found.needs(WayOut::StringDoubleQuote));
+    assert!(!found.needs(WayOut::SingleQuote) && !found.needs(WayOut::StringSingleQuote));
+    let mixed = ways("<a onclick='go(\"MARK\")' ONFOCUS=\"go('MARK')\">x</a>").unwrap();
+    for way in [
+        WayOut::DoubleQuote,
+        WayOut::SingleQuote,
+        WayOut::StringDoubleQuote,
+        WayOut::StringSingleQuote,
+    ] {
+        assert!(mixed.needs(way), "{way:?}");
+    }
+    for page in [
+        "<a onclick=go('MARK')>x</a>",
+        "<a onclick=\"go(MARK)\">x</a>",
+        "<a onclick=\"go(`MARK`)\">x</a>",
+        "<a onclick=\"go('MARK')\">MARK</a>",
+        "<a onclick=\"go('MARK')\" href=\"?q=MARK\">x</a>",
+        "<a x=\"go('MARK')\">x</a>",
+        "<p>x</p>",
+    ] {
+        assert!(ways(page).is_none(), "{page}");
+    }
+}
+
+/// A server that escapes a value for the attribute only, or for the string only, lets it out.
+#[test]
+fn a_reference_to_a_quote_ends_a_string_of_a_handler() {
+    use crate::parameter_analysis::Sealed;
+    let page =
+        |value: &str| format!("<p title=\"a &quot; b\"></p><a onclick=\"go('{value}')\">x</a>");
+    let ways = ways_out_of_handlers(&page("MARK"), "MARK").unwrap();
+    let sealed = Sealed::default().in_handlers(&page("MARK"), ways);
+    let outside = sealed.outside.unwrap();
+    for value in [
+        "x",
+        "&quot;",
+        "\\&#39;",
+        "\\u0027",
+        "&amp;#39;",
+        "\\\\\\&#39;",
+        "<b>",
+    ] {
+        assert!(outside.is_all_of(&page(value)), "{value}");
+    }
+    for value in ["'", "\"", "&#39;", "&#x27;", "\\\\&#39;", "&apos;"] {
+        assert!(!outside.is_all_of(&page(value)), "{value}");
+    }
+}

@@ -19,6 +19,7 @@ use super::ast_dom_analysis::{guarded_parse, may_parse_within};
 pub(crate) use page::kinds_of_use;
 pub(crate) use page::{Kind as UseKind, Use, do_nothing, trials_of_use};
 pub(crate) use trial::Trial;
+pub(crate) use trial::is_data;
 
 use super::markers;
 use oxc_allocator::Allocator;
@@ -161,7 +162,14 @@ fn run(
     }
     for (block, code, program) in &programs {
         run.enter(*block, code);
+        // One that takes long leaves something for the others.
+        run.max_steps = run.steps + (MAX_STEPS.saturating_sub(run.steps)) / 2;
         run.program(&program.body);
+        if run.is_spent && run.steps <= MAX_STEPS && run.hit.is_none() {
+            run.is_spent = run.text > MAX_TEXT || run.read.get() > MAX_READ;
+            run.is_unclear = true;
+        }
+        run.max_steps = MAX_STEPS;
     }
     run.finish(is_whole)
 }
@@ -202,6 +210,10 @@ enum Kind<'a> {
     Function(Code<'a>),
     Bound(Value, Value, Vec<Value>),
     Class(&'a Class<'a>, Id),
+    /// A property that this function reads. Only where uses are asked for.
+    Getter(Value),
+    /// The lists with the keys and the values of a `Map`. Only where uses are asked for.
+    Map([Id; 2]),
 }
 
 #[derive(Clone, Copy)]
@@ -337,6 +349,8 @@ struct Run<'a, 'p> {
     /// Code that may never run.
     is_dead: bool,
     has_thrown: bool,
+    /// How far [`Self::steps`] may go in the script that runs.
+    max_steps: usize,
     /// One of two values was taken because it has the value of the parameter.
     has_chosen: bool,
     /// Something was left out that may be different: what does nothing proves nothing.
@@ -407,6 +421,7 @@ impl<'a, 'p> Run<'a, 'p> {
             last_function: 0,
             is_dead: false,
             has_thrown: false,
+            max_steps: MAX_STEPS,
             has_chosen: false,
             has_forked: false,
             tries: 0,
@@ -426,8 +441,10 @@ impl<'a, 'p> Run<'a, 'p> {
         self.block = block;
         self.sources.insert(block, code);
         if self.starts_handlers() {
+            self.note_script(None);
             self.run_what_is_ready();
         }
+        self.note_script(Some(block));
         self.scope = 0;
         self.has_thrown = false;
         self.has_returned = false;
@@ -462,6 +479,7 @@ impl<'a, 'p> Run<'a, 'p> {
 
     fn finish(mut self, is_whole: bool) -> (Outcome, Vec<Use>) {
         self.element = Value::Global;
+        self.note_script(None);
         // What a callback leaves behind may be for one that was there before it.
         let mut at = 0;
         while at < self.queue.len() && !self.is_done() {
@@ -603,7 +621,7 @@ impl<'a, 'p> Run<'a, 'p> {
         self.steps += 1;
         let here = Cell::new(0_u8);
         let depth = self.stack_base.abs_diff(std::ptr::from_ref(&here) as usize);
-        self.is_spent |= self.steps > MAX_STEPS
+        self.is_spent |= self.steps > self.max_steps
             || depth > MAX_STACK
             || self.text > MAX_TEXT
             || self.read.get() > MAX_READ;
@@ -680,7 +698,7 @@ impl<'a, 'p> Run<'a, 'p> {
                 let object = &self.objects[*id];
                 !object.props.is_empty()
                     || matches!(&object.kind, Kind::List(items) if !items.is_empty())
-                    || matches!(object.kind, Kind::Promise(_))
+                    || matches!(object.kind, Kind::Promise(_) | Kind::Map(_))
             }
             Value::Object(id) | Value::Wrapped(id) => {
                 let object = &self.objects[*id];
@@ -690,6 +708,8 @@ impl<'a, 'p> Run<'a, 'p> {
                         items.any(|item| self.carries_within(item, depth - 1, left))
                     }
                     Kind::Promise(value) => self.carries_within(value, depth - 1, left),
+                    Kind::Map(parts) => (parts.iter())
+                        .any(|part| self.carries_within(&Value::Object(*part), depth - 1, left)),
                     _ => false,
                 };
                 let mut props = object.props.values();
@@ -1074,6 +1094,17 @@ impl<'a, 'p> Run<'a, 'p> {
         None
     }
 
+    /// The function that is called to read the property that `value` stands for.
+    fn getter_of(&self, value: &Value) -> Option<Value> {
+        match value {
+            Value::Object(id) => match &self.objects[*id].kind {
+                Kind::Getter(function) => Some(function.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn get(&mut self, object: &Value, key: &str) -> Value {
         if key == "sandbox" {
             self.note_sandbox(object);
@@ -1095,6 +1126,9 @@ impl<'a, 'p> Run<'a, 'p> {
                     None if path == "document.title" && self.reads.is_some() => {
                         self.text_of_title()
                     }
+                    None if path == "document.currentScript" => self
+                        .running_script()
+                        .unwrap_or_else(|| Value::Native(path.into())),
                     None if path.len() > MAX_PATH => Value::Unknown(false),
                     None => Value::Native(path.into()),
                 }
@@ -1142,6 +1176,9 @@ impl<'a, 'p> Run<'a, 'p> {
             self.note_look(id);
         }
         if let Some(value) = self.find_prop(id, key).or_else(|| self.field_of(id, key)) {
+            if let Some(getter) = self.getter_of(&value) {
+                return self.call(getter, Value::Object(id), Vec::new());
+            }
             let is_kept = !is_open || matches!(value, Value::Object(_)) || self.carries(&value);
             return if is_kept {
                 value
@@ -1152,10 +1189,23 @@ impl<'a, 'p> Run<'a, 'p> {
         if is_open {
             return Value::Unknown(self.carries(&Value::Object(id)));
         }
+        if key == "size"
+            && let Some([(_, keys), _]) = self.parts_of_map(id)
+        {
+            return Value::Number(keys.len() as f64);
+        }
         match &self.objects[id].kind {
             Kind::List(items) => match key.parse::<usize>() {
                 Ok(at) => items.get(at).cloned().unwrap_or(Value::Nothing),
                 _ if key == "length" => Value::Number(items.len() as f64),
+                // `[].slice.call(arguments)`
+                _ if matches!(
+                    key,
+                    "slice" | "forEach" | "map" | "filter" | "push" | "concat"
+                ) =>
+                {
+                    Value::Native(format!("Array.prototype.{key}").into())
+                }
                 _ => Value::Nothing,
             },
             Kind::Element { tag, is_inert } => {
@@ -1521,6 +1571,7 @@ impl<'a, 'p> Run<'a, 'p> {
         };
         let args = Rc::clone(&frame.args);
         let has_returned = self.has_returned;
+        let running = self.running();
         let mark = self.mark();
         let (left, began) = (self.left, std::mem::replace(&mut self.began, mark));
         self.scopes.push(Scope {
@@ -1571,6 +1622,7 @@ impl<'a, 'p> Run<'a, 'p> {
         self.left[..BY_THROW].copy_from_slice(&left[..BY_THROW]);
         match code.is_async {
             true => {
+                self.set_running(running);
                 let result = self.awaited(result);
                 Value::Object(self.object(Kind::Promise(result)))
             }
@@ -1704,11 +1756,11 @@ impl<'a, 'p> Run<'a, 'p> {
                     };
                     let function = self.function(&method.value, Some(id));
                     let is_constructor = method.kind == MethodDefinitionKind::Constructor;
-                    // What a getter returns is not looked at.
                     let function = match method.kind {
-                        MethodDefinitionKind::Get | MethodDefinitionKind::Set => {
-                            Value::Unknown(true)
-                        }
+                        MethodDefinitionKind::Get => self.getter(function),
+                        // What was set may be read from another one.
+                        MethodDefinitionKind::Set if self.has_getter(proto, &key) => continue,
+                        MethodDefinitionKind::Set => Value::Unknown(true),
                         _ => function,
                     };
                     let owner = match is_constructor || method.r#static {
@@ -2201,6 +2253,11 @@ impl<'a, 'p> Run<'a, 'p> {
         if let Value::Object(id) = value {
             self.note_look(*id);
         }
+        if let Value::Object(id) = value
+            && let Some(pairs) = self.pairs_of_map(*id)
+        {
+            return Ok(pairs);
+        }
         match value {
             Value::Object(id) => match &self.objects[*id].kind {
                 Kind::List(items) => {
@@ -2467,6 +2524,8 @@ impl<'a, 'p> Run<'a, 'p> {
             Expression::ParenthesizedExpression(inner) => self.eval(&inner.expression),
             Expression::AwaitExpression(inner) => {
                 let value = self.eval(&inner.argument);
+                // The parser gets on before the code behind it runs.
+                self.set_running(None);
                 self.awaited(value)
             }
             Expression::SequenceExpression(sequence) => {
@@ -2633,8 +2692,10 @@ impl<'a, 'p> Run<'a, 'p> {
                 ObjectPropertyKind::ObjectProperty(property) => {
                     let key = self.key(&property.key, property.computed);
                     let mut value = self.eval(&property.value);
-                    if property.kind != PropertyKind::Init {
-                        value = Value::Unknown(true);
+                    match property.kind {
+                        PropertyKind::Init => {}
+                        PropertyKind::Get => value = self.getter(value),
+                        PropertyKind::Set => value = Value::Unknown(true),
                     }
                     let site = Some(property.span.start);
                     self.at_site(site, &[value.clone()], |run| {

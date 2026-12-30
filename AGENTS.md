@@ -30,7 +30,7 @@ Primary modules:
 - `src/cmd/analyze.rs`: `dalfox analyze`, the DOM-XSS analyzer run on files on disk (no requests). It shares the per-script walk with the scan (`ast_integration::walk_document_scripts`) and renders through `src/cmd/scan/file_report.rs`
 - `src/engine_options.rs`: `EngineOptions`, the subset of `ScanArgs` the engine (`scanning`, `parameter_analysis`) reads. Built with `EngineOptions::from(&ScanArgs)` where a caller enters the engine (once per run in the scan loop and the job runner); the engine takes no other options type
 - `src/config.rs`: config schema + precedence (`apply_to_scan_args_if_default`)
-- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `rewrite.rs` (writes a payload so that the filter itself makes it one that runs), `waf_search.rs` (looks for a spelling that a WAF does not know), `sheets.rs` (sends the samples of a proof many at a time), `lone_ways.rs` (asks with harmless values what a page does with each way out of a value's place), `written_string.rs` (runs the scripts of a page over a value that the server wrote into a string; its `page.rs` tells what they do with a harmless one, `trial.rs` which spelling of a payload the page would run, `shims.rs` stands in for libraries), `framework_code.rs` (payloads for the expressions of a framework), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
+- `src/scanning/`: reflection/DOM checks, AST integration, payload execution pipeline, result models. `mod.rs` keeps the scan-worker orchestration (`ScanWorkerCtx` + phases + `run_scanning`); helper clusters are sibling files — `payload_families.rs`, `waf_strategy.rs`, `request_render.rs`, `ast_dom_phase.rs`, `param_jobs.rs`, `progress.rs`, `stored_pages.rs` (finds the page that shows a stored value under `--sxss`), `tag_probe.rs` (asks a filter which elements it lets through), `shape_proof.rs` (ends a phase after one payload of every shape), `block_learner.rs` (asks which words a WAF or the application refuses), `repeats.rs` (leaves out payloads like those already sent), `dead_end.rs` (handlers that cannot fire in the tag a value is in), `length_watch.rs` (length limits that the probe was too short for), `composed.rs` (payloads of the parts that a filter takes), `rewrite.rs` (writes a payload so that the filter itself makes it one that runs), `waf_search.rs` (looks for a spelling that a WAF does not know), `sheets.rs` (sends the samples of a proof many at a time), `lone_ways.rs` (asks with harmless values what a page does with each way out of a value's place), `written_string.rs` (runs the scripts of a page over a value that the server wrote into a string; its `page.rs` tells what they do with a harmless one, `trial.rs` which spelling of a payload the page would run, `shims.rs` stands in for libraries), `page_files.rs` (reads the script files of a page and writes them into it for `written_string.rs`), `framework_code.rs` (payloads for the expressions of a framework), `evidence_scan.rs` (tells from the bytes whether an HTML parse can show evidence). Output serialization is one `format_<fmt>.rs` per format under `src/scanning/result/`.
 - `src/parameter_analysis/`: discovery + mining + parameter filtering. `discovery/` is one file per discovery surface (query/header/path/cookie/form/fragment); `copies.rs` judges every copy of the probe on a page, `length_limit.rs` measures how much of a value a server takes; `mining/` is one file per probe strategy (`probe_*.rs`) plus `collapse.rs` and the cross-module `context_detect.rs` (`detect_injection_context` family)
 - `src/payload/`: canonical payloads, dynamic payload generation, remote providers
 - `src/encoding/`: payload encoding pipeline (`apply_encoders_to_payloads`) + pre-encoding detection
@@ -404,6 +404,28 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   know has to give `$any(…)`, not the value: `sanitize: true` and `{{#if off}}` were false
   findings. They are good for a use, which a payload has to prove. The strict mode and the
   proof of data must never see them (`asks_for_uses`). Check a new one in a browser first.
+- `page_files.rs` reads script files only for a value that a script may get at
+  (`may_have_value`): same origin, in the scope, no library by its name, and each once per site
+  (`TargetSession::files`). Whoever fetches one for something else hands it over
+  (`PageFiles::note`). What looks at the scripts of an answer takes the page with its files
+  (`with_files`, `Echo::with_files`). A proof that a value is data tries the page alone first:
+  not all of a library in a file is understood.
+- A file has the place of its tag, and that of a `defer` or `async` one is the end of the page.
+  A script finds no element that stands behind it (`Reads::running`), so an inlined file must
+  not move.
+  What follows an `await` or a `then` runs when all of the page is there.
+- A file that is known may hide what the page does by itself, a library of the site for example. So
+  a payload is tried on the page alone first, as a proof of data is.
+- Files are asked for at the pace of the payloads (`--delay`, `--waf-evasion`, `req_budget`), and
+  known by `key_of`: an address may have the time of the answer in it. A stored value is shown by
+  another page, so its `Echo` gets no files.
+- Each script may use half of the steps that are left, or a large bundle leaves none for the
+  code that has the value. One that is cut off makes the run unclear.
+- Getters, `Object.defineProperty` and `Map` are known when uses are looked for, not in the strict
+  mode: copying an object there does not read them.
+- A string of a handler that `is_data` proves to be of no use gets ways out like any other place
+  (`ways_out_of_handlers`). Its quotes are counted in the decoded page, as `&quot;` ends it too
+  (`Outside::in_handlers`).
 - What waits for the page to be ready runs before the first handler (`run_what_is_ready`).
   Markup in a `<template>` or a parsed document runs once its nodes get onto the page, not the
   element that holds them.

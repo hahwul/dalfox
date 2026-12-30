@@ -225,6 +225,15 @@ impl PayloadList {
     pub(crate) fn into_vec(self) -> Vec<Payload> {
         self.0.to_vec()
     }
+
+    /// Drop the others. The answer is how many these were.
+    pub(super) fn retain(&mut self, is_kept: impl Fn(&str) -> bool) -> usize {
+        let kept = self.0.iter().filter(|payload| is_kept(payload));
+        let kept: Arc<[Payload]> = kept.cloned().collect();
+        let dropped = self.0.len() - kept.len();
+        self.0 = kept;
+        dropped
+    }
 }
 
 impl std::ops::Deref for PayloadList {
