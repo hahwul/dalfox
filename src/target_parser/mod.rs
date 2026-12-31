@@ -619,8 +619,13 @@ pub fn parse_target(s: &str) -> Result<Target, Box<dyn std::error::Error>> {
     // double-prefixed because the case-sensitive check missed the
     // uppercase scheme and the fallback rewrote it as
     // `http://HTTP://x`, which then DNS-failed.
-    let lower = s.to_ascii_lowercase();
-    let url = if lower.starts_with("http://") || lower.starts_with("https://") {
+    let http = s
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"));
+    let https = s
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"));
+    let url = if http || https {
         Url::parse(s)?
     } else {
         // `POST https://…` that the shell split into two arguments. Lowercase
@@ -649,14 +654,15 @@ pub fn parse_target(s: &str) -> Result<Target, Box<dyn std::error::Error>> {
         // Anchored on a contiguous RFC-3986 `scheme://` so scheme-less inputs
         // (`host:port/path`, `user:pass@host`, or a `://` that appears only
         // inside the query) keep working unchanged.
-        if let Some(i) = lower.find("://") {
-            let scheme = &lower[..i];
+        if let Some(i) = s.find("://") {
+            let scheme = &s[..i];
             let valid_scheme = !scheme.is_empty()
                 && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
                 && scheme
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.');
             if valid_scheme {
+                let scheme = scheme.to_ascii_lowercase();
                 return Err(format!(
                     "unsupported URL scheme '{scheme}://' (only http and https are supported)"
                 )
@@ -683,10 +689,13 @@ pub fn parse_target(s: &str) -> Result<Target, Box<dyn std::error::Error>> {
         // non-hierarchical scheme takes a bare number for its whole body, so
         // that one test separates the two readings without weakening the
         // `mailto:` / `javascript:` / `tel:` case.
-        if let Some((prefix, rest)) = lower.split_once(':')
+        if let Some((prefix, rest)) = s.split_once(':')
             && !rest.starts_with(|c: char| c.is_ascii_digit())
-            && NON_FETCHABLE_SCHEMES.contains(&prefix)
+            && NON_FETCHABLE_SCHEMES
+                .iter()
+                .any(|scheme| prefix.eq_ignore_ascii_case(scheme))
         {
+            let prefix = prefix.to_ascii_lowercase();
             return Err(format!(
                 "unsupported URL scheme '{prefix}:' (only http and https are supported)"
             )
