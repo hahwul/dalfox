@@ -4,11 +4,24 @@ Thanks for helping make Dalfox better! Here's the short version.
 
 ## Workflow
 
-1. Fork it (<https://github.com/hahwul/dalfox/fork>)
-2. Create a feature branch (`git checkout -b my-new-feature`)
-3. Commit your changes (`git commit -am 'feat: add some feature'`)
-4. Push to the branch (`git push origin my-new-feature`)
-5. Open a Pull Request against `main`
+1. Fork it (<https://github.com/hahwul/dalfox/fork>) and clone your fork locally:
+
+   ```bash
+   git clone https://github.com/<you>/dalfox
+   cd dalfox
+   ```
+
+2. Create a feature branch from `main`: `git checkout -b fix/typo-in-readme`
+3. Make your change. Stage the files you touched, review what is staged, and commit:
+
+   ```bash
+   git add path/to/file.go path/to/new_test.go   # also takes new, untracked files
+   git diff --staged                              # what the commit will contain
+   git commit -m 'fix: correct the typo in README'
+   ```
+
+4. Push the branch to your fork: `git push origin fix/typo-in-readme`
+5. Open a Pull Request against `hahwul/dalfox`'s `main` branch
 
 ## Development
 
