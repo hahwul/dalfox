@@ -353,7 +353,11 @@ fn sarif_rule_id(cwe: &str) -> String {
     if trimmed.is_empty() {
         return "dalfox/cwe-79".to_string();
     }
-    format!("dalfox/{}", trimmed.to_ascii_lowercase())
+    let mut id = String::with_capacity(7 + trimmed.len());
+    id.push_str("dalfox/");
+    id.push_str(trimmed);
+    id.make_ascii_lowercase();
+    id
 }
 
 /// Build a `driver.rules[]` entry for a `dalfox/cwe-<n>` rule id. CWE-79 (the
