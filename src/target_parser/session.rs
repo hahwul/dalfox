@@ -440,8 +440,9 @@ pub(crate) fn is_refusal(status: u16) -> bool {
 }
 
 fn is_password_name(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    ["pass", "pwd"].iter().any(|part| name.contains(part))
+    ["pass", "pwd"]
+        .iter()
+        .any(|part| crate::utils::search::contains_ascii_case_insensitive(name, part))
 }
 
 async fn dispatch(
