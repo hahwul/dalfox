@@ -35,14 +35,19 @@
 
   var copyBtn = wrap.querySelector('.hero-install-copy');
   if (copyBtn && code) {
+    // The idle label is read once at setup, never from the button itself: a
+    // click that lands during the success state would otherwise save the
+    // temporary "copied" text as the label to restore.
+    var copyLabel = copyBtn.textContent;
+    var copyResetTimer;
     copyBtn.addEventListener('click', function () {
       navigator.clipboard.writeText(code.textContent.trim()).then(function () {
         copyBtn.classList.add('copied');
-        var prev = copyBtn.textContent;
         copyBtn.textContent = document.documentElement.lang === 'ko' ? '복사됨' : 'copied';
-        setTimeout(function () {
+        clearTimeout(copyResetTimer);
+        copyResetTimer = setTimeout(function () {
           copyBtn.classList.remove('copied');
-          copyBtn.textContent = prev;
+          copyBtn.textContent = copyLabel;
         }, 1500);
       });
     });
