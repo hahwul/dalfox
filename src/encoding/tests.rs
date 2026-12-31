@@ -194,7 +194,17 @@ fn test_selective_html_encode() {
 #[test]
 fn fused_url_layers_match_repeated_reference_encoding() {
     let bytes: String = (0u8..=255).map(char::from).collect();
-    for input in ["", "unchanged_0123", "%3C%zz", "한글🦊<&\n", bytes.as_str()] {
+    let long_prefix = format!("{}한글🦊<", "identifier_0123".repeat(512));
+    let long_suffix = format!("<{}", "identifier_0123".repeat(512));
+    for input in [
+        "",
+        "unchanged_0123",
+        "%3C%zz",
+        "한글🦊<&\n",
+        bytes.as_str(),
+        long_prefix.as_str(),
+        long_suffix.as_str(),
+    ] {
         let mut reference = input.to_string();
         for rounds in 0..=8 {
             assert_eq!(

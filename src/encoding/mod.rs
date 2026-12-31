@@ -173,12 +173,18 @@ mod encoder_policy_tests;
 /// URL-encodes the given payload string.
 /// Example: "<" becomes "%3C"
 pub fn url_encode(payload: &str) -> String {
-    let escaped = payload
-        .bytes()
-        .filter(|b| !b.is_ascii_alphanumeric() && !matches!(b, b'-' | b'_' | b'.' | b'~'))
-        .count();
-    let mut out = String::with_capacity(payload.len() + escaped * 2);
-    urlencoding::Encoded(payload).append_to(&mut out);
+    let first = payload.bytes().position(
+        |b| !matches!(b, b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'_' | b'.' | b'~'),
+    );
+    let Some(first) = first else {
+        return payload.to_owned();
+    };
+    // Match the encoder's small spare capacity, then grow only if needed. An
+    // exact-size counting pass costs a second full scan even for plain text.
+    let mut out = String::with_capacity(payload.len() | 15);
+    // Everything before the first escaped byte is ASCII, so this is a UTF-8 boundary.
+    out.push_str(&payload[..first]);
+    urlencoding::Encoded(&payload[first..]).append_to(&mut out);
     out
 }
 
