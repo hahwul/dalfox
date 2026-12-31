@@ -178,12 +178,14 @@ fn substitute(s: &str, vars: &HashMap<String, String>, fill: bool) -> Result<Str
     Ok(cur)
 }
 
+type ExpandedPair<'a> = (String, String, Option<&'a str>);
+
 /// Enabled `{key, value}` entries of a Postman list (headers, urlencoded,
 /// formdata, url.variable), with variables expanded.
 fn pairs<'a>(
     list: Option<&'a Value>,
     vars: &HashMap<String, String>,
-) -> Result<Vec<(String, String, Option<&'a str>)>, String> {
+) -> Result<Vec<ExpandedPair<'a>>, String> {
     let mut out = Vec::new();
     let mut size = 0usize;
     for e in list.and_then(Value::as_array).into_iter().flatten() {
@@ -338,7 +340,7 @@ fn build_request(
                 target.data = Some(form_body(fields.iter().map(|(k, v, ty)| {
                     (
                         k,
-                        if ty.as_deref() == Some("file") {
+                        if *ty == Some("file") {
                             "test"
                         } else {
                             v.as_str()

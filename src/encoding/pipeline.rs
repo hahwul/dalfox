@@ -114,7 +114,7 @@ impl EncodingStep {
         match self {
             EncodingStep::Base64 => Ok(STANDARD.encode(payload)),
             EncodingStep::Base64Url => Ok(URL_SAFE_NO_PAD.encode(payload)),
-            EncodingStep::Url => Ok(urlencoding::encode(payload).into_owned()),
+            EncodingStep::Url => Ok(super::url_encode(payload)),
             EncodingStep::Splice { prefix, suffix } => {
                 let mut out = String::with_capacity(prefix.len() + payload.len() + suffix.len());
                 out.push_str(prefix);

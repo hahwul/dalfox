@@ -119,10 +119,12 @@ pub fn parse_har(content: &str) -> Result<Vec<Target>, Box<dyn std::error::Error
     const MAX_HAR_TARGETS: usize = super::MAX_IMPORT_TARGETS;
 
     let total_entries = har.log.entries.len();
-    let mut targets = Vec::with_capacity(total_entries.min(MAX_HAR_TARGETS));
+    // Wait for a valid request and keep speculative reservation small: a capture
+    // can contain thousands of rejected URLs and only one retained target.
+    let mut targets = Vec::new();
     let mut skipped_non_http = 0usize;
 
-    for entry in har.log.entries {
+    for (entry_index, entry) in har.log.entries.into_iter().enumerate() {
         if targets.len() >= MAX_HAR_TARGETS {
             crate::ceprintln!(
                 "[warn] HAR has {} entries; capping at {} targets to bound memory",
@@ -180,6 +182,14 @@ pub fn parse_har(content: &str) -> Result<Vec<Target>, Box<dyn std::error::Error
             }
         };
 
+        if targets.is_empty() {
+            targets.reserve(
+                total_entries
+                    .saturating_sub(entry_index)
+                    .min(MAX_HAR_TARGETS)
+                    .min(64),
+            );
+        }
         targets.push(Target {
             method,
             multipart: data.as_deref().is_some_and(super::is_raw_multipart),

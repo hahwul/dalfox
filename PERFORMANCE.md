@@ -35,3 +35,9 @@ remains diagnostic rather than a CI threshold.
 Document-kind detection preserves the partial-input contract and retains one
 parser error allocation when it stops at a decisive key. Its ceiling is one,
 while direct case-insensitive search and borrowing normalized text allocate zero.
+
+Review added sparse/rejected HAR captures and deferred initial target storage
+until a valid request exists, with a bounded reservation.
+`performance/import-before.jsonl` records the intermediate pre-review version,
+not the original main baseline. It also records the dense HAR workload.
+The URL pipeline now shares the optimized canonical URL encoder.

@@ -137,6 +137,25 @@ fn main() {
     }})).collect::<Vec<_>>()}})
     .to_string();
     measure("har_import", 20, || parse_har(black_box(&har)).unwrap());
+    let rejected_entries: Vec<_> = (0..4096)
+        .map(|index| {
+            serde_json::json!({"request": {
+                "method": "GET", "url": format!("ftp://example.test/ignored/{index}")
+            }})
+        })
+        .collect();
+    let rejected_har = serde_json::json!({"log": {"entries": rejected_entries}}).to_string();
+    let mut sparse_entries = rejected_entries.clone();
+    sparse_entries.push(
+        serde_json::json!({"request": {"method": "GET", "url": "https://example.test/retained"}}),
+    );
+    let sparse_har = serde_json::json!({"log": {"entries": sparse_entries}}).to_string();
+    measure("har_sparse_import", 10, || {
+        parse_har(black_box(&sparse_har)).unwrap()
+    });
+    measure("har_rejected_import", 10, || {
+        parse_har(black_box(&rejected_har))
+    });
     let postman = serde_json::json!({"info":{"name":"local"},"variable":[{"key":"host","value":"https://example.test"}],
         "item":(0..64).map(|i| serde_json::json!({"name":format!("request {i}"),"request":{"method":"GET","url":format!("{{{{host}}}}/{i}?q=value")}})).collect::<Vec<_>>()}).to_string();
     measure("postman_import", 20, || {

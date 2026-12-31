@@ -361,3 +361,22 @@ fn parse_har_accepts_null_for_array_and_string_fields() {
     let none = parse_har(r#"{"log":{"entries":null}}"#);
     assert!(none.is_err(), "no entries is still the zero-requests error");
 }
+
+#[test]
+fn sparse_captures_keep_the_valid_request_at_either_end() {
+    let rejected =
+        serde_json::json!({"request": {"method": "GET", "url": "ftp://example.test/ignored"}});
+    let retained =
+        serde_json::json!({"request": {"method": "post", "url": "https://example.test/retained"}});
+    for first in [true, false] {
+        let mut entries = vec![rejected.clone(); 2048];
+        entries.insert(if first { 0 } else { entries.len() }, retained.clone());
+        let content = serde_json::json!({"log": {"entries": entries}}).to_string();
+        let targets = parse_har(&content).unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].url.as_str(), "https://example.test/retained");
+        assert_eq!(targets[0].method, "POST");
+    }
+    let content = serde_json::json!({"log": {"entries": vec![rejected; 2048]}}).to_string();
+    assert!(parse_har(&content).is_err());
+}
