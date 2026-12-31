@@ -86,10 +86,9 @@ fn is_masked(token: &str) -> bool {
 
 /// Whether a field name is one frameworks give their anti-CSRF token.
 fn is_token_name(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
     ["csrf", "xsrf", "token", "nonce"]
         .iter()
-        .any(|part| name.contains(part))
+        .any(|part| crate::utils::search::contains_ascii_case_insensitive(name, part))
 }
 
 /// Whether a hidden field holds something the server issued for this rendering:
