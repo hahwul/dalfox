@@ -117,7 +117,7 @@ pub(crate) fn inline_blocked(headers: &HeaderMap, payload: &str) -> bool {
         }
         if !scripts.is_empty()
             && scripts.iter().all(|s| s.value().attr("src").is_some())
-            && !decoded.to_ascii_lowercase().contains("javascript:")
+            && !crate::utils::search::contains_ascii_case_insensitive(&decoded, "javascript:")
         {
             // An external script alone needs no inline permission.
             static HANDLER: OnceLock<regex::Regex> = OnceLock::new();
