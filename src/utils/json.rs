@@ -139,13 +139,24 @@ pub(crate) fn shape(body: &Value) -> BTreeSet<String> {
 
 /// The value that `name` leads to in `body`.
 fn field<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
-    path_to(body, name)?
-        .iter()
-        .try_fold(body, |at, step| match at {
-            Value::Object(map) => map.get(*step),
-            Value::Array(items) => items.get(step.parse::<usize>().ok()?),
-            _ => None,
-        })
+    if let Some(value) = child(body, name) {
+        return Some(value);
+    }
+    name.match_indices('.')
+        .find_map(|(dot, _)| field(child(body, &name[..dot])?, &name[dot + 1..]))
+}
+
+fn child<'a>(parent: &'a Value, key: &str) -> Option<&'a Value> {
+    match parent {
+        Value::Object(map) => map.get(key),
+        Value::Array(items) => {
+            if key.starts_with('+') || (key.len() > 1 && key.starts_with('0')) {
+                return None;
+            }
+            items.get(key.parse::<usize>().ok()?)
+        }
+        _ => None,
+    }
 }
 
 /// The value that `name` leads to. A key may have a `.` of its own, and one that is `name`
@@ -197,17 +208,7 @@ pub(crate) fn name_in_all_items(body: &Value, name: &str) -> Option<String> {
 
 /// The keys on the way from `parent` to what `name` leads to.
 fn path_to<'a>(parent: &Value, name: &'a str) -> Option<Vec<&'a str>> {
-    let has = |key: &str| match parent {
-        Value::Object(map) => map.get(key),
-        // `007` and `+7` are no index.
-        Value::Array(items) => {
-            if key.starts_with('+') || (key.len() > 1 && key.starts_with('0')) {
-                return None;
-            }
-            items.get(key.parse::<usize>().ok()?)
-        }
-        _ => None,
-    };
+    let has = |key: &str| child(parent, key);
     if has(name).is_some() {
         return Some(vec![name]);
     }
