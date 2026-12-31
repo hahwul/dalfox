@@ -80,7 +80,12 @@ impl PreEncodingType {
             Self::DoubleUrl => repeat_url_encode(payload, 2),
             Self::TripleUrl => repeat_url_encode(payload, 3),
             Self::QuadUrl => repeat_url_encode(payload, 4),
-            Self::WafWindowPad => format!("{}{}", waf_window_pad(), payload),
+            Self::WafWindowPad => {
+                let mut out = String::with_capacity(WAF_WINDOW_PAD_LEN + payload.len());
+                out.extend(std::iter::repeat_n('A', WAF_WINDOW_PAD_LEN));
+                out.push_str(payload);
+                out
+            }
         }
     }
 }
