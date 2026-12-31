@@ -24,3 +24,6 @@ compiles the unchanged production encoding/pipeline sources and their existing
 unit tests in a small generated crate. Encoder names come from the CLI source;
 dependency versions come from the repository lockfile. Pre-encoding and scan
 integration are verified in the full crate, since they depend on scan state.
+
+The `json` checker mode runs the original JSON field tests, using the central
+parameter cap and a formatting-only debug logger; full tests cover logging.

@@ -83,3 +83,4 @@ round	scope	change	verification
 82	Adaptive list retention	Compact the bounded variant list without a second vector	python3 performance/check_module.py encoding: test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 83	Encoder policy storage	Store at most nine active encoder names on the stack	python3 performance/check_module.py encoding: test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 84	Unencoded catalog expansion	Return deduplicated bases directly for an uncapped empty encoder policy	python3 performance/check_module.py encoding: test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+85	JSON array field names	Build common field paths directly without a temporary key vector	python3 performance/check_module.py json: test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s

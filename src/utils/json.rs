@@ -185,8 +185,14 @@ pub(crate) fn name_in_all_items(body: &Value, name: &str) -> Option<String> {
             key.as_str()
         }
     });
-    let name = keys.collect::<Vec<_>>().join(".");
-    is_in_array.then_some(name)
+    let mut common = String::with_capacity(name.len());
+    for (index, key) in keys.enumerate() {
+        if index > 0 {
+            common.push('.');
+        }
+        common.push_str(key);
+    }
+    is_in_array.then_some(common)
 }
 
 /// The keys on the way from `parent` to what `name` leads to.
