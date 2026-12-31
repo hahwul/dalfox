@@ -81,3 +81,4 @@ round	scope	change	verification
 80	Deep URL layers	Expand percent prefixes directly after one canonical URL encode; check against eight reference rounds	python3 performance/check_module.py encoding: test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 81	Adaptive combined encoding	Reuse the first URL layer for the HTML combination	python3 performance/check_module.py encoding: test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 82	Adaptive list retention	Compact the bounded variant list without a second vector	python3 performance/check_module.py encoding: test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+83	Encoder policy storage	Store at most nine active encoder names on the stack	python3 performance/check_module.py encoding: test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s

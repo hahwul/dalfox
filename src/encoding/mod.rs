@@ -108,11 +108,15 @@ pub(crate) fn encode_selected(
         return bases.into_iter().cloned().collect();
     }
 
-    let active_encoders: Vec<&str> = EXPANSION_ORDER
-        .iter()
-        .filter(|order| encoders.iter().any(|e| e == *order))
-        .copied()
-        .collect();
+    let mut active_names = [""; EXPANSION_ORDER.len()];
+    let mut active_len = 0;
+    for name in EXPANSION_ORDER {
+        if encoders.iter().any(|encoder| encoder == name) {
+            active_names[active_len] = name;
+            active_len += 1;
+        }
+    }
+    let active_encoders = &active_names[..active_len];
 
     let mut estimated_cap = bases.len() * (1 + active_encoders.len());
     if selection.enough > 0 {
@@ -133,7 +137,7 @@ pub(crate) fn encode_selected(
             requests += 1;
         }
         // Then encoder variants in fixed order gated by encoders set
-        for &e in &active_encoders {
+        for &e in active_encoders {
             let Some(v) = encode_named(e, p) else {
                 continue;
             };
