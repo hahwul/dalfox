@@ -173,8 +173,11 @@ pub fn url_encode(payload: &str) -> String {
 }
 
 pub(crate) fn repeat_url_encode(payload: &str, rounds: usize) -> String {
-    let mut encoded = payload.to_string();
-    for _ in 0..rounds {
+    if rounds == 0 {
+        return payload.to_string();
+    }
+    let mut encoded = url_encode(payload);
+    for _ in 1..rounds {
         encoded = url_encode(&encoded);
     }
     encoded
