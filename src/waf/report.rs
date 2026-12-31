@@ -27,18 +27,17 @@ pub(crate) fn alibaba_block_page(status: StatusCode, body: &str) -> Option<Passi
     let document = crate::utils::html::parse_document_bounded(body);
     let root = document.root_element();
     let message = root.descendants().any(|node| {
-        node.value()
-            .as_text()
-            .is_some_and(|text| text.to_ascii_lowercase().contains(ALIBABA_BLOCK_MESSAGE))
-            && !node
-                .ancestors()
-                .filter_map(ElementRef::wrap)
-                .any(|element| {
-                    matches!(
-                        element.value().name(),
-                        "head" | "script" | "style" | "template"
-                    )
-                })
+        node.value().as_text().is_some_and(|text| {
+            crate::utils::search::contains_ascii_case_insensitive(text, ALIBABA_BLOCK_MESSAGE)
+        }) && !node
+            .ancestors()
+            .filter_map(ElementRef::wrap)
+            .any(|element| {
+                matches!(
+                    element.value().name(),
+                    "head" | "script" | "style" | "template"
+                )
+            })
     });
     if !message {
         return None;
