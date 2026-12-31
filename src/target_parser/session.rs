@@ -161,10 +161,12 @@ fn parse_set_cookie(line: &str, from: &Url) -> Option<(StoredCookie, bool)> {
     for attribute in parts {
         let (key, value) = attribute.split_once('=').unwrap_or((attribute, ""));
         let value = value.trim();
-        match key.trim().to_ascii_lowercase().as_str() {
-            "path" if value.starts_with('/') => cookie.path = value.to_string(),
-            "secure" => cookie.tls_only = from.scheme() == "https",
-            "max-age" => {
+        match key.trim() {
+            key if key.eq_ignore_ascii_case("path") && value.starts_with('/') => {
+                cookie.path = value.to_string()
+            }
+            key if key.eq_ignore_ascii_case("secure") => cookie.tls_only = from.scheme() == "https",
+            key if key.eq_ignore_ascii_case("max-age") => {
                 if let Ok(seconds) = value.parse::<i64>() {
                     max_age = true;
                     expired = seconds <= 0;
@@ -172,7 +174,9 @@ fn parse_set_cookie(line: &str, from: &Url) -> Option<(StoredCookie, bool)> {
             }
             // Frameworks delete with `Max-Age=0`, the epoch, or both. Any other
             // past date leaves a stale cookie behind, which costs nothing.
-            "expires" if !max_age => expired = value.contains("1970"),
+            key if key.eq_ignore_ascii_case("expires") && !max_age => {
+                expired = value.contains("1970")
+            }
             _ => {}
         }
     }
