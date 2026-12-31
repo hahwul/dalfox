@@ -78,6 +78,15 @@ pub(crate) fn find_ascii_case_insensitive(
     find_window::<0x20>(bytes, needle, from, |w| w.eq_ignore_ascii_case(needle))
 }
 
+/// Borrow text that already has no uppercase ASCII bytes.
+pub(crate) fn ascii_lowercase(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(text.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 /// ASCII-only case-insensitive containment, including the empty needle.
 /// Like folding both strings and calling `contains`, without allocating either copy.
 pub(crate) fn contains_ascii_case_insensitive(hay: &str, needle: &str) -> bool {
@@ -148,6 +157,26 @@ mod tests {
         }
         // `[` and `{` differ only in the bit that folds letters.
         assert_eq!(find_ascii_case_insensitive(b"{x{ [X[", 0, b"[x["), Some(4));
+    }
+
+    #[test]
+    fn lowercase_borrows_normalized_ascii_and_unicode() {
+        for text in [
+            "",
+            "text/javascript",
+            "한글",
+            "äöÉ",
+            "MODULE",
+            "Text/JavaScript",
+            "ÄA",
+        ] {
+            let folded = ascii_lowercase(text);
+            assert_eq!(folded, text.to_ascii_lowercase());
+            assert_eq!(
+                matches!(folded, std::borrow::Cow::Borrowed(_)),
+                !text.bytes().any(|b| b.is_ascii_uppercase())
+            );
+        }
     }
 
     #[test]
