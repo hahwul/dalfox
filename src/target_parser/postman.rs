@@ -411,7 +411,8 @@ fn raw_from_parts(u: &Value) -> Option<String> {
         None => host,
     };
     if let Some(port) = u.get("port").map(text).filter(|p| !p.is_empty()) {
-        raw = format!("{raw}:{port}");
+        raw.push(':');
+        raw.push_str(&port);
     }
     let path = join("path", "/");
     if !path.is_empty() {
