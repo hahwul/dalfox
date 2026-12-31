@@ -15,8 +15,17 @@ use std::fmt::Write;
 /// emphasis, or raw HTML. Control bytes go through the same
 /// [`sanitize_display`](crate::utils::term::sanitize_display) rule the
 /// terminal renderer uses.
-fn md_cell(value: &str) -> String {
+fn md_cell(value: &str) -> std::borrow::Cow<'_, str> {
     let value = crate::utils::term::sanitize_display(value);
+    let escapes = |ch| {
+        matches!(
+            ch,
+            '\\' | '`' | '*' | '_' | '[' | ']' | '!' | '<' | '>' | '#' | '~' | '|' | '&'
+        )
+    };
+    if !value.chars().any(escapes) {
+        return value;
+    }
     let mut out = String::with_capacity(value.len() + 8);
     for ch in value.chars() {
         if matches!(
@@ -27,7 +36,7 @@ fn md_cell(value: &str) -> String {
         }
         out.push(ch);
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 /// Escape table pipes before constructing the inline code span.
