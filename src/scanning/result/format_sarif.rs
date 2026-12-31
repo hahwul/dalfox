@@ -85,11 +85,13 @@ impl Result {
 
         // Convert severity to SARIF level
         let severity_to_level = |severity: &str| -> &str {
-            match severity.to_lowercase().as_str() {
-                "high" | "critical" => "error",
-                "medium" => "warning",
-                "low" | "info" => "note",
-                _ => "warning",
+            if severity.eq_ignore_ascii_case("high") || severity.eq_ignore_ascii_case("critical") {
+                "error"
+            } else if severity.eq_ignore_ascii_case("low") || severity.eq_ignore_ascii_case("info")
+            {
+                "note"
+            } else {
+                "warning"
             }
         };
 
