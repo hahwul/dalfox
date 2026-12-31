@@ -168,11 +168,15 @@ pub fn parse_har(content: &str) -> Result<Vec<Target>, Box<dyn std::error::Error
         let data = req.post_data.and_then(har_body);
 
         let method = {
-            let m = req.method.trim();
-            if m.is_empty() {
+            let mut method = req.method;
+            let trimmed = method.trim();
+            if trimmed.is_empty() {
                 "GET".to_string()
+            } else if trimmed.len() == method.len() && method.is_ascii() {
+                method.make_ascii_uppercase();
+                method
             } else {
-                m.to_uppercase()
+                trimmed.to_uppercase()
             }
         };
 
