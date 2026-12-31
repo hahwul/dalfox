@@ -15,3 +15,4 @@ round	scope	change	verification
 14	Pipeline URL step	Move the URL encoder buffer into the pipeline result	python3 performance/check_module.py encoding: test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 15	Encoding pipeline input	Pass borrowed input to the first pipeline step	python3 performance/check_module.py encoding: test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 16	Respelling pipeline	Push unchanged characters directly instead of allocating one String each	python3 performance/check_module.py encoding: test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+17	Respelling output	Write changed characters directly into the output buffer	python3 performance/check_module.py encoding: test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

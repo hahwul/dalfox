@@ -86,12 +86,25 @@ pub enum Spelling {
 
 impl Spelling {
     pub(crate) fn spell(self, c: char) -> String {
+        let mut out = String::new();
+        self.write_into(c, &mut out);
+        out
+    }
+
+    pub(crate) fn write_into(self, c: char, out: &mut String) {
+        use std::fmt::Write;
         match (self, c) {
-            (Self::Fullwidth, _) => super::unicode_fullwidth_encode(c.encode_utf8(&mut [0; 4])),
-            (Self::Entity, '<') => "&lt;".to_string(),
-            (Self::Entity, '>') => "&gt;".to_string(),
-            (Self::Entity, '"') => "&quot;".to_string(),
-            (Self::Entity, _) => format!("&#{};", c as u32),
+            (Self::Fullwidth, c) => out.push(if ('!'..='~').contains(&c) {
+                char::from_u32(c as u32 - 0x21 + 0xff01).unwrap_or(c)
+            } else {
+                c
+            }),
+            (Self::Entity, '<') => out.push_str("&lt;"),
+            (Self::Entity, '>') => out.push_str("&gt;"),
+            (Self::Entity, '"') => out.push_str("&quot;"),
+            (Self::Entity, _) => {
+                let _ = write!(out, "&#{};", c as u32);
+            }
         }
     }
 }
@@ -107,7 +120,7 @@ impl EncodingStep {
                 let mut out = String::with_capacity(payload.len());
                 for c in payload.chars() {
                     if chars.contains(&c) {
-                        out.push_str(&spelling.spell(c));
+                        spelling.write_into(c, &mut out);
                     } else {
                         out.push(c);
                     }
