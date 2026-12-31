@@ -93,3 +93,6 @@ See [all paired baseline comparisons](performance/comparison.md),
 [raw timing samples](performance/timing-samples.jsonl),
 [the intermediate import review](performance/import-review.md), and
 [measurement metadata](performance/metadata.json).
+
+Full local checks and review findings are recorded in
+[validation and review](performance/validation.md).
