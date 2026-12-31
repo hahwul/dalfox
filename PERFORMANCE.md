@@ -41,3 +41,29 @@ until a valid request exists, with a bounded reservation.
 `performance/import-before.jsonl` records the intermediate pre-review version,
 not the original main baseline. It also records the dense HAR workload.
 The URL pipeline now shares the optimized canonical URL encoder.
+
+Measured results
+
+Final measurements cover 35 offline workloads at code commit `64d74823b6d1`.
+The main baseline and final run use the same toolchain, fixtures and bench profile
+with LTO disabled and 16 codegen units. Times are diagnostic medians;
+allocation traffic is the reproducible resource metric.
+
+| Workload | Allocation calls | Requested bytes | Median time change |
+|---|---:|---:|---:|
+| encoder_catalog | 3399 → 1476 | 312852 → 160714 | -46.7% |
+| adaptive_markup | 68 → 15 | 295832 → 63928 | -43.2% |
+| cookie_header | 124 → 1 | 5044 → 692 | -90.3% |
+| postman_import | 1884 → 1436 | 206447 → 196419 | +6.2% |
+| raw_http_import | 91 → 83 | 4729 → 3858 | +66.0% |
+| target_long_query | 4 → 3 | 82291 → 41303 | +13.8% |
+| markdown_report | 1284 → 324 | 1272374 → 931820 | +99.3% |
+| sarif_report | 9718 → 9526 | 3138178 → 3028994 | -21.5% |
+
+The additional same-run large-body search comparison used 245760 bytes of
+allocation traffic for the lowercase reference and 0 for direct search,
+with medians of 15865 ns and 4346 ns respectively.
+
+See [all baseline comparisons](performance/comparison.md),
+[the intermediate import review](performance/import-review.md), and
+[measurement metadata](performance/metadata.json).

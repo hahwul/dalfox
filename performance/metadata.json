@@ -1,0 +1,17 @@
+{
+  "base_commit": "6d1c59d15237a72bc3303021c6793068f2d9efb9",
+  "code_commit": "64d74823b6d195a75bac49f6cc93be1171c96f4f",
+  "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "machine": "Linux x86_64",
+  "measured_at": "2026-12-31T06:56:39.036277+00:00",
+  "command": "BENCH_ASSERT_ALLOCATIONS=1 CARGO_PROFILE_BENCH_LTO=false CARGO_PROFILE_BENCH_CODEGEN_UNITS=16 cargo bench --bench resource_loop",
+  "samples": 7,
+  "warmups": 3,
+  "workloads": 35,
+  "bench_source_blob": "ddf02af91e15f608f9bbd5d1529484ebff957d43",
+  "metrics": {
+    "ns": "median nanoseconds per operation",
+    "allocations": "allocation and realloc calls per operation",
+    "bytes": "requested allocation traffic per operation; not peak RSS"
+  }
+}
