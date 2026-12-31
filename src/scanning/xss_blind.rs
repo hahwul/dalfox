@@ -587,10 +587,11 @@ fn is_injectable_input(el: &scraper::element_ref::ElementRef<'_>) -> bool {
     // <input> defaults to type="text" when the attribute is missing or
     // unrecognized. Treat the well-known text-bearing types as injectable.
     let ty = el.value().attr("type").unwrap_or("text");
-    matches!(
-        ty.to_ascii_lowercase().as_str(),
-        "text" | "search" | "url" | "email" | "tel" | "password" | "number"
-    )
+    [
+        "text", "search", "url", "email", "tel", "password", "number",
+    ]
+    .iter()
+    .any(|known| ty.eq_ignore_ascii_case(known))
 }
 
 #[cfg(test)]
