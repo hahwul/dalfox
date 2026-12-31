@@ -587,6 +587,7 @@ dependencies = [
  "indicatif",
  "jiff",
  "libc",
+ "memchr",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",

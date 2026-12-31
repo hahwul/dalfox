@@ -1,7 +1,11 @@
 //! Reproducible offline allocation and timing workloads.
 use dalfox::encoding::*;
 use dalfox::scanning::ast_dom_analysis::AstDomAnalyzer;
-use dalfox::scanning::result::{FindingType, Result as Finding};
+use dalfox::scanning::result::{FileLocation, FindingType, Result as Finding};
+// Benchmark the private production search implementation without changing its API.
+#[allow(dead_code)]
+#[path = "../src/utils/search.rs"]
+mod search;
 use dalfox::target_parser::*;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -158,6 +162,38 @@ fn main() {
     measure("cookie_header", 200, || {
         dalfox::utils::http::compose_cookie_header(black_box(&cookies))
     });
+    let file_findings: Vec<_> = findings
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(index, mut finding)| {
+            finding.file = Some(FileLocation {
+                path: format!("./web components/한글/page {index}.js"),
+                line: 1,
+                column: 1,
+            });
+            finding
+        })
+        .collect();
+    measure("sarif_file_report", 10, || {
+        Finding::results_to_sarif(black_box(&file_findings), false, false)
+    });
+    let body = "<section>ordinary text with a long unchanged value</section>".repeat(4096);
+    measure("casefold_reference", 30, || {
+        black_box(&body)
+            .to_ascii_lowercase()
+            .contains("javascript:")
+    });
+    measure("casefold_search", 30, || {
+        search::contains_ascii_case_insensitive(black_box(&body), "javascript:")
+    });
+    measure("lowercase_reference", 30, || {
+        black_box(&body).to_ascii_lowercase()
+    });
+    measure("lowercase_borrowed", 30, || {
+        search::ascii_lowercase(black_box(&body))
+    });
+    measure("document_kind", 100, || is_har_content(black_box(&har)));
     let analyzer = AstDomAnalyzer::new();
     let js = "const q = new URLSearchParams(location.search).get('q'); document.querySelector('#out').innerHTML = q;";
     measure("ast_small", 20, || analyzer.analyze(black_box(js)).unwrap());
