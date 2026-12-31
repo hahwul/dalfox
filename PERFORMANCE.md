@@ -27,3 +27,11 @@ integration are verified in the full crate, since they depend on scan state.
 
 The `json` checker mode runs the original JSON field tests, using the central
 parameter cap and a formatting-only debug logger; full tests cover logging.
+
+Set `BENCH_ASSERT_ALLOCATIONS=1` to enforce allocation ceilings for the core
+encoders, cookie assembly, target parsing and allocation-free search. Wall time
+remains diagnostic rather than a CI threshold.
+
+Document-kind detection preserves the partial-input contract and retains one
+parser error allocation when it stops at a decisive key. Its ceiling is one,
+while direct case-insensitive search and borrowing normalized text allocate zero.

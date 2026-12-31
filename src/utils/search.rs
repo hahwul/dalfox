@@ -80,7 +80,7 @@ pub(crate) fn find_ascii_case_insensitive(
 
 /// Borrow text that already has no uppercase ASCII bytes.
 pub(crate) fn ascii_lowercase(text: &str) -> std::borrow::Cow<'_, str> {
-    if text.bytes().any(|b| b.is_ascii_uppercase()) {
+    if find_byte(text.as_bytes(), 0, |b| b.is_ascii_uppercase()).is_some() {
         std::borrow::Cow::Owned(text.to_ascii_lowercase())
     } else {
         std::borrow::Cow::Borrowed(text)
@@ -219,6 +219,21 @@ mod tests {
             }
         }
         assert!(!contains_ascii_case_insensitive("Ä", "ä"));
+    }
+
+    #[test]
+    fn lowercase_finds_uppercase_across_block_boundaries() {
+        for at in 0..=2 * BLOCK + 3 {
+            let text = format!("{}Z한글", "a".repeat(at));
+            let folded = ascii_lowercase(&text);
+            assert_eq!(folded, text.to_ascii_lowercase());
+            assert!(matches!(folded, std::borrow::Cow::Owned(_)));
+        }
+        let text = "한글 and lowercase".repeat(64);
+        assert!(matches!(
+            ascii_lowercase(&text),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 
     #[test]

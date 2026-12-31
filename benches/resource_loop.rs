@@ -63,6 +63,23 @@ fn measure<T>(name: &str, iterations: u64, mut run: impl FnMut() -> T) {
     }
     samples.sort_unstable();
     let (ns, allocations, bytes) = samples[3];
+    if std::env::var_os("BENCH_ASSERT_ALLOCATIONS").is_some() {
+        let budget = match name {
+            "url_markup" | "url_plain" | "html_markup" | "html_plain" | "htmlpad_markup"
+            | "htmlpad_plain" | "fullwidth_markup" | "fullwidth_plain" | "zwsp_markup"
+            | "zwsp_plain" | "4url_plain" | "cookie_header" | "document_kind" => Some(1),
+            "4url_markup" => Some(2),
+            "target_simple" | "target_long_query" => Some(3),
+            "casefold_search" | "lowercase_borrowed" => Some(0),
+            _ => None,
+        };
+        if let Some(budget) = budget {
+            assert!(
+                allocations <= budget,
+                "{name}: {allocations} allocations exceed budget {budget}"
+            );
+        }
+    }
     println!(
         "{}",
         serde_json::json!({"case":name,"ns":ns,"allocations":allocations,"bytes":bytes})
