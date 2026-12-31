@@ -78,6 +78,12 @@ pub(crate) fn find_ascii_case_insensitive(
     find_window::<0x20>(bytes, needle, from, |w| w.eq_ignore_ascii_case(needle))
 }
 
+/// ASCII-only case-insensitive containment, including the empty needle.
+/// Like folding both strings and calling `contains`, without allocating either copy.
+pub(crate) fn contains_ascii_case_insensitive(hay: &str, needle: &str) -> bool {
+    needle.is_empty() || find_ascii_case_insensitive(hay.as_bytes(), 0, needle.as_bytes()).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +148,22 @@ mod tests {
         }
         // `[` and `{` differ only in the bit that folds letters.
         assert_eq!(find_ascii_case_insensitive(b"{x{ [X[", 0, b"[x["), Some(4));
+    }
+
+    #[test]
+    fn containment_matches_ascii_folded_strings() {
+        for (hay, needle, _) in cases() {
+            for text in [&hay, &hay.to_ascii_uppercase()] {
+                for query in [needle.as_str(), "", "missing", "É", "[X["] {
+                    assert_eq!(
+                        contains_ascii_case_insensitive(text, query),
+                        text.to_ascii_lowercase()
+                            .contains(&query.to_ascii_lowercase())
+                    );
+                }
+            }
+        }
+        assert!(!contains_ascii_case_insensitive("Ä", "ä"));
     }
 
     #[test]
