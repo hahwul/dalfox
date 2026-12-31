@@ -223,12 +223,12 @@ pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
     let mut connect_src_values: Option<Vec<&str>> = None;
 
     for directive in directives {
-        let parts: Vec<&str> = directive.split_whitespace().collect();
-        if parts.is_empty() {
+        let mut parts = directive.split_whitespace();
+        let Some(name) = parts.next() else {
             continue;
-        }
-        let name = crate::utils::search::ascii_lowercase(parts[0]);
-        let values: Vec<&str> = parts[1..].to_vec();
+        };
+        let name = crate::utils::search::ascii_lowercase(name);
+        let values: Vec<&str> = parts.collect();
 
         match name.as_ref() {
             "script-src" | "script-src-elem" => {
