@@ -101,6 +101,15 @@ mod tests {
     }
 
     #[test]
+    fn render_banner_color_preserves_plain_text() {
+        let version = "1.2.3-rc.1";
+        let plain = render_banner(version, false);
+        let colored = render_banner(version, true);
+
+        assert_eq!(crate::utils::term::strip_ansi(&colored), plain);
+    }
+
+    #[test]
     fn render_banner_starts_and_ends_with_blank_lines() {
         // Banner brackets itself with whitespace so it doesn't collide with
         // surrounding CLI output.
