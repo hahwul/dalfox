@@ -207,7 +207,7 @@ fn merge_policies(mut a: CspAnalysis, b: CspAnalysis) -> CspAnalysis {
 pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
     let mut analysis = CspAnalysis::default();
 
-    let directives: Vec<&str> = csp_value.split(';').map(str::trim).collect();
+    let directives = csp_value.split(';').map(str::trim);
 
     let mut has_script_src = false;
     let mut has_default_src = false;
@@ -222,7 +222,7 @@ pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
     let mut default_src_values: Vec<&str> = Vec::new();
     let mut connect_src_values: Option<Vec<&str>> = None;
 
-    for directive in &directives {
+    for directive in directives {
         let parts: Vec<&str> = directive.split_whitespace().collect();
         if parts.is_empty() {
             continue;
