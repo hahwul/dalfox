@@ -394,11 +394,23 @@ fn raw_from_parts(u: &Value) -> Option<String> {
     // `host` / `path` are an array (path segments may be `{value}` objects)
     // or a plain string.
     let join = |key: &str, sep: &str| match u.get(key) {
-        Some(Value::Array(a)) => a
-            .iter()
-            .map(|s| s.get("value").map_or_else(|| text(s), text))
-            .collect::<Vec<_>>()
-            .join(sep),
+        Some(Value::Array(a)) => {
+            use std::fmt::Write;
+            let mut joined = String::new();
+            for (index, entry) in a.iter().enumerate() {
+                if index > 0 {
+                    joined.push_str(sep);
+                }
+                match entry.get("value").unwrap_or(entry) {
+                    Value::String(value) => joined.push_str(value),
+                    Value::Null => {}
+                    value => {
+                        let _ = write!(joined, "{value}");
+                    }
+                }
+            }
+            joined
+        }
         Some(v) => text(v),
         None => String::new(),
     };
