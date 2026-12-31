@@ -44,29 +44,31 @@ The URL pipeline now shares the optimized canonical URL encoder.
 
 Measured results
 
-Final measurements cover 38 offline workloads at code commit `61269324f0ee`.
+Final measurements cover 41 offline workloads at code commit `1d6714220aa5`.
 The main baseline and final binaries use the same toolchain, common fixtures and
 bench profile (LTO disabled, 16 codegen units). Three alternating paired executions
 reduce run-order noise; each result is the median of three seven-sample medians.
 The baseline allocation fingerprint matches the historical baseline in every case.
-Timing samples and executable hashes are recorded for review.
+Timing samples and executable hashes are recorded for review. The 27 common
+workloads run first in their original order; large extra fixtures are built
+afterwards so they do not change the common workloads’ allocator/cache state.
 
 | Workload | Allocation calls | Requested bytes | Median time change |
 |---|---:|---:|---:|
-| encoder_catalog | 3399 → 1732 | 312852 → 172274 | -14.2% |
-| adaptive_markup | 68 → 20 | 295832 → 92249 | -55.4% |
-| cookie_header | 124 → 1 | 5044 → 692 | -91.4% |
-| url_plain | 2 → 1 | 6927 → 3456 | -13.2% |
-| url_markup | 3 → 2 | 8237 → 5133 | -5.7% |
-| postman_import | 1884 → 1436 | 206447 → 196419 | -23.5% |
-| raw_http_import | 91 → 83 | 4729 → 3858 | +43.3% |
-| target_long_query | 4 → 3 | 82291 → 41303 | +28.4% |
-| markdown_report | 1284 → 324 | 1272374 → 931820 | -10.0% |
-| sarif_report | 9718 → 9526 | 3138178 → 3028994 | -2.5% |
+| encoder_catalog | 3399 → 1732 | 312852 → 172712 | -33.5% |
+| adaptive_markup | 68 → 20 | 295832 → 92249 | -56.4% |
+| cookie_header | 124 → 1 | 5044 → 692 | -90.9% |
+| url_plain | 2 → 1 | 6927 → 3456 | -5.4% |
+| url_markup | 3 → 2 | 8237 → 5133 | +60.9% |
+| postman_import | 1884 → 1436 | 206447 → 196419 | -4.9% |
+| raw_http_import | 91 → 83 | 4729 → 3858 | +1.7% |
+| target_long_query | 4 → 3 | 82291 → 41303 | +22.9% |
+| markdown_report | 1284 → 324 | 1272374 → 931820 | +8.7% |
+| sarif_report | 9718 → 9526 | 3138178 → 3028994 | +3.3% |
 
 The same-run large-body search comparison used 245760 bytes of allocation
 traffic for the lowercase reference and 0 for direct search, with
-medians of 20656 ns and 4995 ns respectively.
+medians of 19836 ns and 4177 ns respectively.
 
 Review rejected an exact-size URL prepass: although it saved allocation calls,
 it doubled the scan cost on long plain inputs. The final encoder copies the
@@ -74,6 +76,14 @@ safe prefix, starts with the dependency's small spare capacity, and grows when
 needed. The markup ceiling is consequently two allocations (three for four URL
 layers), while plain and sparse URL fixtures use one. Dense/sparse cases and a
 long Unicode-prefix reference test cover the tradeoff.
+
+Zero-width insertion also avoids a full counting pass. Dense and markup inputs
+retain the original growth allowance; plain inputs and a late insertion reserve
+less storage. Its sparse/dense fixtures exercise that compromise.
+
+The paired medians increased for individual cases, including URL markup,
+HTML markup and long-query parsing. Their allocation traffic decreased, but
+these results do not support a claim that every operation became faster.
 
 Times vary on this shared machine and describe these offline workloads only.
 These changes do not establish an end-to-end network scan speedup or peak-RSS

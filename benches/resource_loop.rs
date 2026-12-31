@@ -113,18 +113,6 @@ fn main() {
             apply_adaptive_encoding(black_box(input), &['<', '"', '('])
         });
     }
-    for (name, input) in [
-        ("sparse_prefix", format!("<{plain}")),
-        ("sparse_suffix", format!("{plain}<")),
-        ("dense", "<".repeat(2048)),
-    ] {
-        measure(&format!("url_{name}"), 200, || {
-            url_encode(black_box(&input))
-        });
-        measure(&format!("zwsp_{name}"), 200, || {
-            zero_width_encode(black_box(&input))
-        });
-    }
     let bases: Vec<_> = (0..64)
         .map(|i| format!("<div title='{i}'>&value</div>"))
         .collect();
@@ -152,25 +140,6 @@ fn main() {
     }})).collect::<Vec<_>>()}})
     .to_string();
     measure("har_import", 20, || parse_har(black_box(&har)).unwrap());
-    let rejected_entries: Vec<_> = (0..4096)
-        .map(|index| {
-            serde_json::json!({"request": {
-                "method": "GET", "url": format!("ftp://example.test/ignored/{index}")
-            }})
-        })
-        .collect();
-    let rejected_har = serde_json::json!({"log": {"entries": rejected_entries}}).to_string();
-    let mut sparse_entries = rejected_entries.clone();
-    sparse_entries.push(
-        serde_json::json!({"request": {"method": "GET", "url": "https://example.test/retained"}}),
-    );
-    let sparse_har = serde_json::json!({"log": {"entries": sparse_entries}}).to_string();
-    measure("har_sparse_import", 10, || {
-        parse_har(black_box(&sparse_har)).unwrap()
-    });
-    measure("har_rejected_import", 10, || {
-        parse_har(black_box(&rejected_har))
-    });
     let postman = serde_json::json!({"info":{"name":"local"},"variable":[{"key":"host","value":"https://example.test"}],
         "item":(0..64).map(|i| serde_json::json!({"name":format!("request {i}"),"request":{"method":"GET","url":format!("{{{{host}}}}/{i}?q=value")}})).collect::<Vec<_>>()}).to_string();
     measure("postman_import", 20, || {
@@ -213,6 +182,48 @@ fn main() {
     measure("cookie_header", 200, || {
         dalfox::utils::http::compose_cookie_header(black_box(&cookies))
     });
+    let analyzer = AstDomAnalyzer::new();
+    let js = "const q = new URLSearchParams(location.search).get('q'); document.querySelector('#out').innerHTML = q;";
+    measure("ast_small", 20, || analyzer.analyze(black_box(js)).unwrap());
+    let js = (0..64)
+        .map(|i| format!("function f{i}(x) {{ return x + {i}; }}\n"))
+        .collect::<String>();
+    measure("ast_functions", 5, || {
+        analyzer.analyze(black_box(&js)).unwrap()
+    });
+    // Keep the original workloads first; extra large fixtures must not affect
+    // their allocator state or cache residency when comparing the main binary.
+    for (name, input) in [
+        ("sparse_prefix", format!("<{plain}")),
+        ("sparse_suffix", format!("{plain}<")),
+        ("dense", "<".repeat(2048)),
+    ] {
+        measure(&format!("url_{name}"), 200, || {
+            url_encode(black_box(&input))
+        });
+        measure(&format!("zwsp_{name}"), 200, || {
+            zero_width_encode(black_box(&input))
+        });
+    }
+    let rejected_entries: Vec<_> = (0..4096)
+        .map(|index| {
+            serde_json::json!({"request": {
+                "method": "GET", "url": format!("ftp://example.test/ignored/{index}")
+            }})
+        })
+        .collect();
+    let rejected_har = serde_json::json!({"log": {"entries": rejected_entries}}).to_string();
+    let mut sparse_entries = rejected_entries.clone();
+    sparse_entries.push(
+        serde_json::json!({"request": {"method": "GET", "url": "https://example.test/retained"}}),
+    );
+    let sparse_har = serde_json::json!({"log": {"entries": sparse_entries}}).to_string();
+    measure("har_sparse_import", 10, || {
+        parse_har(black_box(&sparse_har)).unwrap()
+    });
+    measure("har_rejected_import", 10, || {
+        parse_har(black_box(&rejected_har))
+    });
     let file_findings: Vec<_> = findings
         .iter()
         .cloned()
@@ -245,13 +256,4 @@ fn main() {
         search::ascii_lowercase(black_box(&body))
     });
     measure("document_kind", 100, || is_har_content(black_box(&har)));
-    let analyzer = AstDomAnalyzer::new();
-    let js = "const q = new URLSearchParams(location.search).get('q'); document.querySelector('#out').innerHTML = q;";
-    measure("ast_small", 20, || analyzer.analyze(black_box(js)).unwrap());
-    let js = (0..64)
-        .map(|i| format!("function f{i}(x) {{ return x + {i}; }}\n"))
-        .collect::<String>();
-    measure("ast_functions", 5, || {
-        analyzer.analyze(black_box(&js)).unwrap()
-    });
 }
