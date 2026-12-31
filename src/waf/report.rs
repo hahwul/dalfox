@@ -20,7 +20,7 @@ pub(crate) fn alibaba_block_page(status: StatusCode, body: &str) -> Option<Passi
     if status != StatusCode::METHOD_NOT_ALLOWED {
         return None;
     }
-    if !body.to_ascii_lowercase().contains(ALIBABA_ERROR_HOST) {
+    if !crate::utils::search::contains_ascii_case_insensitive(body, ALIBABA_ERROR_HOST) {
         return None;
     }
 
