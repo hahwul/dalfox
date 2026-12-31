@@ -50,9 +50,10 @@ fn dom_xss_evidence(evidence: &str) -> Option<serde_json::Value> {
 fn ast_summary(result: &Result) -> String {
     let mut summary = String::from("Static DOM XSS analysis (AST)");
     if let Some(grade) = result.confidence {
-        summary.push_str(&format!(", {grade} confidence"));
+        use std::fmt::Write;
+        let _ = write!(summary, ", {grade} confidence");
         if !result.confidence_reason.is_empty() {
-            summary.push_str(&format!(" ({})", result.confidence_reason));
+            let _ = write!(summary, " ({})", result.confidence_reason);
         }
     }
     summary.push_str(". Dalfox did not observe browser execution.");
