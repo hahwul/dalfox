@@ -292,7 +292,12 @@ pub fn html_entity_zero_padded_encode(payload: &str) -> String {
 /// filtered by WAFs (<, >, ", ', (, ), /, ;). The zero-width space is invisible
 /// but may bypass simple string matching.
 pub fn zero_width_encode(payload: &str) -> String {
-    let mut out = String::with_capacity(payload.len() * 2);
+    let extra = payload
+        .bytes()
+        .filter(|b| matches!(b, b'<' | b'>' | b'"' | b'\'' | b'(' | b')' | b'/' | b';'))
+        .count()
+        * 3;
+    let mut out = String::with_capacity(payload.len() + extra);
     for c in payload.chars() {
         out.push(c);
         if matches!(c, '<' | '>' | '"' | '\'' | '(' | ')' | '/' | ';') {
