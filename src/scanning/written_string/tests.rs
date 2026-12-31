@@ -636,7 +636,7 @@ fn what_is_known_is_what_a_browser_makes_of_it() {
 /// What the scripts of `page` do with the value `@`, which the server escapes for its place.
 fn kinds_on(page: &str) -> Vec<UseKind> {
     let page = page.replace('@', markers::bracketed_marker());
-    kinds_of_use(&page, markers::open_marker())
+    kinds_of_use(&page, markers::open_marker()).1
 }
 
 /// A page with an element for each way to read a value, and one with `script`.
@@ -1152,4 +1152,65 @@ fn a_payload_runs_only_if_it_gets_there_whole() {
     // Escaped twice, it is text in the sink too.
     let twice = |payload: &str| escaped(&escaped(payload));
     assert_eq!(runs(UseKind::Markup(None), write, twice), None);
+}
+
+/// `scripts` in elements of their own, and one that goes to the value behind them.
+fn before_a_use(scripts: &str) -> String {
+    format!("{scripts}<script>location.href=\"@\";</script>")
+}
+
+#[test]
+fn how_one_script_ends_is_nothing_to_the_next() {
+    let mut wrong = Vec::new();
+    for scripts in [
+        "<script>throw 1;</script>",
+        "<script>if(window.a)throw 1;</script>",
+        "<script>if(\"@\"==window.a)throw 1;</script>",
+        "<script>unknown(\"@\").a.b();throw \"@\";</script>",
+        "<script>for(;;);</script>",
+        "<script>function f(){f()}f();</script>",
+        "<script>var a=1 b</script>",
+        "<script>\u{1f}\u{8b}\u{0}\u{fffd}`${</script>",
+    ] {
+        // One that breaks off, and a page that has nothing else.
+        for scripts in [scripts.to_string(), scripts.repeat(5)] {
+            let page = before_a_use(&scripts);
+            if kinds_on(&page) != [UseKind::Address] {
+                wrong.push(page);
+            }
+        }
+    }
+    let deep = format!("<script>{}</script>", "(".repeat(20_000));
+    let large = format!("<script>{}</script>", "a=1;".repeat(150_000));
+    let long = "<script>var a='x';for(;;)a+=a;</script>".to_string();
+    for scripts in [deep, large, long] {
+        if kinds_on(&before_a_use(&scripts)) != [UseKind::Address] {
+            wrong.push(scripts[..30].to_string());
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A page with a lot of code has a lot that is not known. That makes no condition of it.
+#[test]
+fn what_is_not_known_is_no_condition() {
+    let payload = Trial::plain(UseKind::Address).payload(1);
+    let runs = |script: &str| {
+        let page = format!("<script>{script}location.href=\"@\";</script>");
+        let page = page.replace('@', &payload);
+        let found = Trial::plain(UseKind::Address).runs(&page, 1);
+        found.map(|found| found.guarded)
+    };
+    for script in [
+        "",
+        "var a=unknown(\"@\");if(window.b)a=1;",
+        "var a=unknown(\"@\");if(window.b)a={};",
+        "var a={b:unknown(\"@\")};a[window.b];",
+        "var a={b:unknown(\"@\")};if(window.b)a=[a];",
+    ] {
+        assert_eq!(runs(script), Some(false), "{script}");
+    }
+    let page = "<script>var a=\"@\";if(window.b)a='/';location.href=a;</script>";
+    let found = Trial::plain(UseKind::Address).runs(&page.replace('@', &payload), 1);
+    assert_eq!(found.map(|found| found.guarded), Some(true));
 }

@@ -41,7 +41,7 @@ Sending only the payloads that fit the context keeps the request count down.
 
 A page may escape a value correctly and still run it. A script reads it from its own string or from an `<input>` and assigns it to `location.href`, or a framework compiles the attribute that holds it. Dalfox follows the harmless value of the discovery through the page's scripts and framework attributes. If it ends up in such a place, one payload made for that place is sent before all others.
 
-Most pages have their scripts in files. Dalfox reads those of the same origin if they could get at the value: up to 8 per page and 32 per site, at most 256 KiB each, and each only once. It skips well-known libraries by file name. `--include-url` and `--exclude-url` apply, and `--skip-ast-analysis` turns this off.
+Most pages have their scripts in files. Dalfox reads those of the same origin if they could get at the value: the last 16 on a page and up to 32 per site, at most 256 KiB each, and each only once. It skips well-known libraries by file name. `--include-url` and `--exclude-url` apply, and `--skip-ast-analysis` turns this off.
 
 The other way round, a value in a string of a handler (`onclick="show('…')"`) is only data if nothing gets out of the string and the page's own scripts do nothing with it. Dalfox reads them to find out, and then reports nothing. If it cannot tell, because the function is in a file on another host for example, it still reports the reflection with low confidence.
 

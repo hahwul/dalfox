@@ -578,6 +578,7 @@ dependencies = [
  "clap_mangen",
  "console",
  "ctr",
+ "flate2",
  "futures",
  "hex",
  "html5ever",

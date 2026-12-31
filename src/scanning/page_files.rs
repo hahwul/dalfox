@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use url::Url;
 
 /// Files that are read for one page, those that a module imports among them.
-const MAX_FILES: usize = 8;
+const MAX_FILES: usize = 16;
 
 /// Files that are read for one site. Each of its pages may have others.
 const MAX_FILES_OF_SITE: usize = 32;
@@ -67,11 +67,13 @@ impl PageFiles {
         args: &EngineOptions,
         budget: &tokio::sync::Semaphore,
     ) {
-        let is_new = |known: &HashMap<String, _>, url: &Url| {
-            !known.contains_key(&key_of(url))
-                && crate::utils::http::is_same_origin(url, &target.url)
+        let is_read = |url: &Url| {
+            crate::utils::http::is_same_origin(url, &target.url)
                 && !is_library(url)
                 && args.url_in_scope(url.as_str())
+        };
+        let is_new = |known: &HashMap<String, _>, url: &Url| {
+            !known.contains_key(&key_of(url)) && is_read(url)
         };
         let tags = tags_of(page, base);
         let modules: HashSet<String> = (tags.iter())
@@ -80,15 +82,19 @@ impl PageFiles {
             .collect();
         let mut wanted: Vec<(Url, bool)> = Vec::new();
         for Tag { src, .. } in tags {
-            if !wanted.iter().any(|(url, _)| *url == src) {
+            if is_read(&src) && !wanted.iter().any(|(url, _)| *url == src) {
                 let is_module = modules.contains(src.as_str());
                 wanted.push((src, is_module));
             }
         }
+        // What a page loads last is its own code more often than what others wrote.
+        wanted.drain(..wanted.len().saturating_sub(MAX_FILES));
         if !wanted.iter().any(|(url, _)| is_new(&self.lock(), url)) {
             return;
         }
-        let _reading = self.reading.lock().await;
+        let Some(_reading) = self.start_reading(target).await else {
+            return;
+        };
         let mut left = MAX_FILES;
         // As for payloads, see `ScanWorkerCtx::request_concurrency`.
         let at_once = match args.sxss || args.waf_evasion || target.delay > 0 {
@@ -103,13 +109,16 @@ impl PageFiles {
                 let mut seen = HashSet::new();
                 wanted.retain(|(url, _)| is_new(&known, url) && seen.insert(key_of(url)));
             }
-            wanted.truncate(left);
+            wanted.drain(..wanted.len().saturating_sub(left));
             left -= wanted.len();
             if wanted.is_empty() || target.session.is_cancelled() {
                 return;
             }
             let read = wanted.drain(..).map(|(url, is_module)| async move {
                 let _permit = budget.acquire().await;
+                if target.session.is_cancelled() {
+                    return None;
+                }
                 let found = fetch_external_js(client, target, url.clone(), args, MAX_FILE).await;
                 let (delay, more) = (target.delay, target.waf_extra_delay_ms);
                 let pause =
@@ -121,15 +130,28 @@ impl PageFiles {
                     Some(ExternalJs::Body(code)) => File::of(code, &url, &target.url, is_module),
                     _ => None,
                 };
-                (url, file)
+                Some((url, file))
             });
             let read = futures::stream::iter(read).buffered(at_once);
-            for (url, file) in read.collect::<Vec<_>>().await {
+            // Another scan of the site may still want those that this one did not ask for.
+            for (url, file) in read.collect::<Vec<_>>().await.into_iter().flatten() {
                 let imports = file.iter().flat_map(|file| &file.imports);
                 wanted.extend(imports.map(|url| (url.clone(), true)));
                 self.lock().insert(key_of(&url), file.map(Arc::new));
             }
         }
+    }
+
+    /// Wait for others that read files of this site: another scan of it may take its time. `None`
+    /// if the one of `target` is to stop.
+    async fn start_reading(&self, target: &Target) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        const LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+        while !target.session.is_cancelled() {
+            if let Ok(reading) = tokio::time::timeout(LOOK, self.reading.lock()).await {
+                return Some(reading);
+            }
+        }
+        None
     }
 
     /// Keep the `code` of `url`, which was read for something else, so that nobody asks for it
@@ -372,6 +394,12 @@ pub(crate) fn may_have_value(page: &str, marker: &str) -> bool {
         let url = example.as_ref().and_then(|base| base.join(&source[1]).ok());
         url.is_some_and(|url| !is_library(&url))
     });
+    static BOUND: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)<(/?)script\b"));
+    let mut bounds = BOUND.captures_iter(page).filter_map(|bound| {
+        let is_open = bound[1].is_empty();
+        Some((bound.get(0)?.start(), is_open))
+    });
+    let (mut next, mut is_open) = (bounds.next(), false);
     has_file
         && page.match_indices(marker).take(MAX_COPIES).any(|(at, _)| {
             let before = &page[..at];
@@ -384,18 +412,13 @@ pub(crate) fn may_have_value(page: &str, marker: &str) -> bool {
                 .get(..7)
                 .is_some_and(|t| t.eq_ignore_ascii_case("<script"));
             // A string of it may have a `<`.
-            let is_script = is_script || is_in_script(before);
+            while let Some((_, opens)) = next.filter(|(bound, _)| *bound < at) {
+                is_open = opens;
+                next = bounds.next();
+            }
+            let is_script = is_script || is_open;
             is_in_tag || is_script || NAMED.is_match(tag)
         })
-}
-
-/// Whether a script is open at the end of `page`.
-fn is_in_script(page: &str) -> bool {
-    static BOUND: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)<(/?)script\b"));
-    BOUND
-        .captures_iter(page)
-        .last()
-        .is_some_and(|bound| bound[1].is_empty())
 }
 
 #[cfg(test)]

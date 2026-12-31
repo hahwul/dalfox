@@ -278,3 +278,69 @@ fn the_time_in_an_address_makes_no_other_file() {
         assert_eq!(inlined(&files, &page), page);
     }
 }
+
+/// A site with the files `/0.js`, `/1.js`…, a target there and what was asked for.
+async fn site() -> (Target, Arc<Mutex<Vec<String>>>) {
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = Arc::clone(&asked);
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+        log.lock().unwrap().push(uri.path().to_string());
+        async { "a()" }
+    });
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let address = format!("http://{}/", listener.local_addr().unwrap());
+    crate::spawn_test_server(listener, app);
+    (crate::target_parser::parse_target(&address).unwrap(), asked)
+}
+
+async fn read_files(files: &PageFiles, target: &Target, count: usize) {
+    let page: String = (0..count)
+        .map(|at| format!("<script src=/{at}.js></script>"))
+        .collect();
+    let (client, args) = (target.build_client().unwrap(), EngineOptions::default());
+    let budget = tokio::sync::Semaphore::new(4);
+    let from = (target, &target.url);
+    files.read(&client, from, &page, &args, &budget).await;
+}
+
+#[tokio::test]
+async fn a_page_has_its_last_files() {
+    let (target, asked) = site().await;
+    let files = PageFiles::default();
+    // The second parameter of the page gets no others.
+    for _ in 0..2 {
+        read_files(&files, &target, MAX_FILES + 3).await;
+    }
+    let mut asked = asked.lock().unwrap().clone();
+    asked.sort_by_key(|path| path[1..path.len() - 3].parse::<usize>().unwrap());
+    let last: Vec<String> = (3..MAX_FILES + 3).map(|at| format!("/{at}.js")).collect();
+    assert_eq!(asked, last);
+}
+
+#[tokio::test]
+async fn a_scan_that_is_to_stop_asks_for_no_more_files() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (mut target, asked) = site().await;
+    target.delay = 200;
+    let stop = Arc::new(AtomicBool::new(false));
+    target.session.stop_on(Arc::clone(&stop));
+    let files = PageFiles::default();
+    let later = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        stop.store(true, Ordering::Relaxed);
+    };
+    let started = std::time::Instant::now();
+    tokio::join!(read_files(&files, &target, 10), later);
+    assert!(started.elapsed().as_millis() < 1500);
+    let asked = asked.lock().unwrap().len();
+    assert!(asked < 5, "{asked}");
+    // Another scan of the site may ask for the rest.
+    assert!(files.lock().len() <= asked);
+    // Nor does it wait for one that is still at it.
+    let _reading = files.reading.lock().await;
+    let waited = read_files(&files, &target, 10);
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(5), waited).await;
+    assert!(waited.is_ok());
+}

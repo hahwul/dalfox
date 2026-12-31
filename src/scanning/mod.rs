@@ -1690,14 +1690,10 @@ impl ScanWorkerCtx {
             None
         };
 
-        if let Some(ways) = self.ways_out_of_data(&param).await {
+        if let Some((ways, page)) = self.ways_out_of_data(&param).await {
             param.ways_out = Some(ways);
-            if let Some(page) = param
-                .plain_page
-                .as_ref()
-                .filter(|_| param.sealed.copies > 0)
-            {
-                param.sealed = param.sealed.in_handlers(&page.text, ways);
+            if param.sealed.copies > 0 {
+                param.sealed = param.sealed.in_handlers(&page, ways);
             }
             let leads_out = |payload: &str| shape_proof::leads_out(payload, ways);
             let dropped = reflection_payloads.retain(leads_out) + dom_payloads.retain(leads_out);
@@ -2859,7 +2855,7 @@ impl ScanWorkerCtx {
         param: &Param,
         page: &crate::parameter_analysis::PlainPage,
     ) -> Vec<written_string::Trial> {
-        match self.read_files(param, &page.text).await {
+        match self.read_files(param, &page.text()).await {
             std::borrow::Cow::Owned(whole) => written_string::trials_of_use(&whole, &page.marker),
             // There is none that is of use.
             std::borrow::Cow::Borrowed(_) => Vec::new(),
@@ -2876,8 +2872,11 @@ impl ScanWorkerCtx {
     }
 
     /// What leads out of the value of `param`, if that is in strings that handlers give to
-    /// functions which do nothing with them.
-    async fn ways_out_of_data(&self, param: &Param) -> Option<crate::parameter_analysis::WaysOut> {
+    /// functions which do nothing with them, and the page that shows it so.
+    async fn ways_out_of_data(
+        &self,
+        param: &Param,
+    ) -> Option<(crate::parameter_analysis::WaysOut, String)> {
         let page = param.plain_page.as_ref()?;
         let is_judged = param.in_code_string
             && param.ways_out.is_none()
@@ -2886,13 +2885,16 @@ impl ScanWorkerCtx {
             && !self.args.skip_ast_analysis
             && !self.args.only_custom_payload
             && self.args.custom_payload.is_none();
-        let ways = page.ways_out_of_handlers().filter(|_| is_judged)?;
-        let is_data = |page: &str, marker| written_string::is_data(page, marker);
-        let is_proven = is_data(&page.text, &page.marker) || {
-            let whole = self.read_files(param, &page.text).await;
-            is_data(&whole, &page.marker)
+        if !is_judged {
+            return None;
+        }
+        let (text, marker) = (page.text(), &page.marker);
+        let ways = crate::parameter_analysis::copies::ways_out_of_handlers(&text, marker)?;
+        let is_proven = written_string::is_data(&text, marker) || {
+            let whole = self.read_files(param, &text).await;
+            written_string::is_data(&whole, marker)
         };
-        is_proven.then_some(ways)
+        is_proven.then_some((ways, text))
     }
 
     /// `page`, which answered a request for `param`, with the script files that are known.

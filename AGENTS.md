@@ -418,9 +418,17 @@ CLI exit codes (`ScanOutcome` in `src/cmd/scan/mod.rs`):
   a payload is tried on the page alone first, as a proof of data is.
 - Files are asked for at the pace of the payloads (`--delay`, `--waf-evasion`, `req_budget`), and
   known by `key_of`: an address may have the time of the answer in it. A stored value is shown by
-  another page, so its `Echo` gets no files.
-- Each script may use half of the steps that are left, or a large bundle leaves none for the
-  code that has the value. One that is cut off makes the run unclear.
+  another page, so its `Echo` gets no files. All scans of a site share them, also those of other
+  jobs of the server: waiting for a file, or for who reads one, has to end when the scan does.
+- Only the last `MAX_FILES` of a page are read, whichever parameter asks: the code of a page loads
+  behind its libraries.
+- Each script gets a fair share of what is left (`with_share`), or a large bundle leaves none for
+  the code that has the value. How one ends (it throws, returns, or is cut off) is nothing to the
+  next one: `enter` resets that. One that cannot be read is left out alone, but for the strict mode.
+- A real page has 300 KiB and a lot of code that is not known. So a limit counts what the
+  interpreter reads, not the size of the page, and an unknown value is no sign of the parameter:
+  only one that shows the marker is (`is_shown_by`, `note_asked`). Spellings are tried only if a
+  script looks at the value. Check a change on pages of real sites, not only on small ones.
 - Getters, `Object.defineProperty` and `Map` are known when uses are looked for, not in the strict
   mode: copying an object there does not read them.
 - A string of a handler that `is_data` proves to be of no use gets ways out like any other place

@@ -44,10 +44,38 @@ const MAX_SINKS: usize = 16;
 const MAX_SINK_TEXT: usize = 256 << 10;
 /// Rounds of one loop.
 const MAX_ROUNDS: usize = 256;
+/// All that a run may take.
+const MAX_COST: Cost = Cost([MAX_STEPS, MAX_TEXT, MAX_READ]);
 /// Characters of a path, or of a name in one.
 const MAX_PATH: usize = 120;
 /// Stands in a text for a part that is not known.
 const HOLE: char = '\u{fffc}';
+
+/// Steps, text that was made, and what was read.
+#[derive(Clone, Copy)]
+struct Cost([usize; 3]);
+
+impl Cost {
+    fn is_over(&self, limits: &Self) -> bool {
+        self.0
+            .iter()
+            .zip(limits.0)
+            .any(|(cost, limit)| *cost > limit)
+    }
+
+    /// How far the next one of `all` may go if `later` come behind it: to half of what is
+    /// left, but each of the others keeps its part.
+    fn share(&self, later: usize, all: usize) -> Self {
+        let mut limits = MAX_COST;
+        for (limit, cost) in limits.0.iter_mut().zip(self.0) {
+            let left = limit.saturating_sub(cost);
+            let part = *limit / (2 * all.max(1));
+            let most = left.saturating_sub(part.saturating_mul(later));
+            *limit = cost + (left / 2).min(most).max(part.min(left));
+        }
+        limits
+    }
+}
 
 /// What becomes of the value.
 #[derive(Debug, Clone, PartialEq)]
@@ -160,16 +188,18 @@ fn run(
         let sites = sites.found.into_iter().map(|at| ((*block, at), false));
         run.sites.extend(sites);
     }
-    for (block, code, program) in &programs {
-        run.enter(*block, code);
-        // One that takes long leaves something for the others.
-        run.max_steps = run.steps + (MAX_STEPS.saturating_sub(run.steps)) / 2;
-        run.program(&program.body);
-        if run.is_spent && run.steps <= MAX_STEPS && run.hit.is_none() {
-            run.is_spent = run.text > MAX_TEXT || run.read.get() > MAX_READ;
-            run.is_unclear = true;
+    for (at, (block, code, program)) in programs.iter().enumerate() {
+        let later = programs.len() - at - 1;
+        run.block = *block;
+        run.sources.insert(*block, code);
+        if run.starts_handlers() {
+            run.note_script(None);
+            run.run_what_is_ready(later + 1);
         }
-        run.max_steps = MAX_STEPS;
+        run.with_share(later, programs.len(), |run| {
+            run.enter(code);
+            run.program(&program.body);
+        });
     }
     run.finish(is_whole)
 }
@@ -349,8 +379,8 @@ struct Run<'a, 'p> {
     /// Code that may never run.
     is_dead: bool,
     has_thrown: bool,
-    /// How far [`Self::steps`] may go in the script that runs.
-    max_steps: usize,
+    /// How far [`Self::cost`] may go in the script that runs.
+    limits: Cost,
     /// One of two values was taken because it has the value of the parameter.
     has_chosen: bool,
     /// Something was left out that may be different: what does nothing proves nothing.
@@ -367,6 +397,8 @@ struct Run<'a, 'p> {
     element: Value,
     /// Something unknown got the value, and may give it back.
     has_leaked: bool,
+    /// A script asked something about the value, or gave it to a function of the browser.
+    was_asked: Cell<bool>,
     is_unclear: bool,
     is_spent: bool,
     hit: Option<Hit>,
@@ -421,7 +453,7 @@ impl<'a, 'p> Run<'a, 'p> {
             last_function: 0,
             is_dead: false,
             has_thrown: false,
-            max_steps: MAX_STEPS,
+            limits: MAX_COST,
             has_chosen: false,
             has_forked: false,
             tries: 0,
@@ -430,6 +462,7 @@ impl<'a, 'p> Run<'a, 'p> {
             has_returned: false,
             element: Value::Global,
             has_leaked: false,
+            was_asked: Cell::new(false),
             is_unclear: false,
             is_spent: false,
             hit: None,
@@ -437,17 +470,16 @@ impl<'a, 'p> Run<'a, 'p> {
         }
     }
 
-    fn enter(&mut self, block: usize, code: &'a str) {
-        self.block = block;
-        self.sources.insert(block, code);
-        if self.starts_handlers() {
-            self.note_script(None);
-            self.run_what_is_ready();
-        }
-        self.note_script(Some(block));
+    /// The script `code` starts, which is [`Self::block`].
+    fn enter(&mut self, code: &'a str) {
+        self.note_script(Some(self.block));
         self.scope = 0;
         self.has_thrown = false;
         self.has_returned = false;
+        // How the one before it ended is nothing to this one.
+        self.was_vetted = false;
+        self.left = [None; 4];
+        self.label = None;
         self.enter_handler(code);
     }
 
@@ -457,14 +489,16 @@ impl<'a, 'p> Run<'a, 'p> {
     }
 
     /// What waits for the page alone runs before anyone clicks: `$(function(){ window.go = … })`.
-    fn run_what_is_ready(&mut self) {
+    /// It leaves something for `later` handlers.
+    fn run_what_is_ready(&mut self, later: usize) {
         let is_ready = |callback: &Callback| callback.is_once && callback.is_sure;
         let (ready, rest) = std::mem::take(&mut self.queue)
             .into_iter()
             .partition(is_ready);
         self.queue = rest;
         let ready: Vec<Callback> = ready;
-        for callback in ready {
+        let all = ready.len() + later;
+        for (at, callback) in ready.into_iter().enumerate() {
             if self.is_done() {
                 return;
             }
@@ -473,7 +507,9 @@ impl<'a, 'p> Run<'a, 'p> {
             if let Some(event) = self.event_of(&callback.this) {
                 args[0] = event;
             }
-            self.call_later(callback, args);
+            self.with_share(all - at - 1, all, |run| {
+                run.call_later(callback, args);
+            });
         }
     }
 
@@ -490,10 +526,23 @@ impl<'a, 'p> Run<'a, 'p> {
             if let Some(event) = self.event_of(&callback.this) {
                 args[0] = event;
             }
-            match callback.is_sure {
-                true => self.call_later(callback, args),
-                false => self.unsurely(|run| run.call_later(callback, args)),
+            let later = self.queue.len() - at;
+            self.with_share(later, later + 1, |run| {
+                match callback.is_sure {
+                    true => run.call_later(callback, args),
+                    false => run.unsurely(|run| run.call_later(callback, args)),
+                };
+            });
+        }
+        // The rest only says whether all is known.
+        if self.asks_for_uses() {
+            // What was left out is left out for a payload as well.
+            let outcome = match self.was_asked.get() {
+                true => Outcome::Unclear,
+                false => Outcome::Harmless,
             };
+            let uses = self.reads.map_or_else(Vec::new, page::Reads::into_uses);
+            return (outcome, uses);
         }
         self.is_dead = true;
         let mut at = 0;
@@ -616,15 +665,29 @@ impl<'a, 'p> Run<'a, 'p> {
         self.hit.is_some() || self.is_spent
     }
 
+    fn cost(&self) -> Cost {
+        Cost([self.steps, self.text, self.read.get()])
+    }
+
+    /// Run `body`, one of `all`, so that `later` others still can. One that is cut off makes
+    /// the run unclear.
+    fn with_share(&mut self, later: usize, all: usize, body: impl FnOnce(&mut Self)) {
+        let limits = self.cost().share(later, all);
+        let outer = std::mem::replace(&mut self.limits, limits);
+        body(self);
+        self.limits = outer;
+        if self.is_spent && self.hit.is_none() {
+            self.is_spent = self.cost().is_over(&MAX_COST);
+            self.is_unclear = true;
+        }
+    }
+
     /// Whether there is a step left to take.
     fn step(&mut self) -> bool {
         self.steps += 1;
         let here = Cell::new(0_u8);
         let depth = self.stack_base.abs_diff(std::ptr::from_ref(&here) as usize);
-        self.is_spent |= self.steps > self.max_steps
-            || depth > MAX_STACK
-            || self.text > MAX_TEXT
-            || self.read.get() > MAX_READ;
+        self.is_spent |= depth > MAX_STACK || self.cost().is_over(&self.limits);
         !self.is_done()
     }
 
@@ -683,17 +746,19 @@ impl<'a, 'p> Run<'a, 'p> {
         self.carries_within(value, MAX_DEPTH, &mut { MAX_VALUES })
     }
 
-    /// Also `true` if there is too much to look at.
+    /// Also `true` if there is too much to look at, but where uses are asked for: those have to
+    /// be shown by a payload, and most of what a page keeps has nothing of the value.
     fn carries_within(&self, value: &Value, depth: usize, left: &mut usize) -> bool {
         self.note_read(8);
         let rest = left.checked_sub(1);
         let Some(rest) = rest.filter(|_| self.read.get() <= MAX_READ) else {
-            return true;
+            return !self.asks_for_uses();
         };
         *left = rest;
         match value {
             Value::Text(text) => self.has_marker(text),
             Value::Unknown(carries) => *carries,
+            Value::Object(_) | Value::Wrapped(_) if depth == 0 && self.asks_for_uses() => false,
             Value::Object(id) | Value::Wrapped(id) if depth == 0 => {
                 let object = &self.objects[*id];
                 !object.props.is_empty()
@@ -746,13 +811,13 @@ impl<'a, 'p> Run<'a, 'p> {
         match (self.carries(&old), self.carries(&new)) {
             (false, false) if is_plain => Value::Unknown(false),
             (true, false) if is_plain => {
-                self.has_chosen = true;
+                self.has_chosen |= self.is_shown_by(&old);
                 old
             }
             (false, true) if is_plain => new,
             (in_old, in_new) => {
                 self.has_forked = true;
-                self.has_chosen |= in_old;
+                self.has_chosen |= in_old && self.is_shown_by(&old);
                 if in_old && !in_new { old } else { new }
             }
         }
@@ -1135,6 +1200,7 @@ impl<'a, 'p> Run<'a, 'p> {
             }
             Value::Text(text) => match key.parse::<usize>() {
                 Ok(at) => {
+                    self.note_asked([object]);
                     self.note_read(text.len());
                     match builtins::sign_at(text, at) {
                         Some(Some(found)) => self.text(found),
@@ -1143,6 +1209,7 @@ impl<'a, 'p> Run<'a, 'p> {
                     }
                 }
                 _ if key == "length" => {
+                    self.note_asked([object]);
                     self.note_read(text.len());
                     match text.contains(HOLE) {
                         true => Value::Unknown(false),
@@ -1490,6 +1557,7 @@ impl<'a, 'p> Run<'a, 'p> {
     /// What a function that is not known does with `args` and the functions in them.
     fn unknown_call(&mut self, this: &Value, args: &[Value]) -> Value {
         let carries = self.carries(this) || self.any_carries(args);
+        self.note_asked(args.iter().chain([this]));
         self.note_place(args);
         if self.tries > 0 {
             self.may_leave(Next::Throw);
@@ -2059,6 +2127,7 @@ impl<'a, 'p> Run<'a, 'p> {
 
     fn switch(&mut self, switch: &'a SwitchStatement<'a>) -> Next {
         let value = self.eval(&switch.discriminant);
+        self.note_asked([&value]);
         let mut start = None;
         let mut is_known = true;
         for (at, case) in switch.cases.iter().enumerate() {
@@ -2752,6 +2821,7 @@ impl<'a, 'p> Run<'a, 'p> {
             let left = self.eval(&binary.left);
             let right = self.eval(&binary.right);
             let answer = self.compare(binary.operator, &left, &right);
+            self.note_asked([&left, &right]);
             return self.about(answer, |run| run.carries(&left) || run.carries(&right));
         }
         // A long one is as deep as it has parts.
@@ -3057,7 +3127,7 @@ impl<'a, 'p> Run<'a, 'p> {
                     }
                     self.steps += all.len();
                     let found = all.iter().find(|value| self.carries(value)).cloned();
-                    self.has_chosen |= found.is_some();
+                    self.has_chosen |= found.iter().any(|value| self.is_shown_by(value));
                     self.has_forked |= found.is_some();
                     let found = found.unwrap_or(Value::Unknown(false));
                     // The name may be the value: `known[name]`.
