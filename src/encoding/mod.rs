@@ -304,18 +304,21 @@ pub fn html_entity_zero_padded_encode(payload: &str) -> String {
 /// filtered by WAFs (<, >, ", ', (, ), /, ;). The zero-width space is invisible
 /// but may bypass simple string matching.
 pub fn zero_width_encode(payload: &str) -> String {
-    let extra = payload
-        .bytes()
-        .filter(|b| matches!(b, b'<' | b'>' | b'"' | b'\'' | b'(' | b')' | b'/' | b';'))
-        .count()
-        * 3;
+    let special = |b: u8| matches!(b, b'<' | b'>' | b'"' | b'\'' | b'(' | b')' | b'/' | b';');
+    let extra = payload.bytes().filter(|&b| special(b)).count() * 3;
+    if extra == 0 {
+        return payload.to_string();
+    }
     let mut out = String::with_capacity(payload.len() + extra);
-    for c in payload.chars() {
-        out.push(c);
-        if matches!(c, '<' | '>' | '"' | '\'' | '(' | ')' | '/' | ';') {
+    let mut from = 0;
+    for (at, byte) in payload.bytes().enumerate() {
+        if special(byte) {
+            out.push_str(&payload[from..at + 1]);
             out.push('\u{200B}');
+            from = at + 1;
         }
     }
+    out.push_str(&payload[from..]);
     out
 }
 
