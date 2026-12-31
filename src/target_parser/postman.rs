@@ -125,10 +125,14 @@ fn too_large() -> String {
 
 /// A Postman scalar as text (values may be strings, numbers or booleans).
 fn text(v: &Value) -> String {
+    text_cow(v).into_owned()
+}
+
+fn text_cow(v: &Value) -> std::borrow::Cow<'_, str> {
     match v {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
+        Value::String(s) => std::borrow::Cow::Borrowed(s),
+        Value::Null => std::borrow::Cow::Borrowed(""),
+        other => std::borrow::Cow::Owned(other.to_string()),
     }
 }
 
@@ -189,7 +193,7 @@ fn pairs(
         let Some(k) = e.get("key").and_then(Value::as_str) else {
             continue;
         };
-        let v = e.get("value").map(text).unwrap_or_default();
+        let v = e.get("value").map(text_cow).unwrap_or_default();
         let ty = e.get("type").and_then(Value::as_str).map(str::to_string);
         let (k, v) = (substitute(k, vars, true)?, substitute(&v, vars, true)?);
         size += k.len() + v.len();
