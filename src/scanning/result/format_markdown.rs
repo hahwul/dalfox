@@ -41,8 +41,12 @@ fn md_cell(value: &str) -> std::borrow::Cow<'_, str> {
 
 /// Escape table pipes before constructing the inline code span.
 fn md_code_cell(value: &str) -> String {
-    let body = crate::utils::term::sanitize_display(value).replace('|', "\\|");
-    md_code_span(&body)
+    let body = crate::utils::term::sanitize_display(value);
+    if body.contains('|') {
+        md_code_span(&body.replace('|', "\\|"))
+    } else {
+        md_code_span(&body)
+    }
 }
 
 /// Render literal inline code with a fence longer than any backtick run.
