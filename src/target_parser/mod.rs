@@ -977,17 +977,12 @@ pub fn parse_raw_http_request(raw: &str) -> Result<Target, Box<dyn std::error::E
     let mut pseudo_authority: Option<String> = None;
     let mut user_agent: Option<String> = None;
 
-    // Collect raw header lines first (simple unfold; folded headers are uncommon and deprecated)
-    let mut header_raw: Vec<String> = Vec::new();
-    for line in lines.by_ref() {
-        let l = line.trim_end();
-        if l.is_empty() {
-            break;
-        }
-        header_raw.push(l.to_string());
-    }
-
-    for h in header_raw {
+    // Header slices remain borrowed from the capture until a field is retained.
+    for h in lines
+        .by_ref()
+        .map(str::trim_end)
+        .take_while(|line| !line.is_empty())
+    {
         if let Some((pseudo, value)) = h.strip_prefix(':').and_then(|p| p.split_once(':')) {
             let value = value.trim();
             if pseudo.trim().eq_ignore_ascii_case("scheme") {
