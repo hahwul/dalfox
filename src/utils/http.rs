@@ -71,10 +71,10 @@ pub fn compose_cookie_header_excluding(
 /// Compared on the *parsed* URLs, so authority-confusing spellings
 /// (`http://a\@b/`, userinfo, IDN) are already resolved by WHATWG parsing
 /// before the comparison — a textual prefix check against the target URL would
-/// not survive them. `Url::origin` is what does the comparing: it is exactly
-/// `(scheme, host, port_or_known_default)` for http(s), and yields a unique
-/// opaque origin for schemes with no authority, so two host-less URLs never
-/// compare equal to each other the way a hand-rolled `host_str()` check would.
+/// not survive them. HTTP(S) compares `(scheme, host, port_or_known_default)`
+/// directly without copying the domain. Other schemes retain `Url::origin`,
+/// including unique opaque origins: two host-less URLs never compare equal
+/// merely because neither has a host.
 pub(crate) fn is_same_origin(a: &Url, b: &Url) -> bool {
     if matches!(a.scheme(), "http" | "https") && matches!(b.scheme(), "http" | "https") {
         return a.scheme() == b.scheme()

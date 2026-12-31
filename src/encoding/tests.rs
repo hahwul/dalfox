@@ -216,3 +216,21 @@ fn fused_url_layers_match_repeated_reference_encoding() {
         }
     }
 }
+
+#[test]
+fn zero_width_handles_long_unicode_prefixes_and_dense_insertions() {
+    let plain = "한글🦊identifier_0123".repeat(256);
+    assert_eq!(zero_width_encode(&plain), plain);
+    assert_eq!(
+        zero_width_encode(&format!("{plain}<")),
+        format!("{plain}<\u{200b}")
+    );
+    assert_eq!(
+        zero_width_encode(&format!("<{plain}")),
+        format!("<\u{200b}{plain}")
+    );
+    assert_eq!(
+        zero_width_encode(&"<".repeat(2048)),
+        "<\u{200b}".repeat(2048)
+    );
+}

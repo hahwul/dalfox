@@ -340,20 +340,20 @@ pub fn html_entity_zero_padded_encode(payload: &str) -> String {
 /// but may bypass simple string matching.
 pub fn zero_width_encode(payload: &str) -> String {
     let special = |b: u8| matches!(b, b'<' | b'>' | b'"' | b'\'' | b'(' | b')' | b'/' | b';');
-    let extra = payload.bytes().filter(|&b| special(b)).count() * 3;
-    if extra == 0 {
+    let Some(first) = payload.bytes().position(special) else {
         return payload.to_string();
-    }
-    let mut out = String::with_capacity(payload.len() + extra);
-    let mut from = 0;
-    for (at, byte) in payload.bytes().enumerate() {
-        if special(byte) {
-            out.push_str(&payload[from..at + 1]);
+    };
+    // Keep the original growth allowance, but bound it by what the suffix can
+    // add. Counting every insertion first costs another complete body scan.
+    let capacity = payload.len() + (payload.len() - first).saturating_mul(3).min(payload.len());
+    let mut out = String::with_capacity(capacity);
+    out.push_str(&payload[..first]);
+    for c in payload[first..].chars() {
+        out.push(c);
+        if matches!(c, '<' | '>' | '"' | '\'' | '(' | ')' | '/' | ';') {
             out.push('\u{200B}');
-            from = at + 1;
         }
     }
-    out.push_str(&payload[from..]);
     out
 }
 

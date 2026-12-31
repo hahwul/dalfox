@@ -65,11 +65,12 @@ fn measure<T>(name: &str, iterations: u64, mut run: impl FnMut() -> T) {
     let (ns, allocations, bytes) = samples[3];
     if std::env::var_os("BENCH_ASSERT_ALLOCATIONS").is_some() {
         let budget = match name {
-            "url_plain" | "url_sparse_prefix" | "url_sparse_suffix" | "html_markup"
-            | "html_plain" | "htmlpad_markup" | "htmlpad_plain" | "fullwidth_markup"
-            | "fullwidth_plain" | "zwsp_markup" | "zwsp_plain" | "4url_plain" | "cookie_header"
-            | "document_kind" => Some(1),
+            "url_plain" | "url_sparse_prefix" | "url_sparse_suffix" | "zwsp_sparse_prefix"
+            | "zwsp_sparse_suffix" | "html_markup" | "html_plain" | "htmlpad_markup"
+            | "htmlpad_plain" | "fullwidth_markup" | "fullwidth_plain" | "zwsp_markup"
+            | "zwsp_plain" | "4url_plain" | "cookie_header" | "document_kind" => Some(1),
             "url_markup" => Some(2),
+            "zwsp_dense" => Some(2),
             "4url_markup" | "url_dense" => Some(3),
             "target_simple" | "target_long_query" => Some(3),
             "casefold_search" | "lowercase_borrowed" => Some(0),
@@ -113,11 +114,16 @@ fn main() {
         });
     }
     for (name, input) in [
-        ("url_sparse_prefix", format!("<{plain}")),
-        ("url_sparse_suffix", format!("{plain}<")),
-        ("url_dense", "<".repeat(2048)),
+        ("sparse_prefix", format!("<{plain}")),
+        ("sparse_suffix", format!("{plain}<")),
+        ("dense", "<".repeat(2048)),
     ] {
-        measure(name, 200, || url_encode(black_box(&input)));
+        measure(&format!("url_{name}"), 200, || {
+            url_encode(black_box(&input))
+        });
+        measure(&format!("zwsp_{name}"), 200, || {
+            zero_width_encode(black_box(&input))
+        });
     }
     let bases: Vec<_> = (0..64)
         .map(|i| format!("<div title='{i}'>&value</div>"))

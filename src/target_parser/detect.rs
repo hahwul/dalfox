@@ -88,9 +88,7 @@ fn is_yaml_spec(text: &str) -> bool {
     })
 }
 
-/// The keys of the object `text` starts with, up to one that settles the kind
-/// and as far as it is JSON. A capture
-/// that was cut off still names its kind, and its parser says what is wrong.
+/// Top-level keys that contribute to document-kind detection.
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(field_identifier, rename_all = "lowercase")]
 enum Key {
@@ -103,6 +101,9 @@ enum Key {
     Other,
 }
 
+/// The keys of the object `text` starts with, up to one that settles the kind
+/// and as far as it is JSON. A capture that was cut off still names its kind,
+/// and its parser says what is wrong. Each enum discriminant names one flag.
 fn top_level_keys(text: &str) -> u8 {
     struct Keys<'a>(&'a mut u8);
     impl<'de> Visitor<'de> for Keys<'_> {
