@@ -993,11 +993,11 @@ pub fn parse_raw_http_request(raw: &str) -> Result<Target, Box<dyn std::error::E
             continue;
         }
         if let Some((name, value)) = h.split_once(':') {
-            let name_trim = name.trim().to_string();
-            let value_trim = value.trim().to_string();
+            let name_trim = name.trim();
+            let value_trim = value.trim();
 
             if name_trim.eq_ignore_ascii_case("host") {
-                host_header = Some(value_trim.clone());
+                host_header = Some(value_trim.to_string());
                 // No need to forward Host to reqwest; it sets Host automatically from URL.
             } else if name_trim.eq_ignore_ascii_case("cookie") {
                 // Split cookies into vector. Do NOT also keep the original Cookie
@@ -1020,11 +1020,11 @@ pub fn parse_raw_http_request(raw: &str) -> Result<Target, Box<dyn std::error::E
                     }
                 }
             } else if name_trim.eq_ignore_ascii_case("user-agent")
-                && is_forwardable_header(&name_trim, &value_trim)
+                && is_forwardable_header(name_trim, value_trim)
             {
-                user_agent = Some(value_trim.clone());
-                headers_vec.push((name_trim, value_trim));
-            } else if !is_skippable_request_header(&name_trim) {
+                user_agent = Some(value_trim.to_string());
+                headers_vec.push((name_trim.to_string(), value_trim.to_string()));
+            } else if !is_skippable_request_header(name_trim) {
                 // Drop stale `Content-Length`/`Transfer-Encoding` (reqwest
                 // recomputes them from the injected body — a stale value
                 // truncates it) and hop-by-hop/`Accept-Encoding` headers, the
@@ -1038,8 +1038,8 @@ pub fn parse_raw_http_request(raw: &str) -> Result<Target, Box<dyn std::error::E
                 // verbatim, one of these fails the reachability probe and every
                 // scan request, so the live target is silently reported
                 // unreachable. Mirrors the HAR import path.
-                if is_forwardable_header(&name_trim, &value_trim) {
-                    headers_vec.push((name_trim, value_trim));
+                if is_forwardable_header(name_trim, value_trim) {
+                    headers_vec.push((name_trim.to_string(), value_trim.to_string()));
                 } else {
                     crate::dbg_log!(
                         "dropping unsendable raw-http header {:?} (name/value rejected by HTTP/1.1)",
