@@ -1346,7 +1346,7 @@ impl Read {
         let has_value = |text: &str| find_ascii_ci(text, marker) || hides(text, marker);
         let (mut props, mut data) = (Vec::new(), Vec::new());
         let kind = element.value().attr("type").unwrap_or("text");
-        let kind = kind.trim().to_ascii_lowercase();
+        let kind = crate::utils::search::ascii_lowercase(kind.trim());
         // Of the others, `value` is empty or a number, or no property.
         let has_text = match element.value().name() {
             "input" => !matches!(
