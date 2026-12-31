@@ -176,7 +176,7 @@ pub(crate) fn field_mut<'a>(body: &'a mut Value, name: &str) -> Option<&'a mut V
 
 /// Whether `name` leads to a value in `body`.
 pub(crate) fn has_field(body: &Value, name: &str) -> bool {
-    path_to(body, name).is_some()
+    field(body, name).is_some()
 }
 
 /// `name` with a `[]` for each index, if it leads to an item of an array in `body`: what it

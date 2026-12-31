@@ -86,3 +86,4 @@ round	scope	change	verification
 85	JSON array field names	Build common field paths directly without a temporary key vector	python3 performance/check_module.py json: test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 86	JSON path components	Borrow path segments from the requested field name	python3 performance/check_module.py json: test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 87	Immutable JSON field lookup	Resolve dotted names directly without materializing a path	python3 performance/check_module.py json: test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+88	JSON field existence	Use the allocation-free immutable resolver for existence checks	python3 performance/check_module.py json: test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
