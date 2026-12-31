@@ -201,11 +201,12 @@ pub(crate) fn escape_controls(s: &str, keep: fn(u8) -> bool) -> std::borrow::Cow
         let u = c as u32;
         (u < 0x20 && !keep(u as u8)) || (0x7f..=0x9f).contains(&u)
     };
-    if !s.chars().any(needs_escape) {
+    let Some((start, _)) = s.char_indices().find(|(_, c)| needs_escape(*c)) else {
         return std::borrow::Cow::Borrowed(s);
-    }
+    };
     let mut out = String::with_capacity(s.len() + 8);
-    for c in s.chars() {
+    out.push_str(&s[..start]);
+    for c in s[start..].chars() {
         match c {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
