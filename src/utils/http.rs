@@ -76,6 +76,11 @@ pub fn compose_cookie_header_excluding(
 /// opaque origin for schemes with no authority, so two host-less URLs never
 /// compare equal to each other the way a hand-rolled `host_str()` check would.
 pub(crate) fn is_same_origin(a: &Url, b: &Url) -> bool {
+    if matches!(a.scheme(), "http" | "https") && matches!(b.scheme(), "http" | "https") {
+        return a.scheme() == b.scheme()
+            && a.host() == b.host()
+            && a.port_or_known_default() == b.port_or_known_default();
+    }
     a.origin() == b.origin()
 }
 
