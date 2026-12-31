@@ -1,17 +1,32 @@
 {
   "base_commit": "6d1c59d15237a72bc3303021c6793068f2d9efb9",
-  "code_commit": "64d74823b6d195a75bac49f6cc93be1171c96f4f",
+  "code_commit": "61269324f0ee0b88212ffe5dcb4725de92f19fac",
   "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
   "machine": "Linux x86_64",
-  "measured_at": "2026-12-31T06:56:39.036277+00:00",
-  "command": "BENCH_ASSERT_ALLOCATIONS=1 CARGO_PROFILE_BENCH_LTO=false CARGO_PROFILE_BENCH_CODEGEN_UNITS=16 cargo bench --bench resource_loop",
-  "samples": 7,
-  "warmups": 3,
-  "workloads": 35,
-  "bench_source_blob": "ddf02af91e15f608f9bbd5d1529484ebff957d43",
+  "measured_at": "2026-12-31T07:10:06.337561+00:00",
+  "build_command": "CARGO_PROFILE_BENCH_LTO=false CARGO_PROFILE_BENCH_CODEGEN_UNITS=16 cargo bench --bench resource_loop",
+  "measurement": "three alternating paired executions; each workload is the median of seven timed samples after three warmups; report median of the three medians",
+  "execution_order": [
+    "baseline",
+    "optimized",
+    "optimized",
+    "baseline",
+    "baseline",
+    "optimized"
+  ],
+  "workloads": 38,
+  "comparable_workloads": 27,
+  "baseline_bench_source_blob": "b1f3003dac9d75fe90ceb2fc16fb1f6fe0cfedf3",
+  "optimized_bench_source_blob": "6cee073dfe548c74e1feef32a40a7a8ff64f5204",
+  "executable_sha256": {
+    "baseline": "a54cfa03e91ffba75d653dccbdc46676ebac66cdf4cab917d21ce9e4a78f42e9",
+    "optimized": "f4d6a5af19ac26ae90a22fe40a9084f06308984ad26a6512ebbbbe77cc2ba836"
+  },
+  "baseline_allocation_fingerprint_matches_historical": true,
   "metrics": {
-    "ns": "median nanoseconds per operation",
+    "ns": "median nanoseconds per operation; timing variation is diagnostic",
     "allocations": "allocation and realloc calls per operation",
     "bytes": "requested allocation traffic per operation; not peak RSS"
-  }
+  },
+  "samples": "timing-samples.jsonl"
 }
