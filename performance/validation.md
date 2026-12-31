@@ -39,7 +39,10 @@ No blocking findings remain in the final diff review.
 PR CI found that the Nix source filter omitted the newly declared benchmark,
 which made Cargo reject the filtered manifest before compilation. The filter
 now includes `benches/`; Cargo metadata validates every target in a copy of
-that filtered source. Docker, AUR and Snap already include the full source.
+that filtered source. Packaging review also includes `benches/` in Docker's
+build context filter; AUR and Snap use the full source.
+An actual Docker scratch-image build copied the manifest, declared benchmark
+and its source dependency using that Dockerfile-specific ignore filter.
 
 These measurements establish fixture-level allocation reductions. They do not
 measure peak RSS or prove a network scan throughput improvement. Positive time
