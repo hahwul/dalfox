@@ -322,7 +322,21 @@ pub fn zero_width_encode(payload: &str) -> String {
 /// Selectively HTML-entity-encode only the specified characters in a payload.
 fn selective_html_encode(payload: &str, chars_to_encode: &[char]) -> String {
     use std::fmt::Write;
-    let mut out = String::with_capacity(payload.len() * 4);
+    let capacity = payload
+        .chars()
+        .map(|c| {
+            if !chars_to_encode.contains(&c) {
+                c.len_utf8()
+            } else {
+                match c as u32 {
+                    0..=0xffff => 8,
+                    0x10000..=0xfffff => 9,
+                    _ => 10,
+                }
+            }
+        })
+        .sum();
+    let mut out = String::with_capacity(capacity);
     for c in payload.chars() {
         if chars_to_encode.contains(&c) {
             if c.is_ascii() {
