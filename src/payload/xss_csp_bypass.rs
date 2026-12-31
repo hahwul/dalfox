@@ -227,10 +227,10 @@ pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
         if parts.is_empty() {
             continue;
         }
-        let name = parts[0].to_ascii_lowercase();
+        let name = crate::utils::search::ascii_lowercase(parts[0]);
         let values: Vec<&str> = parts[1..].to_vec();
 
-        match name.as_str() {
+        match name.as_ref() {
             "script-src" | "script-src-elem" => {
                 has_script_src = true;
                 for v in &values {
