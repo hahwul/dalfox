@@ -325,7 +325,15 @@ fn selective_html_encode(payload: &str, chars_to_encode: &[char]) -> String {
     let mut out = String::with_capacity(payload.len() * 4);
     for c in payload.chars() {
         if chars_to_encode.contains(&c) {
-            let _ = write!(out, "&#x{:04x};", c as u32);
+            if c.is_ascii() {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("&#x00");
+                out.push(HEX[c as usize >> 4] as char);
+                out.push(HEX[c as usize & 15] as char);
+                out.push(';');
+            } else {
+                let _ = write!(out, "&#x{:04x};", c as u32);
+            }
         } else {
             out.push(c);
         }
