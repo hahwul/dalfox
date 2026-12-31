@@ -190,3 +190,19 @@ fn test_selective_html_encode() {
     assert!(!result.contains('>'));
     assert!(result.contains("src='x'"));
 }
+
+#[test]
+fn fused_url_layers_match_repeated_reference_encoding() {
+    let bytes: String = (0u8..=255).map(char::from).collect();
+    for input in ["", "unchanged_0123", "%3C%zz", "한글🦊<&\n", bytes.as_str()] {
+        let mut reference = input.to_string();
+        for rounds in 0..=8 {
+            assert_eq!(
+                repeat_url_encode(input, rounds),
+                reference,
+                "round {rounds}"
+            );
+            reference = urlencoding::encode(&reference).into_owned();
+        }
+    }
+}

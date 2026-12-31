@@ -182,11 +182,25 @@ pub(crate) fn repeat_url_encode(payload: &str, rounds: usize) -> String {
     if rounds == 0 {
         return payload.to_string();
     }
-    let mut encoded = url_encode(payload);
-    for _ in 1..rounds {
-        encoded = url_encode(&encoded);
+    let encoded = url_encode(payload);
+    if rounds == 1 {
+        return encoded;
     }
-    encoded
+    let percents = encoded.bytes().filter(|&b| b == b'%').count();
+    if percents == 0 {
+        return encoded;
+    }
+    let mut out = String::with_capacity(encoded.len() + percents * 2 * (rounds - 1));
+    let mut parts = encoded.split('%');
+    out.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        out.push('%');
+        for _ in 1..rounds {
+            out.push_str("25");
+        }
+        out.push_str(part);
+    }
+    out
 }
 
 /// Base64-encodes the given payload string.
