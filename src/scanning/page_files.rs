@@ -339,7 +339,7 @@ fn tags_of(page: &str, base: &Url) -> Vec<Tag> {
                 }
                 "nomodule" => is_code = false,
                 "type" => {
-                    let kind = value.trim().to_ascii_lowercase();
+                    let kind = crate::utils::search::ascii_lowercase(value.trim());
                     is_module = kind == "module";
                     is_code &= kind.is_empty() || is_module || kind.contains("javascript");
                 }
