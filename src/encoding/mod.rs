@@ -419,14 +419,16 @@ pub fn apply_adaptive_encoding(payload: &str, invalid_specials: &[char]) -> Vec<
         variants.push(selective_html_encode(payload, &['(', ')']));
     }
 
-    // At most eleven variants: compare the small list without cloning its strings.
-    let mut unique = Vec::with_capacity(variants.len());
-    for variant in variants {
-        if !unique.contains(&variant) {
-            unique.push(variant);
+    // Compact this bounded list in place, retaining the first occurrence order.
+    let mut unique = 0;
+    for at in 0..variants.len() {
+        if !variants[..unique].contains(&variants[at]) {
+            variants.swap(unique, at);
+            unique += 1;
         }
     }
-    unique
+    variants.truncate(unique);
+    variants
 }
 
 #[cfg(test)]

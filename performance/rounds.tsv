@@ -80,3 +80,4 @@ round	scope	change	verification
 79	URL encoder growth	Reserve the exact percent-encoded length to avoid buffer growth	python3 performance/check_module.py encoding: test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 80	Deep URL layers	Expand percent prefixes directly after one canonical URL encode; check against eight reference rounds	python3 performance/check_module.py encoding: test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 81	Adaptive combined encoding	Reuse the first URL layer for the HTML combination	python3 performance/check_module.py encoding: test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+82	Adaptive list retention	Compact the bounded variant list without a second vector	python3 performance/check_module.py encoding: test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
