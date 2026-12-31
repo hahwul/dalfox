@@ -68,6 +68,8 @@
               ./build.rs
               ./src
               ./tests
+              # Cargo validates declared benchmark paths even for a binary-only build.
+              ./benches
             ];
           };
 

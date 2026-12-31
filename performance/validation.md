@@ -1,7 +1,7 @@
 # Validation and review
 
 Runtime source: `1d6714220aa520c20694aa4a410985482b8f1f94`. The final measurement and validation
-commits change the harness and reports; runtime source and dependency versions
+commits change the harness, reports and Nix source selection; runtime source and dependency versions
 remain identical to that revision. The final harness is recorded at `7ca90456379fd4008c0294005f1a8ecb1dd5f85d`.
 
 | Check | Result |
@@ -35,6 +35,11 @@ URL and zero-width prepasses that slowed encoding were removed after measurement
 Comments describe the current origin/key handling. Large additional fixtures run
 after all common workloads to keep the baseline comparison order consistent.
 No blocking findings remain in the final diff review.
+
+PR CI found that the Nix source filter omitted the newly declared benchmark,
+which made Cargo reject the filtered manifest before compilation. The filter
+now includes `benches/`; Cargo metadata validates every target in a copy of
+that filtered source. Docker, AUR and Snap already include the full source.
 
 These measurements establish fixture-level allocation reductions. They do not
 measure peak RSS or prove a network scan throughput improvement. Positive time
