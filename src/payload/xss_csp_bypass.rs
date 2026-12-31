@@ -283,8 +283,9 @@ pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
     }
 
     analysis.missing_script_src = !has_script_src && !has_default_src;
-    let connect_values =
-        connect_src_values.or(has_default_src.then_some(default_src_values.clone()));
+    let connect_values = connect_src_values
+        .as_ref()
+        .or(has_default_src.then_some(&default_src_values));
     // Any one of these lets the page load something the attacker wrote.
     analysis.restricts_connections = connect_values.is_some_and(|values| {
         !values.iter().any(|v| {
