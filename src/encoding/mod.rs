@@ -169,7 +169,9 @@ mod encoder_policy_tests;
 /// URL-encodes the given payload string.
 /// Example: "<" becomes "%3C"
 pub fn url_encode(payload: &str) -> String {
-    urlencoding::encode(payload).into_owned()
+    let mut out = String::with_capacity(payload.len());
+    urlencoding::Encoded(payload).append_to(&mut out);
+    out
 }
 
 pub(crate) fn repeat_url_encode(payload: &str, rounds: usize) -> String {
