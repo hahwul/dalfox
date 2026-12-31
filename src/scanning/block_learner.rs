@@ -580,7 +580,9 @@ fn with_reference(value: &str) -> impl Iterator<Item = &str> {
             let start = value[..at]
                 .trim_end_matches(|c: char| c.is_ascii_alphabetic())
                 .len();
-            let is_handler = value[start..at].to_ascii_lowercase().starts_with("on");
+            let is_handler = value[start..at]
+                .get(..2)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("on"));
             is_handler.then(|| &value[start..at + reference.len()])
         })
 }
