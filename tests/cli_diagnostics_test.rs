@@ -35,6 +35,27 @@ fn early_argument_diagnostics_are_json_and_do_not_quote_argument_values() {
 }
 
 #[test]
+fn completion_missing_and_unsupported_shells_use_error_diagnostics() {
+    let directory = tempfile::tempdir().unwrap();
+    for (args, unsupported_shell) in [
+        (&["--json-diagnostics", "completion"][..], None),
+        (
+            &["--json-diagnostics", "completion", "imaginary-shell"][..],
+            Some("imaginary-shell"),
+        ),
+    ] {
+        let output = dalfox(&directory).args(args).output().unwrap();
+        let records = stderr_records(&output);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["level"], "error");
+        assert_eq!(records[0]["code"], "CLI_ARGUMENT_ERROR");
+        if let Some(shell) = unsupported_shell {
+            assert!(!String::from_utf8_lossy(&output.stderr).contains(shell));
+        }
+    }
+}
+
+#[test]
 fn config_notice_and_missing_input_use_the_same_diagnostic_format() {
     let directory = tempfile::tempdir().unwrap();
     let config = directory.path().join("missing.toml");
