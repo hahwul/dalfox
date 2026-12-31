@@ -115,7 +115,13 @@ impl EncodingStep {
             EncodingStep::Base64 => Ok(STANDARD.encode(payload)),
             EncodingStep::Base64Url => Ok(URL_SAFE_NO_PAD.encode(payload)),
             EncodingStep::Url => Ok(urlencoding::encode(payload).into_owned()),
-            EncodingStep::Splice { prefix, suffix } => Ok(format!("{prefix}{payload}{suffix}")),
+            EncodingStep::Splice { prefix, suffix } => {
+                let mut out = String::with_capacity(prefix.len() + payload.len() + suffix.len());
+                out.push_str(prefix);
+                out.push_str(payload);
+                out.push_str(suffix);
+                Ok(out)
+            }
             EncodingStep::Respell { spelling, chars } => {
                 let mut out = String::with_capacity(payload.len());
                 for c in payload.chars() {
