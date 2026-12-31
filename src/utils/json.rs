@@ -195,11 +195,10 @@ fn path_to(parent: &Value, name: &str) -> Option<Vec<String>> {
         Value::Object(map) => map.get(key),
         // `007` and `+7` are no index.
         Value::Array(items) => {
-            let at = key
-                .parse::<usize>()
-                .ok()
-                .filter(|at| at.to_string() == key)?;
-            items.get(at)
+            if key.starts_with('+') || (key.len() > 1 && key.starts_with('0')) {
+                return None;
+            }
+            items.get(key.parse::<usize>().ok()?)
         }
         _ => None,
     };
