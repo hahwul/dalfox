@@ -2385,6 +2385,9 @@ html[data-theme="light"] .search-results mark {
 .error-message {
     margin: 0.5rem 0 1.5rem;
     color: var(--fg-2);
+    /* The page heading keeps the size and weight it had as a paragraph. */
+    font-size: 1rem;
+    font-weight: 400;
 }
 .error-actions {
     display: flex;
