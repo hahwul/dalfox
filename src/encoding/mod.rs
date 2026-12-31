@@ -249,12 +249,17 @@ pub fn quadruple_url_encode(payload: &str) -> String {
 /// (U+FF01-U+FF5E). Useful for bypassing WAFs that only check ASCII characters.
 /// Example: "<" (0x3C) becomes "＜" (U+FF1C)
 pub fn unicode_fullwidth_encode(payload: &str) -> String {
-    let extra = payload
-        .bytes()
-        .filter(|b| (0x21..=0x7e).contains(b))
-        .count()
-        * 2;
-    let mut out = String::with_capacity(payload.len() + extra);
+    let capacity = if payload.is_ascii() {
+        payload.len() * 3
+    } else {
+        payload.len()
+            + payload
+                .bytes()
+                .filter(|b| (0x21..=0x7e).contains(b))
+                .count()
+                * 2
+    };
+    let mut out = String::with_capacity(capacity);
     for c in payload.chars() {
         let code = c as u32;
         out.push(if (0x21..=0x7e).contains(&code) {
