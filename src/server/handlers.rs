@@ -306,9 +306,21 @@ pub(super) fn split_csv(raw: &str) -> Vec<String> {
 /// off; the true spellings mean the public mesh.
 pub(super) fn blind_oob_query(raw: &str) -> Option<crate::job::spec::BlindOobRequest> {
     use crate::job::spec::BlindOobRequest;
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "0" | "false" | "no" | "off" => None,
-        "1" | "true" | "yes" | "on" => Some(BlindOobRequest::Enabled(true)),
+    match raw.trim() {
+        value
+            if ["", "0", "false", "no", "off"]
+                .iter()
+                .any(|known| value.eq_ignore_ascii_case(known)) =>
+        {
+            None
+        }
+        value
+            if ["1", "true", "yes", "on"]
+                .iter()
+                .any(|known| value.eq_ignore_ascii_case(known)) =>
+        {
+            Some(BlindOobRequest::Enabled(true))
+        }
         _ => {
             // An all-blank list (`,`, ` , `) is off, not the public mesh — a
             // template that rendered to nothing should not silently arm OOB.

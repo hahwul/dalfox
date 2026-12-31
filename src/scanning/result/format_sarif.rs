@@ -50,9 +50,10 @@ fn dom_xss_evidence(evidence: &str) -> Option<serde_json::Value> {
 fn ast_summary(result: &Result) -> String {
     let mut summary = String::from("Static DOM XSS analysis (AST)");
     if let Some(grade) = result.confidence {
-        summary.push_str(&format!(", {grade} confidence"));
+        use std::fmt::Write;
+        let _ = write!(summary, ", {grade} confidence");
         if !result.confidence_reason.is_empty() {
-            summary.push_str(&format!(" ({})", result.confidence_reason));
+            let _ = write!(summary, " ({})", result.confidence_reason);
         }
     }
     summary.push_str(". Dalfox did not observe browser execution.");
@@ -85,11 +86,13 @@ impl Result {
 
         // Convert severity to SARIF level
         let severity_to_level = |severity: &str| -> &str {
-            match severity.to_lowercase().as_str() {
-                "high" | "critical" => "error",
-                "medium" => "warning",
-                "low" | "info" => "note",
-                _ => "warning",
+            if severity.eq_ignore_ascii_case("high") || severity.eq_ignore_ascii_case("critical") {
+                "error"
+            } else if severity.eq_ignore_ascii_case("low") || severity.eq_ignore_ascii_case("info")
+            {
+                "note"
+            } else {
+                "warning"
             }
         };
 
@@ -122,23 +125,33 @@ impl Result {
             .map(|r| {
                 // Build message with additional context
                 let is_ast = r.detection_method == FindingMethod::Ast;
-                let mut message_parts = Vec::new();
+                let mut full_message =
+                    String::with_capacity(r.message_str.len() + r.evidence.len() + 128);
+                let separator = if is_ast { "\n" } else { ". " };
+                let mut first = true;
+                let mut append = |prefix: &str, value: &str| {
+                    if !first {
+                        full_message.push_str(separator);
+                    }
+                    first = false;
+                    full_message.push_str(prefix);
+                    full_message.push_str(value);
+                };
                 if is_ast {
-                    message_parts.push(ast_summary(r));
+                    append("", &ast_summary(r));
                 }
                 if !is_ast || !r.message_str.is_empty() {
-                    message_parts.push(r.message_str.clone());
+                    append("", &r.message_str);
                 }
                 if !r.evidence.is_empty() {
-                    message_parts.push(format!("Evidence: {}", r.evidence));
+                    append("Evidence: ", &r.evidence);
                 }
                 if include_request && r.request.is_some() {
-                    message_parts.push("HTTP request included in properties".to_string());
+                    append("", "HTTP request included in properties");
                 }
                 if include_response && r.response.is_some() {
-                    message_parts.push("HTTP response included in properties".to_string());
+                    append("", "HTTP response included in properties");
                 }
-                let full_message = message_parts.join(if is_ast { "\n" } else { ". " });
 
                 // Build properties bag
                 let mut properties = json!({
@@ -262,11 +275,18 @@ fn file_uri(path: &str) -> String {
     if let Ok(url) = url::Url::from_file_path(path) {
         return url.into();
     }
-    path.split(std::path::is_separator)
+    let mut out = String::with_capacity(path.len());
+    for (index, segment) in path
+        .split(std::path::is_separator)
         .filter(|segment| *segment != ".")
-        .map(urlencoding::encode)
-        .collect::<Vec<_>>()
-        .join("/")
+        .enumerate()
+    {
+        if index > 0 {
+            out.push('/');
+        }
+        urlencoding::Encoded(segment).append_to(&mut out);
+    }
+    out
 }
 
 /// Fingerprint the endpoint and finding fields that survive across scans.
@@ -333,7 +353,11 @@ fn sarif_rule_id(cwe: &str) -> String {
     if trimmed.is_empty() {
         return "dalfox/cwe-79".to_string();
     }
-    format!("dalfox/{}", trimmed.to_ascii_lowercase())
+    let mut id = String::with_capacity(7 + trimmed.len());
+    id.push_str("dalfox/");
+    id.push_str(trimmed);
+    id.make_ascii_lowercase();
+    id
 }
 
 /// Build a `driver.rules[]` entry for a `dalfox/cwe-<n>` rule id. CWE-79 (the

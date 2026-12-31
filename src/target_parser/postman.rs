@@ -65,13 +65,11 @@ pub fn parse_postman(
     let root: Rc<str> = Rc::from("");
     let mut stack: Vec<(&Value, Rc<str>)> = items.iter().rev().map(|i| (i, root.clone())).collect();
     while let Some((item, parent)) = stack.pop() {
-        let name: String = item
+        let name = item
             .get("name")
             .and_then(Value::as_str)
-            .unwrap_or("(unnamed)")
-            .chars()
-            .take(64)
-            .collect();
+            .unwrap_or("(unnamed)");
+        let name = &name[..name.char_indices().nth(64).map_or(name.len(), |(at, _)| at)];
         // The path restarts at `…` once it passes 128 bytes: every skipped
         // request copies its label into a reason, so a deep chain of long
         // folder names must not ride along in each one.
@@ -127,10 +125,14 @@ fn too_large() -> String {
 
 /// A Postman scalar as text (values may be strings, numbers or booleans).
 fn text(v: &Value) -> String {
+    text_cow(v).into_owned()
+}
+
+fn text_cow(v: &Value) -> std::borrow::Cow<'_, str> {
     match v {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
+        Value::String(s) => std::borrow::Cow::Borrowed(s),
+        Value::Null => std::borrow::Cow::Borrowed(""),
+        other => std::borrow::Cow::Owned(other.to_string()),
     }
 }
 
@@ -176,12 +178,14 @@ fn substitute(s: &str, vars: &HashMap<String, String>, fill: bool) -> Result<Str
     Ok(cur)
 }
 
+type ExpandedPair<'a> = (String, String, Option<&'a str>);
+
 /// Enabled `{key, value}` entries of a Postman list (headers, urlencoded,
 /// formdata, url.variable), with variables expanded.
-fn pairs(
-    list: Option<&Value>,
+fn pairs<'a>(
+    list: Option<&'a Value>,
     vars: &HashMap<String, String>,
-) -> Result<Vec<(String, String, Option<String>)>, String> {
+) -> Result<Vec<ExpandedPair<'a>>, String> {
     let mut out = Vec::new();
     let mut size = 0usize;
     for e in list.and_then(Value::as_array).into_iter().flatten() {
@@ -191,8 +195,8 @@ fn pairs(
         let Some(k) = e.get("key").and_then(Value::as_str) else {
             continue;
         };
-        let v = e.get("value").map(text).unwrap_or_default();
-        let ty = e.get("type").and_then(Value::as_str).map(str::to_string);
+        let v = e.get("value").map(text_cow).unwrap_or_default();
+        let ty = e.get("type").and_then(Value::as_str);
         let (k, v) = (substitute(k, vars, true)?, substitute(&v, vars, true)?);
         size += k.len() + v.len();
         if size > MAX_IMPORT_REQUEST_BYTES {
@@ -215,10 +219,12 @@ fn build_request(
         req.get("url")
     };
     let raw = match url_field {
-        Some(Value::String(s)) => s.clone(),
+        Some(Value::String(s)) => std::borrow::Cow::Borrowed(s.as_str()),
         Some(u) => match u.get("raw").and_then(Value::as_str) {
-            Some(r) => r.to_string(),
-            None => raw_from_parts(u).ok_or("url has neither a `raw` form nor a `host`")?,
+            Some(r) => std::borrow::Cow::Borrowed(r),
+            None => std::borrow::Cow::Owned(
+                raw_from_parts(u).ok_or("url has neither a `raw` form nor a `host`")?,
+            ),
         },
         None => return Err("request has no url".to_string()),
     };
@@ -334,7 +340,7 @@ fn build_request(
                 target.data = Some(form_body(fields.iter().map(|(k, v, ty)| {
                     (
                         k,
-                        if ty.as_deref() == Some("file") {
+                        if *ty == Some("file") {
                             "test"
                         } else {
                             v.as_str()
@@ -396,11 +402,23 @@ fn raw_from_parts(u: &Value) -> Option<String> {
     // `host` / `path` are an array (path segments may be `{value}` objects)
     // or a plain string.
     let join = |key: &str, sep: &str| match u.get(key) {
-        Some(Value::Array(a)) => a
-            .iter()
-            .map(|s| s.get("value").map_or_else(|| text(s), text))
-            .collect::<Vec<_>>()
-            .join(sep),
+        Some(Value::Array(a)) => {
+            use std::fmt::Write;
+            let mut joined = String::new();
+            for (index, entry) in a.iter().enumerate() {
+                if index > 0 {
+                    joined.push_str(sep);
+                }
+                match entry.get("value").unwrap_or(entry) {
+                    Value::String(value) => joined.push_str(value),
+                    Value::Null => {}
+                    value => {
+                        let _ = write!(joined, "{value}");
+                    }
+                }
+            }
+            joined
+        }
         Some(v) => text(v),
         None => String::new(),
     };
@@ -413,28 +431,32 @@ fn raw_from_parts(u: &Value) -> Option<String> {
         None => host,
     };
     if let Some(port) = u.get("port").map(text).filter(|p| !p.is_empty()) {
-        raw = format!("{raw}:{port}");
+        raw.push(':');
+        raw.push_str(&port);
     }
     let path = join("path", "/");
     if !path.is_empty() {
-        raw = format!("{raw}/{}", path.trim_start_matches('/'));
+        raw.push('/');
+        raw.push_str(path.trim_start_matches('/'));
     }
-    let query: Vec<String> = u
+    let mut first = true;
+    for q in u
         .get("query")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|q| q.get("disabled").and_then(Value::as_bool) != Some(true))
-        .filter_map(|q| {
-            let k = q.get("key").and_then(Value::as_str)?;
-            Some(match q.get("value") {
-                None | Some(Value::Null) => k.to_string(),
-                Some(v) => format!("{k}={}", text(v)),
-            })
-        })
-        .collect();
-    if !query.is_empty() {
-        raw = format!("{raw}?{}", query.join("&"));
+    {
+        let Some(key) = q.get("key").and_then(Value::as_str) else {
+            continue;
+        };
+        raw.push(if first { '?' } else { '&' });
+        first = false;
+        raw.push_str(key);
+        if let Some(value) = q.get("value").filter(|v| !v.is_null()) {
+            raw.push('=');
+            raw.push_str(&text(value));
+        }
     }
     Some(raw)
 }
@@ -450,17 +472,21 @@ fn form_body<'a>(fields: impl Iterator<Item = (&'a String, &'a str)>) -> String 
 fn fill_path_vars(rest: &str, path_vars: &HashMap<String, String>) -> String {
     let split = rest.find(['?', '#']).unwrap_or(rest.len());
     let (path, tail) = rest.split_at(split);
-    let filled: Vec<String> = path
-        .split('/')
-        .map(|seg| match seg.strip_prefix(':') {
+    let mut filled = String::with_capacity(rest.len());
+    for (index, seg) in path.split('/').enumerate() {
+        if index > 0 {
+            filled.push('/');
+        }
+        match seg.strip_prefix(':') {
             Some(name) if !name.is_empty() => {
                 let v = path_vars.get(name).filter(|v| !v.is_empty());
-                urlencoding::encode(v.map_or(PLACEHOLDER, String::as_str)).into_owned()
+                urlencoding::Encoded(v.map_or(PLACEHOLDER, String::as_str)).append_to(&mut filled);
             }
-            _ => seg.to_string(),
-        })
-        .collect();
-    format!("{}{tail}", filled.join("/"))
+            _ => filled.push_str(seg),
+        }
+    }
+    filled.push_str(tail);
+    filled
 }
 
 #[cfg(test)]

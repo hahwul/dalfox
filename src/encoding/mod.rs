@@ -103,16 +103,20 @@ pub(crate) fn encode_selected(
         }
     }
 
-    // If "none" is selected, only originals should be used
-    if encoders.iter().any(|e| e == "none") {
+    // No encoders and no request cap need no second output deduplication.
+    if (encoders.is_empty() && selection.enough == 0) || encoders.iter().any(|e| e == "none") {
         return bases.into_iter().cloned().collect();
     }
 
-    let active_encoders: Vec<&str> = EXPANSION_ORDER
-        .iter()
-        .filter(|order| encoders.iter().any(|e| e == *order))
-        .copied()
-        .collect();
+    let mut active_names = [""; EXPANSION_ORDER.len()];
+    let mut active_len = 0;
+    for name in EXPANSION_ORDER {
+        if encoders.iter().any(|encoder| encoder == name) {
+            active_names[active_len] = name;
+            active_len += 1;
+        }
+    }
+    let active_encoders = &active_names[..active_len];
 
     let mut estimated_cap = bases.len() * (1 + active_encoders.len());
     if selection.enough > 0 {
@@ -133,7 +137,7 @@ pub(crate) fn encode_selected(
             requests += 1;
         }
         // Then encoder variants in fixed order gated by encoders set
-        for &e in &active_encoders {
+        for &e in active_encoders {
             let Some(v) = encode_named(e, p) else {
                 continue;
             };
@@ -169,15 +173,44 @@ mod encoder_policy_tests;
 /// URL-encodes the given payload string.
 /// Example: "<" becomes "%3C"
 pub fn url_encode(payload: &str) -> String {
-    urlencoding::encode(payload).to_string()
+    let first = payload.bytes().position(
+        |b| !matches!(b, b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'_' | b'.' | b'~'),
+    );
+    let Some(first) = first else {
+        return payload.to_owned();
+    };
+    // Match the encoder's small spare capacity, then grow only if needed. An
+    // exact-size counting pass costs a second full scan even for plain text.
+    let mut out = String::with_capacity(payload.len() | 15);
+    // Everything before the first escaped byte is ASCII, so this is a UTF-8 boundary.
+    out.push_str(&payload[..first]);
+    urlencoding::Encoded(&payload[first..]).append_to(&mut out);
+    out
 }
 
 pub(crate) fn repeat_url_encode(payload: &str, rounds: usize) -> String {
-    let mut encoded = payload.to_string();
-    for _ in 0..rounds {
-        encoded = url_encode(&encoded);
+    if rounds == 0 {
+        return payload.to_string();
     }
-    encoded
+    let encoded = url_encode(payload);
+    if rounds == 1 {
+        return encoded;
+    }
+    let percents = encoded.bytes().filter(|&b| b == b'%').count();
+    if percents == 0 {
+        return encoded;
+    }
+    let mut out = String::with_capacity(encoded.len() + percents * 2 * (rounds - 1));
+    let mut parts = encoded.split('%');
+    out.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        out.push('%');
+        for _ in 1..rounds {
+            out.push_str("25");
+        }
+        out.push_str(part);
+    }
+    out
 }
 
 /// Base64-encodes the given payload string.
@@ -195,7 +228,19 @@ pub(crate) fn base64_decoded(text: &str) -> Option<Vec<u8>> {
 /// Example: "<" becomes "&#x003c;"
 pub fn html_entity_encode(payload: &str) -> String {
     use std::fmt::Write;
-    let mut out = String::with_capacity(payload.len() * 8);
+    let capacity = if payload.is_ascii() {
+        payload.len() * 8
+    } else {
+        payload
+            .chars()
+            .map(|c| match c as u32 {
+                0..=0xffff => 8,
+                0x10000..=0xfffff => 9,
+                _ => 10,
+            })
+            .sum()
+    };
+    let mut out = String::with_capacity(capacity);
     for c in payload.chars() {
         if c.is_ascii() {
             // What `{:04x}` writes, for the many payloads that are all ASCII.
@@ -234,18 +279,26 @@ pub fn quadruple_url_encode(payload: &str) -> String {
 /// (U+FF01-U+FF5E). Useful for bypassing WAFs that only check ASCII characters.
 /// Example: "<" (0x3C) becomes "＜" (U+FF1C)
 pub fn unicode_fullwidth_encode(payload: &str) -> String {
-    payload
-        .chars()
-        .map(|c| {
-            let code = c as u32;
-            if (0x21..=0x7E).contains(&code) {
-                // Map ASCII printable range to fullwidth: 0x21 -> 0xFF01
-                char::from_u32(code - 0x21 + 0xFF01).unwrap_or(c)
-            } else {
-                c
-            }
-        })
-        .collect()
+    let capacity = if payload.is_ascii() {
+        payload.len() * 3
+    } else {
+        payload.len()
+            + payload
+                .bytes()
+                .filter(|b| (0x21..=0x7e).contains(b))
+                .count()
+                * 2
+    };
+    let mut out = String::with_capacity(capacity);
+    for c in payload.chars() {
+        let code = c as u32;
+        out.push(if (0x21..=0x7e).contains(&code) {
+            char::from_u32(code - 0x21 + 0xff01).unwrap_or(c)
+        } else {
+            c
+        });
+    }
+    out
 }
 
 /// HTML entity encoding with zero-padded hex codes.
@@ -253,13 +306,30 @@ pub fn unicode_fullwidth_encode(payload: &str) -> String {
 /// Example: "<" becomes "&#x000003c;" (7-digit zero-padded hex)
 pub fn html_entity_zero_padded_encode(payload: &str) -> String {
     use std::fmt::Write;
-    let mut out = String::with_capacity(payload.len() * 12);
+    let capacity = payload
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == ' ' {
+                1
+            } else {
+                11
+            }
+        })
+        .sum();
+    let mut out = String::with_capacity(capacity);
     for c in payload.chars() {
         if c.is_ascii_alphanumeric() || c == ' ' {
             out.push(c);
         } else {
-            // Use 7-digit zero-padded hex for special chars
-            let _ = write!(out, "&#x{:07x};", c as u32);
+            if c.is_ascii() {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("&#x00000");
+                out.push(HEX[c as usize >> 4] as char);
+                out.push(HEX[c as usize & 15] as char);
+                out.push(';');
+            } else {
+                let _ = write!(out, "&#x{:07x};", c as u32);
+            }
         }
     }
     out
@@ -269,8 +339,16 @@ pub fn html_entity_zero_padded_encode(payload: &str) -> String {
 /// filtered by WAFs (<, >, ", ', (, ), /, ;). The zero-width space is invisible
 /// but may bypass simple string matching.
 pub fn zero_width_encode(payload: &str) -> String {
-    let mut out = String::with_capacity(payload.len() * 2);
-    for c in payload.chars() {
+    let special = |b: u8| matches!(b, b'<' | b'>' | b'"' | b'\'' | b'(' | b')' | b'/' | b';');
+    let Some(first) = payload.bytes().position(special) else {
+        return payload.to_string();
+    };
+    // Keep the original growth allowance, but bound it by what the suffix can
+    // add. Counting every insertion first costs another complete body scan.
+    let capacity = payload.len() + (payload.len() - first).saturating_mul(3).min(payload.len());
+    let mut out = String::with_capacity(capacity);
+    out.push_str(&payload[..first]);
+    for c in payload[first..].chars() {
         out.push(c);
         if matches!(c, '<' | '>' | '"' | '\'' | '(' | ')' | '/' | ';') {
             out.push('\u{200B}');
@@ -282,10 +360,32 @@ pub fn zero_width_encode(payload: &str) -> String {
 /// Selectively HTML-entity-encode only the specified characters in a payload.
 fn selective_html_encode(payload: &str, chars_to_encode: &[char]) -> String {
     use std::fmt::Write;
-    let mut out = String::with_capacity(payload.len() * 4);
+    let capacity = payload
+        .chars()
+        .map(|c| {
+            if !chars_to_encode.contains(&c) {
+                c.len_utf8()
+            } else {
+                match c as u32 {
+                    0..=0xffff => 8,
+                    0x10000..=0xfffff => 9,
+                    _ => 10,
+                }
+            }
+        })
+        .sum();
+    let mut out = String::with_capacity(capacity);
     for c in payload.chars() {
         if chars_to_encode.contains(&c) {
-            let _ = write!(out, "&#x{:04x};", c as u32);
+            if c.is_ascii() {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("&#x00");
+                out.push(HEX[c as usize >> 4] as char);
+                out.push(HEX[c as usize & 15] as char);
+                out.push(';');
+            } else {
+                let _ = write!(out, "&#x{:04x};", c as u32);
+            }
         } else {
             out.push(c);
         }
@@ -303,16 +403,20 @@ pub fn apply_adaptive_encoding(payload: &str, invalid_specials: &[char]) -> Vec<
 
     if angle_blocked {
         // Encode only angle brackets
-        variants.push(selective_html_encode(payload, &['<', '>']));
-        variants.push(url_encode(payload));
-        variants.push(double_url_encode(payload));
-        variants.push(triple_url_encode(payload));
-        variants.push(quadruple_url_encode(payload));
+        let angles = selective_html_encode(payload, &['<', '>']);
+        let encoded_angles = url_encode(&angles);
+        variants.push(angles);
+        let url = url_encode(payload);
+        let html_url = html_entity_encode(&url);
+        let double = url_encode(&url);
+        let triple = url_encode(&double);
+        let quad = url_encode(&triple);
+        variants.extend([url, double, triple, quad]);
         variants.push(unicode_fullwidth_encode(payload));
         // Combo: url(html)
-        variants.push(url_encode(&selective_html_encode(payload, &['<', '>'])));
+        variants.push(encoded_angles);
         // Combo: html(url)
-        variants.push(html_entity_encode(&url_encode(payload)));
+        variants.push(html_url);
     }
 
     if quote_blocked {
@@ -325,9 +429,15 @@ pub fn apply_adaptive_encoding(payload: &str, invalid_specials: &[char]) -> Vec<
         variants.push(selective_html_encode(payload, &['(', ')']));
     }
 
-    // Dedup
-    let mut seen = std::collections::HashSet::new();
-    variants.retain(|v| seen.insert(v.clone()));
+    // Compact this bounded list in place, retaining the first occurrence order.
+    let mut unique = 0;
+    for at in 0..variants.len() {
+        if !variants[..unique].contains(&variants[at]) {
+            variants.swap(unique, at);
+            unique += 1;
+        }
+    }
+    variants.truncate(unique);
     variants
 }
 

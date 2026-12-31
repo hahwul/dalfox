@@ -60,12 +60,12 @@ pub(crate) fn document_kind(text: &str) -> Option<DocumentKind> {
     // Only a key at the top says what the document is: a schema in a spec may
     // have a `log` and an `entries` property.
     let keys = top_level_keys(text);
-    let has = |key: &str| keys.iter().any(|k| k == key);
-    if has("openapi") || has("swagger") {
+    let has = |key: Key| keys & (1 << key as u8) != 0;
+    if has(Key::OpenApi) || has(Key::Swagger) {
         Some(DocumentKind::OpenApi)
-    } else if has("log") && text.contains("\"entries\"") {
+    } else if has(Key::Log) && text.contains("\"entries\"") {
         Some(DocumentKind::Har)
-    } else if has("info") && has("item") {
+    } else if has(Key::Info) && has(Key::Item) {
         Some(DocumentKind::Postman)
     } else {
         None
@@ -88,21 +88,34 @@ fn is_yaml_spec(text: &str) -> bool {
     })
 }
 
+/// Top-level keys that contribute to document-kind detection.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(field_identifier, rename_all = "lowercase")]
+enum Key {
+    OpenApi,
+    Swagger,
+    Log,
+    Info,
+    Item,
+    #[serde(other)]
+    Other,
+}
+
 /// The keys of the object `text` starts with, up to one that settles the kind
-/// and as far as it is JSON. A capture
-/// that was cut off still names its kind, and its parser says what is wrong.
-fn top_level_keys(text: &str) -> Vec<String> {
-    struct Keys<'a>(&'a mut Vec<String>);
+/// and as far as it is JSON. A capture that was cut off still names its kind,
+/// and its parser says what is wrong. Each enum discriminant names one flag.
+fn top_level_keys(text: &str) -> u8 {
+    struct Keys<'a>(&'a mut u8);
     impl<'de> Visitor<'de> for Keys<'_> {
         type Value = ();
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
             f.write_str("a JSON object")
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-            while let Some(key) = map.next_key::<String>()? {
-                // These settle it, and a HAR can have hundreds of MB behind one.
-                let settled = matches!(key.as_str(), "openapi" | "swagger" | "log");
-                self.0.push(key);
+            while let Some(key) = map.next_key::<Key>()? {
+                // Keep only the five facts needed by detection, even with huge unknown keys.
+                let settled = matches!(key, Key::OpenApi | Key::Swagger | Key::Log);
+                *self.0 |= 1 << key as u8;
                 if settled {
                     break;
                 }
@@ -111,7 +124,7 @@ fn top_level_keys(text: &str) -> Vec<String> {
             Ok(())
         }
     }
-    let mut keys = Vec::new();
+    let mut keys = 0;
     let _ = serde_json::Deserializer::from_str(text).deserialize_map(Keys(&mut keys));
     keys
 }

@@ -485,7 +485,8 @@ impl<'a> Op<'a> {
                 // own them).
                 Some("header")
                     if !["accept", "content-type", "authorization"]
-                        .contains(&name.to_ascii_lowercase().as_str()) =>
+                        .iter()
+                        .any(|header| name.eq_ignore_ascii_case(header)) =>
                 {
                     imported.push(name, &value);
                 }

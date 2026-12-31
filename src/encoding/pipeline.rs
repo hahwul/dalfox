@@ -86,12 +86,25 @@ pub enum Spelling {
 
 impl Spelling {
     pub(crate) fn spell(self, c: char) -> String {
+        let mut out = String::new();
+        self.write_into(c, &mut out);
+        out
+    }
+
+    pub(crate) fn write_into(self, c: char, out: &mut String) {
+        use std::fmt::Write;
         match (self, c) {
-            (Self::Fullwidth, _) => super::unicode_fullwidth_encode(c.encode_utf8(&mut [0; 4])),
-            (Self::Entity, '<') => "&lt;".to_string(),
-            (Self::Entity, '>') => "&gt;".to_string(),
-            (Self::Entity, '"') => "&quot;".to_string(),
-            (Self::Entity, _) => format!("&#{};", c as u32),
+            (Self::Fullwidth, c) => out.push(if ('!'..='~').contains(&c) {
+                char::from_u32(c as u32 - 0x21 + 0xff01).unwrap_or(c)
+            } else {
+                c
+            }),
+            (Self::Entity, '<') => out.push_str("&lt;"),
+            (Self::Entity, '>') => out.push_str("&gt;"),
+            (Self::Entity, '"') => out.push_str("&quot;"),
+            (Self::Entity, _) => {
+                let _ = write!(out, "&#{};", c as u32);
+            }
         }
     }
 }
@@ -101,18 +114,25 @@ impl EncodingStep {
         match self {
             EncodingStep::Base64 => Ok(STANDARD.encode(payload)),
             EncodingStep::Base64Url => Ok(URL_SAFE_NO_PAD.encode(payload)),
-            EncodingStep::Url => Ok(urlencoding::encode(payload).to_string()),
-            EncodingStep::Splice { prefix, suffix } => Ok(format!("{prefix}{payload}{suffix}")),
-            EncodingStep::Respell { spelling, chars } => Ok(payload
-                .chars()
-                .map(|c| {
+            EncodingStep::Url => Ok(super::url_encode(payload)),
+            EncodingStep::Splice { prefix, suffix } => {
+                let mut out = String::with_capacity(prefix.len() + payload.len() + suffix.len());
+                out.push_str(prefix);
+                out.push_str(payload);
+                out.push_str(suffix);
+                Ok(out)
+            }
+            EncodingStep::Respell { spelling, chars } => {
+                let mut out = String::with_capacity(payload.len());
+                for c in payload.chars() {
                     if chars.contains(&c) {
-                        spelling.spell(c)
+                        spelling.write_into(c, &mut out);
                     } else {
-                        c.to_string()
+                        out.push(c);
                     }
-                })
-                .collect()),
+                }
+                Ok(out)
+            }
             EncodingStep::JsonField { pointer, template } => {
                 let mut value = template.clone();
                 // Pointers come from `walk_json` over this same template, so
@@ -150,8 +170,11 @@ impl EncodingPipeline {
     /// step fails (e.g. invalid JSON pointer); callers may fall back to the
     /// raw payload.
     pub(crate) fn apply(&self, payload: &str) -> Result<String, String> {
-        let mut current = payload.to_string();
-        for step in &self.steps {
+        let Some((first, rest)) = self.steps.split_first() else {
+            return Ok(payload.to_string());
+        };
+        let mut current = first.apply(payload)?;
+        for step in rest {
             current = step.apply(&current)?;
         }
         Ok(current)

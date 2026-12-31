@@ -81,22 +81,13 @@ pub(crate) fn term_cols_stderr() -> usize {
 pub(crate) fn strip_ansi(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 0x1B {
-            i = skip_escape_sequence(bytes, i);
-            continue;
-        }
-        // Multi-byte UTF-8 safe copy: grab the whole char.
-        let ch_start = i;
-        let mut j = i + 1;
-        while j < bytes.len() && (bytes[j] & 0b1100_0000) == 0b1000_0000 {
-            j += 1;
-        }
-        // SAFETY: substring between ch_start..j is a complete UTF-8 char in `s`.
-        out.push_str(&s[ch_start..j]);
-        i = j;
+    let mut from = 0;
+    while let Some(rel) = s[from..].find('\x1b') {
+        let at = from + rel;
+        out.push_str(&s[from..at]);
+        from = skip_escape_sequence(bytes, at);
     }
+    out.push_str(&s[from..]);
     out
 }
 
@@ -210,17 +201,24 @@ pub(crate) fn escape_controls(s: &str, keep: fn(u8) -> bool) -> std::borrow::Cow
         let u = c as u32;
         (u < 0x20 && !keep(u as u8)) || (0x7f..=0x9f).contains(&u)
     };
-    if !s.chars().any(needs_escape) {
+    let Some((start, _)) = s.char_indices().find(|(_, c)| needs_escape(*c)) else {
         return std::borrow::Cow::Borrowed(s);
-    }
+    };
     let mut out = String::with_capacity(s.len() + 8);
-    for c in s.chars() {
+    out.push_str(&s[..start]);
+    for c in s[start..].chars() {
         match c {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             c if needs_escape(c) => match c as u32 {
-                u @ ..=0x7f => out.push_str(&format!("\\x{u:02x}")),
-                u => out.push_str(&format!("\\u{{{u:02x}}}")),
+                u @ ..=0x7f => {
+                    use std::fmt::Write;
+                    let _ = write!(out, "\\x{u:02x}");
+                }
+                u => {
+                    use std::fmt::Write;
+                    let _ = write!(out, "\\u{{{u:02x}}}");
+                }
             },
             c => out.push(c),
         }

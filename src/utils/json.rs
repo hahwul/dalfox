@@ -139,13 +139,24 @@ pub(crate) fn shape(body: &Value) -> BTreeSet<String> {
 
 /// The value that `name` leads to in `body`.
 fn field<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
-    path_to(body, name)?
-        .iter()
-        .try_fold(body, |at, step| match at {
-            Value::Object(map) => map.get(step),
-            Value::Array(items) => items.get(step.parse::<usize>().ok()?),
-            _ => None,
-        })
+    if let Some(value) = child(body, name) {
+        return Some(value);
+    }
+    name.match_indices('.')
+        .find_map(|(dot, _)| field(child(body, &name[..dot])?, &name[dot + 1..]))
+}
+
+fn child<'a>(parent: &'a Value, key: &str) -> Option<&'a Value> {
+    match parent {
+        Value::Object(map) => map.get(key),
+        Value::Array(items) => {
+            if key.starts_with('+') || (key.len() > 1 && key.starts_with('0')) {
+                return None;
+            }
+            items.get(key.parse::<usize>().ok()?)
+        }
+        _ => None,
+    }
 }
 
 /// The value that `name` leads to. A key may have a `.` of its own, and one that is `name`
@@ -155,7 +166,7 @@ pub(crate) fn field_mut<'a>(body: &'a mut Value, name: &str) -> Option<&'a mut V
     let mut at = body;
     for step in path {
         at = match at {
-            Value::Object(map) => map.get_mut(&step)?,
+            Value::Object(map) => map.get_mut(step)?,
             Value::Array(items) => items.get_mut(step.parse::<usize>().ok()?)?,
             _ => return None,
         };
@@ -165,7 +176,7 @@ pub(crate) fn field_mut<'a>(body: &'a mut Value, name: &str) -> Option<&'a mut V
 
 /// Whether `name` leads to a value in `body`.
 pub(crate) fn has_field(body: &Value, name: &str) -> bool {
-    path_to(body, name).is_some()
+    field(body, name).is_some()
 }
 
 /// `name` with a `[]` for each index, if it leads to an item of an array in `body`: what it
@@ -181,35 +192,30 @@ pub(crate) fn name_in_all_items(body: &Value, name: &str) -> Option<String> {
             "[]"
         }
         _ => {
-            at = at.and_then(|value| value.get(key));
-            key.as_str()
+            at = at.and_then(|value| value.get(*key));
+            *key
         }
     });
-    let name = keys.collect::<Vec<_>>().join(".");
-    is_in_array.then_some(name)
+    let mut common = String::with_capacity(name.len());
+    for (index, key) in keys.enumerate() {
+        if index > 0 {
+            common.push('.');
+        }
+        common.push_str(key);
+    }
+    is_in_array.then_some(common)
 }
 
 /// The keys on the way from `parent` to what `name` leads to.
-fn path_to(parent: &Value, name: &str) -> Option<Vec<String>> {
-    let has = |key: &str| match parent {
-        Value::Object(map) => map.get(key),
-        // `007` and `+7` are no index.
-        Value::Array(items) => {
-            let at = key
-                .parse::<usize>()
-                .ok()
-                .filter(|at| at.to_string() == key)?;
-            items.get(at)
-        }
-        _ => None,
-    };
+fn path_to<'a>(parent: &Value, name: &'a str) -> Option<Vec<&'a str>> {
+    let has = |key: &str| child(parent, key);
     if has(name).is_some() {
-        return Some(vec![name.to_string()]);
+        return Some(vec![name]);
     }
     name.match_indices('.').find_map(|(dot, _)| {
         let (key, rest) = (&name[..dot], &name[dot + 1..]);
         let mut path = path_to(has(key)?, rest)?;
-        path.insert(0, key.to_string());
+        path.insert(0, key);
         Some(path)
     })
 }

@@ -46,12 +46,23 @@ pub fn compose_cookie_header_excluding(
     cookies: &[(String, String)],
     exclude_name: Option<&str>,
 ) -> Option<String> {
-    let s = cookies
+    let pairs = cookies
         .iter()
-        .filter(|(k, _)| exclude_name != Some(k.as_str()))
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join("; ");
+        .filter(|(k, _)| exclude_name != Some(k.as_str()));
+    let capacity = pairs
+        .clone()
+        .map(|(k, v)| k.len() + v.len() + 3)
+        .sum::<usize>()
+        .saturating_sub(2);
+    let mut s = String::with_capacity(capacity);
+    for (key, value) in pairs {
+        if !s.is_empty() {
+            s.push_str("; ");
+        }
+        s.push_str(key);
+        s.push('=');
+        s.push_str(value);
+    }
     if s.is_empty() { None } else { Some(s) }
 }
 
@@ -60,11 +71,16 @@ pub fn compose_cookie_header_excluding(
 /// Compared on the *parsed* URLs, so authority-confusing spellings
 /// (`http://a\@b/`, userinfo, IDN) are already resolved by WHATWG parsing
 /// before the comparison — a textual prefix check against the target URL would
-/// not survive them. `Url::origin` is what does the comparing: it is exactly
-/// `(scheme, host, port_or_known_default)` for http(s), and yields a unique
-/// opaque origin for schemes with no authority, so two host-less URLs never
-/// compare equal to each other the way a hand-rolled `host_str()` check would.
+/// not survive them. HTTP(S) compares `(scheme, host, port_or_known_default)`
+/// directly without copying the domain. Other schemes retain `Url::origin`,
+/// including unique opaque origins: two host-less URLs never compare equal
+/// merely because neither has a host.
 pub(crate) fn is_same_origin(a: &Url, b: &Url) -> bool {
+    if matches!(a.scheme(), "http" | "https") && matches!(b.scheme(), "http" | "https") {
+        return a.scheme() == b.scheme()
+            && a.host() == b.host()
+            && a.port_or_known_default() == b.port_or_known_default();
+    }
     a.origin() == b.origin()
 }
 

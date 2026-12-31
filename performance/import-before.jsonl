@@ -1,0 +1,3 @@
+{"allocations": 1286, "bytes": 130988, "case": "har_import", "ns": 113383}
+{"allocations": 12306, "bytes": 4917436, "case": "har_sparse_import", "ns": 1723658}
+{"allocations": 12302, "bytes": 3736990, "case": "har_rejected_import", "ns": 1748317}

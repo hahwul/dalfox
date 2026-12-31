@@ -289,7 +289,7 @@ fn script_of_page(page: &str, value: &str) -> Option<Use> {
         let kind = element.value().attr("type").unwrap_or_default().trim();
         let is_code = kind.is_empty()
             || kind.eq_ignore_ascii_case("module")
-            || kind.to_ascii_lowercase().contains("javascript");
+            || crate::utils::search::contains_ascii_case_insensitive(kind, "javascript");
         let src = element.value().attr("src")?;
         // Another integrity would refuse it.
         let is_open = is_code && element.value().attr("integrity").is_none();
@@ -1346,7 +1346,7 @@ impl Read {
         let has_value = |text: &str| find_ascii_ci(text, marker) || hides(text, marker);
         let (mut props, mut data) = (Vec::new(), Vec::new());
         let kind = element.value().attr("type").unwrap_or("text");
-        let kind = kind.trim().to_ascii_lowercase();
+        let kind = crate::utils::search::ascii_lowercase(kind.trim());
         // Of the others, `value` is empty or a number, or no property.
         let has_text = match element.value().name() {
             "input" => !matches!(

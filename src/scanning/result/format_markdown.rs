@@ -15,8 +15,17 @@ use std::fmt::Write;
 /// emphasis, or raw HTML. Control bytes go through the same
 /// [`sanitize_display`](crate::utils::term::sanitize_display) rule the
 /// terminal renderer uses.
-fn md_cell(value: &str) -> String {
+fn md_cell(value: &str) -> std::borrow::Cow<'_, str> {
     let value = crate::utils::term::sanitize_display(value);
+    let escapes = |ch| {
+        matches!(
+            ch,
+            '\\' | '`' | '*' | '_' | '[' | ']' | '!' | '<' | '>' | '#' | '~' | '|' | '&'
+        )
+    };
+    if !value.chars().any(escapes) {
+        return value;
+    }
     let mut out = String::with_capacity(value.len() + 8);
     for ch in value.chars() {
         if matches!(
@@ -27,13 +36,17 @@ fn md_cell(value: &str) -> String {
         }
         out.push(ch);
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 /// Escape table pipes before constructing the inline code span.
 fn md_code_cell(value: &str) -> String {
-    let body = crate::utils::term::sanitize_display(value).replace('|', "\\|");
-    md_code_span(&body)
+    let body = crate::utils::term::sanitize_display(value);
+    if body.contains('|') {
+        md_code_span(&body.replace('|', "\\|"))
+    } else {
+        md_code_span(&body)
+    }
 }
 
 /// Render literal inline code with a fence longer than any backtick run.
@@ -43,7 +56,7 @@ fn md_code_span(body: &str) -> String {
     if body.is_empty() {
         return "-".to_string();
     }
-    let fence = "`".repeat(longest_backtick_run(body) + 1);
+    let fence_len = longest_backtick_run(body) + 1;
     // A body edge that is a space or a backtick needs one space of padding:
     // a backtick there would merge with the fence into a longer run and leave
     // the span unclosed. CommonMark strips one padding space from each side.
@@ -54,7 +67,13 @@ fn md_code_span(body: &str) -> String {
         } else {
             ""
         };
-    format!("{fence}{padding}{body}{padding}{fence}")
+    let mut out = String::with_capacity(body.len() + 2 * (fence_len + padding.len()));
+    out.extend(std::iter::repeat_n('`', fence_len));
+    out.push_str(padding);
+    out.push_str(body);
+    out.push_str(padding);
+    out.extend(std::iter::repeat_n('`', fence_len));
+    out
 }
 
 /// Pick a fence long enough to contain `body`. A response echoed under
@@ -68,8 +87,8 @@ fn code_fence_for(body: &str) -> String {
 fn longest_backtick_run(body: &str) -> usize {
     let mut longest = 0usize;
     let mut run = 0usize;
-    for ch in body.chars() {
-        if ch == '`' {
+    for ch in body.bytes() {
+        if ch == b'`' {
             run += 1;
             longest = longest.max(run);
         } else {

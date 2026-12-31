@@ -207,7 +207,7 @@ fn merge_policies(mut a: CspAnalysis, b: CspAnalysis) -> CspAnalysis {
 pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
     let mut analysis = CspAnalysis::default();
 
-    let directives: Vec<&str> = csp_value.split(';').map(str::trim).collect();
+    let directives = csp_value.split(';').map(str::trim);
 
     let mut has_script_src = false;
     let mut has_default_src = false;
@@ -222,15 +222,15 @@ pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
     let mut default_src_values: Vec<&str> = Vec::new();
     let mut connect_src_values: Option<Vec<&str>> = None;
 
-    for directive in &directives {
-        let parts: Vec<&str> = directive.split_whitespace().collect();
-        if parts.is_empty() {
+    for directive in directives {
+        let mut parts = directive.split_whitespace();
+        let Some(name) = parts.next() else {
             continue;
-        }
-        let name = parts[0].to_ascii_lowercase();
-        let values: Vec<&str> = parts[1..].to_vec();
+        };
+        let name = crate::utils::search::ascii_lowercase(name);
+        let values: Vec<&str> = parts.collect();
 
-        match name.as_str() {
+        match name.as_ref() {
             "script-src" | "script-src-elem" => {
                 has_script_src = true;
                 for v in &values {
@@ -283,8 +283,9 @@ pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
     }
 
     analysis.missing_script_src = !has_script_src && !has_default_src;
-    let connect_values =
-        connect_src_values.or(has_default_src.then_some(default_src_values.clone()));
+    let connect_values = connect_src_values
+        .as_ref()
+        .or(has_default_src.then_some(&default_src_values));
     // Any one of these lets the page load something the attacker wrote.
     analysis.restricts_connections = connect_values.is_some_and(|values| {
         !values.iter().any(|v| {
@@ -309,7 +310,7 @@ pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
 /// Record one `script-src` (or script-governing `default-src`) source
 /// expression on `analysis`.
 fn apply_script_source(analysis: &mut CspAnalysis, v: &str) {
-    let lower = v.to_ascii_lowercase();
+    let lower = crate::utils::search::ascii_lowercase(v);
     if lower == "'unsafe-inline'" {
         analysis.has_unsafe_inline = true;
     }

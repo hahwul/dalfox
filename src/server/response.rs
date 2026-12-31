@@ -9,7 +9,7 @@ use axum::http::HeaderValue;
 // Rules:
 // - 1..=64 length
 // - Dot-separated components start with [A-Za-z_$] and continue with [A-Za-z0-9_$]
-pub(crate) fn validate_jsonp_callback(cb: &str) -> Option<String> {
+pub(crate) fn validate_jsonp_callback(cb: &str) -> Option<&str> {
     let cb = cb.trim();
     if cb.is_empty() || cb.len() > 64 {
         return None;
@@ -22,7 +22,7 @@ pub(crate) fn validate_jsonp_callback(cb: &str) -> Option<String> {
                 .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$'))
                 && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
         })
-        .then(|| cb.to_string())
+        .then_some(cb)
 }
 
 /// Build the final HTTP response body, applying JSONP wrapping when a valid callback is present.
@@ -100,7 +100,7 @@ pub(crate) fn make_api_response<T: Serialize>(
             )
         }
     };
-    let (ct, body) = build_response_body(json, cb.as_deref());
+    let (ct, body) = build_response_body(json, cb);
     // Always set an explicit Content-Type so the body is never served as
     // axum's `String` default of `text/plain; charset=utf-8`:
     // `application/json` for the normal path, `application/javascript` for

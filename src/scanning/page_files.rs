@@ -327,7 +327,7 @@ fn tags_of(page: &str, base: &Url) -> Vec<Tag> {
         for attribute in ATTRIBUTE.captures_iter(&tag[1]) {
             let value = attribute.get(2).or(attribute.get(3)).or(attribute.get(4));
             let value = value.map_or("", |value| value.as_str());
-            match &*attribute[1].to_ascii_lowercase() {
+            match crate::utils::search::ascii_lowercase(&attribute[1]).as_ref() {
                 "src" => {
                     let address = value.trim().replace("&amp;", "&");
                     src = base.join(&address).ok().filter(|_| !address.is_empty());
@@ -339,7 +339,7 @@ fn tags_of(page: &str, base: &Url) -> Vec<Tag> {
                 }
                 "nomodule" => is_code = false,
                 "type" => {
-                    let kind = value.trim().to_ascii_lowercase();
+                    let kind = crate::utils::search::ascii_lowercase(value.trim());
                     is_module = kind == "module";
                     is_code &= kind.is_empty() || is_module || kind.contains("javascript");
                 }

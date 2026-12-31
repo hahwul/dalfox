@@ -670,7 +670,7 @@ fn xml_script_type_is_javascript(node: roxmltree::Node<'_, '_>) -> bool {
     let Some(script_type) = node.attribute("type") else {
         return true;
     };
-    let script_type = script_type.trim().to_ascii_lowercase();
+    let script_type = crate::utils::search::ascii_lowercase(script_type.trim());
     script_type.is_empty() || crate::scanning::ast_integration::is_js_mime_essence(&script_type)
 }
 

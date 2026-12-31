@@ -222,7 +222,7 @@ pub(crate) fn detect_technologies(headers: &HeaderMap, body: Option<&str>) -> Te
         let matched = headers
             .get(*header)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.to_ascii_lowercase().contains(substr));
+            .is_some_and(|v| crate::utils::search::contains_ascii_case_insensitive(v, substr));
         if matched {
             merge_detection(
                 &mut result,

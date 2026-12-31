@@ -161,10 +161,12 @@ fn parse_set_cookie(line: &str, from: &Url) -> Option<(StoredCookie, bool)> {
     for attribute in parts {
         let (key, value) = attribute.split_once('=').unwrap_or((attribute, ""));
         let value = value.trim();
-        match key.trim().to_ascii_lowercase().as_str() {
-            "path" if value.starts_with('/') => cookie.path = value.to_string(),
-            "secure" => cookie.tls_only = from.scheme() == "https",
-            "max-age" => {
+        match key.trim() {
+            key if key.eq_ignore_ascii_case("path") && value.starts_with('/') => {
+                cookie.path = value.to_string()
+            }
+            key if key.eq_ignore_ascii_case("secure") => cookie.tls_only = from.scheme() == "https",
+            key if key.eq_ignore_ascii_case("max-age") => {
                 if let Ok(seconds) = value.parse::<i64>() {
                     max_age = true;
                     expired = seconds <= 0;
@@ -172,7 +174,9 @@ fn parse_set_cookie(line: &str, from: &Url) -> Option<(StoredCookie, bool)> {
             }
             // Frameworks delete with `Max-Age=0`, the epoch, or both. Any other
             // past date leaves a stale cookie behind, which costs nothing.
-            "expires" if !max_age => expired = value.contains("1970"),
+            key if key.eq_ignore_ascii_case("expires") && !max_age => {
+                expired = value.contains("1970")
+            }
             _ => {}
         }
     }
@@ -240,11 +244,24 @@ impl CookieJar {
             .collect();
         // RFC 6265, 5.4: the longer path first.
         extra.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
-        let extra: Vec<String> = extra
+        if extra.is_empty() {
+            return None;
+        }
+        let capacity = extra
             .iter()
-            .map(|c| format!("{}={}", c.name, c.value))
-            .collect();
-        (!extra.is_empty()).then(|| extra.join("; "))
+            .map(|c| c.name.len() + c.value.len() + 3)
+            .sum::<usize>()
+            - 2;
+        let mut header = String::with_capacity(capacity);
+        for (index, cookie) in extra.iter().enumerate() {
+            if index > 0 {
+                header.push_str("; ");
+            }
+            header.push_str(&cookie.name);
+            header.push('=');
+            header.push_str(&cookie.value);
+        }
+        Some(header)
     }
 
     fn attach(&self, target: &Url, request: &mut Request) {
@@ -436,8 +453,9 @@ pub(crate) fn is_refusal(status: u16) -> bool {
 }
 
 fn is_password_name(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    ["pass", "pwd"].iter().any(|part| name.contains(part))
+    ["pass", "pwd"]
+        .iter()
+        .any(|part| crate::utils::search::contains_ascii_case_insensitive(name, part))
 }
 
 async fn dispatch(

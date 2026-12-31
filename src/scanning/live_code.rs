@@ -142,9 +142,9 @@ impl<'a> Element<'a> {
             return !self.type_is("hidden");
         }
         !self.tag_is(HIDDEN_BY_THE_BROWSER)
-            || self
-                .attr("style")
-                .is_some_and(|s| s.to_ascii_lowercase().contains("display"))
+            || self.attr("style").is_some_and(|s| {
+                crate::utils::search::contains_ascii_case_insensitive(s, "display")
+            })
     }
 
     /// Whether an element around this one never shows what is in it. The

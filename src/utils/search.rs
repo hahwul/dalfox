@@ -78,6 +78,47 @@ pub(crate) fn find_ascii_case_insensitive(
     find_window::<0x20>(bytes, needle, from, |w| w.eq_ignore_ascii_case(needle))
 }
 
+/// Borrow text that already has no uppercase ASCII bytes.
+pub(crate) fn ascii_lowercase(text: &str) -> std::borrow::Cow<'_, str> {
+    if find_byte(text.as_bytes(), 0, |b| b.is_ascii_uppercase()).is_some() {
+        std::borrow::Cow::Owned(text.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+/// ASCII-only case-insensitive containment, including the empty needle.
+/// Like folding both strings and calling `contains`, without allocating either copy.
+pub(crate) fn contains_ascii_case_insensitive(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let Some(end) = hay.len().checked_sub(needle.len()) else {
+        return false;
+    };
+    let (hay, needle) = (hay.as_bytes(), needle.as_bytes());
+    let lower = needle[0].to_ascii_lowercase();
+    let upper = needle[0].to_ascii_uppercase();
+    let mut from = 0;
+    let mut candidates = 0;
+    while from <= end {
+        let Some(relative) = memchr::memchr2(lower, upper, &hay[from..=end]) else {
+            return false;
+        };
+        let at = from + relative;
+        if hay[at..at + needle.len()].eq_ignore_ascii_case(needle) {
+            return true;
+        }
+        from = at + 1;
+        candidates += 1;
+        // Dense near-matches retain the existing vectorized first/last filter.
+        if candidates == 32 {
+            return find_ascii_case_insensitive(hay, from, needle).is_some();
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +183,75 @@ mod tests {
         }
         // `[` and `{` differ only in the bit that folds letters.
         assert_eq!(find_ascii_case_insensitive(b"{x{ [X[", 0, b"[x["), Some(4));
+    }
+
+    #[test]
+    fn lowercase_borrows_normalized_ascii_and_unicode() {
+        for text in [
+            "",
+            "text/javascript",
+            "한글",
+            "äöÉ",
+            "MODULE",
+            "Text/JavaScript",
+            "ÄA",
+        ] {
+            let folded = ascii_lowercase(text);
+            assert_eq!(folded, text.to_ascii_lowercase());
+            assert_eq!(
+                matches!(folded, std::borrow::Cow::Borrowed(_)),
+                !text.bytes().any(|b| b.is_ascii_uppercase())
+            );
+        }
+    }
+
+    #[test]
+    fn containment_matches_ascii_folded_strings() {
+        for (hay, needle, _) in cases() {
+            for text in [&hay, &hay.to_ascii_uppercase()] {
+                for query in [needle.as_str(), "", "missing", "É", "[X["] {
+                    assert_eq!(
+                        contains_ascii_case_insensitive(text, query),
+                        text.to_ascii_lowercase()
+                            .contains(&query.to_ascii_lowercase())
+                    );
+                }
+            }
+        }
+        assert!(!contains_ascii_case_insensitive("Ä", "ä"));
+    }
+
+    #[test]
+    fn lowercase_finds_uppercase_across_block_boundaries() {
+        for at in 0..=2 * BLOCK + 3 {
+            let text = format!("{}Z한글", "a".repeat(at));
+            let folded = ascii_lowercase(&text);
+            assert_eq!(folded, text.to_ascii_lowercase());
+            assert!(matches!(folded, std::borrow::Cow::Owned(_)));
+        }
+        let text = "한글 and lowercase".repeat(64);
+        assert!(matches!(
+            ascii_lowercase(&text),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn containment_keeps_overlaps_and_dense_prefixes() {
+        let prefix = "a".repeat(1024);
+        for needle in ["aaaab", "aaaaaa", "aaba", "éX", "🦊x", "[x[", "javascript:"] {
+            for hay in [
+                prefix.clone(),
+                format!("{prefix}{}", needle.to_ascii_uppercase()),
+                format!("{prefix}é🦊[X["),
+            ] {
+                assert_eq!(
+                    contains_ascii_case_insensitive(&hay, needle),
+                    hay.to_ascii_lowercase()
+                        .contains(&needle.to_ascii_lowercase())
+                );
+            }
+        }
     }
 
     #[test]

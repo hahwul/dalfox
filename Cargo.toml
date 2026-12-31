@@ -68,6 +68,8 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio", "
 sha2 = "0.11"
 hex = "0.4"
 regex = "1"
+# Already transitive; used directly for allocation-free ASCII search.
+memchr = "2"
 same-file = "1"
 # rmcp's default `chrono` feature is left off: it pulls in chrono, which is
 # unmaintained (RUSTSEC-2026-0543), only for `Annotations` setters dalfox
@@ -151,6 +153,10 @@ assets = [
     { source = "target/completions/dalfox.zsh", dest = "/usr/share/zsh/site-functions/_dalfox", mode = "644" },
     { source = "target/completions/dalfox.fish", dest = "/usr/share/fish/vendor_completions.d/dalfox.fish", mode = "644" },
 ]
+
+[[bench]]
+name = "resource_loop"
+harness = false
 
 [dev-dependencies]
 tokio = { version = "1.49", features = ["test-util"] }
