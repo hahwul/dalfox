@@ -12,8 +12,11 @@ use regex::Regex;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-/// Scripts of a page that is tried, in bytes. Each try reads them once more.
-const MAX_PAGE: usize = 128 << 10;
+/// What is read of a page to try payloads on it, in bytes. Each try reads it once more.
+const MAX_READ: usize = 8 << 20;
+/// The largest page of which it is told that it does nothing with a value: that takes a try
+/// for every payload.
+const MAX_PAGE_OF_DATA: usize = 512 << 10;
 /// Payloads that are kept for one page.
 const MAX_TRIALS: usize = 8;
 /// Words that a script looks for, which are put into a payload.
@@ -195,7 +198,8 @@ pub(super) fn trials(page: &str, marker: &str, kinds: &[Kind]) -> Vec<Trial> {
     // A harmless value is no address of its own.
     let is_parsed = page.contains("new URL(") || page.contains("URL.canParse(");
     let is_told = words.is_empty() && !is_decoded && !is_parsed;
-    if kinds.is_empty() && is_told || page.len() > MAX_PAGE {
+    let mut left = MAX_READ / page.len().max(1);
+    if kinds.is_empty() && is_told || left == 0 {
         return plain();
     }
     // A script that looks for a word stops the harmless value, as one that decodes it does.
@@ -229,9 +233,10 @@ pub(super) fn trials(page: &str, marker: &str, kinds: &[Kind]) -> Vec<Trial> {
         let escaped = escaped.replace('<', "&lt;").replace('>', "&gt;");
         let ways = [(&payload, true), (&escaped, true), (&payload, false)];
         let runs = ways.iter().find_map(|(payload, for_code)| {
-            if !for_code && !has_code {
+            if !for_code && !has_code || left == 0 {
                 return None;
             }
+            left -= 1;
             let page = with_payload(page, &places, payload, *for_code);
             trial.runs(&page, 1)
         });
@@ -247,7 +252,7 @@ pub(super) fn trials(page: &str, marker: &str, kinds: &[Kind]) -> Vec<Trial> {
 /// is: an address, markup, or code, with what they look for in one.
 pub(crate) fn is_data(page: &str, marker: &str) -> bool {
     let places = places_of(page, marker);
-    if places.is_empty() || page.len() > MAX_PAGE {
+    if places.is_empty() || page.len() > MAX_PAGE_OF_DATA {
         return false;
     }
     let words = words_of(page);
@@ -299,6 +304,8 @@ fn places_of(page: &str, marker: &str) -> Vec<(Range<usize>, Place)> {
     let lower = page.to_ascii_lowercase();
     let is_word = |c: char| c.is_ascii_alphanumeric();
     let mut places: Vec<(Range<usize>, Place)> = Vec::new();
+    // The last script that was opened and not closed, and how far that is known.
+    let (mut script, mut from): (Option<usize>, usize) = (None, 0);
     for (at, _) in page.match_indices(marker) {
         if places.last().is_some_and(|(last, _)| at < last.end) {
             continue;
@@ -311,10 +318,16 @@ fn places_of(page: &str, marker: &str) -> Vec<(Range<usize>, Place)> {
             false => at,
         };
         let before = &lower[..at];
-        let is_in_script = match before.rfind("<script") {
-            Some(open) => before[open..].contains('>') && !before[open..].contains("</script"),
-            None => false,
-        };
+        let new = &before[from.min(at)..];
+        match (new.rfind("<script"), new.rfind("</script")) {
+            (Some(open), close) if close.is_none_or(|close| close < open) => {
+                script = Some(from + open);
+            }
+            (_, Some(_)) => script = None,
+            _ => {}
+        }
+        from = at;
+        let is_in_script = script.is_some_and(|open| before[open..].contains('>'));
         // `onclick="go('…')"`, `data-row="{&quot;q&quot;:&quot;…"`
         let quotes = ["'", "&#39;", "&#039;", "&#x27;", "&quot;", "&#34;", ":\""];
         let is_first = before.trim_end_matches(['\'', '"']).ends_with('=');

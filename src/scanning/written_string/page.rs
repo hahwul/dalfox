@@ -11,6 +11,8 @@ use std::collections::HashSet;
 
 /// Uses that are told at most.
 const MAX_USES: usize = 8;
+/// Values that are looked at for that of the parameter.
+const MAX_SHOWN: usize = 256;
 /// Scripts that are run at most, in bytes.
 const MAX_CODE: usize = 512 << 10;
 /// Elements that are read at most for one selector.
@@ -79,7 +81,7 @@ impl Trial {
                 let read = read(page, &[], &plain, markers::class_marker(), false);
                 read.map_or_else(Vec::new, |(_, uses)| uses)
             }
-            false => uses(page, &payload),
+            false => uses(page, &payload).1,
         };
         uses.sort_by_key(|found| found.guarded);
         uses.into_iter()
@@ -176,20 +178,26 @@ pub(crate) fn trials_of_use(page: &str, marker: &str) -> Vec<Trial> {
     if !may_use(page) {
         return Vec::new();
     }
-    super::trial::trials(page, marker, &kinds_of_use(page, marker))
+    let (is_data, kinds) = kinds_of_use(page, marker);
+    match is_data {
+        true => Vec::new(),
+        false => super::trial::trials(page, marker, &kinds),
+    }
 }
 
-/// How the scripts of `page` use the value that is `marker`, each kind once.
-pub(crate) fn kinds_of_use(page: &str, marker: &str) -> Vec<Kind> {
+/// How the scripts of `page` use the value that is `marker`, each kind once, and whether they
+/// are sure to do nothing with any other one either.
+pub(crate) fn kinds_of_use(page: &str, marker: &str) -> (bool, Vec<Kind>) {
     let mut kinds = Vec::new();
-    let mut uses = uses(page, marker);
+    let (outcome, mut uses) = uses(page, marker);
+    let is_data = uses.is_empty() && outcome == Outcome::Harmless;
     uses.sort_by_key(|found| found.guarded);
     for found in uses {
         if !kinds.contains(&found.kind) {
             kinds.push(found.kind);
         }
     }
-    kinds
+    (is_data, kinds)
 }
 
 /// For a run that only reads.
@@ -223,6 +231,8 @@ pub(super) struct Reads {
     places: HashMap<usize, usize>,
     /// The one of them that runs now.
     running: Option<usize>,
+    /// How much of the page is no script, in bytes.
+    markup: usize,
 }
 
 impl Reads {
@@ -241,8 +251,9 @@ impl Reads {
     }
 }
 
-/// What the scripts of `page` do with `value`, which the server escaped for its place.
-fn uses(page: &str, value: &str) -> Vec<Use> {
+/// What the scripts of `page` do with `value`, which the server escaped for its place, and
+/// [`Outcome::Harmless`] if they do not even look at it.
+fn uses(page: &str, value: &str) -> (Outcome, Vec<Use>) {
     let marker = match value.contains(markers::class_marker()) {
         true => markers::class_marker(),
         false => value,
@@ -250,13 +261,13 @@ fn uses(page: &str, value: &str) -> Vec<Use> {
     // One without a marker may be written in another way.
     let is_there = marker == value && value.contains('<') || page.contains(marker);
     if !may_use(page) || !is_there {
-        return Vec::new();
+        return (Outcome::Unclear, Vec::new());
     }
     let read = read(page, &[], value, marker, false);
-    let mut uses = read.map_or_else(Vec::new, |(_, uses)| uses);
+    let (outcome, mut uses) = read.unwrap_or((Outcome::Unclear, Vec::new()));
     uses.extend(script_of_page(page, value));
     uses.extend(code_of_link(page, marker));
-    uses
+    (outcome, uses)
 }
 
 /// `<script src="…">` with an address that the value starts.
@@ -384,24 +395,40 @@ fn read(
     let places = first.iter().enumerate();
     // One stands before the scripts of the page.
     let places = places.filter_map(|(at, script)| Some((at + 1, script.nth_script?)));
-    let places = places.collect();
+    let places: HashMap<usize, usize> = places.collect();
     let first = first.into_iter().map(|script| &*script.code);
     let late = late.into_iter().map(|script| &*script.code);
     let codes = [&*before].into_iter().chain(first).chain([&*behind]);
     let codes = codes.chain(late).chain(handlers.iter().copied());
-    let blocks: Vec<(usize, &str)> = codes.enumerate().collect();
-    if blocks.iter().map(|(_, code)| code.len()).sum::<usize>() > MAX_CODE {
-        return None;
+    let mut blocks: Vec<(usize, &str)> = codes.enumerate().collect();
+    let is_known = |code: &str| !code.contains(marker) && !code.contains(value);
+    let code: usize = blocks.iter().map(|(_, code)| code.len()).sum();
+    let mut rest = code;
+    while rest > MAX_CODE {
+        // The largest one is seldom the code of the page itself.
+        let others = blocks.iter().enumerate();
+        let others = others.filter(|(_, (_, code))| !is_strict && is_known(code));
+        let (largest, _) = others.max_by_key(|(_, (_, code))| code.len())?;
+        rest -= blocks.remove(largest).1.len();
     }
-    let all: Vec<&str> = blocks.iter().map(|(_, code)| *code).collect();
-    guarded_parse(&all.join("\n;\n"), |types| {
-        let reads = Reads {
-            first_handler,
-            is_strict,
-            places,
-            ..Reads::default()
-        };
-        run((page, &blocks), types, value, marker, Some(reads))
+    let run_all = |blocks: &[(usize, &str)]| {
+        let all: Vec<&str> = blocks.iter().map(|(_, code)| *code).collect();
+        guarded_parse(&all.join("\n;\n"), |types| {
+            let reads = Reads {
+                first_handler,
+                is_strict,
+                markup: page.len().saturating_sub(code),
+                places: HashMap::clone(&places),
+                ..Reads::default()
+            };
+            run((page, blocks), types, value, marker, Some(reads))
+        })
+    };
+    run_all(&blocks).or_else(|| {
+        // One that cannot be read may hide where the next one starts.
+        let all = blocks.len();
+        blocks.retain(|(_, code)| may_parse_within(code));
+        (!is_strict && blocks.len() < all).then(|| run_all(&blocks))?
     })
 }
 
@@ -638,6 +665,44 @@ impl Run<'_, '_> {
         })
     }
 
+    /// A script asks something about `values`, or gives them to a function of the browser: if
+    /// one has the value of the parameter, another one may be let through or be decoded.
+    pub(super) fn note_asked<'v>(&self, values: impl IntoIterator<Item = &'v Value>) {
+        if self.asks_for_uses() && !self.was_asked.get() {
+            let mut values = values.into_iter();
+            self.was_asked
+                .set(values.any(|value| self.shows(value, 2, &mut { MAX_SHOWN })));
+        }
+    }
+
+    /// Whether a sink that gets `value` may show that of the parameter: what is not known
+    /// shows nothing, and there is a lot of that in the libraries of a page.
+    pub(super) fn is_shown_by(&self, value: &Value) -> bool {
+        !self.asks_for_uses() || self.shows(value, 4, &mut { MAX_SHOWN })
+    }
+
+    /// Whether the value is known to be in `value`, not deeper than `depth` and in one of the
+    /// first `left` values there.
+    fn shows(&self, value: &Value, depth: usize, left: &mut usize) -> bool {
+        let Some(rest) = left.checked_sub(1) else {
+            return false;
+        };
+        *left = rest;
+        match value {
+            Value::Text(text) => self.has_marker(text),
+            Value::Object(id) | Value::Wrapped(id) if depth > 0 => {
+                let object = &self.objects[*id];
+                let items: &[Value] = match &object.kind {
+                    super::Kind::List(items) => items,
+                    _ => &[],
+                };
+                let mut all = items.iter().chain(object.props.values());
+                all.any(|value| self.shows(value, depth - 1, left))
+            }
+            _ => false,
+        }
+    }
+
     /// `answer` to a question about something. If that has the value, what is not known
     /// depends on it, and counts as the value itself.
     pub(super) fn about(&self, answer: Value, has_value: impl FnOnce(&Self) -> bool) -> Value {
@@ -823,7 +888,7 @@ impl Run<'_, '_> {
         let Some(node) = handlers.and_then(|handlers| handlers.get(code)).copied() else {
             return;
         };
-        self.note_read(page.len());
+        self.note_markup(1);
         let Some(read) = self.read_node(node) else {
             return;
         };
@@ -831,6 +896,12 @@ impl Run<'_, '_> {
         if let Some(event) = self.event_of(&self.element.clone()) {
             self.set_global("event", event);
         }
+    }
+
+    /// All elements were looked at, `times` times.
+    fn note_markup(&self, times: usize) {
+        let markup = self.reads.as_ref().map_or(0, |reads| reads.markup);
+        self.note_read(markup.saturating_mul(times));
     }
 
     fn read_node(&self, node: usize) -> Option<Read> {
@@ -855,7 +926,7 @@ impl Run<'_, '_> {
         let mut scripts = (reads.document(page)).select(crate::scanning::selectors::script());
         let script = scripts.nth(nth)?;
         let node = address_of(script);
-        self.note_read(page.len());
+        self.note_markup(1);
         let read = self.read_node(node)?;
         Some(Value::Object(self.element_of(read)))
     }
@@ -1079,7 +1150,7 @@ impl Run<'_, '_> {
                 | "data-bs-content"
         );
         is_text && {
-            self.note_read(self.page.len());
+            self.note_markup(1);
             WRITES.is_match(self.page)
         }
     }
@@ -1144,7 +1215,7 @@ impl Run<'_, '_> {
         let css = Selector::parse(&css).ok()?;
         let (page, marker) = (self.page, self.marker);
         // All of the page may have to be looked at, and for each element those around it.
-        self.note_read(page.len().saturating_mul(1 + 4 * steps));
+        self.note_markup(1 + 4 * steps);
         let document = self.reads.as_mut()?.document(page);
         let last = running.and_then(|nth| {
             let mut scripts = document.select(crate::scanning::selectors::script());
@@ -1226,7 +1297,7 @@ impl Run<'_, '_> {
     fn read_nth_form(&mut self, at: usize) -> Option<Value> {
         let css = Selector::parse("form").ok()?;
         let (page, marker) = (self.page, self.marker);
-        self.note_read(page.len());
+        self.note_markup(1);
         let document = self.reads.as_mut()?.document(page);
         let read = Read::of(document.select(&css).nth(at)?, marker);
         Some(Value::Object(self.element_of(read)))
@@ -1240,7 +1311,7 @@ impl Run<'_, '_> {
         if !matches!(&self.objects[id].kind, super::Kind::Element { tag, .. } if &**tag == "form") {
             return None;
         }
-        self.note_read(self.page.len());
+        self.note_markup(1);
         let nodes = reads.document.as_ref()?.tree.nodes();
         let mut elements = nodes.filter_map(ElementRef::wrap);
         let form = elements.find(|element| address_of(*element) == node)?;

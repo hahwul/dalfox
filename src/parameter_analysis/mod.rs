@@ -1039,14 +1039,17 @@ pub(crate) struct ReflectionAnalysis {
 /// See [`Param::plain_page`].
 #[derive(Debug, Clone)]
 pub struct PlainPage {
-    pub(crate) text: Arc<str>,
+    /// The page, compressed: each parameter has one of its own.
+    packed: Arc<[u8]>,
     /// What the value starts with.
     pub(crate) marker: String,
 }
 
 impl PlainPage {
-    /// The largest page that is kept, in bytes.
-    const MAX: usize = 128 << 10;
+    /// The largest page that is kept, and what it may take, in bytes. A half of all home pages
+    /// have more than 300 KiB, and some have 2 MiB. Packed they have 65 KiB, a few 350 KiB.
+    const MAX: usize = 2 << 20;
+    const MAX_PACKED: usize = 512 << 10;
 
     /// `body`, if its own scripts are not known to do something with the value (`uses`), and
     /// more may be learned about that.
@@ -1059,15 +1062,27 @@ impl PlainPage {
             && body.len() <= Self::MAX
             && (crate::scanning::page_files::may_have_value(body, marker)
                 || copies::ways_out_of_handlers(body, marker).is_some());
-        is_kept.then(|| Self {
-            text: body.into(),
+        if !is_kept {
+            return None;
+        }
+        use std::io::Read;
+        let mut packed = Vec::new();
+        let level = flate2::Compression::fast();
+        let mut packer = flate2::bufread::DeflateEncoder::new(body.as_bytes(), level);
+        packer.read_to_end(&mut packed).ok()?;
+        (packed.len() <= Self::MAX_PACKED).then(|| Self {
+            packed: packed.into(),
             marker: marker.to_string(),
         })
     }
 
-    /// See [`copies::ways_out_of_handlers`].
-    pub(crate) fn ways_out_of_handlers(&self) -> Option<WaysOut> {
-        copies::ways_out_of_handlers(&self.text, &self.marker)
+    pub(crate) fn text(&self) -> String {
+        use std::io::Read;
+        let mut text = String::new();
+        let mut packed = flate2::bufread::DeflateDecoder::new(&*self.packed);
+        // It was packed here, so there is nothing that could be wrong with it.
+        packed.read_to_string(&mut text).unwrap_or_default();
+        text
     }
 }
 

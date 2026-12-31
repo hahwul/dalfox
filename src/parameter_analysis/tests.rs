@@ -3059,3 +3059,24 @@ async fn a_script_is_compared_with_the_script_of_a_plain_value() {
     assert!(ways.is_tried_by("\"-alert(1)-\""));
     assert!(!ways.is_tried_by("<svg onload=alert(1)>"));
 }
+
+#[test]
+fn a_page_is_kept_small() {
+    let marker = crate::scanning::markers::open_marker();
+    let value = format!("<input id=q value={marker}><script src=/a.js></script>\u{e9}");
+    let page = |filler: &str| PlainPage::of(&format!("{filler}{value}"), marker, &[]);
+    let text = "<p class=a>some text</p>".repeat(40_000);
+    let kept = page(&text).unwrap();
+    assert_eq!(kept.text(), format!("{text}{value}"));
+    assert!(kept.packed.len() * 20 < text.len());
+    assert!(page(&"x".repeat(PlainPage::MAX)).is_none());
+    // One that does not get smaller.
+    let mut seed = 1_u32;
+    let noise: String = (0..PlainPage::MAX / 2)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            char::from(b'0' + (seed >> 16) as u8 % 64)
+        })
+        .collect();
+    assert!(page(&noise.replace(['<', '>'], "x")).is_none());
+}

@@ -101,7 +101,7 @@ fn nothing_is_tried_where_nothing_runs() {
         // The word is there, and no use of it.
         script("var u='@';u.includes('example.com');"),
         // The scripts are too long to be read again for each.
-        script("'@'") + &" ".repeat(MAX_PAGE),
+        script("'@'") + &" ".repeat(MAX_READ),
     ] {
         let ways = ways_on(&page);
         if !ways.is_empty() {
@@ -315,7 +315,7 @@ fn a_handler_gives_its_string_to_a_function() {
         ("<script src=\"/js/@.js\"></script>".to_string(), None),
     ] {
         let page = page.replace('@', markers::bracketed_marker());
-        let kinds = kinds_of_use(&page, markers::inner_marker());
+        let (_, kinds) = kinds_of_use(&page, markers::inner_marker());
         if kinds.first().copied() != kind {
             wrong.push(format!("{page}: {kinds:?}"));
         }
@@ -1070,4 +1070,39 @@ fn a_handler_is_proven_to_do_nothing() {
         assert_eq!(is_data(&page(code), marker), is_it, "{code}");
     }
     assert!(!is_data("<p>x</p>", marker));
+}
+
+/// Most pages of real sites have some 100 KiB.
+#[test]
+fn a_large_page_is_tried_as_well() {
+    let filler = "<p class=a>text</p>".repeat(30_000);
+    let page = filler + &script("var n='@';if(n.includes('https'))location.href=n");
+    let word = Way::WithWord("https".to_string());
+    assert!(ways_on(&page).contains(&(Kind::Address, word)));
+}
+
+/// Spellings cost time, so they are for scripts that look at the value.
+#[test]
+fn nothing_is_tried_where_no_script_asks_for_the_value() {
+    let word = "var a=location.href.includes('https');";
+    for code in [
+        "",
+        "var n='@';",
+        "var n={a:['@'.trim()]};",
+        "function f(){location='@'}",
+    ] {
+        assert!(
+            ways_on(&script(&format!("{word}{code}"))).is_empty(),
+            "{code}"
+        );
+    }
+    for asks in [
+        "n.includes('https')",
+        "n[0]=='j'&&n.includes('https')",
+        "n.length>9&&n[10]==':'&&n.includes('https')",
+        "/https/.test(n)",
+    ] {
+        let asked = script(&format!("var n='@';if({asks})location.href=n"));
+        assert!(!ways_on(&asked).is_empty(), "{asks}");
+    }
 }

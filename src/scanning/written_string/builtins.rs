@@ -319,6 +319,7 @@ impl<'a> Run<'a, '_> {
 
     /// A function that the scripts do not define, by its path.
     pub(super) fn call_native(&mut self, path: &str, args: &[Value], span: Span) -> Value {
+        self.note_asked(args);
         let value = self.answer_of_native(path, args, span);
         self.about(value, |run| run.any_carries(args))
     }
@@ -675,6 +676,7 @@ impl<'a> Run<'a, '_> {
     /// `new path(args)`.
     pub(super) fn construct_native(&mut self, path: &str, args: Vec<Value>, span: Span) -> Value {
         let is_about = self.reads.is_some() && self.any_carries(&args);
+        self.note_asked(&args);
         let value = self.made_by_native(path, args, span);
         self.about(value, |_| is_about)
     }
@@ -1062,6 +1064,9 @@ impl<'a> Run<'a, '_> {
             _ => None,
         };
         let carries = self.has_marker(text) || self.any_carries(args);
+        if !key.starts_with("trim") && !matches!(key, "concat" | "toString") {
+            self.note_asked(args.iter().chain([&Value::Text(Rc::clone(text))]));
+        }
         match key {
             "toString" | "valueOf" | "normalize" | "toWellFormed" => Value::Text(Rc::clone(text)),
             "trim" => self.text(text.trim()),
@@ -1273,6 +1278,7 @@ impl<'a> Run<'a, '_> {
         args: &[Value],
     ) -> Value {
         let carries = self.any_carries(args);
+        self.note_asked(args);
         let text = args.first().and_then(|text| self.known_text(text));
         self.note_read(text.as_ref().map_or(0, |text| text.len()));
         let regex = text
