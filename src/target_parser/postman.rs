@@ -213,10 +213,12 @@ fn build_request(
         req.get("url")
     };
     let raw = match url_field {
-        Some(Value::String(s)) => s.clone(),
+        Some(Value::String(s)) => std::borrow::Cow::Borrowed(s.as_str()),
         Some(u) => match u.get("raw").and_then(Value::as_str) {
-            Some(r) => r.to_string(),
-            None => raw_from_parts(u).ok_or("url has neither a `raw` form nor a `host`")?,
+            Some(r) => std::borrow::Cow::Borrowed(r),
+            None => std::borrow::Cow::Owned(
+                raw_from_parts(u).ok_or("url has neither a `raw` form nor a `host`")?,
+            ),
         },
         None => return Err("request has no url".to_string()),
     };
