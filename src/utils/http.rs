@@ -46,12 +46,23 @@ pub fn compose_cookie_header_excluding(
     cookies: &[(String, String)],
     exclude_name: Option<&str>,
 ) -> Option<String> {
-    let s = cookies
+    let pairs = cookies
         .iter()
-        .filter(|(k, _)| exclude_name != Some(k.as_str()))
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join("; ");
+        .filter(|(k, _)| exclude_name != Some(k.as_str()));
+    let capacity = pairs
+        .clone()
+        .map(|(k, v)| k.len() + v.len() + 3)
+        .sum::<usize>()
+        .saturating_sub(2);
+    let mut s = String::with_capacity(capacity);
+    for (key, value) in pairs {
+        if !s.is_empty() {
+            s.push_str("; ");
+        }
+        s.push_str(key);
+        s.push('=');
+        s.push_str(value);
+    }
     if s.is_empty() { None } else { Some(s) }
 }
 
