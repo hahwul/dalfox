@@ -4,33 +4,31 @@ mod version_and_help {
     use std::process::Command;
 
     #[test]
-    fn test_version_flag() {
-        let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
-            .arg("--version")
-            .output()
-            .expect("Failed to execute command");
+    fn test_version_flags() {
+        let expected_line = format!("dalfox {}", env!("CARGO_PKG_VERSION"));
+        for flag in ["--version", "-V"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+                .arg(flag)
+                .output()
+                .expect("Failed to execute command");
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            stdout.contains("dalfox") || stdout.contains("3.0"),
-            "Version output should contain dalfox name or version number: {}",
-            stdout
-        );
-    }
-
-    #[test]
-    fn test_short_version_flag() {
-        let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
-            .arg("-V")
-            .output()
-            .expect("Failed to execute command");
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            stdout.contains("dalfox") || stdout.contains("3.0"),
-            "Short version output should contain dalfox name or version number: {}",
-            stdout
-        );
+            assert!(
+                output.status.success(),
+                "{flag} should exit successfully, stderr: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.stderr.is_empty(),
+                "{flag} should leave stderr empty, got: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                stdout.lines().collect::<Vec<_>>(),
+                vec![expected_line.as_str()],
+                "{flag} should print only the version line, got: {stdout:?}"
+            );
+        }
     }
 
     #[test]
