@@ -198,7 +198,19 @@ pub(crate) fn base64_decoded(text: &str) -> Option<Vec<u8>> {
 /// Example: "<" becomes "&#x003c;"
 pub fn html_entity_encode(payload: &str) -> String {
     use std::fmt::Write;
-    let mut out = String::with_capacity(payload.len() * 8);
+    let capacity = if payload.is_ascii() {
+        payload.len() * 8
+    } else {
+        payload
+            .chars()
+            .map(|c| match c as u32 {
+                0..=0xffff => 8,
+                0x10000..=0xfffff => 9,
+                _ => 10,
+            })
+            .sum()
+    };
+    let mut out = String::with_capacity(capacity);
     for c in payload.chars() {
         if c.is_ascii() {
             // What `{:04x}` writes, for the many payloads that are all ASCII.
