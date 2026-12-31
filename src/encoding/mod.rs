@@ -261,8 +261,15 @@ pub fn html_entity_zero_padded_encode(payload: &str) -> String {
         if c.is_ascii_alphanumeric() || c == ' ' {
             out.push(c);
         } else {
-            // Use 7-digit zero-padded hex for special chars
-            let _ = write!(out, "&#x{:07x};", c as u32);
+            if c.is_ascii() {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("&#x00000");
+                out.push(HEX[c as usize >> 4] as char);
+                out.push(HEX[c as usize & 15] as char);
+                out.push(';');
+            } else {
+                let _ = write!(out, "&#x{:07x};", c as u32);
+            }
         }
     }
     out
