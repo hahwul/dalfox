@@ -81,22 +81,13 @@ pub(crate) fn term_cols_stderr() -> usize {
 pub(crate) fn strip_ansi(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 0x1B {
-            i = skip_escape_sequence(bytes, i);
-            continue;
-        }
-        // Multi-byte UTF-8 safe copy: grab the whole char.
-        let ch_start = i;
-        let mut j = i + 1;
-        while j < bytes.len() && (bytes[j] & 0b1100_0000) == 0b1000_0000 {
-            j += 1;
-        }
-        // SAFETY: substring between ch_start..j is a complete UTF-8 char in `s`.
-        out.push_str(&s[ch_start..j]);
-        i = j;
+    let mut from = 0;
+    while let Some(rel) = s[from..].find('\x1b') {
+        let at = from + rel;
+        out.push_str(&s[from..at]);
+        from = skip_escape_sequence(bytes, at);
     }
+    out.push_str(&s[from..]);
     out
 }
 
