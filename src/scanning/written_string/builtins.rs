@@ -1720,7 +1720,10 @@ impl<'a> Run<'a, '_> {
                 let name = name.as_ref().map_or("", |name| name.as_str());
                 if name.eq_ignore_ascii_case("srcdoc") {
                     self.set_markup(id, "srcdoc", &value, span);
-                } else if name.to_ascii_lowercase().starts_with("on") {
+                } else if name
+                    .get(..2)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("on"))
+                {
                     self.is_unclear |= self.carries(&value);
                     if name.eq_ignore_ascii_case("onclick") {
                         let props = &mut self.objects[id].props;
