@@ -464,17 +464,21 @@ fn form_body<'a>(fields: impl Iterator<Item = (&'a String, &'a str)>) -> String 
 fn fill_path_vars(rest: &str, path_vars: &HashMap<String, String>) -> String {
     let split = rest.find(['?', '#']).unwrap_or(rest.len());
     let (path, tail) = rest.split_at(split);
-    let filled: Vec<String> = path
-        .split('/')
-        .map(|seg| match seg.strip_prefix(':') {
+    let mut filled = String::with_capacity(rest.len());
+    for (index, seg) in path.split('/').enumerate() {
+        if index > 0 {
+            filled.push('/');
+        }
+        match seg.strip_prefix(':') {
             Some(name) if !name.is_empty() => {
                 let v = path_vars.get(name).filter(|v| !v.is_empty());
-                urlencoding::encode(v.map_or(PLACEHOLDER, String::as_str)).into_owned()
+                urlencoding::Encoded(v.map_or(PLACEHOLDER, String::as_str)).append_to(&mut filled);
             }
-            _ => seg.to_string(),
-        })
-        .collect();
-    format!("{}{tail}", filled.join("/"))
+            _ => filled.push_str(seg),
+        }
+    }
+    filled.push_str(tail);
+    filled
 }
 
 #[cfg(test)]
