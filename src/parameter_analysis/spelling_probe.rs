@@ -234,7 +234,7 @@ impl Prober<'_> {
         let sep = |i: usize| format!("sq{i}q7z");
         let mut value = open.to_string();
         for (i, &c) in chars.iter().enumerate() {
-            value.push_str(&spelling.spell(c));
+            spelling.write_into(c, &mut value);
             value.push_str(&sep(i));
         }
         let Some(body) = self.send(param, &value).await else {
