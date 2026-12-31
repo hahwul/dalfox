@@ -334,11 +334,8 @@ fn test_make_and_short_scan_id_shape() {
 
 #[test]
 fn test_validate_jsonp_callback_accepts_and_rejects() {
-    assert_eq!(
-        validate_jsonp_callback(" cb.func_1 "),
-        Some("cb.func_1".to_string())
-    );
-    assert_eq!(validate_jsonp_callback("$name"), Some("$name".to_string()));
+    assert_eq!(validate_jsonp_callback(" cb.func_1 "), Some("cb.func_1"));
+    assert_eq!(validate_jsonp_callback("$name"), Some("$name"));
     assert!(validate_jsonp_callback("").is_none());
     assert!(validate_jsonp_callback("1abc").is_none());
     assert!(validate_jsonp_callback("a-b").is_none());
