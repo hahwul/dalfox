@@ -124,23 +124,33 @@ impl Result {
             .map(|r| {
                 // Build message with additional context
                 let is_ast = r.detection_method == FindingMethod::Ast;
-                let mut message_parts = Vec::new();
+                let mut full_message =
+                    String::with_capacity(r.message_str.len() + r.evidence.len() + 128);
+                let separator = if is_ast { "\n" } else { ". " };
+                let mut first = true;
+                let mut append = |prefix: &str, value: &str| {
+                    if !first {
+                        full_message.push_str(separator);
+                    }
+                    first = false;
+                    full_message.push_str(prefix);
+                    full_message.push_str(value);
+                };
                 if is_ast {
-                    message_parts.push(ast_summary(r));
+                    append("", &ast_summary(r));
                 }
                 if !is_ast || !r.message_str.is_empty() {
-                    message_parts.push(r.message_str.clone());
+                    append("", &r.message_str);
                 }
                 if !r.evidence.is_empty() {
-                    message_parts.push(format!("Evidence: {}", r.evidence));
+                    append("Evidence: ", &r.evidence);
                 }
                 if include_request && r.request.is_some() {
-                    message_parts.push("HTTP request included in properties".to_string());
+                    append("", "HTTP request included in properties");
                 }
                 if include_response && r.response.is_some() {
-                    message_parts.push("HTTP response included in properties".to_string());
+                    append("", "HTTP response included in properties");
                 }
-                let full_message = message_parts.join(if is_ast { "\n" } else { ". " });
 
                 // Build properties bag
                 let mut properties = json!({
