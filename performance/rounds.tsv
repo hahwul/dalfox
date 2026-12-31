@@ -12,3 +12,4 @@ round	scope	change	verification
 11	Adaptive URL layers	Reuse each preceding URL encoding layer	python3 performance/check_module.py encoding: test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 12	Adaptive HTML layers	Reuse the selective angle encoding for the combined variant	python3 performance/check_module.py encoding: test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 13	Adaptive deduplication	Remove the string-owning hash set for the bounded variant list	python3 performance/check_module.py encoding: test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+14	Pipeline URL step	Move the URL encoder buffer into the pipeline result	python3 performance/check_module.py encoding: test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

@@ -101,7 +101,7 @@ impl EncodingStep {
         match self {
             EncodingStep::Base64 => Ok(STANDARD.encode(payload)),
             EncodingStep::Base64Url => Ok(URL_SAFE_NO_PAD.encode(payload)),
-            EncodingStep::Url => Ok(urlencoding::encode(payload).to_string()),
+            EncodingStep::Url => Ok(urlencoding::encode(payload).into_owned()),
             EncodingStep::Splice { prefix, suffix } => Ok(format!("{prefix}{payload}{suffix}")),
             EncodingStep::Respell { spelling, chars } => Ok(payload
                 .chars()
