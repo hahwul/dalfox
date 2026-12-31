@@ -150,8 +150,11 @@ impl EncodingPipeline {
     /// step fails (e.g. invalid JSON pointer); callers may fall back to the
     /// raw payload.
     pub(crate) fn apply(&self, payload: &str) -> Result<String, String> {
-        let mut current = payload.to_string();
-        for step in &self.steps {
+        let Some((first, rest)) = self.steps.split_first() else {
+            return Ok(payload.to_string());
+        };
+        let mut current = first.apply(payload)?;
+        for step in rest {
             current = step.apply(&current)?;
         }
         Ok(current)
