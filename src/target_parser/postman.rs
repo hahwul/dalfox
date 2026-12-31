@@ -180,10 +180,10 @@ fn substitute(s: &str, vars: &HashMap<String, String>, fill: bool) -> Result<Str
 
 /// Enabled `{key, value}` entries of a Postman list (headers, urlencoded,
 /// formdata, url.variable), with variables expanded.
-fn pairs(
-    list: Option<&Value>,
+fn pairs<'a>(
+    list: Option<&'a Value>,
     vars: &HashMap<String, String>,
-) -> Result<Vec<(String, String, Option<String>)>, String> {
+) -> Result<Vec<(String, String, Option<&'a str>)>, String> {
     let mut out = Vec::new();
     let mut size = 0usize;
     for e in list.and_then(Value::as_array).into_iter().flatten() {
@@ -194,7 +194,7 @@ fn pairs(
             continue;
         };
         let v = e.get("value").map(text_cow).unwrap_or_default();
-        let ty = e.get("type").and_then(Value::as_str).map(str::to_string);
+        let ty = e.get("type").and_then(Value::as_str);
         let (k, v) = (substitute(k, vars, true)?, substitute(&v, vars, true)?);
         size += k.len() + v.len();
         if size > MAX_IMPORT_REQUEST_BYTES {
