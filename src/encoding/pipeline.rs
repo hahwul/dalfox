@@ -103,16 +103,17 @@ impl EncodingStep {
             EncodingStep::Base64Url => Ok(URL_SAFE_NO_PAD.encode(payload)),
             EncodingStep::Url => Ok(urlencoding::encode(payload).into_owned()),
             EncodingStep::Splice { prefix, suffix } => Ok(format!("{prefix}{payload}{suffix}")),
-            EncodingStep::Respell { spelling, chars } => Ok(payload
-                .chars()
-                .map(|c| {
+            EncodingStep::Respell { spelling, chars } => {
+                let mut out = String::with_capacity(payload.len());
+                for c in payload.chars() {
                     if chars.contains(&c) {
-                        spelling.spell(c)
+                        out.push_str(&spelling.spell(c));
                     } else {
-                        c.to_string()
+                        out.push(c);
                     }
-                })
-                .collect()),
+                }
+                Ok(out)
+            }
             EncodingStep::JsonField { pointer, template } => {
                 let mut value = template.clone();
                 // Pointers come from `walk_json` over this same template, so
