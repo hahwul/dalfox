@@ -101,7 +101,7 @@ pub(crate) fn inline_blocked(headers: &HeaderMap, payload: &str) -> bool {
     let decoded = super::decode_html_entities(payload);
     // A script with src loads an external resource, rather than an inline body.
     // Its origin permissions are outside this inline-only grading rule.
-    if decoded.to_ascii_lowercase().contains("<script") {
+    if crate::utils::search::contains_ascii_case_insensitive(&decoded, "<script") {
         let doc = crate::utils::html::parse_document_bounded(&decoded);
         let scripts: Vec<_> = doc.select(super::selectors::script()).collect();
         if scripts.iter().any(|script| {
