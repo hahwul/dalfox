@@ -244,11 +244,24 @@ impl CookieJar {
             .collect();
         // RFC 6265, 5.4: the longer path first.
         extra.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
-        let extra: Vec<String> = extra
+        if extra.is_empty() {
+            return None;
+        }
+        let capacity = extra
             .iter()
-            .map(|c| format!("{}={}", c.name, c.value))
-            .collect();
-        (!extra.is_empty()).then(|| extra.join("; "))
+            .map(|c| c.name.len() + c.value.len() + 3)
+            .sum::<usize>()
+            - 2;
+        let mut header = String::with_capacity(capacity);
+        for (index, cookie) in extra.iter().enumerate() {
+            if index > 0 {
+                header.push_str("; ");
+            }
+            header.push_str(&cookie.name);
+            header.push('=');
+            header.push_str(&cookie.value);
+        }
+        Some(header)
     }
 
     fn attach(&self, target: &Url, request: &mut Request) {
