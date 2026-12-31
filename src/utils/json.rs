@@ -142,7 +142,7 @@ fn field<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
     path_to(body, name)?
         .iter()
         .try_fold(body, |at, step| match at {
-            Value::Object(map) => map.get(step),
+            Value::Object(map) => map.get(*step),
             Value::Array(items) => items.get(step.parse::<usize>().ok()?),
             _ => None,
         })
@@ -155,7 +155,7 @@ pub(crate) fn field_mut<'a>(body: &'a mut Value, name: &str) -> Option<&'a mut V
     let mut at = body;
     for step in path {
         at = match at {
-            Value::Object(map) => map.get_mut(&step)?,
+            Value::Object(map) => map.get_mut(step)?,
             Value::Array(items) => items.get_mut(step.parse::<usize>().ok()?)?,
             _ => return None,
         };
@@ -181,8 +181,8 @@ pub(crate) fn name_in_all_items(body: &Value, name: &str) -> Option<String> {
             "[]"
         }
         _ => {
-            at = at.and_then(|value| value.get(key));
-            key.as_str()
+            at = at.and_then(|value| value.get(*key));
+            *key
         }
     });
     let mut common = String::with_capacity(name.len());
@@ -196,7 +196,7 @@ pub(crate) fn name_in_all_items(body: &Value, name: &str) -> Option<String> {
 }
 
 /// The keys on the way from `parent` to what `name` leads to.
-fn path_to(parent: &Value, name: &str) -> Option<Vec<String>> {
+fn path_to<'a>(parent: &Value, name: &'a str) -> Option<Vec<&'a str>> {
     let has = |key: &str| match parent {
         Value::Object(map) => map.get(key),
         // `007` and `+7` are no index.
@@ -209,12 +209,12 @@ fn path_to(parent: &Value, name: &str) -> Option<Vec<String>> {
         _ => None,
     };
     if has(name).is_some() {
-        return Some(vec![name.to_string()]);
+        return Some(vec![name]);
     }
     name.match_indices('.').find_map(|(dot, _)| {
         let (key, rest) = (&name[..dot], &name[dot + 1..]);
         let mut path = path_to(has(key)?, rest)?;
-        path.insert(0, key.to_string());
+        path.insert(0, key);
         Some(path)
     })
 }
