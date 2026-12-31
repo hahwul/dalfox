@@ -1,13 +1,21 @@
-"""Restore the published mural from stdin when the new SVG only moved subpixels."""
+"""Restore the published SVG when only subpixel geometry or avatar noise changed."""
 
+import base64
 import re
 import sys
 import xml.etree.ElementTree as ET
 from decimal import Decimal, DecimalException
+from functools import reduce
+from io import BytesIO
 from pathlib import Path
+
+from PIL import Image, ImageChops
 
 
 SVG = "{http://www.w3.org/2000/svg}"
+PNG_PREFIX = "data:image/png;base64,"
+MAX_CHANNEL_DELTA = 2
+MAX_CHANGED_FRACTION = Decimal("0.005")
 GEOMETRY_ATTRIBUTES = {
     f"{SVG}polygon": {"points"},
     f"{SVG}image": {"x", "y", "width", "height"},
@@ -57,6 +65,36 @@ def subpixel_change(attribute, before, after):
         return False
 
 
+def read_avatar(uri):
+    data = base64.b64decode(uri.removeprefix(PNG_PREFIX), validate=True)
+    with Image.open(BytesIO(data), formats=["PNG"]) as image:
+        # Limit decoding to static avatars. A first frame cannot represent an APNG.
+        if image.is_animated or image.width * image.height > 1024**2:
+            return None
+        return image.convert("RGBA")
+
+
+def avatar_noise(before, after):
+    if not before.startswith(PNG_PREFIX) or not after.startswith(PNG_PREFIX):
+        return False
+    try:
+        old = read_avatar(before)
+        new = read_avatar(after)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return False
+    if old is None or new is None or old.size != new.size or old.info != new.info:
+        return False
+
+    # Count each pixel once, using its largest absolute delta across RGBA.
+    delta = ImageChops.difference(old, new)
+    max_delta = reduce(ImageChops.lighter, delta.split())
+    if max_delta.getextrema()[1] > MAX_CHANNEL_DELTA:
+        return False
+    pixels = old.width * old.height
+    changed = pixels - max_delta.histogram()[0]
+    return changed <= pixels * MAX_CHANGED_FRACTION
+
+
 def equivalent(before, after):
     if (
         before.tag != after.tag
@@ -70,10 +108,17 @@ def equivalent(before, after):
     geometry = GEOMETRY_ATTRIBUTES.get(before.tag, ())
     for name, old_value in before.attrib.items():
         new_value = after.attrib[name]
-        if old_value != new_value and (
-            name not in geometry or not subpixel_change(name, old_value, new_value)
+        if old_value == new_value:
+            continue
+        if name in geometry and subpixel_change(name, old_value, new_value):
+            continue
+        if (
+            before.tag == f"{SVG}image"
+            and name == "href"
+            and avatar_noise(old_value, new_value)
         ):
-            return False
+            continue
+        return False
 
     return all(equivalent(old, new) for old, new in zip(before, after))
 
@@ -99,7 +144,7 @@ def main():
         and equivalent(old_root, new_root)
     ):
         mural.write_bytes(published)
-        print("Kept the published mural after subpixel geometry changes.")
+        print("Kept the published mural after minor geometry or avatar changes.")
 
 
 if __name__ == "__main__":

@@ -37,6 +37,12 @@ jobs:
           sparse-checkout: |
             /scripts/filter_contributor_mural.py
             /scripts/spec/test_filter_contributor_mural.py
+      - &install-pillow
+        name: Install Pillow for avatar comparisons
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mural"
+          "$RUNNER_TEMP/mural/bin/python" -m pip install --only-binary=:all: Pillow==13.0.0
+          echo "$RUNNER_TEMP/mural/bin" >> "$GITHUB_PATH"
       - run: python3 scripts/spec/test_filter_contributor_mural.py -v
   contributors:
     if: github.event_name != 'pull_request'
@@ -56,13 +62,14 @@ jobs:
             /scripts/spec/test_filter_contributor_mural.py
             /docs/static/images/CONTRIBUTORS.svg
       # Validate the filter on this runner before generating or publishing.
+      - *install-pillow
       - run: python3 scripts/spec/test_filter_contributor_mural.py -v
       - uses: crystal-actions/contributor-mural@21ba2673606ab7a3d0557c8c35ace4bb3124f414 # v1.8.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           config: .github/contributor-mural.yml
           no_commit: "true"
-      - name: Keep the published mural when only subpixel coordinates changed
+      - name: Ignore subpixel movement and minor avatar noise
         shell: bash
         run: |
           git show HEAD:docs/static/images/CONTRIBUTORS.svg |
