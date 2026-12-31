@@ -390,10 +390,14 @@ pub fn apply_adaptive_encoding(payload: &str, invalid_specials: &[char]) -> Vec<
         variants.push(selective_html_encode(payload, &['(', ')']));
     }
 
-    // Dedup
-    let mut seen = std::collections::HashSet::new();
-    variants.retain(|v| seen.insert(v.clone()));
-    variants
+    // At most eleven variants: compare the small list without cloning its strings.
+    let mut unique = Vec::with_capacity(variants.len());
+    for variant in variants {
+        if !unique.contains(&variant) {
+            unique.push(variant);
+        }
+    }
+    unique
 }
 
 #[cfg(test)]
