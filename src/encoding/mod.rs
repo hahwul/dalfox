@@ -366,10 +366,11 @@ pub fn apply_adaptive_encoding(payload: &str, invalid_specials: &[char]) -> Vec<
     if angle_blocked {
         // Encode only angle brackets
         variants.push(selective_html_encode(payload, &['<', '>']));
-        variants.push(url_encode(payload));
-        variants.push(double_url_encode(payload));
-        variants.push(triple_url_encode(payload));
-        variants.push(quadruple_url_encode(payload));
+        let url = url_encode(payload);
+        let double = url_encode(&url);
+        let triple = url_encode(&double);
+        let quad = url_encode(&triple);
+        variants.extend([url, double, triple, quad]);
         variants.push(unicode_fullwidth_encode(payload));
         // Combo: url(html)
         variants.push(url_encode(&selective_html_encode(payload, &['<', '>'])));

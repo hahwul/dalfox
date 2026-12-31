@@ -18,3 +18,9 @@ machine and profile; noisy timing alone is not evidence of improvement.
 The loop preserves findings, output contracts, cancellation and resource caps.
 Focused verification is followed by the complete Rust suite, formatting,
 Clippy and a final diff review before merging.
+
+For fast encoding rounds, `python3 performance/check_module.py encoding`
+compiles the unchanged production encoding/pipeline sources and their existing
+unit tests in a small generated crate. Encoder names come from the CLI source;
+dependency versions come from the repository lockfile. Pre-encoding and scan
+integration are verified in the full crate, since they depend on scan state.
