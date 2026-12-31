@@ -275,11 +275,18 @@ fn file_uri(path: &str) -> String {
     if let Ok(url) = url::Url::from_file_path(path) {
         return url.into();
     }
-    path.split(std::path::is_separator)
+    let mut out = String::with_capacity(path.len());
+    for (index, segment) in path
+        .split(std::path::is_separator)
         .filter(|segment| *segment != ".")
-        .map(urlencoding::encode)
-        .collect::<Vec<_>>()
-        .join("/")
+        .enumerate()
+    {
+        if index > 0 {
+            out.push('/');
+        }
+        urlencoding::Encoded(segment).append_to(&mut out);
+    }
+    out
 }
 
 /// Fingerprint the endpoint and finding fields that survive across scans.
