@@ -123,7 +123,7 @@ goes next.
   "meta": {
     "credentials": false,
     "custom_headers": [],
-    "dalfox_version": "3.4.0",
+    "dalfox_version": "3.4.1",
     "dedup_mode": "exact",
     "failed_requests": 0,
     "findings_count": 1,
@@ -353,7 +353,7 @@ The same data as JSON, written as TOML. The envelope is the top-level `[meta]` t
 [meta]
 credentials = false
 custom_headers = []
-dalfox_version = "3.4.0"
+dalfox_version = "3.4.1"
 dedup_mode = "exact"
 failed_requests = 0
 findings_count = 1

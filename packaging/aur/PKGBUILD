@@ -1,6 +1,6 @@
 # Maintainer: HAHWUL <hahwul@gmail.com>
 pkgname=dalfox
-_upstreamver=3.4.0
+_upstreamver=3.4.1
 # Arch disallows hyphens in pkgver. An alphabetic suffix without a separator
 # also keeps prereleases older than the corresponding stable release.
 pkgver="${_upstreamver/-/pre}"
