@@ -135,6 +135,16 @@ class MuralFilterTests(unittest.TestCase):
         generated = avatar_mural(size=(40, 10))
         self.assert_output(avatar_mural(), generated, generated)
 
+    def test_avatar_pixel_limit_accepts_exact_limit(self):
+        published = avatar_mural(size=(1024, 1024))
+        generated = avatar_mural(changed=1, size=(1024, 1024))
+        self.assert_output(published, generated, published)
+
+    def test_avatar_pixel_limit_keeps_above_limit(self):
+        published = avatar_mural(size=(1025, 1024))
+        generated = avatar_mural(changed=1, size=(1025, 1024))
+        self.assert_output(published, generated, generated)
+
     def test_animated_avatar_is_retained(self):
         second_frame = Image.new("RGBA", (20, 20), "blue")
         generated = avatar_mural(save_all=True, append_images=[second_frame])
