@@ -416,7 +416,8 @@ fn raw_from_parts(u: &Value) -> Option<String> {
     }
     let path = join("path", "/");
     if !path.is_empty() {
-        raw = format!("{raw}/{}", path.trim_start_matches('/'));
+        raw.push('/');
+        raw.push_str(path.trim_start_matches('/'));
     }
     let query: Vec<String> = u
         .get("query")
