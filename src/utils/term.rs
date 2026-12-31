@@ -219,8 +219,14 @@ pub(crate) fn escape_controls(s: &str, keep: fn(u8) -> bool) -> std::borrow::Cow
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             c if needs_escape(c) => match c as u32 {
-                u @ ..=0x7f => out.push_str(&format!("\\x{u:02x}")),
-                u => out.push_str(&format!("\\u{{{u:02x}}}")),
+                u @ ..=0x7f => {
+                    use std::fmt::Write;
+                    let _ = write!(out, "\\x{u:02x}");
+                }
+                u => {
+                    use std::fmt::Write;
+                    let _ = write!(out, "\\u{{{u:02x}}}");
+                }
             },
             c => out.push(c),
         }
