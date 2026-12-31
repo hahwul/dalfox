@@ -65,13 +65,11 @@ pub fn parse_postman(
     let root: Rc<str> = Rc::from("");
     let mut stack: Vec<(&Value, Rc<str>)> = items.iter().rev().map(|i| (i, root.clone())).collect();
     while let Some((item, parent)) = stack.pop() {
-        let name: String = item
+        let name = item
             .get("name")
             .and_then(Value::as_str)
-            .unwrap_or("(unnamed)")
-            .chars()
-            .take(64)
-            .collect();
+            .unwrap_or("(unnamed)");
+        let name = &name[..name.char_indices().nth(64).map_or(name.len(), |(at, _)| at)];
         // The path restarts at `…` once it passes 128 bytes: every skipped
         // request copies its label into a reason, so a deep chain of long
         // folder names must not ride along in each one.
