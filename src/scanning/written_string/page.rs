@@ -289,7 +289,7 @@ fn script_of_page(page: &str, value: &str) -> Option<Use> {
         let kind = element.value().attr("type").unwrap_or_default().trim();
         let is_code = kind.is_empty()
             || kind.eq_ignore_ascii_case("module")
-            || kind.to_ascii_lowercase().contains("javascript");
+            || crate::utils::search::contains_ascii_case_insensitive(kind, "javascript");
         let src = element.value().attr("src")?;
         // Another integrity would refuse it.
         let is_open = is_code && element.value().attr("integrity").is_none();
