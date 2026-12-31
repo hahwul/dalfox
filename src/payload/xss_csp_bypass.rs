@@ -310,7 +310,7 @@ pub(crate) fn analyze_csp(csp_value: &str) -> CspAnalysis {
 /// Record one `script-src` (or script-governing `default-src`) source
 /// expression on `analysis`.
 fn apply_script_source(analysis: &mut CspAnalysis, v: &str) {
-    let lower = v.to_ascii_lowercase();
+    let lower = crate::utils::search::ascii_lowercase(v);
     if lower == "'unsafe-inline'" {
         analysis.has_unsafe_inline = true;
     }
