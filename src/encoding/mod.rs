@@ -103,8 +103,8 @@ pub(crate) fn encode_selected(
         }
     }
 
-    // If "none" is selected, only originals should be used
-    if encoders.iter().any(|e| e == "none") {
+    // No encoders and no request cap need no second output deduplication.
+    if (encoders.is_empty() && selection.enough == 0) || encoders.iter().any(|e| e == "none") {
         return bases.into_iter().cloned().collect();
     }
 
