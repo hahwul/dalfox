@@ -256,7 +256,17 @@ pub fn unicode_fullwidth_encode(payload: &str) -> String {
 /// Example: "<" becomes "&#x000003c;" (7-digit zero-padded hex)
 pub fn html_entity_zero_padded_encode(payload: &str) -> String {
     use std::fmt::Write;
-    let mut out = String::with_capacity(payload.len() * 12);
+    let capacity = payload
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == ' ' {
+                1
+            } else {
+                11
+            }
+        })
+        .sum();
+    let mut out = String::with_capacity(capacity);
     for c in payload.chars() {
         if c.is_ascii_alphanumeric() || c == ' ' {
             out.push(c);
