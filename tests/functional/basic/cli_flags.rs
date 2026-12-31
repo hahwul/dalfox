@@ -4,33 +4,39 @@ mod version_and_help {
     use std::process::Command;
 
     #[test]
-    fn test_version_flag() {
-        let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
-            .arg("--version")
-            .output()
-            .expect("Failed to execute command");
+    fn test_version_flags_print_the_package_version() {
+        let expected = format!("dalfox {}", env!("CARGO_PKG_VERSION"));
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            stdout.contains("dalfox") || stdout.contains("3.0"),
-            "Version output should contain dalfox name or version number: {}",
-            stdout
-        );
-    }
+        for flag in ["--version", "-V"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
+                .arg(flag)
+                .output()
+                .unwrap_or_else(|e| panic!("Failed to execute dalfox {flag}: {e}"));
 
-    #[test]
-    fn test_short_version_flag() {
-        let output = Command::new(env!("CARGO_BIN_EXE_dalfox"))
-            .arg("-V")
-            .output()
-            .expect("Failed to execute command");
+            assert!(
+                output.status.success(),
+                "dalfox {flag} exited with {}",
+                output.status
+            );
+            assert!(
+                output.stderr.is_empty(),
+                "dalfox {flag} wrote to stderr: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            stdout.contains("dalfox") || stdout.contains("3.0"),
-            "Short version output should contain dalfox name or version number: {}",
-            stdout
-        );
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            // Exactly one line, no banner, with an optional final line ending.
+            let line = stdout.strip_suffix('\n').unwrap_or(&stdout);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            assert_eq!(
+                line, expected,
+                "dalfox {flag} printed an unexpected version line: {stdout:?}"
+            );
+            assert!(
+                !line.contains('\n'),
+                "dalfox {flag} printed more than one line: {stdout:?}"
+            );
+        }
     }
 
     #[test]
