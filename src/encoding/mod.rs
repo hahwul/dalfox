@@ -397,6 +397,7 @@ pub fn apply_adaptive_encoding(payload: &str, invalid_specials: &[char]) -> Vec<
         let encoded_angles = url_encode(&angles);
         variants.push(angles);
         let url = url_encode(payload);
+        let html_url = html_entity_encode(&url);
         let double = url_encode(&url);
         let triple = url_encode(&double);
         let quad = url_encode(&triple);
@@ -405,7 +406,7 @@ pub fn apply_adaptive_encoding(payload: &str, invalid_specials: &[char]) -> Vec<
         // Combo: url(html)
         variants.push(encoded_angles);
         // Combo: html(url)
-        variants.push(html_entity_encode(&url_encode(payload)));
+        variants.push(html_url);
     }
 
     if quote_blocked {
