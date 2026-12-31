@@ -4,11 +4,16 @@ Thanks for helping make Dalfox better! Here's the short version.
 
 ## Workflow
 
-1. Fork it (<https://github.com/hahwul/dalfox/fork>)
-2. Create a feature branch (`git checkout -b my-new-feature`)
-3. Commit your changes (`git commit -am 'feat: add some feature'`)
-4. Push to the branch (`git push origin my-new-feature`)
-5. Open a Pull Request against `main`
+1. Fork it (<https://github.com/hahwul/dalfox/fork>) and clone your fork locally (`git clone https://github.com/<your-username>/dalfox.git`)
+2. Create a feature branch from the local checkout (`git checkout -b my-new-feature`)
+3. Stage the files for your change, including any new files:
+   ```bash
+   git add path/to/file.rs tests/new_test.rs
+   ```
+4. Review the staged diff (`git diff --cached`)
+5. Commit the staged changes (`git commit -m 'feat: add some feature'`)
+6. Push the branch to your fork (`git push origin my-new-feature`)
+7. Open a Pull Request against `main` on `hahwul/dalfox`
 
 ## Development
 
