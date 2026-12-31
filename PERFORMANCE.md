@@ -1,0 +1,20 @@
+# Resource performance loop
+
+Base: `6d1c59d15237a72bc3303021c6793068f2d9efb9` on `main`.
+Every numbered round has a separate English commit and a record in
+`performance/rounds.tsv`.
+
+```sh
+cargo bench --bench resource_loop
+```
+
+`BENCH_CASE` selects workload names containing that text. The offline harness
+warms caches, reports median time over seven samples, and counts allocation
+calls and total requested heap bytes per operation. These are allocation
+traffic measurements, not peak RSS. Constructed inputs are outside measurement;
+result consumption and destruction are inside. Compare timings on the same
+machine and profile; noisy timing alone is not evidence of improvement.
+
+The loop preserves findings, output contracts, cancellation and resource caps.
+Focused verification is followed by the complete Rust suite, formatting,
+Clippy and a final diff review before merging.

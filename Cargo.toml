@@ -152,6 +152,10 @@ assets = [
     { source = "target/completions/dalfox.fish", dest = "/usr/share/fish/vendor_completions.d/dalfox.fish", mode = "644" },
 ]
 
+[[bench]]
+name = "resource_loop"
+harness = false
+
 [dev-dependencies]
 tokio = { version = "1.49", features = ["test-util"] }
 
