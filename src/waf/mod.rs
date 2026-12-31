@@ -243,10 +243,9 @@ pub(crate) fn fingerprint_from_response(
         let matched = headers.get_all(rule.header.as_str()).iter().any(|val| {
             match rule.value_contains.as_deref() {
                 None => true,
-                Some(substr) => val
-                    .to_str()
-                    .ok()
-                    .is_some_and(|v| v.to_ascii_lowercase().contains(substr)),
+                Some(substr) => val.to_str().ok().is_some_and(|v| {
+                    crate::utils::search::contains_ascii_case_insensitive(v, substr)
+                }),
             }
         });
         if matched {
