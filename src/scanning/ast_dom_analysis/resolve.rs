@@ -593,7 +593,7 @@ pub(crate) fn is_markup_element_name(tag: &str) -> bool {
         && tag
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '_'));
-    ELEMENTS.contains(&tag.to_ascii_lowercase().as_str()) || custom
+    ELEMENTS.iter().any(|known| tag.eq_ignore_ascii_case(known)) || custom
 }
 
 /// The attribute an attribute-setting sink names (`setAttribute:href` →
