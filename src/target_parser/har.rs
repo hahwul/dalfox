@@ -119,7 +119,7 @@ pub fn parse_har(content: &str) -> Result<Vec<Target>, Box<dyn std::error::Error
     const MAX_HAR_TARGETS: usize = super::MAX_IMPORT_TARGETS;
 
     let total_entries = har.log.entries.len();
-    let mut targets = Vec::new();
+    let mut targets = Vec::with_capacity(total_entries.min(MAX_HAR_TARGETS));
     let mut skipped_non_http = 0usize;
 
     for entry in har.log.entries {
