@@ -941,15 +941,18 @@ pub(crate) fn parse_job_status(s: &str) -> Option<JobStatus> {
 /// Parse the optional `status` filter of a scan listing: trimmed and
 /// case-insensitive, with an empty value meaning "no filter".
 pub(crate) fn parse_status_filter(raw: Option<&str>) -> Result<Option<JobStatus>, String> {
-    match raw.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
-        Some(s) => parse_job_status(&s).map(Some).ok_or_else(|| {
-            format!(
-                "invalid status filter '{}' — must be one of: queued, running, done, error, cancelled",
-                s
-            )
-        }),
-        None => Ok(None),
+    let Some(status) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    for known in ["queued", "running", "done", "error", "cancelled"] {
+        if status.eq_ignore_ascii_case(known) {
+            return Ok(parse_job_status(known));
+        }
     }
+    Err(format!(
+        "invalid status filter '{}' — must be one of: queued, running, done, error, cancelled",
+        status.to_lowercase()
+    ))
 }
 
 /// Progress counters shared with a running scan task.
