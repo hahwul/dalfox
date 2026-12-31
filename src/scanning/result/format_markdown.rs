@@ -56,7 +56,7 @@ fn md_code_span(body: &str) -> String {
     if body.is_empty() {
         return "-".to_string();
     }
-    let fence = "`".repeat(longest_backtick_run(body) + 1);
+    let fence_len = longest_backtick_run(body) + 1;
     // A body edge that is a space or a backtick needs one space of padding:
     // a backtick there would merge with the fence into a longer run and leave
     // the span unclosed. CommonMark strips one padding space from each side.
@@ -67,7 +67,13 @@ fn md_code_span(body: &str) -> String {
         } else {
             ""
         };
-    format!("{fence}{padding}{body}{padding}{fence}")
+    let mut out = String::with_capacity(body.len() + 2 * (fence_len + padding.len()));
+    out.extend(std::iter::repeat_n('`', fence_len));
+    out.push_str(padding);
+    out.push_str(body);
+    out.push_str(padding);
+    out.extend(std::iter::repeat_n('`', fence_len));
+    out
 }
 
 /// Pick a fence long enough to contain `body`. A response echoed under
