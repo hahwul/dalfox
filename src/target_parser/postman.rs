@@ -419,22 +419,24 @@ fn raw_from_parts(u: &Value) -> Option<String> {
         raw.push('/');
         raw.push_str(path.trim_start_matches('/'));
     }
-    let query: Vec<String> = u
+    let mut first = true;
+    for q in u
         .get("query")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|q| q.get("disabled").and_then(Value::as_bool) != Some(true))
-        .filter_map(|q| {
-            let k = q.get("key").and_then(Value::as_str)?;
-            Some(match q.get("value") {
-                None | Some(Value::Null) => k.to_string(),
-                Some(v) => format!("{k}={}", text(v)),
-            })
-        })
-        .collect();
-    if !query.is_empty() {
-        raw = format!("{raw}?{}", query.join("&"));
+    {
+        let Some(key) = q.get("key").and_then(Value::as_str) else {
+            continue;
+        };
+        raw.push(if first { '?' } else { '&' });
+        first = false;
+        raw.push_str(key);
+        if let Some(value) = q.get("value").filter(|v| !v.is_null()) {
+            raw.push('=');
+            raw.push_str(&text(value));
+        }
     }
     Some(raw)
 }
