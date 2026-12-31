@@ -1,2 +1,3 @@
 round	scope	change	verification
 1	Measurement	Add offline time and allocation workloads and capture the main baseline	4499 library tests passed; 27 benchmark workloads completed
+2	URL encoding	Move the encoded Cow buffer instead of copying it	CARGO_PROFILE_TEST_INCREMENTAL=true cargo test --lib encoding:: --quiet: test result: ok. 80 passed; 0 failed; 0 ignored; 0 measured; 4419 filtered out; finished in 0.01s
