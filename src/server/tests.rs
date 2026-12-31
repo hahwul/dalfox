@@ -7729,55 +7729,35 @@ async fn a_stalled_request_body_is_refused_instead_of_held_open() {
     assert!(reply.contains("invalid request body"), "{reply}");
 }
 
-/// The body deadline is on the whole body, not on the gap between chunks: a
-/// client dripping one byte at a time used to reset a per-chunk timer forever,
-/// before any API key was checked.
-#[tokio::test]
+/// The deadline covers the whole body even when each chunk arrives in time.
+#[tokio::test(start_paused = true)]
 async fn a_slowly_dripped_request_body_runs_out_of_time() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use axum::http::{Request, header};
+    use futures::StreamExt;
+    use hyper::service::Service;
+    use hyper_util::service::TowerToHyperService;
 
     let state = make_state(None, None, false, false, "callback");
-    let app = build_router(state, 1_048_576, Duration::from_millis(400));
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(serve_connections(
-        listener,
-        app,
-        std::future::pending(),
-        Duration::from_secs(30),
-        8,
-    ));
+    let app = build_router(state, 1_048_576, Duration::from_secs(1));
 
-    let mut conn = tokio::net::TcpStream::connect(addr).await.expect("connect");
-    let (mut reader, mut writer) = conn.split();
-    writer
-        .write_all(
-            b"POST /scan HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\
-              Content-Length: 100000\r\n\r\n",
-        )
-        .await
-        .expect("send the head");
-    // A byte every 100ms: each gap is well inside the timeout.
-    let drip = async {
-        loop {
-            if writer.write_all(b" ").await.is_err() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    let mut reply = Vec::new();
-    tokio::select! {
-        _ = drip => {}
-        read = tokio::time::timeout(Duration::from_secs(5), reader.read_to_end(&mut reply)) => {
-            read.expect("the server must stop waiting for the body").ok();
-        }
-    }
-    let reply = String::from_utf8_lossy(&reply);
-    assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
-    assert!(reply.contains("not received within"), "{reply}");
+    // Drive the router directly so a TCP close cannot race the response read
+    // on Windows. A per-chunk timeout would let all three bytes through.
+    let chunks = futures::stream::iter(0..3).then(|_| async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        Ok::<_, std::convert::Infallible>(" ")
+    });
+    let request = Request::post("/scan")
+        .header(header::HOST, "127.0.0.1")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body::Body::from_stream(chunks))
+        .unwrap();
+    let response = TowerToHyperService::new(app).call(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let reply = response_body_string(response).await;
+    assert!(
+        reply.contains("request body not received within"),
+        "{reply}"
+    );
 }
 
 /// A preflight in flight when the server starts shutting down ends then. Left
