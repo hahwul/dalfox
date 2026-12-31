@@ -7,6 +7,20 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The previous Go implementation lives on the [`v2` branch](https://github.com/hahwul/dalfox/tree/v2)
 and continues to receive security backports per [SECURITY.md](./.github/SECURITY.md).
 
+## 3.4.1
+
+This release fixes a scan worker panic, expands JavaScript analysis, and reduces memory allocations during scans and reporting.
+
+* **Security** — Fixed a panic that could stop a scan worker while processing custom or remote payloads containing multibyte UTF-8 characters ([GHSA-jhh6-7mp4-wcf3](https://github.com/hahwul/dalfox/security/advisories/GHSA-jhh6-7mp4-wcf3), [#1980](https://github.com/hahwul/dalfox/pull/1980)).
+* `dalfox scan` now follows in-scope, same-site redirects to the same page when they preserve the target's parameters, even without `-F`. JSON and JSONL reports record the destination and whether Dalfox followed it in `meta.target_summary[].redirect` ([#1989](https://github.com/hahwul/dalfox/pull/1989)).
+* Scans trace reflected values through inline scripts and framework templates, including Alpine, AngularJS, htmx, Knockout and Vue. Dalfox checks how the page would use a value before sending additional requests ([#1989](https://github.com/hahwul/dalfox/pull/1989), [#1991](https://github.com/hahwul/dalfox/pull/1991)).
+* To trace reflected values, Dalfox now fetches relevant same-origin scripts by default, up to 16 files per page and 32 per site. `--skip-ast-analysis` disables this tracing ([#1992](https://github.com/hahwul/dalfox/pull/1992), [#1994](https://github.com/hahwul/dalfox/pull/1994)).
+* Fewer false positives from unused strings in event handlers and sandboxed frames that cannot run scripts. Confidence grading now accounts for more Content Security Policy restrictions ([#1989](https://github.com/hahwul/dalfox/pull/1989), [#1991](https://github.com/hahwul/dalfox/pull/1991)).
+* Scans preserve the surrounding JSON, URL or filename when a page displays only part of a parameter. `--retest` also preserves the surrounding data in form fields ([#1989](https://github.com/hahwul/dalfox/pull/1989)).
+* Cancelling a stalled MCP progress notification no longer ends the session. The REST server's shutdown grace period now includes time spent waiting for the jobs lock ([#1983](https://github.com/hahwul/dalfox/pull/1983)).
+* Reduced allocations in payload encoding, HAR and Postman imports, Markdown and SARIF reports, and REST and MCP responses. The new [offline benchmarks](./PERFORMANCE.md) track allocation counts, bytes allocated and runtime ([#1986](https://github.com/hahwul/dalfox/pull/1986), [#1997](https://github.com/hahwul/dalfox/pull/1997)).
+* Redesigned the English and Korean documentation homepages and improved navigation across the guides ([#1984](https://github.com/hahwul/dalfox/pull/1984), [#1988](https://github.com/hahwul/dalfox/pull/1988), [#1990](https://github.com/hahwul/dalfox/pull/1990)).
+
 ## 3.4.0
 
 Dalfox can now analyze local files offline, retest findings after a fix, and gate CI on confidence while keeping the full report.
