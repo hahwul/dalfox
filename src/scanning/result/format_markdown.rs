@@ -68,8 +68,8 @@ fn code_fence_for(body: &str) -> String {
 fn longest_backtick_run(body: &str) -> usize {
     let mut longest = 0usize;
     let mut run = 0usize;
-    for ch in body.chars() {
-        if ch == '`' {
+    for ch in body.bytes() {
+        if ch == b'`' {
             run += 1;
             longest = longest.max(run);
         } else {
