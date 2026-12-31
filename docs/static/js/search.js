@@ -94,9 +94,19 @@
 
   function highlightMatch(text, query) {
     if (!query) return escapeHtml(text);
+    // Match against the original text so entities like &amp; or &lt; never
+    // shift the match position. Escape each piece only after it is sliced.
     var escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    var re = new RegExp('(' + escaped + ')', 'gi');
-    return escapeHtml(text).replace(re, '<mark>$1</mark>');
+    var re = new RegExp(escaped, 'gi');
+    var html = '';
+    var last = 0;
+    var match;
+    while ((match = re.exec(text)) !== null) {
+      html += escapeHtml(text.slice(last, match.index));
+      html += '<mark>' + escapeHtml(match[0]) + '</mark>';
+      last = match.index + match[0].length;
+    }
+    return html + escapeHtml(text.slice(last));
   }
 
   function getSnippet(content, query, idx) {
