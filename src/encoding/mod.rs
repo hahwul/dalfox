@@ -237,18 +237,21 @@ pub fn quadruple_url_encode(payload: &str) -> String {
 /// (U+FF01-U+FF5E). Useful for bypassing WAFs that only check ASCII characters.
 /// Example: "<" (0x3C) becomes "＜" (U+FF1C)
 pub fn unicode_fullwidth_encode(payload: &str) -> String {
-    payload
-        .chars()
-        .map(|c| {
-            let code = c as u32;
-            if (0x21..=0x7E).contains(&code) {
-                // Map ASCII printable range to fullwidth: 0x21 -> 0xFF01
-                char::from_u32(code - 0x21 + 0xFF01).unwrap_or(c)
-            } else {
-                c
-            }
-        })
-        .collect()
+    let extra = payload
+        .bytes()
+        .filter(|b| (0x21..=0x7e).contains(b))
+        .count()
+        * 2;
+    let mut out = String::with_capacity(payload.len() + extra);
+    for c in payload.chars() {
+        let code = c as u32;
+        out.push(if (0x21..=0x7e).contains(&code) {
+            char::from_u32(code - 0x21 + 0xff01).unwrap_or(c)
+        } else {
+            c
+        });
+    }
+    out
 }
 
 /// HTML entity encoding with zero-padded hex codes.
