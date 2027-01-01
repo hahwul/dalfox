@@ -4,11 +4,24 @@ Thanks for helping make Dalfox better! Here's the short version.
 
 ## Workflow
 
-1. Fork it (<https://github.com/hahwul/dalfox/fork>)
-2. Create a feature branch (`git checkout -b my-new-feature`)
-3. Commit your changes (`git commit -am 'feat: add some feature'`)
-4. Push to the branch (`git push origin my-new-feature`)
-5. Open a Pull Request against `main`
+1. [Fork Dalfox](https://github.com/hahwul/dalfox/fork) and clone your fork locally. Replace `YOUR-USERNAME` with your GitHub username.
+
+   ```bash
+   git clone https://github.com/YOUR-USERNAME/dalfox.git
+   cd dalfox
+   ```
+
+2. Create a feature branch from `main`: `git checkout -b test/add-example`
+3. Make your changes. Replace the example paths below with the files you edited or created. Review the staged changes before committing.
+
+   ```bash
+   git add src/example.rs tests/example_test.rs
+   git diff --staged
+   git commit -m 'test: cover the new example'
+   ```
+
+4. Push the branch to your fork: `git push origin test/add-example`
+5. Open a Pull Request against `hahwul/dalfox`'s `main` branch
 
 ## Development
 
