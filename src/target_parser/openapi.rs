@@ -275,30 +275,46 @@ impl<'a> Sampler<'a> {
             };
             return v.clone();
         }
-        if let Some(all) = schema.get("allOf").and_then(Value::as_array) {
+        let all = schema.get("allOf").and_then(Value::as_array);
+        let branches: Vec<&Value> = ["oneOf", "anyOf"]
+            .iter()
+            .filter_map(|key| schema.get(*key)?.as_array()?.first())
+            .collect();
+        if all.is_some() || !branches.is_empty() {
+            // Fields declared next to a combinator belong to the same object.
+            // On a name clash the schema's own field wins over `allOf`, and
+            // the `oneOf` / `anyOf` branch over both: it narrows the field
+            // (a discriminator's value, say).
             let mut merged = Map::new();
-            for sub in all {
+            // What the schema stands for when it isn't an object.
+            let mut scalar = None;
+            for sub in all.into_iter().flatten() {
                 // Each spent `sample` returns at once, but the loop itself
                 // still walks the array: stop it with the node budget.
                 if self.nodes > MAX_SCHEMA_NODES {
                     break;
                 }
                 match self.sample(sub, depth + 1) {
-                    Value::Object(m) => merged.extend(m),
-                    other if all.len() == 1 => return other,
+                    Value::Object(m) => merge_sampled(&mut merged, m),
+                    other if all.is_some_and(|a| a.len() == 1) => scalar = Some(other),
                     _ => {}
                 }
             }
-            return Value::Object(merged);
-        }
-        for key in ["oneOf", "anyOf"] {
-            if let Some(first) = schema
-                .get(key)
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
-            {
-                return self.sample(first, depth + 1);
+            merge_sampled(&mut merged, self.sample_properties(schema, depth));
+            for sub in branches {
+                match self.sample(sub, depth + 1) {
+                    Value::Object(m) => merge_sampled(&mut merged, m),
+                    other if all.is_none() => scalar = scalar.or(Some(other)),
+                    _ => {}
+                }
             }
+            // A sibling `readOnly` still wins: the field is response-only even
+            // when `allOf` or a branch already sampled it.
+            drop_read_only(&mut merged, schema);
+            return match scalar {
+                Some(v) if merged.is_empty() => v,
+                _ => Value::Object(merged),
+            };
         }
         // `type` may be a list in OAS 3.1 (`["string", "null"]`).
         let ty = match schema.get("type") {
@@ -313,19 +329,7 @@ impl<'a> Sampler<'a> {
             _ => "string",
         };
         match ty {
-            "object" => {
-                let mut map = Map::new();
-                if let Some(props) = schema.get("properties").and_then(Value::as_object) {
-                    for (k, sub) in props.iter().take(MAX_OBJECT_PROPS) {
-                        // readOnly properties are response-only: not sent.
-                        if sub.get("readOnly").and_then(Value::as_bool) == Some(true) {
-                            continue;
-                        }
-                        map.insert(k.clone(), self.sample(sub, depth + 1));
-                    }
-                }
-                Value::Object(map)
-            }
+            "object" => Value::Object(self.sample_properties(schema, depth)),
             "array" => match schema.get("items") {
                 Some(items) => Value::Array(vec![self.sample(items, depth + 1)]),
                 None => Value::Array(vec![]),
@@ -344,6 +348,44 @@ impl<'a> Sampler<'a> {
                 }
                 .to_string(),
             ),
+        }
+    }
+
+    fn sample_properties(&mut self, schema: &'a Value, depth: usize) -> Map<String, Value> {
+        let mut map = Map::new();
+        if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+            for (k, sub) in props.iter().take(MAX_OBJECT_PROPS) {
+                // readOnly properties are response-only: not sent.
+                if sub.get("readOnly").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                map.insert(k.clone(), self.sample(sub, depth + 1));
+            }
+        }
+        map
+    }
+}
+
+/// Merge one sampled object into another. A cut sample (`null` from a cycle,
+/// depth, or node budget) must not replace a field that already has a value.
+fn merge_sampled(merged: &mut Map<String, Value>, incoming: Map<String, Value>) {
+    for (key, value) in incoming {
+        if value.is_null() && merged.get(&key).is_some_and(|prev| !prev.is_null()) {
+            continue;
+        }
+        merged.insert(key, value);
+    }
+}
+
+/// Drop properties the schema marks `readOnly`, including ones merged in from
+/// a combinator.
+fn drop_read_only(merged: &mut Map<String, Value>, schema: &Value) {
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return;
+    };
+    for (key, sub) in props {
+        if sub.get("readOnly").and_then(Value::as_bool) == Some(true) {
+            merged.remove(key);
         }
     }
 }
