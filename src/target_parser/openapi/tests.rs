@@ -700,6 +700,98 @@ fn wide_all_of_stops_at_the_node_budget() {
     assert!(s.nodes <= MAX_SCHEMA_NODES + 1, "visited {}", s.nodes);
 }
 
+fn sampled(schema: Value) -> Value {
+    let doc = serde_json::json!({"components": {"schemas": {
+        "Base": {"type": "object", "properties": {"note": {"type": "string"}}},
+        // The usual discriminator shape: the parent lists its children, which
+        // extend the parent.
+        "Pet": {
+            "type": "object",
+            "properties": {"kind": {"type": "string"}, "owner": {"type": "string"}},
+            "oneOf": [{"$ref": "#/components/schemas/Cat"}]
+        },
+        "Cat": {"allOf": [
+            {"$ref": "#/components/schemas/Pet"},
+            {"properties": {"kind": {"enum": ["cat"]}, "lives": {"type": "integer"}}}
+        ]}
+    }}});
+    Sampler::new(&doc).sample(&schema, 0)
+}
+
+#[test]
+fn properties_next_to_a_combinator_are_kept() {
+    let base = serde_json::json!({"$ref": "#/components/schemas/Base"});
+    for key in ["allOf", "oneOf", "anyOf"] {
+        let body = sampled(serde_json::json!({
+            "type": "object",
+            key: [base],
+            "properties": {
+                "owner": {"type": "string"},
+                "id": {"type": "integer", "readOnly": true},
+                "address": {key: [base], "properties": {"city": {"type": "string"}}}
+            }
+        }));
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "note": "test", "owner": "test",
+                "address": {"note": "test", "city": "test"}
+            }),
+            "{key}"
+        );
+    }
+
+    // A branch that only lists required fields has no fields of its own.
+    let body = sampled(serde_json::json!({
+        "properties": {"a": {"type": "string"}, "b": {"type": "integer"}},
+        "anyOf": [{"required": ["a"]}, {"required": ["b"]}]
+    }));
+    assert_eq!(body, serde_json::json!({"a": "test", "b": 1}));
+}
+
+#[test]
+fn combinators_next_to_each_other_are_merged() {
+    let body = sampled(serde_json::json!({
+        "allOf": [{"$ref": "#/components/schemas/Base"}],
+        "oneOf": [{"properties": {"card": {"type": "string"}}}, {"properties": {"iban": {}}}],
+        "anyOf": [{"properties": {"email": {"format": "email"}}}]
+    }));
+    assert_eq!(
+        body,
+        serde_json::json!({"note": "test", "card": "test", "email": "test@example.com"})
+    );
+}
+
+#[test]
+fn field_declared_twice_takes_the_narrower_value() {
+    let field = |value: &str| serde_json::json!({"properties": {"kind": {"const": value}}});
+    let mut schema = field("own");
+    schema["allOf"] = serde_json::json!([field("base")]);
+    assert_eq!(sampled(schema.clone()), serde_json::json!({"kind": "own"}));
+    schema["oneOf"] = serde_json::json!([field("branch")]);
+    assert_eq!(sampled(schema), serde_json::json!({"kind": "branch"}));
+}
+
+#[test]
+fn parent_and_child_schemas_that_reference_each_other_terminate() {
+    let body = sampled(serde_json::json!({"$ref": "#/components/schemas/Pet"}));
+    assert_eq!(
+        body,
+        serde_json::json!({"kind": "cat", "owner": "test", "lives": 1})
+    );
+}
+
+#[test]
+fn combinators_of_scalars_stay_scalar() {
+    for schema in [
+        serde_json::json!({"allOf": [{"type": "integer"}], "description": "d"}),
+        serde_json::json!({"oneOf": [{"type": "integer"}, {"type": "string"}]}),
+        serde_json::json!({"anyOf": [{"type": "integer"}, {"type": "null"}]}),
+    ] {
+        assert_eq!(sampled(schema.clone()), serde_json::json!(1), "{schema}");
+    }
+}
+
 #[test]
 fn split_server_separates_origin_from_path() {
     let cases: &[(&str, (Option<&str>, &str))] = &[
