@@ -793,6 +793,42 @@ fn combinators_of_scalars_stay_scalar() {
 }
 
 #[test]
+fn read_only_sibling_drops_the_same_combinator_field() {
+    for key in ["allOf", "oneOf", "anyOf"] {
+        let body = sampled(serde_json::json!({
+            key: [{"properties": {"id": {"type": "integer"}, "name": {"type": "string"}}}],
+            "properties": {"id": {"readOnly": true}}
+        }));
+        assert_eq!(body, serde_json::json!({"name": "test"}), "{key}");
+    }
+}
+
+#[test]
+fn cut_sample_keeps_the_field_already_merged() {
+    let doc = serde_json::json!({"components": {"schemas": {
+        "Node": {
+            "allOf": [{"properties": {"name": {"type": "string"}, "keep": {"type": "string"}}}],
+            "properties": {"name": {"$ref": "#/components/schemas/Node"}}
+        }
+    }}});
+    let body =
+        Sampler::new(&doc).sample(&serde_json::json!({"$ref": "#/components/schemas/Node"}), 0);
+    assert_eq!(body, serde_json::json!({"keep": "test", "name": "test"}));
+
+    let mut all = vec![serde_json::json!({
+        "type": "object",
+        "properties": {"owner": {"type": "string"}, "keep": {"type": "string"}}
+    })];
+    all.extend((0..MAX_SCHEMA_NODES).map(|_| serde_json::json!({"type": "object"})));
+    let body = sampled(serde_json::json!({
+        "allOf": all,
+        "properties": {"owner": {"type": "string"}, "note": {"type": "string"}}
+    }));
+    assert_eq!(body["owner"], "test");
+    assert_eq!(body["keep"], "test");
+}
+
+#[test]
 fn split_server_separates_origin_from_path() {
     let cases: &[(&str, (Option<&str>, &str))] = &[
         (

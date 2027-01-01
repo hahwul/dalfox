@@ -295,19 +295,22 @@ impl<'a> Sampler<'a> {
                     break;
                 }
                 match self.sample(sub, depth + 1) {
-                    Value::Object(m) => merged.extend(m),
+                    Value::Object(m) => merge_sampled(&mut merged, m),
                     other if all.is_some_and(|a| a.len() == 1) => scalar = Some(other),
                     _ => {}
                 }
             }
-            merged.extend(self.sample_properties(schema, depth));
+            merge_sampled(&mut merged, self.sample_properties(schema, depth));
             for sub in branches {
                 match self.sample(sub, depth + 1) {
-                    Value::Object(m) => merged.extend(m),
+                    Value::Object(m) => merge_sampled(&mut merged, m),
                     other if all.is_none() => scalar = scalar.or(Some(other)),
                     _ => {}
                 }
             }
+            // A sibling `readOnly` still wins: the field is response-only even
+            // when `allOf` or a branch already sampled it.
+            drop_read_only(&mut merged, schema);
             return match scalar {
                 Some(v) if merged.is_empty() => v,
                 _ => Value::Object(merged),
@@ -360,6 +363,30 @@ impl<'a> Sampler<'a> {
             }
         }
         map
+    }
+}
+
+/// Merge one sampled object into another. A cut sample (`null` from a cycle,
+/// depth, or node budget) must not replace a field that already has a value.
+fn merge_sampled(merged: &mut Map<String, Value>, incoming: Map<String, Value>) {
+    for (key, value) in incoming {
+        if value.is_null() && merged.get(&key).is_some_and(|prev| !prev.is_null()) {
+            continue;
+        }
+        merged.insert(key, value);
+    }
+}
+
+/// Drop properties the schema marks `readOnly`, including ones merged in from
+/// a combinator.
+fn drop_read_only(merged: &mut Map<String, Value>, schema: &Value) {
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return;
+    };
+    for (key, sub) in props {
+        if sub.get("readOnly").and_then(Value::as_bool) == Some(true) {
+            merged.remove(key);
+        }
     }
 }
 
