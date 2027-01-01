@@ -842,3 +842,18 @@ async fn probe_status_inference_is_relative_to_the_baseline_status() {
     handle.abort();
     assert!(always.is_empty(), "{:?}", always.detected);
 }
+
+#[test]
+fn test_fortiweb_detection_by_cookie() {
+    let headers = make_headers(&[("set-cookie", "cookiesession1=678B286D; Path=/; HttpOnly")]);
+    let result = fingerprint_from_response(&headers, None, 200);
+    assert!(result.waf_types().contains(&&WafType::FortiWeb));
+}
+
+#[test]
+fn test_flywheel_hosting_headers_are_not_fortiweb() {
+    // Flywheel, a WordPress host, sends these.
+    let headers = make_headers(&[("x-fw-server", "Flywheel/5.1.0"), ("x-fw-type", "VISITOR")]);
+    let result = fingerprint_from_response(&headers, None, 200);
+    assert!(!result.waf_types().contains(&&WafType::FortiWeb));
+}

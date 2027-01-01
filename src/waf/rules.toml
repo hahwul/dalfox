@@ -234,10 +234,11 @@ evidence_label = "barra_counter_session cookie"
 
 # FortiWeb
 [[header]]
-header = "x-fw-server"
+header = "set-cookie"
+value_contains = "cookiesession1="
 waf_type = "FortiWeb"
 confidence = 0.85
-evidence_label = "x-fw-server header"
+evidence_label = "cookiesession1 cookie (FortiWeb)"
 
 [[header]]
 header = "server"
