@@ -1,50 +1,71 @@
 # @group build
 # @alias b
 # Build the release or debug binary.
-build [bash]:
-    bash scripts/ruto-tasks.sh build "$@"
+# @args 0..1
+# @arg 1 release|debug
+build [cargo]:
+    if [ "${1-release}" = release ]; then cargo build --release; else cargo build; fi
 
 # @group build
 # Preview local debug and test cleanup. Pass 'apply' to remove target/debug.
-clean-debug [bash]:
-    bash scripts/ruto-tasks.sh clean-debug "$@"
+# @args 0..1
+# @arg 1 preview|apply
+clean-debug [bash, cargo]:
+    scripts/clean-debug.sh "$@"
 
 # @group build
 # Render the roff man page into target/ for local preview.
-man [bash]:
-    bash scripts/ruto-tasks.sh man "$@"
+# @args 0
+man [cargo]:
+    mkdir -p target/man
+    cargo run --quiet -- man > target/man/dalfox.1
+    echo "wrote target/man/dalfox.1 — preview with: man target/man/dalfox.1"
 
 # @group build
 # Check all flake outputs, build the package, or update the lockfile.
-nix [bash]:
-    bash scripts/ruto-tasks.sh nix "$@"
+# @args 1
+# @arg 1 check|build|update
+nix [nix]:
+    if [ "$1" = check ]; then nix flake check --no-build --all-systems; fi
+    if [ "$1" = build ]; then nix build .#default --print-build-logs && ./result/bin/dalfox --version; fi
+    if [ "$1" = update ]; then nix flake update; fi
 
 # @group documents
 # Serve the docs locally (serve) or install hwaro on macOS (deps).
-docs [bash]:
-    bash scripts/ruto-tasks.sh docs "$@"
+# @args 1
+# @arg 1 serve|deps
+docs:
+    case "$1" in serve) hwaro serve -i docs --base-url=http://localhost:3000 ;; deps) brew install hahwul/hwaro/hwaro ;; esac
 
 # @group build
 # @alias f
 # Format code and apply clippy suggestions.
-fix [bash]:
-    bash scripts/ruto-tasks.sh fix "$@"
+# @args 0
+fix [cargo]:
+    cargo fmt
+    cargo clippy --fix --allow-dirty
 
 # @group build
 # Check formatting and lints without modifying files (matches CI).
-lint [bash]:
-    bash scripts/ruto-tasks.sh lint "$@"
+# @args 0
+lint [cargo]:
+    cargo fmt --all -- --check
+    cargo clippy --all-targets --all-features -- -D warnings
 
 # @group release
 # Check or update the version across all version-bearing files.
-version [bash]:
-    bash scripts/ruto-tasks.sh version "$@"
+# @args 1
+# @arg 1 check|update
+version [crystal]:
+    crystal run --single-module "scripts/version_${1}.cr"
 
 # @group test
 # @alias t
 # Run tests. Use 'all' to include ignored tests.
-test [bash]:
-    bash scripts/ruto-tasks.sh test "$@"
+# @args 0..1
+# @arg 1 default|all
+test [cargo, bash]:
+    if [ "${1-default}" = all ]; then cargo test -- --include-ignored; else bash scripts/test-regular.sh; fi
 
 # @group benchmark
 # Score XSSMaze or render the committed snapshot.

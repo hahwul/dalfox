@@ -619,7 +619,7 @@ Targeted suites:
 - e2e smoke: `tests/e2e/cli_smoke_test.rs`, `tests/e2e/config_path_smoke_test.rs`
 - standalone harnesses: `tests/remote_payload_builder_test.rs`, `tests/remote_wordlist_builder_test.rs`, `tests/request_count_probe.rs`, `tests/scan_run_paths_test.rs`
 
-Common tasks (Ruto 0.1.0+ and Bash)
+Common tasks (Ruto 0.2.0+ and Bash)
 - `ruto test` (alias `ruto t`) — `bash scripts/test-regular.sh` (regular CI tests)
 - `ruto test -- all` — `cargo test -- --include-ignored`
 - `ruto build -- debug` — debug build
