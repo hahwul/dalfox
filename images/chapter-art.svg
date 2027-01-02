@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <!-- Getting Started: rounded storybook silhouettes. -->
+  <symbol id="camp" viewBox="0 0 108 44">
+    <path fill="var(--accent-2)" d="M32 2a8 8 0 1 0 9 11A8.6 8.6 0 0 1 32 2Z"/>
+    <path fill="var(--accent)" d="m18 6 .8 2.3L21 9l-2.2.8L18 12l-.8-2.2L15 9l2.2-.7ZM53 4l.7 2 2 .7-2 .6-.7 2-.7-2-2-.6 2-.7ZM89 12l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7Z"/>
+    <path fill="var(--field-grass)" d="M3 37Q18 24 38 30Q61 20 81 27Q98 28 105 37Z"/>
+    <path fill="var(--field-grass-2)" d="M13 17 8 27h2l-4 7h14l-4-7h2Zm10-6-6 13h2l-5 11h18l-5-11h2Zm71 7-4 9h2l-5 8h14l-5-8h2Z"/>
+    <path fill="var(--fox2-body)" d="M48 36 63 12l15 3 15 21Z"/>
+    <path fill="var(--accent-2)" d="M46 36 63 12l13 24Z"/>
+    <path fill="var(--accent-ink)" d="m53 36 10-19 6 19Z"/>
+    <path fill="var(--ember)" d="m63 17 11 19h-7Z"/>
+    <path fill="none" stroke="var(--accent)" stroke-linecap="round" d="m60 9 5 6m1-6-5 6m15 1 21 20M4 37h100m-92 3h16m43 0h12"/>
+    <!-- A fox asleep in the grass. -->
+    <path fill="var(--ember)" d="M22 34c-1-8 7-14 16-11l1-6 6 7 5 1 6-5-1 10c2 6-3 9-12 9H32c-7 0-10-2-10-5Z"/>
+    <path fill="var(--fox-sock)" d="m40 21 3 4-3 1Zm14 2-1 5-2-2Z"/>
+    <path fill="var(--paper)" d="M37 29q7-2 11 5 3-4 7-3-1 7-10 6Z"/>
+    <path fill="none" stroke="var(--night)" stroke-linecap="round" stroke-width="1.2" d="M42 29q1 2 3 .5m5 1q1 2 3 .5m-6 3 1 .6 1-.4"/>
+    <path fill="var(--ember)" stroke="var(--fox-sock)" stroke-width=".7" d="M27 28c-3 9 13 2 22 11-11 3-32 3-27-10"/>
+    <path fill="var(--paper)" d="M37 34c6 1 9 2 12 5l-11 1 2-2-4-1 3-1Z"/>
+    <path stroke="var(--ember)" stroke-linecap="round" stroke-width="1.7" d="M9 15h.1M47 19h.1M81 8h.1M88 24h.1M65 40h.1"/>
+  </symbol>
+
+  <symbol id="trail" viewBox="0 0 108 44">
+    <circle cx="80" cy="12" r="8.5" fill="var(--accent-2)"/>
+    <path fill="var(--field-grass)" d="M1 36q15-8 35-7t40-10q11-7 30 11v6Z"/>
+    <path fill="var(--field-grass-2)" d="M98 13q-6 12-6 15h3l-6 8h17l-6-8h3Zm-12 9-4 8h2l-4 6h12l-4-6h2Z"/>
+    <path fill="var(--accent)" d="M52 8h3q3-6 7 0h3q4 2 0 2H52q-3-1 0-2Z"/>
+    <path fill="none" stroke="var(--field-grass-2)" stroke-linecap="round" stroke-width="1.2" d="M3 37h102m-91 3h13m44 1h21m-59-4-2-4m3 3 1-3m43 3 2-4M43 5l2 2 2-2"/>
+    <path fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" d="M20 7v29"/>
+    <path fill="var(--fox2-body)" d="M10 9h15l3 3.5-3 3.5H10Z"/>
+    <path fill="var(--accent-2)" d="M26 19H11l-4 3 4 3h15Z"/>
+    <path fill="none" stroke="var(--bg)" stroke-linecap="round" d="M16 12.5h8m-2-1.5 2 1.5-2 1.5"/>
+    <!-- A fox setting off, with its tail held high. -->
+    <path fill="var(--fox-sock)" d="m49 28 7 7-5 1-8-6m18-2 1 9h-4l.3-8Z"/>
+    <path fill="var(--ember)" d="M46 24C37 23 42 14 30 12c-2 11 5 18 14 17l-5 7q-1 2 4 1l7-7c4 1 9 3 14 1l5 5q5 1 4-1l-6-8-1-8c-5 7-13 1-20 5Z"/>
+    <path fill="var(--fox-tip)" d="M30 12q9 1 10 10l-4-2 1 3-4-2-1 2q-2-3-2-11Z"/>
+    <path fill="var(--ember)" d="m59 14 7 4 4-6 1 8 7 4c-2 4-9 5-15 4-4-2-5-6-4-14Z"/>
+    <path fill="var(--fox-tip)" d="M62 23q4 0 8 2l7-1c-2 4-8 5-11 4l-.5 3Z"/>
+    <path fill="var(--fox-sock)" d="m60.5 17 4 3-3 1Z"/>
+    <path stroke="var(--night)" stroke-linecap="round" stroke-width="2" d="M69 21.5h.1M77 24h1"/>
+  </symbol>
+
+  <!-- Guide: layered paper mountains and a folded fox. -->
+  <symbol id="ridge" viewBox="0 0 108 44">
+    <circle cx="55" cy="17" r="15" fill="var(--accent-2)" opacity=".85"/>
+    <path fill="var(--field-grass)" d="m0 35 19-23 16 12 8-7 16 14 15-11L90 8l17 27Z"/>
+    <path fill="var(--field-grass-2)" d="M0 36 19 12l-4 17 20-5 11 9 10 2 18-15-4 9L90 8l-6 22 23 6Z"/>
+    <path fill="var(--accent-2)" d="m10 23 9-11 10 8-9-4-2 4-2-2ZM78 17 90 8l8 13-8-7-4 4 1-5Z"/>
+    <path fill="var(--fox2-body)" d="m1 36 22-8 15 5-22 7Zm63 2 14-8 12 2 17-7-8 13-23 3Z"/>
+    <path fill="var(--accent-ink)" d="M2 36l21-8-7 12Zm21 2 15-5-8 8Zm41 0 14-8-2 11Zm25 1.5 18-14.5-8 13Z"/>
+    <path fill="var(--fox-sock)" d="m42 24 11 1-7 6-7 1 6-4Zm14-2 14 2-8 4Z"/>
+    <path fill="var(--ember)" d="m25 19 12 1 8 4 4-5 11-2 3-7 4 4 7 2-4 4-6 2 10 6-13-3-5-3-9 5-4 1-7 5-4-.3 10-8-12-1Z"/>
+    <path fill="var(--fox-sock)" opacity=".65" d="m45 24 4-5 7 3-9 5Zm15-7 3-7 1 12-8 0Z"/>
+    <path fill="var(--fox-tip)" d="M25 19l9 .7-4 4.3Zm39 3 3-5 7-1-4 4Zm-8 0 8 0-3 3Z"/>
+    <path fill="var(--night)" d="m72 16 3-.3-2 2ZM66 15h1v1h-1Z"/>
+    <path fill="var(--accent)" d="m9 7 3 1 3-1-3 3Zm62-2 4 1 3-2-3 4ZM26 5h1v1h-1Zm10 8h1v1h-1Z"/>
+  </symbol>
+
+  <symbol id="lake" viewBox="0 0 108 44">
+    <path fill="var(--accent-2)" d="M34 3a10 10 0 1 0 5 17Q26 18 34 3Z"/>
+    <path fill="var(--field-grass)" d="M2 29 18 13l17 12 11-10 10 10L71 7l18 16 7-5 11 11Z"/>
+    <path fill="var(--field-grass-2)" d="m2 29 16-16-5 14 21-2 6 4Zm47 0L71 7l-3 14 12 8Z"/>
+    <path fill="var(--accent)" d="m16 20 2-7 9 7-7-3Zm46-2 9-11 10 9-9-4-4 4 .4-3Z"/>
+    <path fill="var(--fox2-body)" d="M2 29q22-3 52 0l-12 4H13Zm43 6h32l-13 3H32Zm-29 4h23l-8 2H19Z"/>
+    <path fill="none" stroke="var(--accent-2)" stroke-linecap="round" d="M21 31h17m-8 3h12m-21 3h11m-4 6h5"/>
+    <path fill="var(--accent-ink)" d="M48 32 63 27l18 1 8-15 4 13 6-21 8 27Z"/>
+    <path fill="var(--accent)" d="m82 26 7-13-1 11Zm9-2 8-19 1 17-2-2-1 5-2-4Z"/>
+    <path fill="var(--ember)" d="m51 17 6-3 1-7 5 5 5-4-1 9 6 7 1 4 11-1 10-6-4 9-14 2-19-1 3-10-5-1Z"/>
+    <path fill="var(--fox-sock)" d="m61 21 6-4 6 7-5-1-4 8h-6Zm7 2 6 5 11-1-8 5-13-1Z"/>
+    <path fill="var(--fox-tip)" d="m51 17 8-1 4 3 4-2-6 12v-8l-5-1Zm44 4-4 9-6-3Z"/>
+    <path fill="var(--night)" d="M50 17h3l-1 2Zm9-3h1.5v1.5H59Z"/>
+    <path fill="var(--ember)" opacity=".65" d="M56 33h28l-9 2H60Zm5 4h15l-6 2h-8Zm-4 4h9l-5 1.5Z"/>
+    <path stroke="var(--accent)" stroke-width="1.2" stroke-linecap="round" d="M45 6h.1M10 13h.1M78 3h.1M48 12h.1M86 10h.1"/>
+  </symbol>
+
+  <!-- Integrations: two star maps drawn with nodes and connecting lines. -->
+  <symbol id="constellation" viewBox="0 0 108 44">
+    <g stroke="var(--accent)" stroke-width=".7" fill="none">
+      <path opacity=".7" d="M2 28 12 14l10 8L33 7m-11 15 2 13 15-6m30-1 17-4 10 8 10-12M86 24 82 9l16-5"/>
+      <circle cx="54" cy="22" r="20" stroke-dasharray="1 2.5"/>
+      <path d="M54 7V1m0 36v6M25 22h8m42 0h8"/>
+    </g>
+    <g fill="var(--accent-2)">
+      <circle cx="2" cy="28" r="1.2"/><circle cx="22" cy="22" r="1.7"/><circle cx="24" cy="35" r="1.3"/>
+      <circle cx="86" cy="24" r="1.5"/><circle cx="96" cy="32" r="1.5"/><circle cx="98" cy="4" r="1.2"/><circle cx="106" cy="20" r="1"/>
+      <path d="m12 9 1.3 3.7L17 14l-3.7 1.3L12 19l-1.3-3.7L7 14l3.7-1.3ZM82 5l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z"/>
+    </g>
+    <g stroke="var(--ember)" stroke-linejoin="round">
+      <path fill="var(--ember-soft)" stroke-width="1.3" d="m33 7 14 7 7-2 7 2 14-7-4 15 2 4-11 5-8 8-8-8-11-5 2-4Z"/>
+      <path fill="none" stroke-width=".85" d="m33 7 11 15 3-8 7 22 7-22 3 8L75 7M37 22h7l10 14 10-14h7M44 22l10-10 10 10M35 26l9-4 2 9m16 0 2-9 9 4"/>
+    </g>
+    <path fill="var(--accent-2)" d="m45 23 5 2 1 4Zm18 0-5 2-1 4ZM51 34h6l-3 4Z"/>
+    <g fill="var(--ember)">
+      <circle cx="33" cy="7" r="1.8"/><circle cx="75" cy="7" r="1.8"/><circle cx="54" cy="12" r="1.6"/>
+      <circle cx="44" cy="22" r="1.6"/><circle cx="64" cy="22" r="1.6"/><circle cx="54" cy="38" r="1.8"/>
+      <circle cx="35" cy="26" r="1.4"/><circle cx="73" cy="26" r="1.4"/>
+    </g>
+  </symbol>
+
+  <symbol id="orbit" viewBox="0 0 108 44">
+    <g fill="none" stroke="var(--accent)" stroke-width=".8">
+      <ellipse cx="54" cy="22" rx="48" ry="10" transform="rotate(-14 54 22)"/>
+      <ellipse cx="54" cy="22" rx="42" ry="13" transform="rotate(19 54 22)" stroke-dasharray="2 2"/>
+      <circle cx="54" cy="22" r="20" fill="var(--bg)"/>
+      <circle cx="54" cy="22" r="17" fill="var(--accent-soft)" stroke-dasharray="1 3"/>
+    </g>
+    <g fill="var(--accent-2)">
+      <circle cx="16" cy="25" r="2.2"/><circle cx="87" cy="14" r="2.5"/><circle cx="40" cy="8" r="1.6"/>
+      <circle cx="63" cy="40" r="1.6"/><circle cx="89" cy="38" r="1.5"/>
+      <path d="m5 15 1 3 3 1-3 1-1 3-1-3-3-1 3-1ZM98 27l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z"/>
+    </g>
+    <path stroke="var(--ember)" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round" fill="var(--ember-soft)" d="m39 30 7-7-11-1-8-6 11 1 11 3 7-5 3-6 3 5 9 1-7 6-6 1 8 5-9-1-5-3-6 6Z"/>
+    <path fill="none" stroke="var(--ember)" stroke-width=".85" d="m27 16 11 5 8 2 3-3-3 9 6-6-3-3 9 2-2-7 6-1-4 8 6-1-2-7m-6 1-7 5"/>
+    <path fill="var(--ember)" d="m29 16 6 .5-1 5ZM49 20l7-5 2 7Z"/>
+    <path fill="var(--accent-2)" d="m62 19 9-4-7 6-6 1Z"/>
+    <g fill="var(--ember)">
+      <circle cx="39" cy="30" r="1.4"/><circle cx="46" cy="23" r="1.4"/>
+      <circle cx="58" cy="22" r="1.4"/><circle cx="59" cy="9" r="1.2"/>
+      <circle cx="71" cy="15" r="1.1"/><circle cx="66" cy="27" r="1.1"/>
+    </g>
+    <path fill="none" stroke="var(--accent-2)" stroke-linecap="round" d="M7 10a4 4 0 1 1 5-5 4.5 4.5 0 0 0-5 5ZM81 6h2m-1-1v2M24 36h4m-2-2v4"/>
+  </symbol>
+
+  <!-- Reference: the pixel fox and its books. -->
+  <symbol id="books" viewBox="0 0 108 44" shape-rendering="crispEdges">
+    <path fill="var(--field-grass-2)" d="M5 39h98v1H5zm20 3h13v1H25zm30-1h31v1H55z"/>
+    <path fill="var(--accent)" d="M18 8h1v5h-1zm-2 2h5v1h-5zm74 7h1v5h-1zm-2 2h5v1h-5zM6 23h1v1H6zM29 5h1v1h-1zM42 11h1v1h-1zM72 6h1v1h-1zM78 15h1v1h-1zM98 32h1v1h-1Z"/>
+    <path fill="var(--accent-2)" d="M53 2h4v1h-2v2h-1v4h1v2h2v1h5v-1h1v2h-2v2h-7v-1h-2v-2h-1v-2h-1V6h1V4h2Z"/>
+    <path fill="var(--fox2-body)" d="M31 32h45v7H31v-1h-1v-5h1Zm-6-8h43v1h1v5h-1v1H25Zm-4-7h31v6H21v-1h-1v-4h1Z"/>
+    <path fill="var(--fox2-tip)" d="M39 33h36v5H39zm-13-8h34v5H26Zm1-7h24v4H27Z"/>
+    <path fill="var(--accent-ink)" d="M44 35h31v1H44zM26 27h28v1H26zm7-7h18v1H33Z"/>
+    <path fill="var(--ember)" d="M53 25h4v6h-1v1h-1v-1h-2Zm12-12h2v2h2v2h5v-2h2v-2h2v9h1v3h3v1h3v2h2v4h2v-2h2v-3h2v-1h3v5h-1v3h-2v2h-3v2h-5v1h-7V29h-3v-2h-4v1h-2v-2h-3v-2h-4v-2h3Z"/>
+    <path fill="var(--fox-sock)" d="M66 16h1v2h-1zm10 0h1v3h-2v-2h1zm9 15h1v3h-1zm-1 3h1v2h-1zm-3-2h1v5h-1z"/>
+    <path fill="var(--fox-tip)" d="M63 23h7v-1h5v3h-2v2h-5v-2h-3v-1h-2Zm13 4h3v3h1v6h-2v-5h-2ZM90 31h1v-4h2v-1h3v5h-1v2h-2v-1h-2v1h-1Z"/>
+    <path fill="var(--night)" d="M62 22h2v2h-2zm6-2h2v2h-2zm9 17h3v2h-3zm4 0h3v2h-3Z"/>
+  </symbol>
+
+  <symbol id="meadow" viewBox="0 0 108 44" shape-rendering="crispEdges">
+    <path fill="var(--field-grass)" d="M2 39h18v1H2zm13-2h9v1h-9zm10 2h67v1H25zm70 0h11v1H95zM32 42h8v1h-8zm13-1h12v1H45zm22 1h13v1H67zm19-5h14v1H86z"/>
+    <path fill="var(--field-grass-2)" d="M13 38v-3h1v3zm5 1v-5h1v3h1v-2h1v2h-1v2zm10 0v-3h1v3zm47 0v-4h1v1h1v-3h1v4h-2v2zm6-2v-6h1v3h1v-2h1v3h-2v2zm8 2v-4h1v4zm7-2v-4h1v4zM20 39h9v1h-9zm40 0h9v1h-9zm-16 3h5v1h-5z"/>
+    <path fill="var(--accent)" d="M26 13h1v5h-1zm-2 2h5v1h-5zm9-9h1v1h-1zm4 14h1v1h-1zM13 26h1v1h-1zM52 9h1v1h-1zm17 8h1v1h-1zm23 5h1v5h-1zm-2 2h5v1h-5zM99 10h1v1h-1zM70 30h1v1h-1z"/>
+    <path fill="var(--accent-2)" d="M80 3h4v1h-2v2h-1v5h1v2h2v1h5v-1h1v2h-2v2h-2v1h-6v-1h-2v-1h-1v-1h-1v-2h-1V8h1V6h1V5h1V4h2z"/>
+    <g transform="translate(29 12)">
+      <!-- Tail, haunches, ears and muzzle. -->
+      <path fill="var(--ember)" d="M0 14h5v1h5v1h4v2h3v2h2v-5h2v-3h2V8h1V1h2v2h2v2h3V3h1V1h2v7h1v2h4v2h-2v2h-2v1h-3v2h-1v6h1v3H16v-1h-5v-1H8v-2H6v-2H4v-2H2v-2H0z"/>
+      <path fill="var(--fox-tip)" d="M0 14h5v1h5v1H8v2H7v2H4v-2H2v-2H0zm27-3h3v1h6v2h-2v1h-2v2h-1v4h-1v-3h-1v-3h-1v-2h-1z"/>
+      <path fill="var(--fox-sock)" d="M24 2h1v2h1v2h-2zm8 1h1v2h-1zm-9 17h1v2h-1v2h-2v1h-4v-1h3v-1h2v-1h1zm5 1h1v3h-1zm2 1h1v3h-1z"/>
+      <path fill="var(--night)" d="M32 8h1v2h-1zm6 2h2v2h-2zM27 24h2v2h2v-2h1v1h2v2H19v-1h7v-1h1z"/>
+    </g>
+  </symbol>
+</svg>
