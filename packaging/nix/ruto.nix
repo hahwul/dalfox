@@ -1,23 +1,23 @@
 # Pin the upstream CLI for the development shell only.
 { stdenvNoCC, fetchurl }:
 let
-  version = "0.1.0";
+  version = "0.2.0";
   assets = {
     aarch64-darwin = {
       platform = "osx-arm64";
-      hash = "sha256-jVryvgpjalUgqRB84JreoKKHkmMHyiy1fQ+Pe8GfkZc=";
+      hash = "sha256-n5pIccpgrNoC2q++V/JcJ151F5c1vJme3SllhH038uU=";
     };
     x86_64-darwin = {
       platform = "osx-x86_64";
-      hash = "sha256-o5MGsbU0XwFrQjLQFZoOA+O5FnczYLXorh/Mm1yDCRM=";
+      hash = "sha256-wCsxEnmqjgUX8+SHfCudwWc1A8LGJfNvadQi6siV29Y=";
     };
     aarch64-linux = {
       platform = "linux-arm64";
-      hash = "sha256-stnPwj1m4nJGquZMCYBx3XX5mk0VF0PiEUzPghB0XsQ=";
+      hash = "sha256-EqwoWn8dDdv3JpDV5GAyu7QVVbmGN49tRPHHkUyOFo8=";
     };
     x86_64-linux = {
       platform = "linux-x86_64";
-      hash = "sha256-KbJe5Exoyvmjk+Yqr5lBy8onDR0GO1WzfvpOb4WqnhE=";
+      hash = "sha256-IGK3Vb23cmnEruhpCsjT9aBUa00YVTE7+XMSQp0stJQ=";
     };
   };
   asset = assets.${stdenvNoCC.hostPlatform.system};

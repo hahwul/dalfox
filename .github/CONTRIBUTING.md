@@ -27,8 +27,9 @@ Thanks for helping make Dalfox better! Here's the short version.
 
 Dalfox v3 is written in Rust. The Go (v2.x) sources live on the [`v2` branch](https://github.com/hahwul/dalfox/tree/v2) and only receive critical security backports.
 
-Use [Ruto](https://github.com/hahwul/ruto/) 0.1.0 or newer and Bash. Run `ruto` to list the tasks.
+Use [Ruto](https://github.com/hahwul/ruto/) 0.2.0 or newer and Bash. Run `ruto` to list the tasks.
 The shortcuts `b`, `t` and `f` stand for `build`, `test` and `fix` and accept the same arguments.
+Preview a command with `ruto --dry-run fix`. Run `scripts/spec/test_rutofile.sh` to check the development tasks with stand-in tools.
 
 ```bash
 ruto build         # cargo build --release
