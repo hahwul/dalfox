@@ -1,0 +1,77 @@
+# @group build
+# @alias b
+# Build the release or debug binary.
+build [bash]:
+    bash scripts/ruto-tasks.sh build "$@"
+
+# @group build
+# Preview local debug and test cleanup. Pass 'apply' to remove target/debug.
+clean-debug [bash]:
+    bash scripts/ruto-tasks.sh clean-debug "$@"
+
+# @group build
+# Render the roff man page into target/ for local preview.
+man [bash]:
+    bash scripts/ruto-tasks.sh man "$@"
+
+# @group build
+# Check all flake outputs, build the package, or update the lockfile.
+nix [bash]:
+    bash scripts/ruto-tasks.sh nix "$@"
+
+# @group documents
+# Serve the docs locally (serve) or install hwaro on macOS (deps).
+docs [bash]:
+    bash scripts/ruto-tasks.sh docs "$@"
+
+# @group build
+# @alias f
+# Format code and apply clippy suggestions.
+fix [bash]:
+    bash scripts/ruto-tasks.sh fix "$@"
+
+# @group build
+# Check formatting and lints without modifying files (matches CI).
+lint [bash]:
+    bash scripts/ruto-tasks.sh lint "$@"
+
+# @group release
+# Check or update the version across all version-bearing files.
+version [bash]:
+    bash scripts/ruto-tasks.sh version "$@"
+
+# @group test
+# @alias t
+# Run tests. Use 'all' to include ignored tests.
+test [bash]:
+    bash scripts/ruto-tasks.sh test "$@"
+
+# @group benchmark
+# Score XSSMaze or render the committed snapshot.
+xssmaze [bash]:
+    bash scripts/ruto-tasks.sh xssmaze "$@"
+
+# @group harness
+# Run all gates or one named gate (see scripts/README.md).
+harness [bash]:
+    bash scripts/ruto-tasks.sh harness "$@"
+
+# @group benchmark
+# Measure effectiveness, accept a new baseline, or report the saved snapshot.
+effectiveness [bash]:
+    bash scripts/ruto-tasks.sh effectiveness "$@"
+
+# @group benchmark
+# Check request volume and wall-clock time or update the baseline.
+perf-budget [bash]:
+    bash scripts/ruto-tasks.sh perf-budget "$@"
+
+# @group benchmark
+# Diff findings between a baseline binary and the working build.
+ab-diff [bash]:
+    bash scripts/ruto-tasks.sh ab-diff "$@"
+
+# @group lab
+# Serve a local lab (corpus, counting, hostile, replay).
+lab [bash]:
+    bash scripts/ruto-tasks.sh lab "$@"

@@ -105,7 +105,7 @@ flake가 지원하는 시스템은 `x86_64-linux`, `aarch64-linux`, `aarch64-dar
 }
 ```
 
-flake는 Dalfox 자체를 개발할 때 쓰는 셸도 제공합니다. Rust 툴체인, [`just`](https://github.com/casey/just), 저장소의 `scripts/`가 쓰는 Crystal 컴파일러가 들어 있고, `dalfox` 바이너리는 들어 있지 않습니다.
+flake는 Dalfox 자체를 개발할 때 쓰는 셸도 제공합니다. Rust 툴체인, [`ruto`](https://github.com/hahwul/ruto), 저장소의 `scripts/`가 쓰는 Crystal 컴파일러가 들어 있고, `dalfox` 바이너리는 들어 있지 않습니다.
 
 ```bash
 git clone https://github.com/hahwul/dalfox && cd dalfox

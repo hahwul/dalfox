@@ -128,7 +128,7 @@ jobs:
           # test dependencies without saving profiles or instrumented output.
           shared-key: cargo-test
           save-if: "false"
-      # Instrument the same bounded, parallel run used by `just test`.
+      # Instrument the same bounded, parallel run used by `ruto test`.
       - name: Generate code coverage
         env:
           CARGO_BUILD_JOBS: "4"

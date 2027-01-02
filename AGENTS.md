@@ -619,18 +619,18 @@ Targeted suites:
 - e2e smoke: `tests/e2e/cli_smoke_test.rs`, `tests/e2e/config_path_smoke_test.rs`
 - standalone harnesses: `tests/remote_payload_builder_test.rs`, `tests/remote_wordlist_builder_test.rs`, `tests/request_count_probe.rs`, `tests/scan_run_paths_test.rs`
 
-Common tasks (just 1.45+ and Bash)
-- `just test` (alias `just t`) — `bash scripts/test-regular.sh` (regular CI tests)
-- `just test all` — `cargo test -- --include-ignored`
-- `just build debug` — debug build
-- `just build` (alias `just b`) — release build
-- `just fix` (alias `just f`) — format and apply Clippy suggestions
-- `just harness [gate]` — run all gates or one gate (see `scripts/README.md`)
-- `just version check` / `just version update` — keep version in lockstep across `Cargo.toml`, `Cargo.lock`, snap, AUR and the docs (`flake.nix` reads it from `Cargo.toml`, so it is not in the list)
-- `just docs serve` — serve the docs site locally via hwaro
-- `just docs deps` — install docs tooling (hwaro) on macOS
-- `just nix update` — update the Nix flake lockfile (the flake pins its own Rust toolchain, so a stale lock breaks `nix build`)
-- `just nix check` / `just nix build` — evaluate every flake output, or build the package the way `nix build github:hahwul/dalfox` does
+Common tasks (Ruto 0.1.0+ and Bash)
+- `ruto test` (alias `ruto t`) — `bash scripts/test-regular.sh` (regular CI tests)
+- `ruto test -- all` — `cargo test -- --include-ignored`
+- `ruto build -- debug` — debug build
+- `ruto build` (alias `ruto b`) — release build
+- `ruto fix` (alias `ruto f`) — format and apply Clippy suggestions
+- `ruto harness -- [gate]` — run all gates or one gate (see `scripts/README.md`)
+- `ruto version -- check` / `ruto version -- update` — keep version in lockstep across `Cargo.toml`, `Cargo.lock`, snap, AUR and the docs (`flake.nix` reads it from `Cargo.toml`, so it is not in the list)
+- `ruto docs -- serve` — serve the docs site locally via hwaro
+- `ruto docs -- deps` — install docs tooling (hwaro) on macOS
+- `ruto nix -- update` — update the Nix flake lockfile (the flake pins its own Rust toolchain, so a stale lock breaks `nix build`)
+- `ruto nix -- check` / `ruto nix -- build` — evaluate every flake output, or build the package the way `nix build github:hahwul/dalfox` does
 
 When behavior changes, add or update tests near the touched module plus one higher-level test when the change crosses module boundaries.
 

@@ -27,18 +27,18 @@ Thanks for helping make Dalfox better! Here's the short version.
 
 Dalfox v3 is written in Rust. The Go (v2.x) sources live on the [`v2` branch](https://github.com/hahwul/dalfox/tree/v2) and only receive critical security backports.
 
-Use [just](https://just.systems/) 1.45 or newer and Bash. Run `just` to list the tasks.
+Use [Ruto](https://github.com/hahwul/ruto/) 0.1.0 or newer and Bash. Run `ruto` to list the tasks.
 The shortcuts `b`, `t` and `f` stand for `build`, `test` and `fix` and accept the same arguments.
 
 ```bash
-just build         # cargo build --release
-just build debug   # cargo build (debug)
-just test          # unit + integration tests
-just test all      # include ignored tests
-just lint          # check formatting and lints without changing files
+ruto build         # cargo build --release
+ruto build -- debug   # cargo build (debug)
+ruto test          # unit + integration tests
+ruto test -- all      # include ignored tests
+ruto lint          # check formatting and lints without changing files
 ```
 
-`just test` builds library and binary tests before linking the integration tests
+`ruto test` builds library and binary tests before linking the integration tests
 to limit peak memory. It then runs up to six library or binary tests alongside
 two groups of integration tests, each with two test threads. The groups split
 by target name so a slow test binary does not hold up the entire suite.
@@ -63,31 +63,31 @@ The library job reuses incremental compiler state saved by a successful run on
 
 | Task | Actions |
 | --- | --- |
-| `just docs` | `serve` to preview locally, `deps` to install hwaro on macOS |
-| `just nix` | `check`, `build`, `update` |
-| `just version` | `check` for consistency, `update` to bump the version |
-| `just harness` | Run every gate or pass a gate name such as `docs-lint` |
+| `ruto docs` | `serve` to preview locally, `deps` to install hwaro on macOS |
+| `ruto nix` | `check`, `build`, `update` |
+| `ruto version` | `check` for consistency, `update` to bump the version |
+| `ruto harness` | Run every gate or pass a gate name such as `docs-lint` |
 
 When chaining tasks, supply optional arguments explicitly so the next task name is unambiguous.
-For example, `just build release test` builds the release binary and runs the default tests.
+For example, `ruto build -- release && ruto test` builds the release binary and runs the default tests.
 
 See [scripts/README.md](../scripts/README.md) for the full list of gates, benchmarks and labs.
 
 The hidden `dalfox man` subcommand renders a roff man page directly from the Clap command definition. To preview it locally:
 
 ```bash
-just man                  # writes target/man/dalfox.1
+ruto man                  # writes target/man/dalfox.1
 man target/man/dalfox.1
 ```
 
 The man page is **not** committed. Every packaging path (`.deb`/`.rpm`, AUR, Homebrew, Nix) renders it from the freshly built binary, so it can never drift from the CLI definition.
 
-Before opening a PR, please run `just fix` (runs `cargo fmt` + `cargo clippy --fix`) and `just test`. To check formatting and lints without modifying files, run `just lint`.
+Before opening a PR, please run `ruto fix` (runs `cargo fmt` + `cargo clippy --fix`) and `ruto test`. To check formatting and lints without modifying files, run `ruto lint`.
 
 ### Reclaim local disk space
 
-Run `just clean-debug` to preview the size of this checkout's `target/debug`.
-After stopping local builds, use `just clean-debug apply` to remove that entire
+Run `ruto clean-debug` to preview the size of this checkout's `target/debug`.
+After stopping local builds, use `ruto clean-debug -- apply` to remove that entire
 directory, including test binaries, compiled dependencies, incremental state
 and any files you placed there. The next debug build or test run will take longer.
 
