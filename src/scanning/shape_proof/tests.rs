@@ -201,6 +201,43 @@ fn the_next_phase_sends_only_what_is_new() {
 }
 
 #[test]
+fn a_sign_that_was_taken_out_is_told_from_an_escaped_one() {
+    let payload = "\"><svg onload=alert(1)>";
+    for body in [
+        "<p>\"><svg onload=alert(1)></p>",
+        "<p>&quot;&gt;&lt;svg onload=alert(1)&gt;</p>",
+        r#"<script>q = "\x22\u003e\u003csvg onload=alert(1)\x3e"</script>"#,
+        "<a href=\"?q=%22%3E%3Csvg%20onload%3Dalert(1)%3E\">",
+    ] {
+        assert!(is_all_there(body, payload), "{body}");
+    }
+    for body in [
+        "",
+        "<p>svg onload=alert(1)</p>",
+        "<p>&quot;&gt;svg onload=alert(1)&gt;</p>",
+    ] {
+        assert!(!is_all_there(body, payload), "{body}");
+    }
+    let quoted = r#"<img title="a\b">"#;
+    assert!(is_all_there(r#"cb({"q":"<img title=\"a\\b\">"})"#, quoted));
+    assert!(!is_all_there(r#"cb({"q":"<img title=a\\b>"})"#, quoted));
+    // The page may have decoded it, or escaped the `&` of an encoded one.
+    assert!(is_all_there("<p>&quot; x</p>", "%22 x"));
+    assert!(is_all_there("<p>&amp;#x22; x</p>", "&#x22; x"));
+    // In a long page, next to letters of more than a byte, and behind many of the same word.
+    let long = "é<b title='onload'>".repeat(40);
+    for around in ["é".repeat(5000), long] {
+        let page = format!("{around}&lt;svg onload=alert(1)&gt;{around}");
+        assert!(is_all_there(&page, "<svg onload=alert(1)>"));
+        assert!(!is_all_there(&page, "<svg onload=alert(2)>"));
+    }
+    // The code of it is encoded, and the page shows it so or decoded.
+    for body in ["<p>&lt;a&gt;&#97;lert(1)</p>", "<p>&lt;a&gt;alert(1)</p>"] {
+        assert!(is_all_there(body, "<a>&#97;lert(1)"), "{body}");
+    }
+}
+
+#[test]
 fn letters_are_found_whatever_became_of_the_rest() {
     let payload = "\"><svg onload=alert(1) class=dlx1>";
     for body in [

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
+use crate::scanning::outcome::ParamOutcome;
 use crate::scanning::result::SanitizedResult;
 use crate::target_parser::Target;
 
@@ -1039,6 +1040,9 @@ pub(crate) struct Job {
     /// A `done` scan with zero findings is only "clean" if this is empty.
     /// Bounded and deduplicated by [`push_job_warning`].
     pub warnings: Vec<String>,
+    /// How the scan of each parameter ended. `None` if that is not known: the scan is not
+    /// over, or it stopped before it got to them.
+    pub params: Option<Arc<Vec<ParamOutcome>>>,
     /// The original target URL, fixed at admission with its cached origin.
     pub target_url: String,
     /// Canonical origin for metadata-only descriptors. Computed once so a
@@ -1108,6 +1112,28 @@ impl Drop for LeaseGuard {
 pub(crate) const WORKER_DRAIN_GRACE_SECS: i64 = 300;
 
 impl Job {
+    /// Those of [`Self::params`] that fit into a response, and how many are left out. The
+    /// target chooses how many there are and how long their names.
+    pub(crate) fn params_page(&self) -> Option<(Vec<&ParamOutcome>, usize)> {
+        const MAX_BYTES: usize = 128 * 1024;
+        let params = self.params.as_ref()?.as_slice();
+        let mut used = 2usize;
+        let page: Vec<&ParamOutcome> = (params.iter())
+            .filter(|outcome| {
+                let mut counter = JsonByteCount {
+                    bytes: 1,
+                    limit: MAX_BYTES.saturating_sub(used),
+                };
+                let fits = serde_json::to_writer(&mut counter, outcome).is_ok()
+                    && used + counter.bytes <= MAX_BYTES;
+                used += if fits { counter.bytes } else { 0 };
+                fits
+            })
+            .collect();
+        let omitted = params.len() - page.len();
+        Some((page, omitted))
+    }
+
     /// Construct a freshly-queued Job for `target_url`, with timestamps and
     /// flags set to their initial "just enqueued" state.
     #[cfg(test)]
@@ -1126,6 +1152,7 @@ impl Job {
             cancelled: Arc::new(AtomicBool::new(false)),
             error_message: None,
             warnings: Vec::new(),
+            params: None,
             target_url,
             target_origin,
             callback_url: None,

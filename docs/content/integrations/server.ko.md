@@ -341,13 +341,15 @@ curl -X POST http://127.0.0.1:6664/preflight \
 
 본문은 `POST /scan`과 같은 `{target, options}` 구조입니다. 데이터는
 `{target, reachable, method, params_discovered, estimated_total_requests,
-params: [{name, location, estimated_requests}]}` 형태로 돌아옵니다. 도달할 수 없는
+max_total_requests, params: [{name, location, estimated_requests, max_requests}]}` 형태로 돌아옵니다. 도달할 수 없는
 대상은 `reachable: false`와 `error_code: "CONNECTION_FAILED"`를 돌려주며 파라미터는
 비어 있습니다. 프리플라이트도 네트워크상으로는 조용하지 않습니다. 탐색과 마이닝이 실제
 요청을 보내며, 요청의 `delay`, `worker`, `rate_limit`에 따라 속도가 조절되고 서버의
 `--rate-limit`이 상한을 둡니다. 요청의 `scan_timeout`과 서버의 `--scan-timeout`이 실행
 시간을 제한하며, 시간이 다 되면 `504`로 응답합니다. 프리플라이트는 동시에 최대 32개까지
 실행되며, 넘치면 서버가 `503`으로 응답합니다.
+
+스캔은 보통 일찍 끝납니다. 첫 탐지 결과가 나오거나, 모든 종류의 페이로드가 무해하게 돌아오면 멈춥니다. `estimated_requests`는 그때 드는 요청 수이고, `max_requests`는 파라미터당 상한 안에서 페이로드 목록을 전부 보낼 때의 수입니다. `deep_scan`에서는 둘이 같습니다. 탐색 요청, WAF 우회 변형, CSP/기술 스택별 페이로드는 어느 쪽에도 넣지 않습니다.
 
 프리플라이트는 탐색된 파라미터 전체를 보고합니다. `param`과 `ignore_param`은 적용하지
 않습니다. `sxss`는 적용합니다. 저장형 XSS 스캔은 반사되지 않아 일반 탐색이 버리는 입력도
@@ -660,6 +662,10 @@ queued → cancelled
 발견된 파라미터 상한에 걸린 경우 같은 조건을 `warnings` 목록(비어 있으면 생략)으로
 알려 줍니다. 탐지 결과가 0건인 `done`이라도 `warnings`가 있으면 대상이 깨끗하다는
 증거가 아닙니다.
+
+끝난 스캔에는 `params`도 있습니다. 파라미터마다 탐지 결과가 없는 이유를 `inert`, `filtered`, `blocked` 등으로
+알려 줍니다. [대상이 clean인 이유](../../guide/output/#대상이-clean인-이유)를 참고하세요. 목록이 길어 잘린 행의 수는
+`params_omitted`에 있습니다.
 
 ## systemd에서 실행하기
 

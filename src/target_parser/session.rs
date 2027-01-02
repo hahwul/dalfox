@@ -10,6 +10,7 @@
 
 use super::Target;
 use crate::parameter_analysis::form_context::FormContext;
+use crate::parameter_analysis::{Location, MAX_DISCOVERED_PARAMS};
 use crate::scanning::page_files::PageFiles;
 use reqwest::header::{
     CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, REFERER, SET_COOKIE,
@@ -51,6 +52,14 @@ struct Submissions {
 #[derive(Debug, Default)]
 pub struct CookieJar(Mutex<Vec<StoredCookie>>);
 
+/// Why no response showed the value of a parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unshown {
+    /// The status of the answer without it, if there was one.
+    Answered(Option<u16>),
+    NotAsked,
+}
+
 /// What every clone of a [`Target`] shares during a scan.
 #[derive(Debug, Default)]
 pub struct TargetSession {
@@ -72,6 +81,8 @@ pub struct TargetSession {
     origin: OnceLock<Origin>,
     /// See [`Self::files`].
     files: OnceLock<Arc<PageFiles>>,
+    /// See [`Self::note_unshown`].
+    unshown: Mutex<Vec<(String, Location, Unshown)>>,
 }
 
 /// See [`TargetSession::keep_origin`].
@@ -406,6 +417,40 @@ impl TargetSession {
 
     pub(crate) fn shows_others(&self) -> bool {
         self.shows_others.load(Ordering::Relaxed)
+    }
+
+    /// A parameter of the request did not come back in discovery. `status` is that of the
+    /// answer, if there was one. Without this it would be missing from the report: only
+    /// parameters that are shown get payloads.
+    pub(crate) fn note_unshown(&self, name: &str, location: Location, status: Option<u16>) {
+        self.note_without_value(name, location, Unshown::Answered(status));
+    }
+
+    /// The options of the scan left out the probe that asks for a parameter of the request.
+    pub(crate) fn note_unasked(&self, name: &str, location: Location) {
+        self.note_without_value(name, location, Unshown::NotAsked);
+    }
+
+    fn note_without_value(&self, name: &str, location: Location, unshown: Unshown) {
+        let mut all = lock(&self.unshown);
+        let is_known =
+            |(known, place, _): &(String, Location, Unshown)| known == name && *place == location;
+        if all.len() < MAX_DISCOVERED_PARAMS && !all.iter().any(is_known) {
+            all.push((name.to_string(), location, unshown));
+        }
+    }
+
+    /// Forget those of [`Self::note_unshown`] that are not for the report: a later probe found
+    /// them, or the operator left them out.
+    pub(crate) fn retain_unshown(&self, mut keep: impl FnMut(&str, &Location) -> bool) {
+        lock(&self.unshown).retain(|(name, location, _)| keep(name, location));
+    }
+
+    /// All of [`Self::note_unshown`] and [`Self::note_unasked`], in order.
+    pub(crate) fn unshown(&self) -> Vec<(String, Location, Unshown)> {
+        let mut unshown = lock(&self.unshown).clone();
+        unshown.sort_by_cached_key(|(name, location, _)| (format!("{location:?}"), name.clone()));
+        unshown
     }
 
     /// So many fields of the operator's body are not looked at.

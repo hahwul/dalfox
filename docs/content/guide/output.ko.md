@@ -150,7 +150,7 @@ JSON, JSONL, SARIF, TOML, Markdown 출력은 모두 같은 스캔 수준 메타�
 - `findings_count`
 - `credentials`: 쿠키나 인증 헤더(`Authorization`, `X-API-Key` 등)를 붙여 보낸 대상이 있으면 `true`. 값은 기록하지 않습니다.
 - `custom_headers`: 요청에 추가한 그 밖의 헤더 이름(`X-Tenant` 등). 브라우저가 늘 보내는 헤더는 뺍니다. `--retest`는 둘 다 다시 지정하도록 요구합니다.
-- `target_summary[]`: 대상마다 항목 하나. 대상은 URL + 메서드 + 요청 본문으로 구분하므로 같은 URL의 `GET`과 `POST`는 항목이 따로 생깁니다. 각 항목에는 `target`, `method`, `status`(`findings`, `clean`, `skipped`, `incomplete`), `findings_count`가 있습니다. 건너뛰었거나 세션이 끊겼거나 `--scan-timeout`으로 끊겼거나(`SCAN_TIMEOUT`) 파라미터 상한 512개에 걸렸거나(`TRUNCATED_PARAM_CAP`, JSON 본문의 중첩 필드도 포함) 폼이나 요청 본문의 제출이 모두 거부된(`SUBMISSION_REJECTED`) 대상에는 `error_code`가, 세션이 끊긴 경우에는 감지된 신호를 담은 `error_message`가 더 붙습니다. Ctrl-C, `--limit`, `--scan-timeout`으로 도중에 끊겼거나 파라미터 상한에 걸렸거나 제출이 모두 거부된 대상은 `incomplete`이고, `--scan-timeout`, 파라미터 상한, 제출 거부의 경우에만 `error_code`가 붙습니다. WAF가 탐지되면 `waf` 객체도 붙습니다. `type` / `confidence` / `evidence`를 담은 `detected[]`와, 추가 인코더·변형 수·우회 중 보낸/차단된 요청 수를 담은 `bypass` 블록으로 구성됩니다. 블록의 `requests_skipped`는 WAF가 차단하거나 서버가 디코딩하지 않는 것으로 확인되어 보내지 않은 페이로드 요청 수입니다. WAF가 아무것도 차단하지 않았다면 우회는 켜지지 않습니다. 이때도 블록에는 선택된 전략이 나오고, `mutations_applied`는 비어 있으며 요청 수는 모두 0입니다. 첫 페이지의 AST 분석이 읽지 못한 스크립트가 있으면 `ast_skipped`가 붙고(아래 참고), `status`는 바뀌지 않습니다. 대상이 리다이렉트로 응답했다면 `redirect`(`{"location", "followed"}`)가 붙습니다. `followed`가 `true`면 `location`의 페이지를 스캔한 것이고, `false`면 스캔하지 않은 것입니다. [리다이렉트하는 대상](../scanning-modes/#리다이렉트하는-대상) 참고.
+- `target_summary[]`: 대상마다 항목 하나. 대상은 URL + 메서드 + 요청 본문으로 구분하므로 같은 URL의 `GET`과 `POST`는 항목이 따로 생깁니다. 각 항목에는 `target`, `method`, `status`(`findings`, `clean`, `skipped`, `incomplete`), `findings_count`가 있습니다. 건너뛰었거나 세션이 끊겼거나 `--scan-timeout`으로 끊겼거나(`SCAN_TIMEOUT`) 파라미터 상한 512개에 걸렸거나(`TRUNCATED_PARAM_CAP`, JSON 본문의 중첩 필드도 포함) 폼이나 요청 본문의 제출이 모두 거부된(`SUBMISSION_REJECTED`) 대상에는 `error_code`가, 세션이 끊긴 경우에는 감지된 신호를 담은 `error_message`가 더 붙습니다. Ctrl-C, `--limit`, `--scan-timeout`으로 도중에 끊겼거나 파라미터 상한에 걸렸거나 제출이 모두 거부된 대상은 `incomplete`이고, `--scan-timeout`, 파라미터 상한, 제출 거부의 경우에만 `error_code`가 붙습니다. WAF가 탐지되면 `waf` 객체도 붙습니다. `type` / `confidence` / `evidence`를 담은 `detected[]`와, 추가 인코더·변형 수·우회 중 보낸/차단된 요청 수를 담은 `bypass` 블록으로 구성됩니다. 블록의 `requests_skipped`는 WAF가 차단하거나 서버가 디코딩하지 않는 것으로 확인되어 보내지 않은 페이로드 요청 수입니다. WAF가 아무것도 차단하지 않았다면 우회는 켜지지 않습니다. 이때도 블록에는 선택된 전략이 나오고, `mutations_applied`는 비어 있으며 요청 수는 모두 0입니다. 첫 페이지의 AST 분석이 읽지 못한 스크립트가 있으면 `ast_skipped`가 붙고(아래 참고), `status`는 바뀌지 않습니다. 대상이 리다이렉트로 응답했다면 `redirect`(`{"location", "followed"}`)가 붙습니다. `followed`가 `true`면 `location`의 페이지를 스캔한 것이고, `false`면 스캔하지 않은 것입니다. [리다이렉트하는 대상](../scanning-modes/#리다이렉트하는-대상) 참고. 스캔한 대상에는 `params[]`가 있습니다. [대상이 clean인 이유](#대상이-clean인-이유)를 참고하세요.
 - `dedup_mode` / `targets_deduplicated`: 적용된 [`--dedup-urls`](../scanning-modes/#거의-같은-url-묶기) 모드와 그 모드가 병합한 대상 수. 입력 목록이 줄어든 사실이 리포트에 드러납니다. Markdown은 실제로 병합이 있었을 때만 이 행을 표시합니다.
 - `targets_unparsable`: 대상 목록의 줄을 파싱하지 못했거나 OpenAPI / Postman 오퍼레이션을 만들지 못해 건너뛴 경우에만 포함됩니다. [File 모드](../scanning-modes/#file-모드), [OpenAPI / Postman 모드](../scanning-modes/#openapi-postman-모드) 참고.
 - `baseline`: `--baseline`을 쓴 경우에만 포함됩니다. [베이스라인](#베이스라인-새로-생긴-것만-보고하기) 참고.
@@ -184,6 +184,41 @@ Markdown에서는 탐지 결과 요약 위에 테이블(`## Scan Metadata` + `##
 **Static DOM XSS findings**는 필터링과 중복 제거 후 보고서에 남은 `ast` 결과를 신뢰도별로 보여 줍니다. 전체 건수에 이미 포함된 결과입니다. 예를 들어 신뢰도 모델에서 AST 결과 2건이 `V`와 `R`로 한 건씩 분류되더라도 두 항목의 제목에는 모두 **AST-detected**가 표시됩니다. 정적 분석만으로는 브라우저에서 코드가 실행됐는지 알 수 없으므로 신뢰도 판단 이유와 근거를 함께 확인하세요.
 
 Plain 텍스트 출력은 탐지 결과만 담습니다.
+
+### 대상이 clean인 이유
+
+`target_summary` 항목의 `params[]`에는 파라미터마다 행이 하나씩 있습니다. 모두 이스케이프하는 페이지와 WAF가 페이로드를 전부 거부한 페이지를 여기서 구분할 수 있습니다:
+
+```json
+{
+  "param": "q",
+  "location": "Query",
+  "result": "filtered",
+  "conclusive": true,
+  "replies": { "inert": 3, "removed": 20 },
+  "filter": { "allowed": ["("], "encoded": [], "blocked": ["<", ">"] }
+}
+```
+
+| `result` | 의미 |
+|---|---|
+| `finding` | 탐지 결과가 있음. `--min-confidence` 같은 필터로 가려져도 마찬가지 |
+| `inert` | 페이로드가 이스케이프되었거나, JSON 응답처럼 실행되지 않는 위치에 나타남 |
+| `filtered` | 페이지가 페이로드를 바꾸거나 일부를 제거했고, 남은 부분은 실행되지 않음 |
+| `blocked` | WAF, 오류 상태 코드, 차단 페이지로 페이로드가 거부됨. 페이지 자체가 어떻게 처리하는지는 알 수 없으므로 취약할 수 있음 |
+| `redirected` | 어떤 값을 보내도 그 값이 없는 리다이렉트로 응답함 |
+| `not_reflected` | 응답에 값이 없음 |
+| `not_stored` | `--sxss`: 저장한 값을 보여 주는 페이지가 없음 |
+| `failed` | 요청에 응답이 없음 |
+| `incomplete` | 테스트하지 않았거나 끝까지 하지 못함. 스캔이 멈췄거나 `--skip-discovery`나 `--ignore-return` 같은 옵션이 파라미터나 그 페이지를 제외한 경우 |
+
+`conclusive`는 `inert`와 `filtered`에만 붙습니다. `true`면 모든 종류의 페이로드를 확인했고, `false`면 그 전에 중단했거나, 세션이 끊겼거나, JSON처럼 스크립트가 실행되지 않는 응답이라 페이로드를 보내지 않은 것입니다. `replies`는 하나씩 보낸 페이로드를 응답별로 센 값입니다(`inert`, `removed`, `blocked`, `redirected`, `failed`, 0은 생략). `filter`는 [결과 필드](#결과-필드)에서 설명한 객체이고, `action`은 폼의 주소가 대상과 다를 때만 나옵니다.
+
+`--sxss`에서는 제출에 대한 응답이 아니라 값을 보여 주는 페이지로 판정합니다. 이때 서버가 거부한 페이로드는 `filtered`로 집계됩니다.
+
+목록에는 응답에 값이 나타난 파라미터와, URL과 요청 본문의 파라미터 중 어느 응답에도 나타나지 않은 것이 들어갑니다. 페이지가 똑같이 처리하는 필드는 한 행으로 합치고, 상한 512개를 넘은 파라미터는 행이 없습니다. 빈 목록은 Dalfox가 보낸 값이 어느 응답에도 나타나지 않았다는 뜻입니다. 스캔하지 않았거나 파라미터를 찾기 전에 중단된 대상에는 `params`가 없습니다. 어떤 값도 페이지가 안전하다는 증거는 아니며, Dalfox가 관찰한 내용일 뿐입니다.
+
+Plain 출력은 탐지 결과가 없는 대상의 이유를 모두 합쳐 최대 20줄까지 보여 줍니다. Markdown은 `### Parameters Without a Finding` 아래에 표로 정리합니다.
 
 ## 사일런스 모드
 

@@ -24,6 +24,7 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::Mutex;
 
+use crate::scanning::outcome::ParamOutcome;
 use crate::scanning::result::Result;
 use crate::target_parser::*;
 
@@ -192,6 +193,9 @@ pub(crate) struct ScanState {
     /// guard), per target. Reported as `ast_skipped` so a page whose real code
     /// went unread is not taken for a clean one.
     pub(crate) ast_skipped: Arc<Mutex<HashMap<String, crate::scanning::ast_integration::AstSkips>>>,
+    /// How the scan of each parameter ended, per target that was scanned. Tells a page that
+    /// escapes everything from one behind a WAF that lets nothing through.
+    pub(crate) param_outcomes: Arc<Mutex<HashMap<String, Vec<ParamOutcome>>>>,
     /// Where targets that answer with a redirect send their visitors.
     pub(crate) moves: Arc<Moves>,
     pub(crate) multi_pb: Option<Arc<MultiProgress>>,
@@ -243,6 +247,7 @@ impl ScanState {
             session_lost: Default::default(),
             interrupted_targets: Default::default(),
             ast_skipped: Default::default(),
+            param_outcomes: Default::default(),
             moves: Default::default(),
             multi_pb: None,
             preflight_idx: Default::default(),
@@ -676,6 +681,7 @@ pub async fn run_scan_with_config_path(
         session_lost,
         interrupted_targets: Arc::new(Mutex::new(HashMap::new())),
         ast_skipped: Arc::new(Mutex::new(HashMap::new())),
+        param_outcomes: Default::default(),
         moves: Arc::new(Moves::of(
             all_targets.iter().map(|target| target.key.clone()),
         )),

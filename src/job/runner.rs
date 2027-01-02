@@ -144,6 +144,8 @@ pub(crate) struct ScanRun {
     pub(crate) findings_capped: bool,
     /// Every warning the run raised, for [`super::Job::warnings`].
     pub(crate) warnings: Vec<String>,
+    /// For [`super::Job::params`].
+    pub(crate) params: Vec<crate::scanning::outcome::ParamOutcome>,
     /// The request's `min_confidence`; findings it drops never reach the
     /// stored results or the settled tally.
     pub(crate) min_confidence: Option<String>,
@@ -217,6 +219,11 @@ impl ScanRun {
             } else {
                 JobStatus::Done
             };
+        }
+        // An empty list means that no response showed a value. Only a scan that got to its end
+        // can say that.
+        if job.status == JobStatus::Done || !self.params.is_empty() {
+            job.params = Some(Arc::new(self.params.clone()));
         }
         // `cancelled` wins the status, but a session already found dead must
         // still be reported (the CLI ranks it above an interrupted target).
@@ -300,6 +307,7 @@ pub(crate) async fn preflight(
             "error_code": crate::cmd::error_codes::CONNECTION_FAILED,
             "params_discovered": 0,
             "estimated_total_requests": 0,
+            "max_total_requests": 0,
             "params": [],
         });
     }
@@ -316,27 +324,25 @@ pub(crate) async fn preflight(
     analyze_parameters(target, &engine_opts, None).await;
     cap_reflection_params(target);
 
-    let enc_factor = crate::encoding::encoder_expansion_factor(&scan_args.encoders);
     let cap = crate::scanning::effective_payload_cap(max_payloads_per_param, deep_scan);
-    let apply_cap = |n: usize| -> usize { if cap == 0 { n } else { n.min(cap) } };
-    let mut estimated_requests: usize = 0;
+    let mut total = crate::scanning::RequestEstimate::default();
+    // The scan that the caller plans may be a deep one; the discovery above is not.
+    let planned = crate::engine_options::EngineOptions {
+        deep_scan,
+        ..engine_opts
+    };
     let params: Vec<serde_json::Value> = target
         .reflection_params
         .iter()
         .map(|p| {
-            // Fragment params are client-side only: the HTTP scan phase sends
-            // no requests for them, so the estimate bills none (they stay
-            // listed as discovered).
-            let payload_count = if crate::scanning::param_is_http_scannable(p) {
-                crate::scanning::estimate_param_requests(p, &engine_opts, enc_factor, &apply_cap)
-            } else {
-                0
-            };
-            estimated_requests = estimated_requests.saturating_add(payload_count);
+            let estimate =
+                crate::scanning::estimate_requests(p, &planned, &scan_args.encoders, cap);
+            total.add(estimate);
             serde_json::json!({
                 "name": p.name,
                 "location": format!("{:?}", p.location),
-                "estimated_requests": payload_count,
+                "estimated_requests": estimate.likely,
+                "max_requests": estimate.most,
             })
         })
         .collect();
@@ -346,7 +352,8 @@ pub(crate) async fn preflight(
         "reachable": true,
         "method": target.method,
         "params_discovered": params.len(),
-        "estimated_total_requests": estimated_requests,
+        "estimated_total_requests": total.likely,
+        "max_total_requests": total.most,
         "params": params,
     })
 }
@@ -1022,6 +1029,15 @@ pub(crate) async fn execute_scan(
         session.deregister().await;
     }
 
+    {
+        // A callback may have brought some since.
+        let results = results.lock().await;
+        crate::scanning::outcome::mark_results(&mut scan_report.outcomes, results.iter());
+    }
+    if session_lost.is_some() {
+        crate::scanning::outcome::doubt(&mut scan_report.outcomes);
+    }
+
     // Stop the live mirror and wait for it to finish, so a store already in
     // flight cannot land after `sanitized_results` publishes the settled tally.
     let mut findings_updater = findings_updater;
@@ -1061,6 +1077,7 @@ pub(crate) async fn execute_scan(
         panicked,
         session_lost,
         findings_capped: scan_report.limit_stopped,
+        params: scan_report.outcomes,
         warnings: std::mem::take(&mut *job_warnings.lock().unwrap_or_else(|e| e.into_inner())),
         min_confidence: args.min_confidence.clone(),
         tier_model: args.tier_model.clone(),

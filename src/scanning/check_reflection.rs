@@ -16,6 +16,7 @@
 //! tags (textarea, noscript, style, xmp, plaintext, title).
 
 use crate::parameter_analysis::{Location, Param};
+use crate::scanning::markers::{is_marker, probe_reflected};
 use crate::scanning::stored_pages;
 use crate::scanning::url_inject::cookie_jar;
 use crate::target_parser::{Target, session};
@@ -3316,6 +3317,9 @@ struct FetchedInjection {
     /// sending the identical request again (issue #1661). `None` whenever the
     /// body was not read (inert-data/attachment gates, transport errors).
     dom: Option<crate::scanning::check_dom_verification::DomVerifyEvidenceOutcome>,
+    /// Whether a body that is left out had all of the payload. `None` if it was not read, as
+    /// nothing in it can run. Only the report looks at it.
+    all_there: Option<bool>,
 }
 
 tokio::task_local! {
@@ -3673,6 +3677,7 @@ async fn fetch_injection_response(
             xml_content_type: false,
             inline_blocked: false,
             dom: None,
+            all_there: Some(false),
         };
     }
 
@@ -3908,6 +3913,7 @@ async fn fetch_injection_response(
                             xml_content_type: body.1,
                             inline_blocked: body.2,
                             dom: None,
+                            all_there: Some(false),
                         };
                     }
                     if sxss_shows_escaped(&body.0.text, payload) {
@@ -3949,6 +3955,7 @@ async fn fetch_injection_response(
                 xml_content_type,
                 inline_blocked,
                 dom: None,
+                all_there: Some(false),
             };
         }
         let in_answer = || {
@@ -3972,6 +3979,7 @@ async fn fetch_injection_response(
             xml_content_type,
             inline_blocked,
             dom: None,
+            all_there: Some(false),
         }
     } else {
         // Normal reflection check
@@ -4017,6 +4025,14 @@ async fn fetch_injection_response(
             // `--ignore-return`, inert-data content-types, and the Path-only
             // redirect / non-markup drops. Shared with the `--sxss` branch above.
             if injection_response_suppressed(status_code, resp.headers(), param, args) {
+                let all_there = if resp.status().is_redirection() {
+                    Some(false)
+                } else if is_marker(payload) {
+                    let body = crate::utils::http::read_body(resp).await;
+                    Some(body.is_ok_and(|body| probe_reflected(&body)))
+                } else {
+                    None
+                };
                 return FetchedInjection {
                     body: None,
                     kind: None,
@@ -4025,6 +4041,7 @@ async fn fetch_injection_response(
                     xml_content_type: false,
                     inline_blocked: false,
                     dom: status_only_dom(),
+                    all_there,
                 };
             }
             // Check for redirect context: if the response is a 3xx redirect,
@@ -4060,6 +4077,7 @@ async fn fetch_injection_response(
                     xml_content_type: false,
                     inline_blocked: false,
                     dom: status_only_dom(),
+                    all_there: Some(false),
                 };
             }
             let followed_redirect = is_followed_redirect(&resp);
@@ -4136,6 +4154,7 @@ async fn fetch_injection_response(
                             xml_content_type: false,
                             inline_blocked: false,
                             dom,
+                            all_there: Some(super::shape_proof::is_all_there(&body, payload)),
                         };
                     }
                     let mut body =
@@ -4149,6 +4168,7 @@ async fn fetch_injection_response(
                         xml_content_type,
                         inline_blocked,
                         dom,
+                        all_there: Some(false),
                     }
                 }
                 Err(e) => {
@@ -4165,6 +4185,7 @@ async fn fetch_injection_response(
                         xml_content_type: false,
                         inline_blocked: false,
                         dom: None,
+                        all_there: Some(false),
                     }
                 }
             }
@@ -4178,6 +4199,7 @@ async fn fetch_injection_response(
                 xml_content_type: false,
                 inline_blocked: false,
                 dom: None,
+                all_there: Some(false),
             }
         }
     }
@@ -4203,7 +4225,7 @@ pub async fn check_reflection_with_response(
     args: &crate::engine_options::EngineOptions,
     streak: &std::sync::atomic::AtomicU32,
 ) -> (Option<ReflectionKind>, Option<ReflectionBody>, u16, bool) {
-    let (kind, body, status, xml_content_type, _, _, _) =
+    let (kind, body, status, xml_content_type, ..) =
         check_reflection_with_dom_outcome(client, target, param, payload, args, streak, false)
             .await;
     (kind, body, status, xml_content_type)
@@ -4214,7 +4236,9 @@ pub async fn check_reflection_with_response(
 /// `FetchedInjection::dom`), so the scan worker's DOM phase can skip a request
 /// it would otherwise send byte-for-byte again (issue #1661).
 ///
-/// The last value says whether the response hands the payload back inert. It is
+/// The last value is `FetchedInjection::all_there`.
+///
+/// The one before says whether the response hands the payload back inert. It is
 /// what the reflection phase counts toward its early-exit budgets, so it is
 /// decided, and can be `Some`, only for a rendered non-4xx body without a
 /// reported reflection, outside `--deep-scan`. Under `--sxss` it speaks for every
@@ -4235,6 +4259,7 @@ pub(crate) async fn check_reflection_with_dom_outcome(
     Option<crate::scanning::check_dom_verification::DomVerifyEvidenceOutcome>,
     bool,
     Option<InertEcho>,
+    Option<bool>,
 ) {
     let FetchedInjection {
         body,
@@ -4244,6 +4269,7 @@ pub(crate) async fn check_reflection_with_dom_outcome(
         xml_content_type,
         inline_blocked,
         dom,
+        all_there,
     } = fetch_injection_response(client, target, param, payload, args, streak, want_dom).await;
     if let Some(body) = body {
         let kind = kind.unwrap_or_else(|| {
@@ -4274,6 +4300,7 @@ pub(crate) async fn check_reflection_with_dom_outcome(
             dom,
             inline_blocked,
             inert_echo,
+            all_there,
         )
     } else {
         (
@@ -4284,6 +4311,7 @@ pub(crate) async fn check_reflection_with_dom_outcome(
             dom,
             inline_blocked,
             inert_echo,
+            all_there,
         )
     }
 }

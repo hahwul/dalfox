@@ -77,6 +77,11 @@ pub(crate) fn bracketed_marker() -> &'static str {
         .as_str()
 }
 
+/// Whether `value` is the harmless one that Stage 0 sends.
+pub(crate) fn is_marker(value: &str) -> bool {
+    value == bracketed_marker() || value == inner_marker()
+}
+
 /// Whether the bracketed probe value reflected back in any form: intact, or
 /// with a prefix or suffix (or both) stripped by a server-side filter — the
 /// cases a single-token `text.contains(open_marker())` check would miss. Every

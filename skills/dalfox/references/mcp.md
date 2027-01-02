@@ -8,7 +8,7 @@ Preferred agent pattern: `preflight_dalfox` → `scan_with_dalfox` → poll `get
 
 | Tool | Purpose | Blocking? | Returns |
 |------|---------|-----------|---------|
-| `preflight_dalfox` | Parameter discovery + request count estimate, no payloads sent | Yes (fast) | `reachable`, `params_discovered`, `estimated_total_requests`, per-param breakdown |
+| `preflight_dalfox` | Parameter discovery + request count estimate, no payloads sent | Yes (fast) | `reachable`, `params_discovered`, `estimated_total_requests`, `max_total_requests`, per-param breakdown |
 | `scan_with_dalfox` | Start async scan | No (returns immediately) | `{scan_id, target, status: "queued"}` |
 | `get_results_dalfox` | Poll status + results (supports offset/limit) | No | Full job with `settled`, `progress`, `results[]` when done |
 | `list_scans_dalfox` | List in-memory jobs, newest first (`status` filter, `offset`/`limit`) | No | `{total, scans[], pagination}`; each row has `settled` (safe to delete?), `error_message` on a failed one, and `warnings` when any (e.g. `SESSION_LOST:` on a cancelled one) |
@@ -157,6 +157,8 @@ Terminal jobs auto-purge after 1 hour.
 
 **`warnings`**: `get_results_dalfox` (and `wait=true`) adds a `warnings` string list when a non-fatal condition weakens the result — `blind_oob` failed to register or its polling failed, a `session_check` baseline could not be captured (monitoring inactive), params were capped. Absent when empty.
 
+**`params`**: once a scan is over, one row per parameter says why it has no finding (`inert`, `filtered`, `blocked`, `not_reflected`, …); `params_omitted` counts rows cut from a long list. Values are in [results.md](results.md). A `blocked` parameter is untested behind its WAF, not clean.
+
 **Encoder normalization**: If `"none"` is present anywhere, the list becomes `["none"]` only.
 
 **Unknown field names are refused, not ignored.** A key the tool does not recognise comes back as a JSON-RPC `invalid_params` error (`-32602`) naming it and listing every accepted one — there is no `scan_id`, so nothing ran. This is deliberate: a misspelled `cookies` used to be dropped silently, and the scan then ran unauthenticated and reported `status: "done"` with zero findings, which is indistinguishable from a real clean result.
@@ -203,9 +205,9 @@ Fewer options (no `include_*`, no blind, no workers — it only does discovery),
 }
 ```
 
-`encoders`, `max_payloads_per_param` and `deep_scan` send nothing themselves: they describe the `scan_with_dalfox` call you are about to size, so `estimated_total_requests` matches that scan's fan-out. Pass the same values you intend to scan with, otherwise the estimate answers a different question than the one you are asking.
+`encoders`, `max_payloads_per_param` and `deep_scan` send nothing themselves: they describe the `scan_with_dalfox` call you are about to size, so the request counts match that scan's fan-out. `estimated_*` is what a scan normally spends on payloads (it stops at the first finding, or once every kind of payload proved harmless); `max_*` is the whole list, and equal to it under `deep_scan`. Pass the same values you intend to scan with, otherwise the estimate answers a different question than the one you are asking.
 
-The estimate counts both phases the scan runs per parameter — reflection and DOM verification — each truncated to the per-parameter payload cap, the same arithmetic `--dry-run` uses. Treat it as a lower bound: WAF mutation/encoder expansion and the shared CSP/tech payloads appended after the cap are not counted.
+Neither counts the discovery requests, WAF bypass mutations, or the CSP/tech payloads appended after the per-parameter cap. `--dry-run` uses the same arithmetic.
 
 Use this before expensive scans when the user is concerned about request volume.
 

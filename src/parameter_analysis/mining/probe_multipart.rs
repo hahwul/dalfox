@@ -112,6 +112,7 @@ pub async fn probe_multipart_params(
             semaphore.clone(),
             delay,
             None,
+            Some((field.clone(), Location::MultipartBody)),
             move || {
                 let method =
                     crate::scanning::url_inject::body_location_method(&target_clone.method);

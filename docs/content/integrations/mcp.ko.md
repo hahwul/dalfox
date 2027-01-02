@@ -415,6 +415,10 @@ WAF 관련 다섯 개 필드는 CLI의 WAF 플래그와 대응됩니다. `waf_by
 파라미터 상한에 걸린 경우, 폼의 제출이 모두 거부된 경우(`SUBMISSION_REJECTED`) 같은 조건이 `warnings` 목록(비어 있으면 생략)으로 붙습니다.
 탐지 결과가 0건인 `done`이라도 `warnings`가 있으면 대상이 깨끗하다는 증거가 아닙니다.
 
+끝난 스캔에는 `params`도 있습니다. 파라미터마다 탐지 결과가 없는 이유를 `inert`, `filtered`, `blocked` 등으로
+알려 줍니다. [대상이 clean인 이유](../../guide/output/#대상이-clean인-이유)를 참고하세요. 목록이 길어 잘린 행의 수는
+`params_omitted`에 있습니다.
+
 ### `list_scans_dalfox`
 
 추적 중인 모든 스캔을 최신순으로 나열합니다. 인자는 모두 선택 사항입니다:
@@ -486,14 +490,14 @@ finished_at_ms, duration_ms}]`, `pagination: {offset, limit, returned, has_more}
 
 도달 가능 여부, 발견된 파라미터, 예상 요청 수를 반환합니다:
 `{target, reachable, method, params_discovered, estimated_total_requests,
-params: [{name, location, estimated_requests}]}`. 도달할 수 없는 대상은
+max_total_requests, params: [{name, location, estimated_requests, max_requests}]}`. 도달할 수 없는 대상은
 `reachable: false`와 `error_code: "CONNECTION_FAILED"`로 돌아옵니다. `param`은 스캔
 도구와의 대칭을 위해 받기만 하고 적용하지 않습니다. 프리플라이트는 항상 발견된 파라미터
 전체를 보고합니다.
 
-`encoders`, `max_payloads_per_param`, `deep_scan`는 그 자체로 요청을 보내지 않습니다. 뒤이어 실행할 `scan_with_dalfox` 호출을 설명하는 값이며, `estimated_total_requests`가 그 스캔의 확장 폭을 반영하도록 합니다. 실제로 스캔할 때 쓸 값을 그대로 넘기세요.
+`encoders`, `max_payloads_per_param`, `deep_scan`는 그 자체로 요청을 보내지 않습니다. 뒤이어 실행할 `scan_with_dalfox` 호출을 설명하는 값이며, 요청 수가 그 스캔의 확장 폭을 반영하도록 합니다. 실제로 스캔할 때 쓸 값을 그대로 넘기세요.
 
-추정치는 스캔이 파라미터마다 실행하는 두 단계(리플렉션, DOM 검증)를 모두 세며, 각 단계를 파라미터당 페이로드 상한 안으로 맞춥니다. `--dry-run`과 같은 계산입니다. 다만 하한값입니다. WAF 우회 변형과 스캔이 덧붙이는 CSP/기술 스택별 페이로드는 세지 않습니다.
+스캔은 보통 일찍 끝납니다. 첫 탐지 결과가 나오거나, 모든 종류의 페이로드가 무해하게 돌아오면 멈춥니다. `estimated_requests`는 그때 드는 요청 수이고, `max_requests`는 파라미터당 상한 안에서 페이로드 목록을 전부 보낼 때의 수입니다. `deep_scan`에서는 둘이 같습니다. 탐색 요청, WAF 우회 변형, CSP/기술 스택별 페이로드는 어느 쪽에도 넣지 않습니다. `--dry-run`도 같은 방식으로 계산합니다.
 
 ### 용량 제한
 

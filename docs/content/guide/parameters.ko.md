@@ -119,7 +119,7 @@ dalfox scan urls.txt --out-of-scope '*.google.com' --out-of-scope '*.cdn.cloudfl
 
 두 모드 모두 같은 탐색, 마이닝, 능동 프로빙 요청을 실행하고 스캔 단계 전에 멈추므로, 스캔의 XSS 페이로드는 보내지 않습니다. 차이는 무엇을 출력하느냐입니다.
 
-Dry-run은 공격 계획을 출력합니다. 대상 수, 대상별로 찾은 파라미터, 실제 스캔이 보낼 요청 수의 하한 추정치입니다. WAF 자극 프로브(`<script>` 페이로드를 담은 요청 1건)도 건너뜁니다. `--only-discovery`는 `--skip-waf-probe`를 주지 않는 한 이 프로브를 보내므로, 공격 형태의 요청을 하나도 보내면 안 될 때는 dry-run을 쓰세요.
+Dry-run은 공격 계획을 출력합니다. 대상 수, 대상별로 찾은 파라미터, 스캔이 보통 보내는 페이로드 요청 수와 페이로드 목록을 전부 보낼 때의 수입니다. WAF 우회 변형은 어느 쪽에도 넣지 않습니다. dry-run도 똑같이 보내는 탐색 요청은 별도입니다. WAF 자극 프로브(`<script>` 페이로드를 담은 요청 1건)도 건너뜁니다. `--only-discovery`는 `--skip-waf-probe`를 주지 않는 한 이 프로브를 보내므로, 공격 형태의 요청을 하나도 보내면 안 될 때는 dry-run을 쓰세요.
 
 ```bash
 dalfox scan https://target.app --dry-run

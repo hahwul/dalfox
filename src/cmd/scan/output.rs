@@ -7,9 +7,11 @@ use super::ScanState;
 use super::TargetRef;
 use super::args::ScanArgs;
 use super::baseline::Baseline;
-use super::logging::log_warn;
+use super::logging::{log_info, log_warn};
 use super::poc::render_finding_block;
 use super::postprocess::dedupe_ast_results;
+use crate::scanning::RequestEstimate;
+use crate::scanning::outcome::ParamOutcome;
 use crate::scanning::result::{FindingType, Result};
 use crate::target_parser::Target;
 use crate::utils::term::{color_enabled, sanitize_display, strip_ansi};
@@ -58,34 +60,19 @@ fn skipped_entries(
 }
 
 /// Requests a scan of `target` is expected to send, as quoted by `--dry-run`.
-///
-/// Mirrors the scan-time effective cap (built-in safety cap unless
-/// --deep-scan / explicit --max-payloads-per-param). The shared estimator is
-/// the one REST `/preflight` and the MCP preflight tool use, so all three
-/// quote the same number for the same target. It counts both capped halves
-/// (reflection + DOM verification) but is still a LOWER BOUND: the shared
-/// CSP/tech payloads appended after the cap and the WAF-bypass
-/// mutation/encoder expansion are excluded.
-pub(crate) fn estimate_target_requests(args: &ScanArgs, target: &Target) -> usize {
-    // Encoder factor comes from the encoder pipeline so it can't drift from
-    // the expansion the scan actually performs.
-    let enc_factor = crate::encoding::encoder_expansion_factor(&args.encoders);
+pub(crate) fn estimate_target_requests(args: &ScanArgs, target: &Target) -> RequestEstimate {
     let cap = crate::scanning::effective_payload_cap(args.max_payloads_per_param, args.deep_scan);
-    let apply_cap = |n: usize| -> usize { if cap == 0 { n } else { n.min(cap) } };
     let engine_opts = crate::engine_options::EngineOptions::from(args);
-    target
-        .reflection_params
-        .iter()
-        // Fragment params are client-side only: no HTTP request is sent.
-        .filter(|p| crate::scanning::param_is_http_scannable(p))
-        .fold(0usize, |acc, p| {
-            acc.saturating_add(crate::scanning::estimate_param_requests(
-                p,
-                &engine_opts,
-                enc_factor,
-                &apply_cap,
-            ))
-        })
+    let mut total = RequestEstimate::default();
+    for param in &target.reflection_params {
+        total.add(crate::scanning::estimate_requests(
+            param,
+            &engine_opts,
+            &args.encoders,
+            cap,
+        ));
+    }
+    total
 }
 
 pub(crate) async fn render_dry_run(
@@ -100,7 +87,7 @@ pub(crate) async fn render_dry_run(
     for group in host_groups.values() {
         for target in group {
             let param_count = target.reflection_params.len();
-            let estimated_requests = estimate_target_requests(args, target);
+            let estimate = estimate_target_requests(args, target);
 
             let params: Vec<serde_json::Value> = target
                 .reflection_params
@@ -141,22 +128,18 @@ pub(crate) async fn render_dry_run(
                 "target": target.url.as_str(),
                 "method": target.method,
                 "params_discovered": param_count,
-                "estimated_requests": estimated_requests,
+                "estimated_requests": estimate.likely,
+                "max_requests": estimate.most,
                 "params": params,
             }));
         }
     }
 
-    let total_estimated: usize = dry_run_targets
-        .iter()
-        .filter_map(|t| t["estimated_requests"].as_u64())
-        .map(|n| n as usize)
-        .sum();
-    let total_params: usize = dry_run_targets
-        .iter()
-        .filter_map(|t| t["params_discovered"].as_u64())
-        .map(|n| n as usize)
-        .sum();
+    let sum_of =
+        |key: &str| -> u64 { dry_run_targets.iter().filter_map(|t| t[key].as_u64()).sum() };
+    let total_estimated = sum_of("estimated_requests");
+    let total_max = sum_of("max_requests");
+    let total_params = sum_of("params_discovered");
     let skipped = skipped_targets.lock().await;
     let total_input_targets = state.total_targets + state.dedup.collapsed + state.resumed_skipped;
     // The plan counts input occurrences, while the detailed skip list has
@@ -175,6 +158,7 @@ pub(crate) async fn render_dry_run(
             "targets_skipped": total_skipped,
             "total_params_discovered": total_params,
             "total_estimated_requests": total_estimated,
+            "total_max_requests": total_max,
             "dedup_mode": state.dedup.mode,
             "targets_deduplicated": state.dedup.collapsed,
         });
@@ -252,7 +236,10 @@ pub(crate) async fn render_dry_run(
             );
         }
         let _ = writeln!(out, "  Params discovered:   {}", total_params);
-        let _ = writeln!(out, "  Estimated requests:  {}", total_estimated);
+        let _ = writeln!(
+            out,
+            "  Estimated requests:  {total_estimated} ({total_max} for the whole payload list)"
+        );
         if !warnings.is_empty() {
             let _ = writeln!(out, "  Warnings:");
             for w in &warnings {
@@ -400,6 +387,72 @@ pub(crate) async fn render_only_discovery(
         return ScanOutcome::Error;
     }
     ScanOutcome::Clean
+}
+
+/// Callbacks bring their findings when the scans of the targets are over.
+pub(super) fn mark_late_findings(
+    outcomes: &mut std::collections::HashMap<String, Vec<ParamOutcome>>,
+    results: &[Result],
+) {
+    let mut by_target = std::collections::HashMap::<_, Vec<_>>::new();
+    for result in results {
+        if let Some(target) = &result.origin_target {
+            by_target.entry(target.as_str()).or_default().push(result);
+        }
+    }
+    for (target, results) in by_target {
+        if let Some(outcomes) = outcomes.get_mut(target) {
+            crate::scanning::outcome::mark_results(outcomes, results);
+        }
+    }
+}
+
+/// For each target that was scanned without a finding, what became of its parameters. Of a long
+/// list only the start: the other formats have all of it.
+pub(super) fn why_nothing_was_found(
+    summary: &[serde_json::Value],
+    targets: &[TargetRef],
+    outcomes: &std::collections::HashMap<String, Vec<ParamOutcome>>,
+) -> Vec<String> {
+    const MAX_LINES: usize = 20;
+    const MAX_CHARS: usize = 60;
+    let short = |text: &str| {
+        let cut: String = text.chars().take(MAX_CHARS).collect();
+        let dots = if cut.len() < text.len() { "…" } else { "" };
+        format!("{}{dots}", sanitize_display(&cut))
+    };
+    let mut lines = Vec::new();
+    let mut left_out = 0usize;
+    for (entry, target) in summary.iter().zip(targets) {
+        let Some(params) = outcomes.get(&target.key) else {
+            continue;
+        };
+        if entry["findings_count"] != 0 {
+            continue;
+        }
+        let of_target = match targets.len() {
+            1 => String::new(),
+            _ => format!("{} ", short(&target.url)),
+        };
+        if params.is_empty() {
+            lines.push(format!(
+                "{of_target}no response showed a value that was sent"
+            ));
+        }
+        lines.extend(params.iter().map(|outcome| {
+            let ParamOutcome {
+                param, location, ..
+            } = outcome;
+            let why = outcome.describe();
+            format!("{of_target}{} ({location}): {why}", short(param))
+        }));
+        left_out += lines.len().saturating_sub(MAX_LINES);
+        lines.truncate(MAX_LINES);
+    }
+    if left_out > 0 {
+        lines.push(format!("{left_out} more, see --format json"));
+    }
+    lines
 }
 
 /// Build the `plain` summary line printed above the POC blocks.
@@ -640,6 +693,8 @@ pub(crate) async fn render_results(
     let target_meta = state.target_meta.clone();
     let target_mutation_stats = state.target_mutation_stats.clone();
     let ast_skipped = state.ast_skipped.lock().await.clone();
+    let mut param_outcomes = std::mem::take(&mut *state.param_outcomes.lock().await);
+    mark_late_findings(&mut param_outcomes, &kept);
     // Before any filter: a finding `--only-poc` hides is still there.
     let retest = match &state.retest {
         Some(retest) => Some(retest.judge(&kept, state, all_targets, requests).await),
@@ -739,6 +794,15 @@ pub(crate) async fn render_results(
         let stats_map = target_mutation_stats.lock().await;
         let session_lost = state.session_lost.lock().await;
         let interrupted = state.interrupted_targets.lock().await;
+        param_outcomes.retain(|key, outcomes| {
+            let is_lost = session_lost.contains_key(key);
+            if is_lost {
+                crate::scanning::outcome::doubt(outcomes);
+            }
+            // That no response showed a value is for a scan to say that got to its end.
+            let is_cut = is_lost || interrupted.contains_key(key) || skipped.contains_key(key);
+            !(is_cut && outcomes.is_empty())
+        });
         let mut summary = Vec::with_capacity(all_targets.len());
         // Counted over every finding, not the `--limit`-truncated display
         // slice (a target whose finding fell past the cut is not `clean`), so
@@ -794,6 +858,10 @@ pub(crate) async fn render_results(
             }
             if let Some(skips) = ast_skipped.get(key) {
                 entry["ast_skipped"] = skips.to_json();
+            }
+            // `[]` says something too: no response showed the value of any parameter.
+            if let Some(params) = param_outcomes.get(key) {
+                entry["params"] = serde_json::json!(params);
             }
             if let Some(redirect) = state.moves.redirect_of(key) {
                 entry["redirect"] = redirect.to_json();
@@ -981,6 +1049,10 @@ pub(crate) async fn render_results(
 
         // Plain logger: XSS summary before POC lines
         log_warn(args, &plain_findings_summary(display_results));
+
+        for line in why_nothing_was_found(&scan_meta.target_summary, all_targets, &param_outcomes) {
+            log_info(args, &line);
+        }
 
         // A finding count printed after a session died is a half-truth — say
         // so on the same screen, next to the number the operator will quote.

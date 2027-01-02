@@ -683,6 +683,11 @@ impl ShapeProof {
         }
     }
 
+    /// Whether the samples were all judged by now and nothing got out of any.
+    pub(super) fn stands(&self, sent: usize) -> bool {
+        self.holds && sent >= self.samples_end && self.has_enough() && !self.is_conditional
+    }
+
     /// Whether the phase can end with `sent` payloads done.
     pub(super) fn complete(&mut self, sent: usize) -> bool {
         let done = sent >= self.samples_end;
@@ -943,6 +948,51 @@ pub(super) fn whole_copies(body: &str, payload: &str) -> usize {
         copies
     };
     count_in(letters(body)).max(count_in(letters(&decode(body))))
+}
+
+/// Whether `body` has every sign of `payload`, as it is or escaped. The server may have
+/// decoded it.
+pub(super) fn is_all_there(body: &str, payload: &str) -> bool {
+    /// More places than that, and the whole body is read at once.
+    const MAX_PLACES: usize = 16;
+    // A `\` that a script has in front of a quote is decoded to a space.
+    let squeeze = |text: &str| -> String { text.split_whitespace().collect() };
+    let once = decode(payload);
+    let wanted = [squeeze(payload), squeeze(&once)];
+    let is_in = |part: &str| {
+        let part = squeeze(&decode(part));
+        (wanted.iter()).any(|wanted| !wanted.is_empty() && part.contains(wanted))
+    };
+    // No page writes letters and digits in another way. So only what stands around the longest
+    // word has to be decoded.
+    let word_of = |text: &str| -> String {
+        let words = text.split(|c: char| !c.is_ascii_alphanumeric());
+        words
+            .max_by_key(|word| word.len())
+            .unwrap_or("")
+            .to_string()
+    };
+    let (word, decoded_word) = (word_of(payload), word_of(&once));
+    if word.len() < 3 || decoded_word.len() < 3 {
+        return is_in(body);
+    }
+    let mut places: Vec<usize> = (body.match_indices(&word).take(MAX_PLACES + 1))
+        .map(|(at, _)| at)
+        .collect();
+    if decoded_word != word {
+        let more = body.match_indices(&decoded_word).take(MAX_PLACES + 1);
+        places.extend(more.map(|(at, _)| at));
+    }
+    if places.len() > MAX_PLACES {
+        return is_in(body);
+    }
+    // A sign takes up to ten bytes: `&amp;#x27;`.
+    let reach = payload.len() * 10 + 64;
+    places.into_iter().any(|at| {
+        let start = body.floor_char_boundary(at.saturating_sub(reach));
+        let end = body.ceil_char_boundary((at + reach).min(body.len()));
+        is_in(&body[start..end])
+    })
 }
 
 /// Whether `body` has the start of `payload` and not its end. A filter that takes a word

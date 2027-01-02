@@ -68,6 +68,7 @@ pub async fn probe_graphql_params(
             semaphore.clone(),
             target.delay,
             pb.clone(),
+            Some((name.clone(), Location::GraphqlBody)),
             move || {
                 let base = crate::utils::build_body_request_base(
                     &client_clone,

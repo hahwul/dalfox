@@ -119,7 +119,7 @@ dalfox scan urls.txt --out-of-scope '*.google.com' --out-of-scope '*.cdn.cloudfl
 
 Both modes run the same discovery, mining, and active-probing requests and stop before the scan stage, so none of the scan's XSS payloads are sent. They differ in what they print.
 
-Dry-run prints the attack plan: target count, the parameters found per target, and a lower-bound estimate of the requests a real scan would send. It also skips the WAF provocation probe (one request carrying a `<script>` payload), which `--only-discovery` still sends unless `--skip-waf-probe` is set, so use dry-run when no attack-shaped request may be sent at all.
+Dry-run prints the attack plan: target count, the parameters found per target, and the number of payload requests a scan normally sends, with the cost of the whole payload list next to it. WAF bypass variants are in neither. Discovery requests, which dry-run sends itself, come on top. It also skips the WAF provocation probe (one request carrying a `<script>` payload), which `--only-discovery` still sends unless `--skip-waf-probe` is set, so use dry-run when no attack-shaped request may be sent at all.
 
 ```bash
 dalfox scan https://target.app --dry-run

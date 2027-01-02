@@ -6,24 +6,60 @@ use super::*;
 use crate::encoding::Selection;
 use crate::parameter_analysis::InjectionContext;
 
-/// Requests one parameter will cost the scan, mirroring `run_scanning`'s own
+/// What the payloads of a parameter normally cost. The scan stops at the first finding, or as
+/// soon as one payload of every kind is known to be harmless: 15 to 55 requests on pages that
+/// escape, filter or sit behind a WAF.
+const LIKELY_PARAM_REQUESTS: usize = 50;
+
+/// Requests for payloads, without those of the discovery.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RequestEstimate {
+    pub(crate) likely: usize,
+    /// If nothing lets the scan stop before the end of its lists.
+    pub(crate) most: usize,
+}
+
+impl RequestEstimate {
+    pub(crate) fn add(&mut self, other: Self) {
+        self.likely = self.likely.saturating_add(other.likely);
+        self.most = self.most.saturating_add(other.most);
+    }
+}
+
+/// The estimate for `param`. `args` and `cap` are those of the scan to come: REST, MCP and the
+/// CLI all ask here, so that they say the same of a target.
+pub(crate) fn estimate_requests(
+    param: &Param,
+    args: &EngineOptions,
+    encoders: &[String],
+    cap: usize,
+) -> RequestEstimate {
+    // Fragments never leave the client.
+    if !param_is_http_scannable(param) {
+        return RequestEstimate::default();
+    }
+    let enc_factor = crate::encoding::encoder_expansion_factor(encoders);
+    let apply_cap = |n: usize| if cap == 0 { n } else { n.min(cap) };
+    let most = estimate_param_requests(param, args, enc_factor, &apply_cap);
+    // Custom payloads among those of Dalfox do not keep a scan from ending early.
+    let sends_all = args.deep_scan || args.only_custom_payload;
+    let likely = if sends_all {
+        most
+    } else {
+        most.min(LIKELY_PARAM_REQUESTS)
+    };
+    RequestEstimate { likely, most }
+}
+
+/// The requests for the whole payload list of one parameter, mirroring `run_scanning`'s own
 /// fan-out: it builds a reflection payload set and a DOM payload set, truncates
 /// **each** to the effective per-parameter cap, and then sends one request per
 /// payload in both (`total_tasks += reflection.len() + dom.len()`).
 ///
-/// The DOM half used to be missing here, so `/preflight` quoted roughly half the
-/// requests the scan would send — on the one number the endpoint exists to
-/// produce. The CLI `--dry-run` (`cmd::scan::output::estimate_target_requests`)
-/// and the debug estimate in `cmd::scan::analysis` route through this same
-/// function, so all surfaces quote one number.
-///
-/// An approximation in both directions. It quotes high where the scan saves
-/// requests: wire-identical repeats (`dedup_wire_identical`, query params) and
-/// DOM payloads whose response the reflection phase already had are not
-/// subtracted. It quotes low where the scan adds them: WAF mutation/encoder
-/// expansion and the shared CSP/tech payloads appended after the cap are not
-/// counted, matching the CLI's caveat.
-pub(crate) fn estimate_param_requests(
+/// Not exact: wire-identical repeats (`dedup_wire_identical`) and DOM payloads whose response
+/// the reflection phase already had are not subtracted, and WAF mutation/encoder expansion and
+/// the shared CSP/tech payloads appended after the cap are not added.
+pub(super) fn estimate_param_requests(
     p: &Param,
     scan_args: &EngineOptions,
     enc_factor: usize,

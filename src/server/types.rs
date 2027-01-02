@@ -355,6 +355,13 @@ pub(crate) struct ResultPayload<'a> {
     /// clean (blind_oob never armed, session monitoring inactive, …).
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     pub(crate) warnings: &'a [String],
+    /// How the scan of each parameter ended, once it is over: why there is no finding for it.
+    /// `[]` if no response showed a value that was sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) params: Option<Vec<&'a crate::scanning::outcome::ParamOutcome>>,
+    /// How many of `params` were left out to bound the response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) params_omitted: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) progress: Option<ProgressPayload>,
     pub(crate) queued_at_ms: i64,

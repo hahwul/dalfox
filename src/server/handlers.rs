@@ -173,6 +173,7 @@ pub(crate) async fn get_result_handler(
             } else {
                 (None, None)
             };
+            let (params, params_omitted) = j.params_page().unzip();
             let payload = ResultPayload {
                 target: j.target_url.clone(),
                 status: j.status.clone(),
@@ -182,6 +183,8 @@ pub(crate) async fn get_result_handler(
                 pagination,
                 error_message: j.error_message.clone(),
                 warnings: &j.warnings,
+                params,
+                params_omitted: params_omitted.filter(|count| *count > 0),
                 progress: progress_data,
                 queued_at_ms: j.queued_at_ms,
                 started_at_ms: j.started_at_ms,

@@ -910,7 +910,7 @@ impl ScanWorkerCtx {
         sent: &str,
         left: &str,
     ) -> Result<DomVerifyEvidenceOutcome, bool> {
-        let (_, body, status, xml, dom, inline_blocked, _) = self
+        let (_, body, status, xml, dom, inline_blocked, ..) = self
             .fetch_reflection(asking.param, sent, asking.waf_streak, true)
             .await;
         let arrived = body.as_ref().is_some_and(|body| body.text.contains(left));

@@ -106,6 +106,7 @@ pub(crate) mod framework_code;
 mod length_watch;
 pub(crate) mod live_code;
 mod lone_ways;
+pub mod outcome;
 pub(crate) mod page_files;
 mod param_jobs;
 mod payload_families;
@@ -136,6 +137,7 @@ use crate::target_parser::Target;
 use dead_end::DeadEnd;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use length_watch::LengthWatch;
+use outcome::{ParamOutcome, ParamResult, Tally};
 use repeats::Repeats;
 use shape_proof::{Seen, Settled, ShapeCache, ShapeProof};
 use std::collections::{HashMap, HashSet};
@@ -606,6 +608,8 @@ fn own_number(param: &Param) -> u32 {
 /// reflection, DOM, and HPP phases.
 #[derive(Default)]
 struct ParamScanState {
+    /// How the payloads were answered, for the report.
+    tally: Tally,
     /// See [`ScanWorkerCtx::run_framework_phase`].
     framework_asked: bool,
     /// A finding of low confidence, with its page. It counts if no payload does better.
@@ -994,6 +998,7 @@ impl ScanWorkerCtx {
         Option<crate::scanning::check_dom_verification::DomVerifyEvidenceOutcome>,
         bool,
         Option<check_reflection::InertEcho>,
+        Option<bool>,
     ) {
         let _permit = self.req_budget.acquire().await;
         let fetched = check_reflection::check_reflection_with_dom_outcome(
@@ -1036,10 +1041,14 @@ impl ScanWorkerCtx {
         bool,
     ) {
         if (want_body || self.waf_dormant()) && !body_dropped.load(Ordering::Relaxed) {
-            let (kind, body, status, xml, dom, ..) = self
+            let (kind, body, status, xml, dom, .., all_there) = self
                 .fetch_reflection(param, payload, waf_streak, true)
                 .await;
-            if let Some(dom) = dom {
+            if let Some(mut dom) = dom {
+                match &body {
+                    Some(body) => dom = dom.with_all_there(&body.text, payload),
+                    None => dom.all_there = all_there,
+                }
                 let body = body.filter(|_| want_body);
                 let read_back = || {
                     !xml && (body.as_ref())
@@ -1573,6 +1582,43 @@ impl ScanWorkerCtx {
         status
     }
 
+    /// Whether the lists have all payloads that there are for a parameter.
+    fn sends_all(&self) -> bool {
+        self.args.deep_scan
+            && !self.args.only_custom_payload
+            && self.args.max_payloads_per_param == 0
+            // Whether one was refused is not known there.
+            && !self.args.sxss
+    }
+
+    /// Note how `payload`, for which nothing is reported, was answered. `refused` is what the
+    /// proof of the phase made of the answer.
+    fn note_reply(
+        &self,
+        payload: &str,
+        came_back: bool,
+        (status, body): (u16, Option<&str>),
+        refused: bool,
+        state: &mut ParamScanState,
+    ) {
+        if self.args.sxss {
+            // No status is known, and that a payload was not stored is no refusal.
+            return state.tally.note(payload, came_back, 200, false);
+        }
+        // The evidence code knows only some of what comes back escaped as an echo.
+        let came_back = came_back
+            || !(300..400).contains(&status)
+                && body.is_some_and(|body| shape_proof::is_all_there(body, payload));
+        // Such a page may show the payload that it is the refusal of.
+        let is_block_page = (200..300).contains(&status)
+            && !state.tally.looks_blocked
+            && self.waf_active()
+            && body.is_some_and(crate::waf::is_block_page);
+        let came_back = came_back && !is_block_page;
+        let refused = is_block_page || refused && !came_back && (200..300).contains(&status);
+        state.tally.note(payload, came_back, status, refused);
+    }
+
     /// Advance both progress bars by `n` ticks in one call (used to reconcile
     /// the bar when a phase stops early without launching its remaining
     /// payloads).
@@ -1623,10 +1669,8 @@ impl ScanWorkerCtx {
         param: Param,
         reflection_payloads: impl Into<PayloadList>,
         dom_payloads: impl Into<PayloadList>,
-    ) {
-        let mut param = param;
-        let mut reflection_payloads = reflection_payloads.into();
-        let mut dom_payloads = dom_payloads.into();
+    ) -> ParamOutcome {
+        let mut outcome = ParamOutcome::untested(&param);
         // `acquire()` only errors if the semaphore has been closed. Nothing
         // closes this one today (it lives for the whole scan), so the error
         // path is currently unreachable — but `expect` would turn any future
@@ -1636,7 +1680,7 @@ impl ScanWorkerCtx {
         // no work left to do, so wind the worker down cleanly (results are
         // batched into the shared vector, so there is nothing to return).
         let Ok(_permit) = self.semaphore.acquire().await else {
-            return;
+            return outcome;
         };
 
         let mut state = ParamScanState {
@@ -1644,6 +1688,22 @@ impl ScanWorkerCtx {
             length_watch: self.length_watch(&param),
             ..Default::default()
         };
+        let lists = (reflection_payloads.into(), dom_payloads.into());
+        Box::pin(self.scan_param_with(param, lists, &mut state)).await;
+        // Whatever was not sent by now will not be.
+        if state.tally.reported || !self.cancelled() && !self.limit_reached() {
+            state.tally.conclude(state.harmless_status, &mut outcome);
+        }
+        outcome
+    }
+
+    /// [`Self::scan_param`] with a permit.
+    async fn scan_param_with(
+        &self,
+        mut param: Param,
+        (mut reflection_payloads, mut dom_payloads): (PayloadList, PayloadList),
+        state: &mut ParamScanState,
+    ) {
         // Per-parameter consecutive-WAF-block streak driving the `--waf-evasion`
         // backoff escalation. Owned here (not on `ParamScanState`) so the
         // concurrent per-payload fetches in the reflection phase can share it by
@@ -1662,7 +1722,22 @@ impl ScanWorkerCtx {
 
         // Stage 0: fast probe to avoid large payload blasts on non-reflective
         // params (also runs one-shot AST DOM analysis on the probe response).
-        let probe_reflected = self.probe_param(&param, &mut state, &waf_streak).await;
+        let probe_reflected = self.probe_param(&param, state, &waf_streak).await;
+
+        state.tally.unseen = (!probe_reflected).then(|| match self.args.sxss {
+            true => ParamResult::NotStored,
+            false
+                if (state.harmless_status)
+                    .is_some_and(|status| self.args.ignore_return.contains(&status)) =>
+            {
+                ParamResult::Incomplete
+            }
+            false => match ParamResult::without_value(state.harmless_status.or(Some(200))) {
+                // It is there, where nothing runs.
+                ParamResult::NotReflected if state.tally.is_data => ParamResult::Inert,
+                result => result,
+            },
+        });
 
         // If probe found no reflection and not in deep_scan, skip heavy
         // payload loops for this param.
@@ -1730,6 +1805,7 @@ impl ScanWorkerCtx {
                         "sxss store-probe (param={}): injection did not raise the marker count above the baseline — field does not store here, skipping the payload catalog",
                         param.name
                     );
+                    state.tally.unseen = Some(ParamResult::NotStored);
                     self.flush_results(&mut state.local_results).await;
                     return;
                 }
@@ -1759,17 +1835,17 @@ impl ScanWorkerCtx {
 
             let payload_phases = async {
                 // The probe got out of no place on the page, so markup hardly will.
-                Box::pin(self.run_script_phase(&param, &mut state, &waf_streak, false)).await;
+                Box::pin(self.run_script_phase(&param, state, &waf_streak, false)).await;
                 if param.sealed.copies > 0 {
-                    Box::pin(self.run_framework_phase(&param, &mut state, &waf_streak)).await;
+                    Box::pin(self.run_framework_phase(&param, state, &waf_streak)).await;
                 }
-                self.run_paired_phase(&param, &mut state, &waf_streak).await;
+                self.run_paired_phase(&param, state, &waf_streak).await;
                 if let PhaseFlow::Abort = self
                     .run_reflection_phase(
                         &param,
                         reflection_payloads.into_vec(),
                         &dom_payloads,
-                        &mut state,
+                        state,
                         &waf_streak,
                     )
                     .await
@@ -1787,9 +1863,9 @@ impl ScanWorkerCtx {
                         && !state.only_redirected
                         && !state.dom_reuse.values().any(|dom| dom.outcome.verified)
                     {
-                        Box::pin(self.rewrite(&param, &mut state, &waf_streak)).await;
+                        Box::pin(self.rewrite(&param, state, &waf_streak)).await;
                     }
-                    Box::pin(self.run_framework_phase(&param, &mut state, &waf_streak)).await;
+                    Box::pin(self.run_framework_phase(&param, state, &waf_streak)).await;
                     // DOM verification reads the pages that show a stored value,
                     // never the answer to the submission.
                     let dom_payloads = if stored_pages::is_only_in_answer(&param) {
@@ -1803,7 +1879,7 @@ impl ScanWorkerCtx {
                         param.to_mut().sealed = sealed;
                     }
                     if let PhaseFlow::Abort = self
-                        .run_dom_phase(&param, dom_payloads, &mut state, &waf_streak)
+                        .run_dom_phase(&param, dom_payloads, state, &waf_streak)
                         .await
                     {
                         self.flush_results(&mut state.local_results).await;
@@ -1814,15 +1890,15 @@ impl ScanWorkerCtx {
                 if !late.is_empty() && !state.reflection_found_locally && !state.dom_found_locally {
                     self.resize_progress(0, late.len());
                     if let PhaseFlow::Abort = self
-                        .run_reflection_phase(&param, late, &[], &mut state, &waf_streak)
+                        .run_reflection_phase(&param, late, &[], state, &waf_streak)
                         .await
                     {
                         self.flush_results(&mut state.local_results).await;
                         return;
                     }
                 }
-                Box::pin(self.run_script_phase(&param, &mut state, &waf_streak, true)).await;
-                self.run_hpp_phase(&param, hpp_payloads, &mut state).await;
+                Box::pin(self.run_script_phase(&param, state, &waf_streak, true)).await;
+                self.run_hpp_phase(&param, hpp_payloads, state).await;
 
                 self.flush_results(&mut state.local_results).await;
             };
@@ -1842,7 +1918,7 @@ impl ScanWorkerCtx {
             }
             let has_better = state.reflection_found_locally || state.dom_found_locally;
             if let Some((finding, page)) = state.weak.take().filter(|_| !has_better) {
-                self.report_code(&param, finding, page, &mut state).await;
+                self.report_code(&param, finding, page, state).await;
                 self.flush_results(&mut state.local_results).await;
             }
         };
@@ -1919,17 +1995,22 @@ impl ScanWorkerCtx {
             if self.cancelled() {
                 break;
             }
-            let (kind, response_text, status, xml_content_type) =
-                check_reflection::check_reflection_with_response(
+            let (kind, response_text, status, xml_content_type, .., all_there) =
+                check_reflection::check_reflection_with_dom_outcome(
                     client,
                     self.request_target(),
                     param,
                     pp,
                     &self.args,
                     waf_streak,
+                    false,
                 )
                 .await;
             state.harmless_status = Some(status);
+            // What the operator ignores is not looked at, whatever it is.
+            state.tally.is_data = all_there == Some(true)
+                && (200..300).contains(&status)
+                && !self.args.ignore_return.contains(&status);
             // Only a browser-rendered body may seed AST analysis / probe
             // classification; the 3xx `Location:` stand-in is not a document.
             let (response_text, is_javascript, is_xml) = match response_text {
@@ -1963,6 +2044,9 @@ impl ScanWorkerCtx {
             }
         }
 
+        state.tally.looks_blocked =
+            (probe_response_text.as_deref()).is_some_and(crate::waf::is_block_page);
+
         // Run AST-based DOM XSS static analysis once using the probe response (if available)
         if !self.args.skip_ast_analysis
             && let Some(ref response_text) = probe_response_text
@@ -1984,6 +2068,7 @@ impl ScanWorkerCtx {
                 for f in &ast_findings {
                     self.stream_finding(f);
                 }
+                state.tally.reported |= ast_findings.iter().any(|f| f.param == param.name);
                 state.local_results.extend(ast_findings);
             }
         }
@@ -2093,6 +2178,8 @@ impl ScanWorkerCtx {
         // Whether the elements are to be asked for although the proof is complete.
         let mut last_question = false;
         let mut is_sorted = false;
+        // The scan has nothing more to send.
+        let mut sent_all = false;
         // The active probe found it, and the payloads for it come first.
         let is_filtered = !self.args.only_custom_payload && !self.args.sxss;
         let mut allowed_tag = param.allowed_tag.filter(|_| is_filtered);
@@ -2134,6 +2221,7 @@ impl ScanWorkerCtx {
                 proof.abandon(i);
             }
             if i >= total && compose.is_none() && !last_question {
+                sent_all = self.sends_all();
                 break;
             }
             if self.cancelled() {
@@ -2319,6 +2407,7 @@ impl ScanWorkerCtx {
                     dom_outcome,
                     inline_blocked,
                     inert_echo,
+                    all_there,
                 ),
             ) in batch.picked.iter().zip(picked).zip(fetched)
             {
@@ -2355,6 +2444,7 @@ impl ScanWorkerCtx {
                     state.length_watch.note(reflection_payload, status, body);
                 }
                 let proven = whole && harmless == Some(true);
+                let refused = harmless.is_none();
                 self.observe_answer(
                     param,
                     reflection_payload,
@@ -2413,6 +2503,17 @@ impl ScanWorkerCtx {
                     && !self.args.sxss
                     && outside.is_some_and(|outside| outside.takes_elements());
                 proof.observe_payload(reflection_payload, harmless, outside);
+                let came_back = reflected_kind.is_some()
+                    || inert_echo.is_some()
+                    || proven
+                    || all_there.unwrap_or(state.tally.is_data);
+                self.note_reply(
+                    reflection_payload,
+                    came_back,
+                    (status, body),
+                    refused,
+                    state,
+                );
                 let inert = ((reflected_kind.is_none() && inert_echo.is_some()) || read_back)
                     && !(400..500).contains(&status);
                 if inert && !self.args.deep_scan && !proof.is_extra(at) {
@@ -2543,6 +2644,8 @@ impl ScanWorkerCtx {
             let alike = self.shapes.alike(&payload, unsent, MAX_ALIKE_PAYLOADS);
             state.for_allowed_tags.extend(alike);
         }
+        state.tally.proven = proof.stands(i) || state.nothing_passes;
+        state.tally.sent_all = sent_all;
         state.proven_shapes = Some(proof.holds.then(|| proof.into_seen(i)));
         state
             .repeats
@@ -2582,7 +2685,7 @@ impl ScanWorkerCtx {
             return;
         }
         let param = &crate::parameter_analysis::observed::with_query(param, &self.target, query);
-        let (kind, body, status, xml, _, inline_blocked, _) = self
+        let (kind, body, status, xml, _, inline_blocked, ..) = self
             .fetch_reflection(param, payload, waf_streak, false)
             .await;
         if kind.is_some() {
@@ -2931,7 +3034,7 @@ impl ScanWorkerCtx {
         value: &str,
         waf_streak: &std::sync::atomic::AtomicU32,
     ) -> Option<(String, bool)> {
-        let (_, body, status, _, _, inline_blocked, _) =
+        let (_, body, status, _, _, inline_blocked, ..) =
             self.fetch_reflection(param, value, waf_streak, false).await;
         let body = body.filter(|body| status < 400 && body.renderable && !body.js_content_type)?;
         Some((body.text, inline_blocked))
@@ -3011,6 +3114,7 @@ impl ScanWorkerCtx {
         result.response = Some(crate::scanning::result::bound_evidence_body(page, &payload));
 
         self.stream_finding(&result);
+        state.tally.reported = true;
         state.local_results.push(result);
     }
 
@@ -3083,6 +3187,7 @@ impl ScanWorkerCtx {
                         self.stream_finding(f);
                     }
                     state.string_is_written |= ast_findings.iter().any(is_written_string);
+                    state.tally.reported |= ast_findings.iter().any(|f| f.param == param.name);
                     state.local_results.extend(ast_findings);
                 }
             }
@@ -3319,6 +3424,7 @@ impl ScanWorkerCtx {
 
                     self.stream_finding(&result);
                     // Defer pushing to shared results (batched)
+                    state.tally.reported = true;
                     state.local_results.push(result);
                 }
             }
@@ -3419,6 +3525,7 @@ impl ScanWorkerCtx {
         // exit so the overall bar still reaches 100%.
         let mut done = 0usize;
         let mut i = 0usize;
+        let mut sent_all = false;
         'outer: loop {
             if self.waf_engaged()
                 && !state.bypass_applied
@@ -3445,6 +3552,7 @@ impl ScanWorkerCtx {
                 proof.abandon(i);
             }
             if i >= total {
+                sent_all = self.sends_all();
                 break;
             }
             if self.cancelled() {
@@ -3543,6 +3651,7 @@ impl ScanWorkerCtx {
                     outcome,
                     evidence_kind,
                     inline_blocked,
+                    all_there,
                 } = outcome;
                 let crate::scanning::check_dom_verification::DomVerifyOutcome {
                     verified: dom_verified,
@@ -3657,6 +3766,7 @@ impl ScanWorkerCtx {
 
                         self.stream_finding(&result);
                         // Defer pushing to shared results (batched)
+                        state.tally.reported = true;
                         state.local_results.push(result);
                         // V found: stop launching further chunks; reconcile the
                         // bar for the un-processed remainder (this chunk's tail
@@ -3672,6 +3782,7 @@ impl ScanWorkerCtx {
                 // Only non-verifying responses feed the signals: a `dom_verified`
                 // response that did not record above (another worker got there
                 // first, `should_add == false`) must not be miscounted.
+                let mut refused = false;
                 if proof.holds {
                     let body = body.as_ref().map(|body| body.text.as_str());
                     let is_raw = live_reflection || dom_verified;
@@ -3690,10 +3801,17 @@ impl ScanWorkerCtx {
                             let harmless =
                                 state.unless_same_for_others(harmless, dom_payload, body);
                             proof.note_answer(whole, harmless.is_some());
+                            refused = harmless.is_none();
                             harmless
                         }
                     };
                     proof.observe_payload(dom_payload, harmless, param.sealed.outside);
+                }
+                if reported.is_some() {
+                    let all_there = all_there.unwrap_or(state.tally.is_data);
+                    let came_back = reflected || live_reflection || all_there;
+                    let body = body.as_ref().map(|body| body.text.as_str());
+                    self.note_reply(dom_payload, came_back, (status, body), refused, state);
                 }
                 self.note_repeat(dom_payload, status, reflected && !dom_verified, state);
                 if !reflected && !live_reflection && reported.is_some() {
@@ -3798,6 +3916,10 @@ impl ScanWorkerCtx {
                 self.inc_progress((total - done) as u64);
                 break;
             }
+        }
+        if total > 0 {
+            state.tally.proven = proof.stands(i);
+            state.tally.sent_all = sent_all;
         }
         self.end_learning_phase(param, false, &mut state.learner);
         PhaseFlow::Continue
@@ -3910,6 +4032,7 @@ impl ScanWorkerCtx {
                         result.response = response_text
                             .map(|t| crate::scanning::result::bound_evidence_body(t, hpp_payload));
                         self.stream_finding(&result);
+                        state.tally.reported = true;
                         state.local_results.push(result);
                         break 'hpp_outer; // One HPP finding per param is enough
                     }
@@ -3931,9 +4054,12 @@ pub(crate) const TEST_WORKER_PANIC_PARAM: &str = "__dalfox_test_worker_panic__";
 /// "scanned, found nothing" otherwise. The CLI marks such a target failed
 /// (`INTERNAL_ERROR`, state-file `error`) and additionally uses
 /// `limit_stopped` to decide a target's `--state-file` terminal state.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct ScanRunReport {
     pub worker_panics: usize,
+    /// How the scan of each parameter ended. Empty if the target has none, or none that a
+    /// response shows.
+    pub outcomes: Vec<ParamOutcome>,
     /// `--limit` was reached — in the dispatch loop or inside a parameter's
     /// phase loop — so some of this target's catalog was never tested. Distinguishing this
     /// from a clean finish matters for `--state-file`: a target recorded
@@ -4163,6 +4289,10 @@ pub async fn run_scanning(
     // worker to completion, so partial/complete results and the panic tally are
     // unchanged.
     let mut handles = tokio::task::JoinSet::new();
+    // What is not replaced below was not scanned, or not to its end.
+    let mut outcomes: Vec<(String, ParamOutcome)> = (param_jobs.iter())
+        .map(|(param, ..)| (found_param_key(param), ParamOutcome::untested(param)))
+        .collect();
     // Set when the `--limit` cap cuts the dispatch loop short, so the caller
     // can tell "finished this target" from "stopped part-way through it".
     let mut limit_stopped = false;
@@ -4174,7 +4304,8 @@ pub async fn run_scanning(
     // and leaking one scan's WAF backoff into unrelated concurrent scans. No-op
     // on the CLI, which binds no per-job scope.
     let job_scopes = crate::JobScopes::capture();
-    for (param_clone, reflection_payloads, dom_payloads) in param_jobs {
+    for (at, (param_clone, reflection_payloads, dom_payloads)) in param_jobs.into_iter().enumerate()
+    {
         // Check cancellation before spawning next param task
         if ctx.cancelled() {
             if let Some(ref pb) = pb {
@@ -4226,7 +4357,8 @@ pub async fn run_scanning(
             if param_clone.name == TEST_WORKER_PANIC_PARAM {
                 panic!("test-injected scan worker panic");
             }
-            ctx.scan_param(param_clone, reflection_payloads, dom_payloads)
+            let outcome = ctx
+                .scan_param(param_clone, reflection_payloads, dom_payloads)
                 .await;
             // Bump the live completion counter after this parameter is fully
             // processed (covers every `scan_param` exit path, including the
@@ -4240,12 +4372,20 @@ pub async fn run_scanning(
             {
                 done.fetch_add(1, Ordering::Relaxed);
             }
+            (at, outcome)
         }));
     }
 
     let mut worker_panics = 0usize;
     while let Some(res) = handles.join_next().await {
-        if let Err(e) = res {
+        let e = match res {
+            Ok((at, outcome)) => {
+                outcomes[at].1 = outcome;
+                continue;
+            }
+            Err(e) => e,
+        };
+        {
             // A JoinError from a worker is almost always a panic inside
             // scan_param (a scanning-pipeline bug). Count it so the caller can
             // mark the scan as partial/failed instead of reporting a clean
@@ -4289,9 +4429,31 @@ pub async fn run_scanning(
         );
     }
 
+    let outcomes = {
+        let results = results.lock().await;
+        let key = target.state_key();
+        let own = (results.iter())
+            .filter(|result| belongs_to_target(result, &key, target.url.as_str()))
+            .map(|result| (result.param.as_str(), result.location.as_str()));
+        outcome::settle(target, outcomes, own.collect(), args.sxss)
+    };
+
     ScanRunReport {
         worker_panics,
+        outcomes,
         limit_stopped,
+    }
+}
+
+/// By the recorded origin (a `state_key`) when set, else the `data`-URL heuristic.
+fn belongs_to_target(
+    result: &crate::scanning::result::Result,
+    target_key: &str,
+    target_url: &str,
+) -> bool {
+    match &result.origin_target {
+        Some(origin) => origin == target_key,
+        None => crate::utils::finding_belongs_to_target(target_url, &result.data),
     }
 }
 
@@ -4315,12 +4477,8 @@ fn collapse_redundant_reflected(
     target_url: &str,
 ) -> Vec<crate::scanning::result::Result> {
     use std::collections::HashSet;
-    // The recorded origin (a `state_key`) when set, else the `data`-URL
-    // heuristic.
-    let belongs = |r: &crate::scanning::result::Result| match &r.origin_target {
-        Some(origin) => origin == target_key,
-        None => crate::utils::finding_belongs_to_target(target_url, &r.data),
-    };
+    let belongs =
+        |r: &crate::scanning::result::Result| belongs_to_target(r, target_key, target_url);
     let key = |r: &crate::scanning::result::Result| {
         (r.param.clone(), r.location.clone(), r.inject_type.clone())
     };

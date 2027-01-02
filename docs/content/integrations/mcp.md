@@ -425,6 +425,10 @@ with any server or failing to poll it, a `session_check` baseline that could not
 submission (`SUBMISSION_REJECTED`). A `done` scan with zero
 findings and a non-empty `warnings` is not proof of a clean target.
 
+A scan that is over also has `params`: for each parameter why it has no finding, such as
+`inert`, `filtered` or `blocked`. See [Why a target is clean](../../guide/output/#why-a-target-is-clean).
+`params_omitted` counts the rows left out of a long list.
+
 ### `list_scans_dalfox`
 
 List every tracked scan, newest first. All arguments are optional:
@@ -499,14 +503,14 @@ Every field it accepts, with its default. `target` is the only required one:
 
 Returns reachability, discovered parameters, and an estimated request count:
 `{target, reachable, method, params_discovered, estimated_total_requests,
-params: [{name, location, estimated_requests}]}`. An unreachable target comes back
+max_total_requests, params: [{name, location, estimated_requests, max_requests}]}`. An unreachable target comes back
 as `reachable: false` with `error_code: "CONNECTION_FAILED"`. `param` is accepted
 for symmetry with the scan tool but not applied: preflight always reports the full
 discovered set.
 
-`encoders`, `max_payloads_per_param` and `deep_scan` send nothing themselves. They describe the `scan_with_dalfox` call you are sizing, so `estimated_total_requests` reflects that scan's fan-out. Pass the same values you intend to scan with.
+`encoders`, `max_payloads_per_param` and `deep_scan` send nothing themselves. They describe the `scan_with_dalfox` call you are sizing, so the request counts reflect that scan's fan-out. Pass the same values you intend to scan with.
 
-The estimate counts both phases the scan runs per parameter (reflection and DOM verification), each held to the per-parameter payload cap, the same arithmetic as `--dry-run`. It is a lower bound: WAF bypass mutations and the CSP/tech-specific payloads a scan adds on top are not counted.
+A scan normally stops early: at the first finding, or once a payload of every kind has come back harmless. `estimated_requests` is what that costs, `max_requests` what the whole payload list would cost, held to the per-parameter cap. With `deep_scan` the two are equal. Neither counts the discovery requests, WAF bypass mutations, or the CSP/tech-specific payloads. `--dry-run` uses the same arithmetic.
 
 ### Capacity limits
 
