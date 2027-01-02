@@ -153,7 +153,7 @@ JSON, JSONL, SARIF, TOML, and Markdown outputs all carry the same scan-level met
 - `findings_count`
 - `credentials`: `true` when a target was sent with cookies or a credential header (`Authorization`, `X-API-Key`, …). The values are not recorded.
 - `custom_headers`: the names of the other headers added to requests, such as `X-Tenant`. Headers every browser sends are left out. `--retest` asks for both again.
-- `target_summary[]`: one entry per target. A target is URL + method + request body, so `GET` and `POST` on one URL get separate entries. Each entry has `target`, `method`, `status` (`findings`, `clean`, `skipped`, or `incomplete`), and `findings_count`. It adds `error_code` when the target was skipped, its session was lost, `--scan-timeout` cut it short (`SCAN_TIMEOUT`), it hit the 512-parameter cap (`TRUNCATED_PARAM_CAP`, also for the nested fields of a JSON body), or a form or request body refused every submission (`SUBMISSION_REJECTED`), and `error_message` naming the signal when a session was lost. A target that Ctrl-C, `--limit`, or `--scan-timeout` cut short, that hit the parameter cap, or whose submissions were all refused, is `incomplete`; only the last three have an `error_code`. When a WAF was detected, the entry also has a `waf` object: `detected[]` with `type` / `confidence` / `evidence`, plus a `bypass` block with the extra encoders, mutation counts, and requests sent / blocked while bypass was active, and `requests_skipped`, the payload requests left out because the WAF was known to refuse them or the server not to decode them. If the WAF never blocked anything, bypass stayed off: the block still names the strategy, with an empty `mutations_applied` and all request counts at 0. When the landing page's AST pass could not read a script, the entry has `ast_skipped` (see below); the `status` is unchanged. When the target answered with a redirect, the entry has `redirect`: `{"location", "followed"}`. With `followed: true` the page at `location` was scanned; with `false` it was not. See [Targets that redirect](../scanning-modes/#targets-that-redirect).
+- `target_summary[]`: one entry per target. A target is URL + method + request body, so `GET` and `POST` on one URL get separate entries. Each entry has `target`, `method`, `status` (`findings`, `clean`, `skipped`, or `incomplete`), and `findings_count`. It adds `error_code` when the target was skipped, its session was lost, `--scan-timeout` cut it short (`SCAN_TIMEOUT`), it hit the 512-parameter cap (`TRUNCATED_PARAM_CAP`, also for the nested fields of a JSON body), or a form or request body refused every submission (`SUBMISSION_REJECTED`), and `error_message` naming the signal when a session was lost. A target that Ctrl-C, `--limit`, or `--scan-timeout` cut short, that hit the parameter cap, or whose submissions were all refused, is `incomplete`; only the last three have an `error_code`. When a WAF was detected, the entry also has a `waf` object: `detected[]` with `type` / `confidence` / `evidence`, plus a `bypass` block with the extra encoders, mutation counts, and requests sent / blocked while bypass was active, and `requests_skipped`, the payload requests left out because the WAF was known to refuse them or the server not to decode them. If the WAF never blocked anything, bypass stayed off: the block still names the strategy, with an empty `mutations_applied` and all request counts at 0. When the landing page's AST pass could not read a script, the entry has `ast_skipped` (see below); the `status` is unchanged. When the target answered with a redirect, the entry has `redirect`: `{"location", "followed"}`. With `followed: true` the page at `location` was scanned; with `false` it was not. See [Targets that redirect](../scanning-modes/#targets-that-redirect). Each scanned target has `params[]`, see [Why a target is clean](#why-a-target-is-clean).
 - `dedup_mode` / `targets_deduplicated`: the [`--dedup-urls`](../scanning-modes/#collapsing-near-duplicate-urls) mode in effect and how many targets it collapsed, so a reduced input list is visible in the report. Markdown shows the row only when something was collapsed.
 - `targets_unparsable`: only present when a target-list line could not be parsed, or an OpenAPI / Postman operation could not be built, and was skipped. See [File mode](../scanning-modes/#file-mode) and [OpenAPI / Postman mode](../scanning-modes/#openapi-postman-mode).
 - `baseline`: only present when `--baseline` was used. See [Baselines](#baselines-reporting-only-what-is-new).
@@ -187,6 +187,41 @@ When a target has `ast_skipped`, the **Skipped scripts** column shows its count 
 **Static DOM XSS findings** breaks down the reported `ast` findings by confidence after filtering and deduplication. The total already includes them. For example, two AST findings can appear as one `V` and one `R` under the confidence model. Both headings say **AST-detected**. Read the confidence reason alongside the evidence. Static analysis alone cannot establish that a browser executed the code.
 
 Plain text output stays findings-only.
+
+### Why a target is clean
+
+`params[]` in a `target_summary` entry has one row per parameter, so a page that escapes everything can be told from a WAF that refused every payload:
+
+```json
+{
+  "param": "q",
+  "location": "Query",
+  "result": "filtered",
+  "conclusive": true,
+  "replies": { "inert": 3, "removed": 20 },
+  "filter": { "allowed": ["("], "encoded": [], "blocked": ["<", ">"] }
+}
+```
+
+| `result` | Meaning |
+|---|---|
+| `finding` | There is a finding for it, even if a filter such as `--min-confidence` hides it |
+| `inert` | Payloads came back escaped, or in a place where nothing runs, such as a JSON response |
+| `filtered` | The page changes the payloads or takes something out, and the rest does not run |
+| `blocked` | Payloads were refused: a WAF, an error status, a block page. What the page itself would do with them is unknown, so it may still be vulnerable |
+| `redirected` | Every value is answered with a redirect that does not contain it |
+| `not_reflected` | The value is not in the response |
+| `not_stored` | `--sxss`: no page shows the stored value |
+| `failed` | Requests got no answer |
+| `incomplete` | Not tested, or not to the end: the scan stopped, or an option such as `--skip-discovery` or `--ignore-return` left the parameter or its page out |
+
+`conclusive` comes with `inert` and `filtered`. `true` means payloads of every kind were judged, `false` that the scan gave up earlier, lost its session, or sent no payloads because the response is not one that runs scripts, such as JSON. `replies` counts the payloads that were sent one by one, by how they were answered (`inert`, `removed`, `blocked`, `redirected`, `failed`; zeros are left out). `filter` is the object described under [Result fields](#result-fields), and `action` is the address of the form when it is not the target.
+
+With `--sxss` Dalfox judges the pages that show the value, not the answer to the submission. A payload the server refused counts as `filtered` there.
+
+The list has the parameters whose value a response showed, and those of the URL and the request body that no response showed. Fields that a page treats alike share a row, and parameters past the 512 cap have none. An empty list means that no response showed any value Dalfox sent. A target that was not scanned, or was cut short before it found a parameter, has no `params`. None of these results proves that a page is safe: they say what Dalfox saw.
+
+Plain output prints the same reasons for the targets without a finding, up to 20 lines in all. Markdown lists them under `### Parameters Without a Finding`.
 
 ## Silence mode
 

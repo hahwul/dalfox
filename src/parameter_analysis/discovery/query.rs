@@ -73,9 +73,12 @@ pub async fn check_query_discovery(
                     )
                 };
                 let mut discovered: Option<Param> = None;
+                let mut status = None;
+                let asked = name.clone();
                 if let Ok(resp) =
                     crate::parameter_analysis::send_with_body(&target_clone, build).await
                 {
+                    status = Some(resp.status().as_u16());
                     // Check for redirect reflection: if the response is a 3xx redirect,
                     // the Location header may contain the reflected marker value.
                     let is_redirect = resp.status().is_redirection();
@@ -97,15 +100,26 @@ pub async fn check_query_discovery(
                             ),
                             ..Param::new(name, value, crate::parameter_analysis::Location::Query)
                         });
-                    } else if let Ok(text) = crate::utils::http::read_body_counted(resp).await
-                        && crate::scanning::markers::probe_reflected(&text)
-                    {
-                        discovered = Some(
-                            Param::new(name, value, crate::parameter_analysis::Location::Query)
-                                .with_reflection_analysis(&text)
-                                .with_framework_sink(&text),
-                        );
+                    } else {
+                        match crate::utils::http::read_body_counted(resp).await {
+                            Ok(text) if crate::scanning::markers::probe_reflected(&text) => {
+                                let location = crate::parameter_analysis::Location::Query;
+                                discovered = Some(
+                                    Param::new(name, value, location)
+                                        .with_reflection_analysis(&text)
+                                        .with_framework_sink(&text),
+                                );
+                            }
+                            Ok(_) => {}
+                            // An answer that broke off says nothing of the value.
+                            Err(_) => status = None,
+                        }
                     }
+                }
+                if discovered.is_none() {
+                    target_clone
+                        .session
+                        .note_unshown(&asked, Location::Query, status);
                 }
                 if delay > 0 {
                     sleep(Duration::from_millis(delay)).await;

@@ -232,6 +232,7 @@ pub async fn check_header_discovery(
             semaphore.clone(),
             target.delay,
             None,
+            None,
             move || {
                 let base = crate::utils::build_request(
                     &client_clone,

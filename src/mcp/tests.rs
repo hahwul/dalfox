@@ -2703,9 +2703,7 @@ async fn test_preflight_dalfox_estimate_sums_the_per_param_figures() {
         "the total must be the sum of the per-param estimates: {parsed}"
     );
     for p in params {
-        let est = p["estimated_requests"]
-            .as_u64()
-            .expect("per-param estimate");
+        let est = p["max_requests"].as_u64().expect("per-param estimate");
         // Reflection and DOM are capped separately, so a scannable param costs
         // more than one cap and at most two. Counting only reflection (the old
         // behaviour) lands at or below `cap` and fails the lower bound.
@@ -5257,6 +5255,7 @@ async fn a_waiting_call_wakes_for_every_outcome() {
 /// A scan that ran to completion and found nothing.
 fn finished_run() -> crate::job::runner::ScanRun {
     crate::job::runner::ScanRun {
+        params: Vec::new(),
         results: Default::default(),
         reachability_failed: false,
         timed_out: false,
@@ -5457,6 +5456,50 @@ async fn cancel_job_leaves_a_finished_scan_alone() {
         running.cancelled.load(std::sync::atomic::Ordering::Relaxed),
         "the running scan's worker must see the flag"
     );
+}
+
+#[tokio::test]
+async fn a_finished_scan_says_what_became_of_each_parameter() {
+    use crate::scanning::outcome::ParamOutcome;
+    let param = |name: &str| -> ParamOutcome {
+        serde_json::from_value(serde_json::json!({
+            "param": name, "location": "Query", "result": "inert", "conclusive": true,
+            "replies": {"inert": 3}, "filter": {"allowed": [], "encoded": ["<"], "blocked": []},
+        }))
+        .expect("an outcome")
+    };
+    let mcp = DalfoxMcp::new();
+    {
+        let mut jobs = mcp.lock_jobs();
+        let mut job = test_job(JobStatus::Done, Some(vec![]));
+        job.params = Some(Arc::new(vec![param("q")]));
+        jobs.insert("one".to_string(), job);
+        // The target names its parameters, and how many of them it has.
+        let mut job = test_job(JobStatus::Done, Some(vec![]));
+        job.params = Some(Arc::new(vec![param(&"x".repeat(1000)); 512]));
+        jobs.insert("many".to_string(), job);
+        jobs.insert("running".to_string(), test_job(JobStatus::Running, None));
+    }
+    let status = |id: &'static str| {
+        let mcp = mcp.clone();
+        async move {
+            let result = mcp.get_results_dalfox(Parameters(get_params(id))).await;
+            let result = result.expect("get_results_dalfox");
+            assert_conforms::<outputs::ScanStatusOut>(&result, &format!("get_results_dalfox/{id}"));
+            parse_result_json(&result)
+        }
+    };
+    let one = status("one").await;
+    assert_eq!(one["params"][0]["param"], "q");
+    assert_eq!(one["params"][0]["result"], "inert");
+    assert!(one.get("params_omitted").is_none());
+    assert!(one[UNTRUSTED_CONTENT_KEY].is_string(), "{one}");
+    let many = status("many").await;
+    let listed = many["params"].as_array().expect("params").len() as u64;
+    assert!((1..512).contains(&listed), "{listed} listed");
+    assert_eq!(many["params_omitted"], 512 - listed);
+    assert!(many["params"].to_string().len() <= 128 * 1024);
+    assert!(status("running").await.get("params").is_none());
 }
 
 #[tokio::test]

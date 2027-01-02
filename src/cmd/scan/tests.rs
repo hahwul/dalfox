@@ -1535,6 +1535,83 @@ async fn previews_report_worker_failure_alongside_a_healthy_target() {
     }
 }
 
+/// The plain report gives the reason for each parameter of a target without a finding, and
+/// never more than a screen of them.
+#[test]
+fn plain_report_says_why_nothing_was_found() {
+    use crate::scanning::outcome::ParamOutcome;
+    let outcome = |name: &str, result: &str| -> ParamOutcome {
+        serde_json::from_value(serde_json::json!({
+            "param": name, "location": "Query", "result": result,
+        }))
+        .expect("an outcome")
+    };
+    let target = |key: &str| crate::cmd::scan::TargetRef {
+        key: key.to_string(),
+        url: format!("http://{key}/"),
+        method: "GET".to_string(),
+        credentials: false,
+        custom_headers: vec![],
+    };
+    let row = |findings: usize| serde_json::json!({ "findings_count": findings });
+    let of = |outcomes: Vec<(&str, Vec<ParamOutcome>)>, rows: &[serde_json::Value]| {
+        let targets: Vec<_> = outcomes.iter().map(|(key, _)| target(key)).collect();
+        let outcomes = outcomes
+            .into_iter()
+            .map(|(key, all)| (key.to_string(), all));
+        super::output::why_nothing_was_found(rows, &targets, &outcomes.collect())
+    };
+
+    let one = of(
+        vec![("a", vec![outcome("q\u{1b}[2J", "blocked")])],
+        &[row(0)],
+    );
+    assert_eq!(one.len(), 1);
+    assert!(one[0].contains("(Query): payloads were refused"), "{one:?}");
+    assert!(!one[0].contains('\u{1b}'), "{one:?}");
+
+    let none = of(vec![("a", vec![])], &[row(0)]);
+    assert_eq!(none, ["no response showed a value that was sent"]);
+
+    // A target with a finding needs no reason. The others are named if there are several.
+    let two = of(
+        vec![
+            ("a", vec![outcome("q", "finding")]),
+            ("b", vec![outcome("q", "not_reflected")]),
+        ],
+        &[row(1), row(0)],
+    );
+    assert_eq!(two.len(), 1);
+    assert!(two[0].starts_with("http://b/ q (Query): "), "{two:?}");
+
+    let all = (0..50)
+        .map(|n| outcome(&format!("p{n}"), "inert"))
+        .collect();
+    let many = of(vec![("a", all)], &[row(0)]);
+    assert_eq!(many.len(), 21);
+    assert_eq!(many[20], "30 more, see --format json");
+}
+
+#[test]
+fn a_callback_marks_the_parameter_of_its_target() {
+    let outcome = || {
+        let outcome = serde_json::json!({"param": "q", "location": "Query", "result": "inert"});
+        serde_json::from_value::<crate::scanning::outcome::ParamOutcome>(outcome).unwrap()
+    };
+    let mut outcomes = ["GET http://a/", "GET http://b/"]
+        .map(|target| (target.to_string(), vec![outcome()]))
+        .into();
+    let mut result = ScanResult::builder(FindingType::Verified)
+        .param("q")
+        .build();
+    result.location = "Query".to_string();
+    result.origin_target = Some("GET http://a/".to_string());
+    super::output::mark_late_findings(&mut outcomes, &[result]);
+    let result_of = |target: &str| serde_json::json!(outcomes[target][0])["result"].clone();
+    assert_eq!(result_of("GET http://a/"), "finding");
+    assert_eq!(result_of("GET http://b/"), "inert");
+}
+
 /// `--dry-run` must quote the same number REST / MCP preflight do: both the
 /// reflection and the DOM-verification halves, nothing for fragment params.
 #[test]
@@ -1546,14 +1623,13 @@ fn dry_run_estimate_includes_dom_half_and_skips_fragment() {
     let frag = make_param("hash", Location::Fragment);
     let target = target_with_params("https://example.com", vec![q.clone(), frag]);
 
-    let enc_factor = crate::encoding::encoder_expansion_factor(&args.encoders);
     let cap = crate::scanning::effective_payload_cap(args.max_payloads_per_param, args.deep_scan);
     let apply_cap = |n: usize| if cap == 0 { n } else { n.min(cap) };
-    let shared = crate::scanning::estimate_param_requests(
+    let shared = crate::scanning::estimate_requests(
         &q,
         &crate::engine_options::EngineOptions::from(&args),
-        enc_factor,
-        &apply_cap,
+        &args.encoders,
+        cap,
     );
     let reflection_only = apply_cap(
         crate::scanning::xss_common::get_dynamic_payloads(
@@ -1566,9 +1642,25 @@ fn dry_run_estimate_includes_dom_half_and_skips_fragment() {
     );
 
     assert_eq!(estimate_target_requests(&args, &target), shared);
+    // A scan ends long before it has sent all of that, unless it is told not to.
+    assert!(shared.likely < shared.most / 10, "{shared:?}");
+    for args in [
+        ScanArgs {
+            deep_scan: true,
+            ..default_scan_args()
+        },
+        ScanArgs {
+            custom_payload: Some("unused".to_string()),
+            only_custom_payload: true,
+            ..default_scan_args()
+        },
+    ] {
+        let all = estimate_target_requests(&args, &target);
+        assert_eq!(all.likely, all.most);
+    }
     assert!(
-        shared > reflection_only,
-        "the DOM-verification half must be counted ({shared} vs {reflection_only})"
+        shared.most > reflection_only,
+        "the DOM-verification half must be counted ({shared:?} vs {reflection_only})"
     );
 }
 
@@ -2095,6 +2187,83 @@ async fn test_render_results_stopped_early_targets_are_not_clean() {
     assert_eq!(v["meta"]["incomplete"], true);
 }
 
+/// A scan that was cut short, or lost its session, may not say that no response showed a value,
+/// nor that what it judged is settled.
+#[tokio::test]
+async fn a_cut_scan_claims_nothing_about_its_parameters() {
+    let judged = || -> Vec<crate::scanning::outcome::ParamOutcome> {
+        serde_json::from_value(serde_json::json!([{
+            "param": "q", "location": "Query", "result": "inert", "conclusive": true,
+        }]))
+        .expect("outcomes")
+    };
+    let mut args = default_scan_args();
+    args.format = "json".to_string();
+    let path = temp_out_path("cut_scan_params");
+    args.output = Some(path.clone());
+    let urls = [
+        "done",
+        "done-empty",
+        "cut",
+        "cut-empty",
+        "lost",
+        "lost-empty",
+    ]
+    .map(|name| format!("https://{name}.example/"));
+    let state = make_scan_state(Vec::new());
+    for url in &urls {
+        let outcomes = match url.contains("empty") {
+            true => Vec::new(),
+            false => judged(),
+        };
+        state
+            .param_outcomes
+            .lock()
+            .await
+            .insert(url.clone(), outcomes);
+        if url.contains("cut") {
+            let mut interrupted = state.interrupted_targets.lock().await;
+            interrupted.insert(url.clone(), None);
+        } else if url.contains("lost") {
+            let mut lost = state.session_lost.lock().await;
+            lost.insert(url.clone(), "HTTP 401".to_string());
+        }
+    }
+    let _ = render_results(
+        &args,
+        &state,
+        &refs(&urls),
+        std::time::Duration::from_millis(1),
+        crate::cmd::scan::output::RequestTally::default(),
+        false,
+        None,
+    )
+    .await;
+    let content = std::fs::read_to_string(&path).expect("output file written");
+    let _ = std::fs::remove_file(&path);
+    let report: serde_json::Value = serde_json::from_str(&content).expect("valid JSON");
+    let told: Vec<String> = (report["meta"]["target_summary"].as_array().unwrap().iter())
+        .map(|target| match target["params"].as_array() {
+            None => "nothing".to_string(),
+            Some(params) if params.is_empty() => "empty".to_string(),
+            Some(params) => format!("conclusive: {}", params[0]["conclusive"]),
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            "conclusive: true",
+            "empty",
+            "conclusive: true",
+            "nothing",
+            "conclusive: false",
+            "nothing",
+        ],
+        "{}",
+        report["meta"]
+    );
+}
+
 #[tokio::test]
 async fn test_parameter_cap_marks_empty_scan_incomplete() {
     let mut args = default_scan_args();
@@ -2188,6 +2357,7 @@ async fn scan_host_group_caps_parameter_fanout_and_records_retryable_state() {
         session_monitor_group: None,
         skipped_targets_group: Arc::new(Mutex::new(HashMap::new())),
         interrupted_targets_group: interrupted_targets.clone(),
+        param_outcomes_group: Default::default(),
         state_file_group: Some(state_file_handle.clone()),
         session_lost_group: Arc::new(AtomicBool::new(false)),
         total_targets: 1,

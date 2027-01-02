@@ -551,36 +551,12 @@ pub(crate) async fn preflight_and_analyze_target(
             && args_clone.format == "plain"
             && !args_clone.silence
         {
-            // Encoder expansion factor, taken from the encoder pipeline so it
-            // can't drift from the expansion the scan actually performs.
-            let engine_opts = EngineOptions::from(&args_clone);
-            let enc_factor = crate::encoding::encoder_expansion_factor(&args_clone.encoders);
-            // Match the scan-time effective cap so the preflight
-            // request estimate reflects the built-in safety cap.
-            let cap = crate::scanning::effective_payload_cap(
-                args_clone.max_payloads_per_param,
-                args_clone.deep_scan,
+            let estimate = super::output::estimate_target_requests(&args_clone, &target);
+            crate::dbg_log!(
+                "{} requests for payloads estimated, {} at most",
+                estimate.likely,
+                estimate.most
             );
-            let apply_cap = |n: usize| -> usize { if cap == 0 { n } else { n.min(cap) } };
-            let mut total: usize = 0;
-            for p in &target.reflection_params {
-                // Scan loop is additive (one reflection request + one DOM request
-                // per payload), not cartesian, and each half is capped
-                // separately — mirrored by the shared estimator, which the REST
-                // `/preflight` endpoint and the MCP preflight tool also use so
-                // the three can't quote different numbers for the same target.
-                // WAF mutation/encoder expansion isn't reflected there yet, so
-                // this remains a lower bound.
-                total = total.saturating_add(crate::scanning::estimate_param_requests(
-                    p,
-                    &engine_opts,
-                    enc_factor,
-                    &apply_cap,
-                ));
-            }
-            if args_clone.format == "plain" && !args_clone.silence {
-                crate::dbg_log!("{} test cases (reqs) estimated", total);
-            }
         }
     }
 

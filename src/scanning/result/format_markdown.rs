@@ -98,6 +98,37 @@ fn longest_backtick_run(body: &str) -> usize {
     longest
 }
 
+/// What became of each parameter that has no finding, if a scanned target has any.
+fn write_params(out: &mut String, target_summary: &[serde_json::Value]) {
+    use crate::scanning::outcome::{ParamOutcome, ParamResult};
+    let mut is_first = true;
+    for target in target_summary {
+        let params = target.get("params").cloned().unwrap_or_default();
+        let params: Vec<ParamOutcome> = serde_json::from_value(params).unwrap_or_default();
+        for outcome in params {
+            if outcome.result == ParamResult::Finding {
+                continue;
+            }
+            if std::mem::take(&mut is_first) {
+                out.push_str("### Parameters Without a Finding\n\n");
+                out.push_str("| Target | Parameter | Location | Why |\n");
+                out.push_str("|--------|-----------|----------|-----|\n");
+            }
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} |",
+                md_cell(target["target"].as_str().unwrap_or("?")),
+                md_cell(&outcome.param),
+                outcome.location,
+                outcome.describe()
+            );
+        }
+    }
+    if !is_first {
+        out.push('\n');
+    }
+}
+
 /// A clean target can still have unread scripts. Keep the scan status intact
 /// and show only the reasons recorded for this particular request.
 fn md_ast_skips(skips: &serde_json::Value) -> String {
@@ -380,6 +411,7 @@ impl Result {
                     out.push('\n');
                 }
                 out.push('\n');
+                write_params(&mut out, &m.target_summary);
             }
         }
 

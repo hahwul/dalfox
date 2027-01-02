@@ -94,6 +94,7 @@ pub async fn probe_xml_body_params(
             semaphore.clone(),
             target.delay,
             pb.clone(),
+            Some((name.clone(), Location::XmlBody)),
             move || {
                 let base = crate::utils::build_body_request_base(
                     &client_clone,

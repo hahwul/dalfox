@@ -2569,6 +2569,31 @@ pub async fn analyze_parameters(
         // synthesizes, which is the path that already worked.
         ensure_sxss_candidate_params(&mut params, target, args);
     }
+    let ignored = args.ignored_params();
+    let is_missing = |name: &str, location: &Location| {
+        let is_found = |p: &Param| {
+            p.location == *location
+                && (p.name == name || p.effective_wire_name() == name)
+                // A form that goes elsewhere may have a field of the same name.
+                && (p.form_action_url.as_deref()).is_none_or(|action| target.is_own_page(action))
+        };
+        let base = match location {
+            Location::MultipartBody => crate::scanning::url_inject::multipart_slot_base(name),
+            _ => name,
+        };
+        !ignored.contains(name) && !ignored.contains(base) && !params.iter().any(is_found)
+    };
+    let takes_all = args.param.is_empty();
+    target
+        .session
+        .retain_unshown(|name, location| takes_all && is_missing(name, location));
+    if takes_all && !args.sxss && (args.skip_discovery || args.skip_mining) {
+        for (name, location) in params_of_request(target, args).0 {
+            if !name.is_empty() && is_missing(&name, &location) {
+                target.session.note_unasked(&name, location);
+            }
+        }
+    }
     separate_sessions(target, args, &mut params);
     target.reflection_params = params;
 
@@ -2820,7 +2845,43 @@ const MAX_STORED_ITEMS: usize = 8;
 /// operator's own declared inputs, so seeding them cannot invent traffic the
 /// user did not ask for. `--ignore-param` is still honoured.
 fn ensure_sxss_candidate_params(params: &mut Vec<Param>, target: &Target, args: &EngineOptions) {
+    let (candidates, left_out) = params_of_request(target, args);
+    if let Some(left_out) = left_out {
+        target.session.note_fields_left_out(left_out);
+    }
+
+    // Keep whatever discovery produced for a slot — it carries probed
+    // specials / injection context that a bare synthesis does not. A set, not
+    // a scan of `params` per candidate: both grow with the URL/body size.
+    let mut present: std::collections::HashSet<(String, Location)> = params
+        .iter()
+        .map(|p| (p.name.clone(), p.location.clone()))
+        .collect();
+    let ignored = args.ignored_params();
+    for (name, location) in candidates {
+        let ignore_base = if location == Location::MultipartBody {
+            crate::scanning::url_inject::multipart_slot_base(&name)
+        } else {
+            name.as_str()
+        };
+        if name.is_empty() || ignored.contains(name.as_str()) || ignored.contains(ignore_base) {
+            continue;
+        }
+        if !present.insert((name.clone(), location.clone())) {
+            continue;
+        }
+        push_synthesized_param(params, &name, location, None);
+    }
+}
+
+/// The parameters in the query and the body of the request, and how many fields of a JSON body
+/// were left out.
+fn params_of_request(
+    target: &Target,
+    args: &EngineOptions,
+) -> (Vec<(String, Location)>, Option<usize>) {
     let mut candidates: Vec<(String, Location)> = Vec::new();
+    let mut fields_left_out = None;
 
     for (name, _) in target.url.query_pairs() {
         candidates.push((name.to_string(), Location::Query));
@@ -2863,7 +2924,7 @@ fn ensure_sxss_candidate_params(params: &mut Vec<Param>, target: &Target, args: 
                 left_out += usize::from(is_one_more);
                 !is_one_more
             });
-            target.session.note_fields_left_out(left_out);
+            fields_left_out = Some(left_out);
             // The variables of a GraphQL request have a location of their own.
             let is_graphql =
                 !crate::encoding::pipeline::infer_graphql_variable_fields(data).is_empty();
@@ -2878,28 +2939,7 @@ fn ensure_sxss_candidate_params(params: &mut Vec<Param>, target: &Target, args: 
         }
     }
 
-    // Keep whatever discovery produced for a slot — it carries probed
-    // specials / injection context that a bare synthesis does not. A set, not
-    // a scan of `params` per candidate: both grow with the URL/body size.
-    let mut present: std::collections::HashSet<(String, Location)> = params
-        .iter()
-        .map(|p| (p.name.clone(), p.location.clone()))
-        .collect();
-    let ignored = args.ignored_params();
-    for (name, location) in candidates {
-        let ignore_base = if location == Location::MultipartBody {
-            crate::scanning::url_inject::multipart_slot_base(&name)
-        } else {
-            name.as_str()
-        };
-        if name.is_empty() || ignored.contains(name.as_str()) || ignored.contains(ignore_base) {
-            continue;
-        }
-        if !present.insert((name.clone(), location.clone())) {
-            continue;
-        }
-        push_synthesized_param(params, &name, location, None);
-    }
+    (candidates, fields_left_out)
 }
 
 fn push_synthesized_param(
@@ -3274,12 +3314,14 @@ fn forget_base_response() {
 /// Spawn one discovery/mining reflection probe. Under a `semaphore` permit it
 /// builds the request (`None` aborts without pacing), sends it, and turns a
 /// marker-reflecting body into a param via `make_param`; then sleeps `delay`
-/// ms, releases the permit and ticks `pb`.
+/// ms, releases the permit and ticks `pb`. `of_request` names a parameter that the
+/// request has, which the report lists also if it does not reflect.
 pub(crate) fn spawn_reflection_probe<B, P>(
     target: Arc<Target>,
     semaphore: Arc<Semaphore>,
     delay: u64,
     pb: Option<crate::utils::shimmer::ShimmerSpinner>,
+    of_request: Option<(String, Location)>,
     build_request: B,
     make_param: P,
 ) -> tokio::task::JoinHandle<Option<Param>>
@@ -3293,10 +3335,16 @@ where
             let permit = semaphore.acquire().await.expect("acquire semaphore permit");
             forget_base_response();
             let answer = send_with_body(&target, build_request).await;
-            let discovered = read_submission(&target, answer)
-                .await
+            let status = answer.as_ref().ok().map(|resp| resp.status().as_u16());
+            let text = read_submission(&target, answer).await;
+            // An answer that broke off says nothing of the value.
+            let status = status.filter(|_| text.is_some());
+            let discovered = text
                 .filter(|text| crate::scanning::markers::probe_reflected(text))
                 .map(|text| make_param(&text));
+            if let Some((name, location)) = of_request.filter(|_| discovered.is_none()) {
+                target.session.note_unshown(&name, location, status);
+            }
             if delay > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             }

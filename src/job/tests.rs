@@ -660,6 +660,7 @@ fn notifies(job: &mut Job, act: impl FnOnce(&mut Job)) -> bool {
 fn every_terminal_transition_notifies_a_waiter_that_has_not_awaited_yet() {
     let queued = || Job::new_queued("http://a".to_string());
     let run = runner::ScanRun {
+        params: Vec::new(),
         results: Default::default(),
         reachability_failed: false,
         timed_out: false,
@@ -1752,6 +1753,7 @@ fn async_jobs_cap_findings_and_say_so() {
     assert!(!crate::cmd::scan::ScanArgs::default().discard_below_min_confidence);
 
     let run = runner::ScanRun {
+        params: Vec::new(),
         results: Default::default(),
         reachability_failed: false,
         timed_out: false,
@@ -1810,6 +1812,7 @@ fn parameter_cap_warning_uses_the_shared_error_code() {
 #[test]
 fn settle_reachability_failure_respects_a_concurrent_cancel() {
     let run = runner::ScanRun {
+        params: Vec::new(),
         results: Default::default(),
         reachability_failed: true,
         timed_out: false,
@@ -2319,6 +2322,8 @@ async fn soft_failures_surface_as_job_warnings() {
             pagination: None,
             error_message: None,
             warnings: &j.warnings,
+            params: None,
+            params_omitted: None,
             progress: None,
             queued_at_ms: 0,
             started_at_ms: None,
@@ -2459,6 +2464,7 @@ async fn reachability_probe_sends_each_header_once() {
 #[test]
 fn settle_note_fills_empty_message_and_appends_only_when_asked() {
     let run = runner::ScanRun {
+        params: Vec::new(),
         results: Default::default(),
         reachability_failed: false,
         timed_out: true,
@@ -2486,6 +2492,35 @@ fn settle_note_fills_empty_message_and_appends_only_when_asked() {
     }
 }
 
+/// "No response showed a value" is what an empty list says, so a scan that stopped before it
+/// had looked must not have one.
+#[test]
+fn settle_lists_no_parameters_only_for_a_scan_that_is_done() {
+    for (stopped, expected) in [(false, Some(0)), (true, None)] {
+        let run = runner::ScanRun {
+            params: Vec::new(),
+            results: Default::default(),
+            reachability_failed: false,
+            timed_out: stopped,
+            was_cancelled: stopped,
+            panicked: false,
+            worker_panics: 0,
+            session_lost: None,
+            findings_capped: false,
+            warnings: Vec::new(),
+            min_confidence: None,
+            tier_model: None,
+        };
+        let mut job = Job::new_queued("http://t/".into());
+        assert!(job.params_page().is_none());
+        run.settle(&mut job, Arc::new(Vec::new()), 5, false);
+        let listed = job
+            .params_page()
+            .map(|(params, omitted)| params.len() + omitted);
+        assert_eq!(listed, expected, "stopped: {stopped}");
+    }
+}
+
 /// On a multi-threaded runtime an aborted worker can push once more after the
 /// job settled. That raw finding must not stay on the job record.
 #[tokio::test]
@@ -2493,6 +2528,7 @@ async fn settle_detaches_the_raw_findings_from_the_job_record() {
     let mut job = Job::new_queued("http://t/".into());
     let live = job.progress.live_results.clone();
     let run = runner::ScanRun {
+        params: Vec::new(),
         results: live.clone(),
         reachability_failed: false,
         timed_out: true,
@@ -2518,6 +2554,7 @@ async fn settle_detaches_the_raw_findings_from_the_job_record() {
 #[test]
 fn settle_keeps_session_lost_on_a_cancelled_job() {
     let run = runner::ScanRun {
+        params: Vec::new(),
         results: Default::default(),
         reachability_failed: false,
         timed_out: true,
@@ -2576,6 +2613,7 @@ fn settle_keeps_session_lost_on_a_cancelled_job() {
 #[test]
 fn settle_keeps_session_lost_when_the_cancel_lands_after_the_run() {
     let run = runner::ScanRun {
+        params: Vec::new(),
         results: Default::default(),
         reachability_failed: false,
         timed_out: false,
@@ -2631,6 +2669,7 @@ async fn sanitized_results_folds_duplicate_ast_findings() {
         .message_id(7)
         .build();
     let run = runner::ScanRun {
+        params: Vec::new(),
         results: Arc::new(tokio::sync::Mutex::new(vec![
             ast("-"),
             ast("a"),
@@ -2684,6 +2723,7 @@ async fn sanitized_results_honor_min_confidence() {
         (Some("high"), vec!["high", "info"]),
     ] {
         let run = runner::ScanRun {
+            params: Vec::new(),
             results: Arc::new(tokio::sync::Mutex::new(results.clone())),
             reachability_failed: false,
             timed_out: false,
@@ -2728,6 +2768,7 @@ async fn sanitized_results_filter_min_confidence_before_ast_dedup() {
     v_low.severity = "High".to_string();
     v_low.confidence = Some(Confidence::Low);
     let run = runner::ScanRun {
+        params: Vec::new(),
         results: Arc::new(tokio::sync::Mutex::new(vec![a_high, v_low])),
         reachability_failed: false,
         timed_out: false,

@@ -8,6 +8,7 @@ use super::args::ScanArgs;
 use super::logging::start_spinner;
 use super::poc::render_finding_block;
 use super::session::{ProbePhase, SessionMonitor};
+use crate::scanning::outcome::ParamOutcome;
 use crate::target_parser::Target;
 use crate::utils::semaphore_permits;
 use std::collections::HashMap;
@@ -273,6 +274,7 @@ pub(crate) async fn run_scan_loop(
         let session_monitor_group = session_monitor.clone();
         let skipped_targets_group = skipped_targets.clone();
         let interrupted_targets_group = interrupted_targets.clone();
+        let param_outcomes_group = state.param_outcomes.clone();
         let state_file_group = state_file.clone();
         // Set once any target in this host group loses its session under
         // `--on-session-loss abort`. Scoped to the group because a host group
@@ -297,6 +299,7 @@ pub(crate) async fn run_scan_loop(
             session_monitor_group,
             skipped_targets_group,
             interrupted_targets_group,
+            param_outcomes_group,
             state_file_group,
             session_lost_group,
             total_targets,
@@ -365,6 +368,7 @@ pub(crate) struct HostGroupCtx {
     pub(crate) session_monitor_group: Option<Arc<SessionMonitor>>,
     pub(crate) skipped_targets_group: Arc<Mutex<HashMap<String, &'static str>>>,
     pub(crate) interrupted_targets_group: Arc<Mutex<HashMap<String, Option<&'static str>>>>,
+    pub(crate) param_outcomes_group: Arc<Mutex<HashMap<String, Vec<ParamOutcome>>>>,
     pub(crate) state_file_group: Option<Arc<super::state_file::StateFile>>,
     pub(crate) session_lost_group: Arc<AtomicBool>,
     pub(crate) total_targets: usize,
@@ -402,6 +406,7 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
         session_monitor_group,
         skipped_targets_group,
         interrupted_targets_group,
+        param_outcomes_group,
         state_file_group,
         session_lost_group,
         total_targets,
@@ -514,6 +519,7 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
         let session_lost_target = session_lost_group.clone();
         let skipped_targets_target = skipped_targets_group.clone();
         let interrupted_targets_target = interrupted_targets_group.clone();
+        let param_outcomes_target = param_outcomes_group.clone();
         let state_file_target = state_file_group.clone();
         let results_for_state = results_clone.clone();
         let streamed_live = finding_tx_group.is_some();
@@ -613,7 +619,7 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
                     // the per-target scan would otherwise serialize each
                     // phase × per-request timeout and run far longer than
                     // the user expects. Setting the cap to 0 disables it.
-                    let (timed_out, scan_report) = if timeout_set {
+                    let (timed_out, mut scan_report) = if timeout_set {
                         run_target_capped(
                             scan_fut,
                             args_clone.scan_timeout,
@@ -624,6 +630,15 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
                     } else {
                         (false, scan_fut.await)
                     };
+                    {
+                        // `--dedup-urls off` may list a target twice.
+                        let outcomes = std::mem::take(&mut scan_report.outcomes);
+                        let mut all = param_outcomes_target.lock().await;
+                        let known = all.entry(target.state_key()).or_default();
+                        if crate::scanning::outcome::tells_more(&outcomes, known) {
+                            *known = outcomes;
+                        }
+                    }
                     // Read now, not after the post-scan session probe: a
                     // sibling host group reaching `--limit` sets this same
                     // flag, and a target that had already finished must not

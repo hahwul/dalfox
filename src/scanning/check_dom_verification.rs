@@ -953,6 +953,7 @@ async fn verify_sxss_dom(
                             },
                             evidence_kind: Some(evidence_kind),
                             inline_blocked: blocked,
+                            all_there: Some(false),
                         };
                     }
                     if crate::scanning::check_reflection::sxss_shows_escaped(&text, payload) {
@@ -1030,6 +1031,9 @@ pub(crate) struct DomVerifyEvidenceOutcome {
     pub(crate) outcome: DomVerifyOutcome,
     pub(crate) evidence_kind: Option<DomEvidenceKind>,
     pub(crate) inline_blocked: bool,
+    /// The response has all of the payload, as it is or escaped in whatever way. Only for the
+    /// report: [`DomVerifyOutcome::reflected`] is stricter.
+    pub(crate) all_there: Option<bool>,
 }
 
 /// Verify DOM evidence from a normal (non-stored) injection response.
@@ -1059,7 +1063,10 @@ async fn verify_normal_dom(
     let headers = resp.headers().clone();
 
     if dom_outcome_is_status_only(status_code, ignore_return, &headers) {
-        return DomVerifyEvidenceOutcome::status_only(status_code);
+        return DomVerifyEvidenceOutcome {
+            all_there: (!crate::utils::http::runs_no_script(&headers)).then_some(false),
+            ..DomVerifyEvidenceOutcome::status_only(status_code)
+        };
     }
 
     let content_type = headers
@@ -1075,9 +1082,10 @@ async fn verify_normal_dom(
             let blocked = super::confidence::inline_blocked(&headers, payload);
             let shown = in_sent_case(&text, payload);
             let mut echo = Echo::new(&shown, payload).with_files(target, param);
-            verify_dom_response(status_code, content_type, &mut echo)
+            let outcome = verify_dom_response(status_code, content_type, &mut echo)
                 .with_inline_blocked(blocked)
-                .with_evidence_from(&text)
+                .with_evidence_from(&text);
+            outcome.with_all_there(&text, payload)
         }
         Err(_) => DomVerifyEvidenceOutcome::status_only(status_code),
     }
@@ -1103,6 +1111,12 @@ impl DomVerifyEvidenceOutcome {
         self
     }
 
+    pub(crate) fn with_all_there(mut self, page: &str, payload: &str) -> Self {
+        let is_all_there = || super::shape_proof::is_all_there(page, payload);
+        self.all_there = Some(self.outcome.reflected || is_all_there());
+        self
+    }
+
     /// The evidence is the page as it came: see [`in_sent_case`].
     pub(crate) fn with_evidence_from(mut self, page: &str) -> Self {
         if let Some(text) = &mut self.outcome.response_text
@@ -1124,6 +1138,7 @@ impl DomVerifyEvidenceOutcome {
             },
             evidence_kind: None,
             inline_blocked: false,
+            all_there: Some(false),
         }
     }
 }
@@ -1197,6 +1212,7 @@ pub(crate) fn verify_dom_response(
             },
             evidence_kind: Some(evidence_kind),
             inline_blocked: false,
+            all_there: Some(false),
         };
     }
     DomVerifyEvidenceOutcome {
@@ -1209,6 +1225,7 @@ pub(crate) fn verify_dom_response(
         },
         evidence_kind: None,
         inline_blocked: false,
+        all_there: Some(false),
     }
 }
 

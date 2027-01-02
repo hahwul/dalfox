@@ -6026,7 +6026,7 @@ async fn test_preflight_handler_encoder_none_lowers_the_estimate() {
         assert_eq!(resp.status(), StatusCode::OK);
         let parsed: serde_json::Value =
             serde_json::from_str(&response_body_string(resp).await).expect("json");
-        parsed["data"]["estimated_total_requests"]
+        parsed["data"]["max_total_requests"]
             .as_u64()
             .expect("total")
     }
@@ -6799,9 +6799,7 @@ async fn test_preflight_estimate_respects_the_scan_time_payload_cap() {
     let params = capped["params"].as_array().expect("params array");
     assert!(!params.is_empty(), "reflecting target must discover params");
     for p in params {
-        let est = p["estimated_requests"]
-            .as_u64()
-            .expect("per-param estimate");
+        let est = p["max_requests"].as_u64().expect("per-param estimate");
         // `run_scanning` truncates the reflection set and the DOM set to `cap`
         // each, then sends one request per payload in both — so a parameter
         // costs at most `2 * cap`, and the estimate must not exceed that.
@@ -6819,6 +6817,9 @@ async fn test_preflight_estimate_respects_the_scan_time_payload_cap() {
             "the estimate must count the DOM phase too, not just reflection: \
              got {est} for {p} with a per-half cap of {cap}"
         );
+        // A scan ends long before that, on every page that lets it.
+        let likely = p["estimated_requests"].as_u64().expect("likely estimate");
+        assert!((1..=100).contains(&likely), "got {likely} for {p}");
     }
 
     // The cap is the *scan's* cap, not a hardcoded ceiling on the estimate:
@@ -6828,17 +6829,29 @@ async fn test_preflight_estimate_respects_the_scan_time_payload_cap() {
         addr,
         ScanOptions {
             max_payloads_per_param: Some(100_000),
-            ..base
+            ..base.clone()
         },
     )
     .await;
     assert!(
-        raised["estimated_total_requests"].as_u64().expect("total")
-            > capped["estimated_total_requests"].as_u64().expect("total"),
+        raised["max_total_requests"].as_u64().expect("total")
+            > capped["max_total_requests"].as_u64().expect("total"),
         "lifting the per-param cap must raise the estimate: capped={} raised={}",
-        capped["estimated_total_requests"],
-        raised["estimated_total_requests"]
+        capped["max_total_requests"],
+        raised["max_total_requests"]
     );
+
+    // A deep scan sends all of its lists, so nothing less may be quoted for it.
+    let deep = preflight_estimate(
+        addr,
+        ScanOptions {
+            deep_scan: Some(true),
+            ..base
+        },
+    )
+    .await;
+    assert_eq!(deep["estimated_total_requests"], deep["max_total_requests"]);
+    assert!(deep["max_total_requests"].as_u64() > capped["max_total_requests"].as_u64());
 }
 
 // validate_scan_options: options that were accepted and then silently dropped

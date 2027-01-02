@@ -115,9 +115,11 @@ pub async fn probe_json_body_params(
                         .await;
 
                 let mut discovered: Option<Param> = None;
-                if let Some(text) =
-                    crate::parameter_analysis::read_submission(&target_clone, resp).await
-                {
+                let status = resp.as_ref().ok().map(|resp| resp.status().as_u16());
+                let text = crate::parameter_analysis::read_submission(&target_clone, resp).await;
+                // An answer that broke off says nothing of the value.
+                let status = status.filter(|_| text.is_some());
+                if let Some(text) = text {
                     let mut st = stats_clone.lock().await;
                     st.record_attempt();
                     if crate::scanning::markers::probe_reflected(&text) {
@@ -147,6 +149,13 @@ pub async fn probe_json_body_params(
                     } else {
                         st.record_non_reflection();
                     }
+                }
+                if discovered.is_none() {
+                    target_clone.session.note_unshown(
+                        &param_name_cloned,
+                        Location::JsonBody,
+                        status,
+                    );
                 }
 
                 if delay > 0 {

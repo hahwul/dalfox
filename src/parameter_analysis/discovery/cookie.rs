@@ -42,6 +42,7 @@ pub async fn check_cookie_discovery(
             semaphore.clone(),
             target.delay,
             None,
+            None,
             move || {
                 // Compose cookie header overriding the probed cookie while preserving others
                 let others = crate::utils::compose_cookie_header_excluding(

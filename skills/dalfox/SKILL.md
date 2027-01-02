@@ -96,7 +96,9 @@ The **server and MCP** surfaces monitor too, on the same trigger (a `cookie` /
 scan whose session died settles `status: "error"` with an `error_message`
 starting `SESSION_LOST:`. Same rule for you: on a scan that returns zero
 findings, check `status` — and any `warnings` (e.g. blind_oob never armed,
-session monitoring inactive) — before saying the target is clean.
+session monitoring inactive) — before saying the target is clean. `params`
+(CLI: `meta.target_summary[].params`) gives the reason per parameter: a `blocked`
+one was refused by a WAF, which says nothing of the page behind it.
 
 Two ways to catch blind XSS:
 - `--blind <url>` / MCP+server `blind_callback_url` — you run the listener (interact.sh, Burp Collaborator, XSS Hunter) and watch it yourself.

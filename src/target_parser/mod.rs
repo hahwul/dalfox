@@ -311,6 +311,16 @@ impl Target {
         self.user_agent.as_deref().filter(|ua| !ua.is_empty())
     }
 
+    /// Whether `address` is the page of the target. Without a query it is, as a `GET` form
+    /// brings its own. Another query may be another page: `?page=search`.
+    pub(crate) fn is_own_page(&self, address: &str) -> bool {
+        url::Url::parse(address).is_ok_and(|address| {
+            address.origin() == self.url.origin()
+                && address.path() == self.url.path()
+                && (address.query().is_none() || address.query() == self.url.query())
+        })
+    }
+
     /// Identity of this target within one run: URL, method, and a digest of
     /// the request body. `exact` dedup collapses on it, and every per-target
     /// record (`target_summary`, skips, session loss, finding attribution via

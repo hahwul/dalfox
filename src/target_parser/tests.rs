@@ -788,6 +788,15 @@ fn parse_target_refuses_what_names_no_host() {
 }
 
 #[test]
+fn another_query_may_be_another_page() {
+    let target = parse_target("http://127.0.0.1/index.php?page=home").unwrap();
+    let is_own = |rest: &str| target.is_own_page(&format!("http://127.0.0.1{rest}"));
+    assert!(is_own("/index.php") && is_own("/index.php?page=home"));
+    assert!(!is_own("/index.php?page=search") && !is_own("/other.php"));
+    assert!(!target.is_own_page("http://127.0.0.2/index.php"));
+}
+
+#[test]
 fn parse_target_keeps_every_kind_of_host() {
     for (s, want) in [
         ("//example.com/x", "http://example.com/x"),

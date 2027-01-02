@@ -354,13 +354,15 @@ Use it to see what a scan would cover before you start one.
 
 The body is the same `{target, options}` shape as `POST /scan`. The data comes
 back as `{target, reachable, method, params_discovered, estimated_total_requests,
-params: [{name, location, estimated_requests}]}`. An unreachable target returns
+max_total_requests, params: [{name, location, estimated_requests, max_requests}]}`. An unreachable target returns
 `reachable: false` with `error_code: "CONNECTION_FAILED"` and no parameters.
 Preflight is not silent on the wire: discovery and mining send real requests,
 paced by the request's `delay`, `worker` and `rate_limit` (and capped by the
 server's `--rate-limit`). It is bounded by the request's `scan_timeout` and the
 server's `--scan-timeout`, and answers `504` when that runs out. At most 32
 preflights run at once; beyond that the server answers `503`.
+
+A scan normally stops early: at the first finding, or once a payload of every kind has come back harmless. `estimated_requests` is what that costs, `max_requests` what the whole payload list would cost, held to the per-parameter cap. With `deep_scan` the two are equal. Neither counts the discovery requests, WAF bypass mutations, or the CSP/tech-specific payloads.
 
 Preflight reports the full discovered set: `param` and `ignore_param` are not
 applied to it. `sxss` is, because a stored-XSS scan tests inputs that ordinary
@@ -707,6 +709,10 @@ a `warnings` list (absent when empty) for conditions such as `blind_oob` failing
 to register with any server or failing to poll it, a `session_check` baseline that could not be
 captured (monitoring inactive), or the discovered-parameter cap. A `done` scan
 with zero findings and a non-empty `warnings` is not proof of a clean target.
+
+Once a scan is over, `params` says for each parameter why it has no finding, such as
+`inert`, `filtered` or `blocked`. See [Why a target is clean](../../guide/output/#why-a-target-is-clean).
+`params_omitted` counts the rows left out of a long list.
 
 ## Running under systemd
 
