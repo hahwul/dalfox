@@ -257,7 +257,12 @@ pub(crate) async fn run_scan_loop(
             group_permit.filter(|_| !should_stop(&cancel_flag, &findings_count))
         else {
             let rest = pending_groups.flat_map(|(_, g)| g);
-            mark_interrupted(&interrupted_targets, group.into_iter().chain(rest)).await;
+            mark_interrupted(
+                &interrupted_targets,
+                state_file.as_deref(),
+                group.into_iter().chain(rest),
+            )
+            .await;
             break;
         };
         let global_semaphore_clone = global_semaphore.clone();
@@ -376,14 +381,19 @@ pub(crate) struct HostGroupCtx {
 }
 
 /// Record targets the run stopped before dispatching (`--limit`, Ctrl-C), so
-/// `target_summary` reports them `incomplete` instead of `clean`.
+/// `target_summary` reports them `incomplete` instead of `clean` and the state
+/// file can retry them after an interrupted run.
 async fn mark_interrupted(
     set: &Mutex<HashMap<String, Option<&'static str>>>,
+    state_file: Option<&super::state_file::StateFile>,
     targets: impl IntoIterator<Item = Target>,
 ) {
     let mut set = set.lock().await;
     for t in targets {
         set.entry(t.state_key()).or_insert(None);
+        if let Some(state_file) = state_file {
+            state_file.record_cancelled_if_not_completed(&t);
+        }
     }
 }
 
@@ -474,6 +484,7 @@ pub(crate) async fn scan_host_group(ctx: HostGroupCtx) {
         let Some(permit) = permit else {
             mark_interrupted(
                 &interrupted_targets_group,
+                state_file_group.as_deref(),
                 std::iter::once(target).chain(pending),
             )
             .await;
@@ -829,6 +840,7 @@ mod tests {
     use super::{
         MIN_HOST_GROUP_SLOTS, host_group_slots, poll_cancel, run_target_capped, semaphore_permits,
     };
+    use crate::cmd::scan::ScanArgs;
     use crate::utils::MAX_SEMAPHORE_PERMITS;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -853,13 +865,54 @@ mod tests {
             a.state_key(),
             Some(crate::cmd::error_codes::SCAN_TIMEOUT),
         )]));
-        super::mark_interrupted(&set, [a.clone(), b.clone()]).await;
+        super::mark_interrupted(&set, None, [a.clone(), b.clone()]).await;
         let set = set.lock().await;
         assert_eq!(
             set[&a.state_key()],
             Some(crate::cmd::error_codes::SCAN_TIMEOUT)
         );
         assert_eq!(set[&b.state_key()], None);
+    }
+
+    #[tokio::test]
+    async fn mark_interrupted_records_undispatched_targets_for_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resume.jsonl");
+        let path = path.to_string_lossy().into_owned();
+        let state_file = super::super::state_file::StateFile::open(&path, &ScanArgs::default())
+            .expect("open state file");
+        let a = crate::target_parser::parse_target("http://a.example/?q=1").unwrap();
+        let b = crate::target_parser::parse_target("http://b.example/?q=1").unwrap();
+        state_file.record(&a, super::super::state_file::TargetOutcome::Completed);
+        let interrupted = tokio::sync::Mutex::new(std::collections::HashMap::new());
+
+        super::mark_interrupted(&interrupted, Some(&state_file), [a.clone(), b.clone()]).await;
+        drop(state_file);
+
+        let records: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+            .expect("read state file")
+            .lines()
+            .skip(1)
+            .map(|line| serde_json::from_str(line).expect("state record"))
+            .collect();
+        assert_eq!(records.len(), 2);
+        let outcomes: std::collections::HashMap<String, String> = records
+            .into_iter()
+            .map(|record| {
+                (
+                    record["target"].as_str().unwrap().to_owned(),
+                    record["outcome"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(outcomes[a.url.as_str()], "completed");
+        assert_eq!(outcomes[b.url.as_str()], "cancelled");
+        let resumed = super::super::state_file::StateFile::open(&path, &ScanArgs::default())
+            .expect("reopen state file");
+        assert!(
+            resumed.is_completed(&a) && !resumed.is_completed(&b),
+            "completed targets stay reusable and interrupted targets remain retryable"
+        );
     }
 
     // Regression for the multi-target `--scan-timeout` abort: a per-target

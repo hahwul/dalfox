@@ -33,7 +33,9 @@
 //! - **Only `completed` is skipped.** `cancelled` (SIGINT / `--scan-timeout`,
 //!   dead session, severe transport loss, or a per-target parameter cap) and
 //!   `error` (preflight skip) targets are retried on the next run, because how
-//!   much of them was actually covered is unknown.
+//!   much of them was actually covered is unknown. During a graceful stop,
+//!   targets not yet dispatched are recorded as `cancelled` too, so the journal
+//!   reflects the full unfinished portion of the run.
 //! - **A configuration change starts fresh.** The header carries a hash of the
 //!   scan-affecting configuration; when it does not match, the prior results
 //!   are not comparable, so the file is reset rather than silently skipping
@@ -752,6 +754,16 @@ impl StateFile {
     /// full disk, so the first failure warns and the rest are silent.
     pub(crate) fn record(&self, target: &Target, outcome: TargetOutcome) {
         self.record_identity(self.identity(target), outcome);
+    }
+
+    /// Record an interrupted target unless another copy already completed it
+    /// during this run.
+    pub(crate) fn record_cancelled_if_not_completed(&self, target: &Target) {
+        self.append(
+            self.identity(target),
+            TargetOutcome::Cancelled,
+            |latest| latest != Some(TargetOutcome::Completed.as_str()),
+        );
     }
 
     pub(crate) fn record_identity(&self, identity: TargetIdentity, outcome: TargetOutcome) {
