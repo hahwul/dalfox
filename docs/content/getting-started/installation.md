@@ -105,7 +105,7 @@ Then, in a module that receives `inputs`:
 }
 ```
 
-The flake also has a development shell for working on Dalfox itself. It carries the Rust toolchain, [`just`](https://github.com/casey/just), and the Crystal compiler the repo's `scripts/` need, but not the `dalfox` binary:
+The flake also has a development shell for working on Dalfox itself. It carries the Rust toolchain, [`ruto`](https://github.com/hahwul/ruto), and the Crystal compiler the repo's `scripts/` need, but not the `dalfox` binary:
 
 ```bash
 git clone https://github.com/hahwul/dalfox && cd dalfox

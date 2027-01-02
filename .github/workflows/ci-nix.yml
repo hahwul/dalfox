@@ -37,7 +37,7 @@ jobs:
     # building it here turns that into a red check.
     #
     # Allow time for an uncached build. Keep the flake check and build in
-    # sync with `just nix check` and `just nix build`.
+    # sync with `ruto nix -- check` and `ruto nix -- build`.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

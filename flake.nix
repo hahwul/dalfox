@@ -147,12 +147,12 @@
             (lib.versionAtLeast pkgs.rust-bin.stable.latest.minimal.version cargoToml.package.rust-version)
             ''
               flake.lock pins Rust ${pkgs.rust-bin.stable.latest.minimal.version}, but Cargo.toml
-              requires rust-version ${cargoToml.package.rust-version}. Run `just nix update`.
+              requires rust-version ${cargoToml.package.rust-version}. Run `ruto nix -- update`.
             '';
           pkgs.rust-bin.stable.latest.minimal;
 
         # The dev shell wants the full kit — `default` already carries rustfmt
-        # and clippy (`just lint`), plus the sources rust-analyzer resolves
+        # and clippy (`ruto lint`), plus the sources rust-analyzer resolves
         # `std` against.
         devToolchain = pkgs.rust-bin.stable.latest.default.override {
           extensions = [
@@ -179,7 +179,7 @@
         };
 
         # A plain `nix flake check` builds this. Note that both CI and
-        # `just nix check` pass `--no-build` (evaluation only, all systems) and
+        # `ruto nix -- check` pass `--no-build` (evaluation only, all systems) and
         # get their build coverage from the separate `nix build` step, which
         # covers the CI runner's system alone.
         checks.default = dalfox;
@@ -195,11 +195,11 @@
         devShells.default = pkgs.mkShell {
           packages = [
             devToolchain
-            pkgs.just
+            (pkgs.callPackage ./packaging/nix/ruto.nix { })
             pkgs.cargo-watch
             pkgs.cargo-edit
-            # The gates under scripts/ (`just harness`, `just version check`,
-            # `just harness docs-lint`, …) are Crystal programs.
+            # The gates under scripts/ (`ruto harness`, `ruto version -- check`,
+            # `ruto harness -- docs-lint`, …) are Crystal programs.
             pkgs.crystal
           ];
 
@@ -207,7 +207,7 @@
 
           shellHook = ''
             echo "🦊 Dalfox development environment ($(rustc --version))"
-            echo "Run 'just' to see available commands"
+            echo "Run 'ruto' to see available commands"
             echo "Run 'cargo build' to build the project"
             echo "Run 'cargo test' to run tests"
           '';
